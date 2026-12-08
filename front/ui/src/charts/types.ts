@@ -1,5 +1,7 @@
 import type {
+  AreaChartOptions,
   BarChartOptions,
+  ComboChartOptions,
   DonutChartOptions,
   LineChartOptions,
   PieChartOptions,
@@ -27,6 +29,11 @@ export type CarbonChartSpec =
       kind: "bar";
       points: readonly { group: string; category: string; value: number }[];
       options: BarChartOptions;
+    }
+  | {
+      kind: "combo";
+      points: readonly (LineChartPoint & { lower?: number; upper?: number })[];
+      options: ComboChartOptions & Pick<AreaChartOptions, "bounds">;
     }
   | {
       kind: "pie";

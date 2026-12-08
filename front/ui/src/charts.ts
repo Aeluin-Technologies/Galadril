@@ -5,5 +5,9 @@ export type {
   CarbonChartSpec,
   LineChartPoint,
 } from "./charts/types";
-export { ScaleTypes, TruncationTypes } from "@carbon/charts/interfaces";
+export {
+  ChartTypes,
+  ScaleTypes,
+  TruncationTypes,
+} from "@carbon/charts/interfaces";
 export type { LineChartOptions } from "@carbon/charts/interfaces";

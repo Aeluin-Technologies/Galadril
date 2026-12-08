@@ -56,9 +56,10 @@ const selectedLabel = computed(
 const open = ref(false);
 const anchor = ref<HTMLElement | null>(null);
 // Native modal top layers make portals outside the dialog inert.
-const portalTarget = computed(
-  () => anchor.value?.closest("dialog") ?? undefined,
-);
+const portalTarget = computed(() => {
+  const parent = anchor.value?.closest("dialog, cds-modal-body");
+  return parent && parent instanceof HTMLElement ? parent : undefined;
+});
 </script>
 
 <template>

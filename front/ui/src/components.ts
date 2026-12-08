@@ -1,6 +1,8 @@
 export { default as UiAlert } from "./components/Alert.vue";
 export { default as UiBadge } from "./components/Badge.vue";
 export { default as UiButton } from "./components/Button.vue";
+export { default as UiCarbonModal } from "./components/CarbonModal.vue";
+export { default as UiTabs } from "./components/Tabs.vue";
 export { default as UiCard } from "./components/Card.vue";
 export { default as UiCheckbox } from "./components/Checkbox.vue";
 export { default as UiDialog } from "./components/Dialog.vue";
@@ -20,6 +22,7 @@ export { default as UiSearchTrigger } from "./patterns/SearchTrigger.vue";
 export { default as UiNavigationLink } from "./patterns/NavigationLink.vue";
 export { default as UiEmptyState } from "./patterns/EmptyState.vue";
 export { default as UiPageHeader } from "./patterns/PageHeader.vue";
+export { default as UiSearch } from "./components/Search.vue";
 export { default as UiSearchSelect } from "./components/SearchSelect.vue";
 export { default as UiFileDrop } from "./patterns/FileDrop.vue";
 export { default as UiShellHeader } from "./patterns/ShellHeader.vue";

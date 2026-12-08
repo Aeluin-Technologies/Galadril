@@ -1,3 +1,4 @@
+import { readCssColors, readThemeColor } from "../../ui/src/testing.ts";
 import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { test } from "../../testing/browser-test.ts";
@@ -171,7 +172,9 @@ test("the shell exposes Pengolo state and opens a keyboard command palette", asy
   const pengolo = page.getByRole("button", { name: "Pengolo", exact: true });
   await expect(pengolo).toHaveAttribute("aria-pressed", "false");
   const pengoloIcon = pengolo.locator("svg");
-  await expect(pengoloIcon).toHaveCSS("color", "rgb(244, 244, 244)");
+  await expect
+    .poll(() => readCssColors(pengoloIcon, "color"))
+    .toEqual([await readThemeColor(pengoloIcon, "--cds-text-primary")]);
   await expect(pengolo).toHaveCSS(
     "border-inline-start-color",
     "rgba(0, 0, 0, 0)",
@@ -179,27 +182,27 @@ test("the shell exposes Pengolo state and opens a keyboard command palette", asy
   await page.screenshot({
     path: info.outputPath("studio-shell-pengolo-inactive.png"),
   });
-  const resting = await pengolo.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
+  const resting = await readCssColors(pengolo, "background-color");
   await pengolo.click();
   await expect(pengolo).toHaveAttribute("aria-pressed", "true");
-  await expect(pengoloIcon).toHaveCSS("color", "rgb(245, 158, 11)");
+  await expect
+    .poll(() => readCssColors(pengoloIcon, "color"))
+    .toEqual([await readThemeColor(pengoloIcon, "--cds-link-primary")]);
   await expect(pengolo).toHaveCSS("box-shadow", "none");
   await expect(
     page.getByRole("complementary", { name: "Pengolo assistant" }),
   ).toBeVisible();
   await expect
-    .poll(() =>
-      pengolo.evaluate((element) => getComputedStyle(element).backgroundColor),
-    )
-    .not.toBe(resting);
+    .poll(() => readCssColors(pengolo, "background-color"))
+    .not.toEqual(resting);
   await page.screenshot({
     path: info.outputPath("studio-shell-pengolo-active.png"),
   });
   await pengolo.click();
   await expect(pengolo).toHaveAttribute("aria-pressed", "false");
-  await expect(pengoloIcon).toHaveCSS("color", "rgb(244, 244, 244)");
+  await expect
+    .poll(() => readCssColors(pengoloIcon, "color"))
+    .toEqual([await readThemeColor(pengoloIcon, "--cds-text-primary")]);
   await expect(
     page.getByRole("complementary", { name: "Pengolo assistant" }),
   ).toBeHidden();

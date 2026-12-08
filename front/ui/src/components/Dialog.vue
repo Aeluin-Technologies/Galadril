@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  computed,
   nextTick,
   onActivated,
   onBeforeUnmount,
@@ -36,6 +37,9 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ "update:open": [value: boolean]; close: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
+const carbonModal = computed(
+  () => props.presentation === "modal" && props.placement === "center",
+);
 const id = useId();
 let opener: HTMLElement | null = null;
 let active = false;
@@ -175,11 +179,9 @@ onBeforeUnmount(() => {
             ? 'ui-dialog--command'
             : placement === 'right'
               ? 'fixed inset-y-0 right-0 z-[70] m-0 ml-auto h-dvh max-h-dvh w-full max-w-xl rounded-none'
-              : [
-                  size === 'wide' ? 'max-w-6xl' : 'max-w-lg',
-                  'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] rounded-dialog',
-                ],
+              : ['cds--dialog', { 'ui-dialog--wide': size === 'wide' }],
         presentation === 'modal' &&
+          !carbonModal &&
           'overflow-y-auto border border-border bg-surface p-0 text-foreground shadow-dialog',
       ]"
       :aria-labelledby="`${id}-title`"
@@ -188,58 +190,80 @@ onBeforeUnmount(() => {
       @click="backdrop"
       @keydown="keydown"
     >
-      <header
+      <div
         :class="
-          presentation === 'command'
-            ? 'sr-only'
-            : presentation === 'tearsheet'
-              ? 'ui-dialog__heading'
-              : 'flex items-start justify-between gap-4 border-b border-border px-6 py-5'
+          carbonModal ? 'cds--dialog-container cds--layer-one' : 'contents'
         "
       >
-        <div class="min-w-0 flex-1">
-          <h2
-            :id="`${id}-title`"
-            :class="
-              presentation === 'tearsheet'
-                ? 'ui-dialog__title'
-                : 'text-ui-section font-semibold [overflow-wrap:anywhere]'
-            "
-          >
-            {{ title }}
-          </h2>
-          <p
-            v-if="description"
-            :id="`${id}-description`"
-            :class="
-              presentation === 'tearsheet'
-                ? 'ui-dialog__description'
-                : 'mt-2 text-ui text-muted'
-            "
-          >
-            {{ description }}
-          </p>
+        <header
+          :class="
+            presentation === 'command'
+              ? 'sr-only'
+              : presentation === 'tearsheet'
+                ? 'ui-dialog__heading'
+                : carbonModal
+                  ? 'cds--dialog__header'
+                  : 'flex items-start justify-between gap-4 border-b border-border px-6 py-5'
+          "
+        >
+          <div class="min-w-0 flex-1">
+            <h2
+              :id="`${id}-title`"
+              :class="
+                presentation === 'tearsheet'
+                  ? 'ui-dialog__title'
+                  : carbonModal
+                    ? 'cds--dialog-header__heading [overflow-wrap:anywhere]'
+                    : 'text-ui-section font-semibold [overflow-wrap:anywhere]'
+              "
+            >
+              {{ title }}
+            </h2>
+            <p
+              v-if="description"
+              :id="`${id}-description`"
+              :class="
+                presentation === 'tearsheet'
+                  ? 'ui-dialog__description'
+                  : 'mt-2 text-ui text-muted'
+              "
+            >
+              {{ description }}
+            </p>
+          </div>
+          <IconButton
+            v-if="dismissible && presentation !== 'command'"
+            :icon="XMarkIcon"
+            :label="closeLabel"
+            :size="carbonModal ? 'lg' : 'md'"
+            :class="carbonModal ? 'cds--dialog__header-controls' : undefined"
+            @click="close"
+          />
+        </header>
+        <div
+          :class="
+            carbonModal
+              ? 'cds--dialog-content'
+              : presentation === 'modal'
+                ? 'p-6'
+                : 'ui-dialog__body'
+          "
+        >
+          <slot />
         </div>
-        <IconButton
-          v-if="dismissible && presentation !== 'command'"
-          :icon="XMarkIcon"
-          :label="closeLabel"
-          @click="close"
-        />
-      </header>
-      <div :class="presentation === 'modal' ? 'p-6' : 'ui-dialog__body'">
-        <slot />
+        <footer
+          v-if="$slots.footer"
+          :class="
+            presentation === 'tearsheet'
+              ? 'ui-dialog__actions'
+              : carbonModal
+                ? 'cds--dialog-footer'
+                : 'flex flex-wrap justify-end gap-3 border-t border-border bg-canvas px-6 py-4'
+          "
+        >
+          <slot name="footer" />
+        </footer>
       </div>
-      <footer
-        v-if="$slots.footer"
-        :class="
-          presentation === 'tearsheet'
-            ? 'ui-dialog__actions'
-            : 'flex flex-wrap justify-end gap-3 border-t border-border bg-canvas px-6 py-4'
-        "
-      >
-        <slot name="footer" />
-      </footer>
     </dialog>
   </Teleport>
 </template>

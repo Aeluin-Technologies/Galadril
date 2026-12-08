@@ -1,32 +1,32 @@
 <script setup lang="ts">
-import StatusIcon from "../internal/StatusIcon.vue";
+import { onMounted } from "vue";
 import type { Tone } from "../types";
 
 withDefaults(defineProps<{ title?: string; tone?: Tone }>(), { tone: "info" });
-const variants: Record<Tone, string> = {
-  neutral: "cds--inline-notification--info",
-  info: "cds--inline-notification--info",
-  success: "cds--inline-notification--success",
-  warning: "cds--inline-notification--warning-alt",
-  danger: "cds--inline-notification--error",
+onMounted(
+  () =>
+    import("@carbon/web-components/es/components/notification/inline-notification.js"),
+);
+
+const kinds: Record<Tone, string> = {
+  neutral: "info",
+  info: "info",
+  success: "success",
+  warning: "warning-alt",
+  danger: "error",
 };
 </script>
 
 <template>
-  <div
+  <component
+    :is="'cds-inline-notification'"
     data-ui="alert"
     :role="tone === 'danger' ? 'alert' : 'status'"
-    class="cds--inline-notification cds--inline-notification--low-contrast ui-inline-notification"
-    :class="variants[tone]"
+    :kind="kinds[tone]"
+    :title.prop="title ?? ''"
+    low-contrast
+    hide-close-button
   >
-    <div class="cds--inline-notification__details">
-      <StatusIcon class="cds--inline-notification__icon" :tone="tone" />
-      <div class="cds--inline-notification__text-wrapper">
-        <p v-if="title" class="cds--inline-notification__title">{{ title }}</p>
-        <div v-if="$slots.default" class="cds--inline-notification__subtitle">
-          <slot />
-        </div>
-      </div>
-    </div>
-  </div>
+    <div v-if="$slots.default" v-bind="{ slot: 'subtitle' }"><slot /></div>
+  </component>
 </template>

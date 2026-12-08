@@ -204,13 +204,16 @@ defineExpose({
           @update:model-value="error = ''"
         />
       </form>
-      <template #footer
-        ><UiButton variant="secondary" @click="renameOpen = false"
-          >Cancel</UiButton
-        ><UiButton type="submit" form="rename-workspace"
-          >Save changes</UiButton
-        ></template
-      >
+      <template #footer>
+        <button
+          type="button"
+          class="cds--btn cds--btn--secondary"
+          @click="renameOpen = false"
+        >
+          Cancel
+        </button>
+        <UiButton type="submit" form="rename-workspace">Save changes</UiButton>
+      </template>
     </UiDialog>
     <UiDialog
       v-model:open="createOpen"

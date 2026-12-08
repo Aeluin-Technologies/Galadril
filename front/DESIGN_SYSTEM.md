@@ -161,10 +161,14 @@ menu before its containing dialog; portals inside modals remain interactive.
 
 Dialogs own accessible naming, initial focus, focus containment, inert background,
 Escape dismissal and focus restoration. Unsaved changes and mandatory enrollment
-need an explicit, accessible exit policy. Drawers are for contextual detail;
-modals are for focused decisions. Use the IBM Products side panel through
-`UiInspector` for contextual inspection. Avoid stacking dialogs when an in-place step
-or replacement panel would be clearer.
+need an explicit, accessible exit policy. Use `UiCarbonModal` for compatible
+transactional forms. It wraps Carbon's `cds-modal` and connects its footer
+buttons to the native form. `UiDialog` covers the command palette and existing
+workflows that require its native dialog contract. Use `UiTabs` for switching
+views with Carbon's `cds-tabs` and ordinary links for navigation to distinct
+pages. Use the IBM Products side panel through `UiInspector` for contextual
+inspection. Avoid stacking dialogs when an in-place step or replacement panel
+would be clearer.
 
 ## Accessibility and responsive behavior
 

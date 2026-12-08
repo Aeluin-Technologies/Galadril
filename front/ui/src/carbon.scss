@@ -9,6 +9,8 @@
 @use "@carbon/styles/scss/spacing";
 @use "@carbon/styles/scss/type";
 @use "@carbon/styles/scss/components/button";
+@use "@carbon/styles/scss/components/dialog";
+@use "@carbon/styles/scss/components/tabs";
 @use "@carbon/styles/scss/components/link";
 @use "@carbon/styles/scss/components/search";
 @use "@carbon/styles/scss/components/progress-indicator";
@@ -81,6 +83,37 @@
   @include type.type-style("heading-05");
 }
 
+[data-ui="dialog"].cds--dialog {
+  transition: none;
+
+  &::backdrop {
+    transition: none;
+  }
+
+  .cds--dialog__header-controls {
+    color: theme.$icon-primary;
+  }
+
+  .cds--dialog-footer .cds--btn {
+    justify-content: flex-start;
+    padding-block: spacing.$spacing-05 spacing.$spacing-07;
+  }
+
+  &.ui-dialog--wide {
+    inline-size: 64rem;
+    max-inline-size: calc(100% - #{spacing.$spacing-07});
+  }
+
+  @media (width < 42rem) {
+    &,
+    &.ui-dialog--wide {
+      inline-size: 100%;
+      max-inline-size: 100%;
+      margin-block: auto 0;
+    }
+  }
+}
+
 .ui-heading-section {
   @include type.type-style("heading-03");
 }
@@ -113,7 +146,11 @@ cds-button:is([kind="tertiary"], [kind="danger-tertiary"])::part(button) {
   // The bright primary fill uses dark ink. Carbon's inverse text stays in
   // scope for danger buttons, notifications, and unrelated components.
   :root[data-ui-theme="galadril"]
-    :is(.cds--btn--primary, cds-button[kind="primary"]) {
+    :is(
+      .cds--btn--primary,
+      cds-button[kind="primary"],
+      cds-modal-footer-button[kind="primary"]
+    ) {
     --cds-text-on-color: var(--ui-button-primary-text);
     --cds-icon-on-color: var(--ui-button-primary-text);
 
@@ -124,7 +161,8 @@ cds-button:is([kind="tertiary"], [kind="danger-tertiary"])::part(button) {
   }
 
   :root[data-ui-theme="galadril"] .cds--btn--primary,
-  :root[data-ui-theme="galadril"] cds-button[kind="primary"]::part(button) {
+  :root[data-ui-theme="galadril"]
+    :is(cds-button, cds-modal-footer-button)[kind="primary"]::part(button) {
     transition-property: box-shadow, border-color, outline;
   }
 }
@@ -356,7 +394,9 @@ cds-button:is([kind="tertiary"], [kind="danger-tertiary"])::part(button) {
   }
 }
 
-.cds--tile.ui-card {
+.ui-card__tile {
+  display: block;
+  block-size: 100%;
   min-block-size: 0;
   min-inline-size: 0;
   padding: 0;

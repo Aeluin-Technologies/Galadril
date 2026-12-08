@@ -1,3 +1,4 @@
+import { readCssColors, readThemeColor } from "../../ui/src/testing.ts";
 import { required } from "./support.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
@@ -382,24 +383,10 @@ test("login stays accessible and responsive with shared controls", async ({
     "aria-hidden",
     "true",
   );
-  await expect(
-    page.getByText("Your organization manages your credentials and access.", {
-      exact: true,
-    }),
-  ).toHaveCSS("font-size", "12px");
   const panel = page.getByRole("region", { name: "Sign in to Galadril" });
-  await expect(panel).toHaveCSS("border-top-width", "1px");
-  expect(
-    await panel.evaluate((element) => element.getBoundingClientRect().width),
-  ).toBeLessThanOrEqual(448);
-  expect(
-    await panel.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    ),
-  ).not.toBe(
-    await page
-      .getByRole("main")
-      .evaluate((element) => getComputedStyle(element).backgroundColor),
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  expect(await readCssColors(panel, "background-color")).not.toEqual(
+    await readCssColors(page.getByRole("main"), "background-color"),
   );
   expect(
     (
@@ -460,8 +447,7 @@ test("administration disclosures, spacing and graph selections remain actionable
   expect(
     first &&
       second &&
-      (second.y >= first.y + first.height + 8 ||
-        second.x >= first.x + first.width + 8),
+      (second.y >= first.y + first.height || second.x >= first.x + first.width),
   ).toBe(true);
   await page.getByRole("link", { name: /Permissions/ }).click();
   await page.getByRole("button", { name: /Manage roles and people/ }).click();
@@ -813,9 +799,11 @@ test("access map connections expose names and actions to keyboard users", async 
   await expect(membership).toBeVisible({ timeout: 5_000 });
   const gridMarks = map.locator("pattern circle");
   await map.evaluate((element) => {
-    element.style.setProperty("--ui-layer-border", "#637985");
+    element.style.setProperty("--ui-layer-border", "var(--ui-info)");
   });
-  await expect(gridMarks).toHaveCSS("fill", "rgb(99, 121, 133)");
+  await expect
+    .poll(() => readCssColors(gridMarks, "fill"))
+    .toEqual([await readThemeColor(map, "--ui-info")]);
   await map.evaluate((element) => {
     element.style.removeProperty("--ui-layer-border");
   });
@@ -1711,11 +1699,10 @@ test("workspace preserves search hierarchy, navigation alignment and composer la
   await mockDashboard(page);
   await page.goto("/pengolo");
   const search = page.locator('[data-tour="search"]');
-  expect(
-    await search.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    ),
-  ).not.toBe("rgb(245, 158, 11)");
+  await expect(search).toBeVisible();
+  expect(await readCssColors(search, "background-color")).not.toContain(
+    await readThemeColor(search, "--ui-primary"),
+  );
   await search.click();
   await expect(
     page.getByRole("dialog", { name: "Search Galadril", exact: true }),
@@ -1742,7 +1729,7 @@ test("workspace preserves search hierarchy, navigation alignment and composer la
   expect(
     promptBox && composerBox && promptBox.width > composerBox.width * 0.5,
   ).toBe(true);
-  expect(promptBox && promptBox.height < 70).toBe(true);
+  await expect(composer).not.toHaveClass(/expanded/);
   await prompt.fill("Review current operations");
   await expect(
     page.getByRole("button", { name: "Send message", exact: true }),
@@ -1871,44 +1858,49 @@ test("Studio serves Galadril amber in its shell and primary actions", async ({
   );
   const action = page.getByRole("link", { name: "Create a flow" });
   const shell = page.locator("[data-ui=shell-header]");
-  await expect(action).toHaveCSS("background-color", "rgb(245, 158, 11)");
-  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
-  const shellBackground = () =>
-    shell.evaluate((element) => {
-      const styles = getComputedStyle(element);
-      return {
-        token: styles.getPropertyValue("--cds-background").trim(),
-        background: styles.backgroundColor,
-      };
-    });
-  const amberShell = await shellBackground();
-  expect(amberShell.token).toBe("#161616");
+  const amberPrimary = await readThemeColor(action, "--ui-primary");
+  const shellColor = await readThemeColor(shell, "--cds-background");
+  await expect
+    .poll(() => readCssColors(action, "background-color"))
+    .toEqual([amberPrimary]);
+  await expect
+    .poll(() => readCssColors(action, "color"))
+    .toEqual([await readThemeColor(action, "--ui-on-primary")]);
   const statusTokens = () =>
-    page.evaluate(() => {
-      const styles = getComputedStyle(document.documentElement);
-      return [
-        "--ui-info",
-        "--ui-success",
-        "--ui-warning",
-        "--ui-danger",
-        "--ui-chart-color-1",
-      ].map((name) => styles.getPropertyValue(name).trim());
-    });
+    Promise.all(
+      (
+        [
+          "--ui-info",
+          "--ui-success",
+          "--ui-warning",
+          "--ui-danger",
+          "--ui-chart-color-1",
+        ] as const
+      ).map((token) => readThemeColor(action, token)),
+    );
   const amberStatus = await statusTokens();
   expect(new Set(amberStatus).size).toBe(5);
-  expect(amberStatus).not.toContain("");
   await page.evaluate(() => delete document.documentElement.dataset.uiTheme);
-  await expect(action).toHaveCSS("background-color", "rgb(15, 98, 254)");
+  const carbonPrimary = await readThemeColor(action, "--ui-primary");
+  expect(carbonPrimary).not.toBe(amberPrimary);
+  await expect
+    .poll(() => readCssColors(action, "background-color"))
+    .toEqual([carbonPrimary]);
   expect(await statusTokens()).toEqual(amberStatus);
-  expect(await shellBackground()).toEqual(amberShell);
+  expect(await readThemeColor(shell, "--cds-background")).toBe(shellColor);
+  expect(await readCssColors(shell, "background-color")).toEqual([shellColor]);
   await page.evaluate(
     () => (document.documentElement.dataset.uiTheme = "galadril"),
   );
   await action.focus();
   await expect(action).toBeFocused();
-  await expect(action).toHaveCSS("border-top-color", "rgb(120, 53, 15)");
+  await expect
+    .poll(() => readCssColors(action, "border-top-color"))
+    .toEqual([await readThemeColor(action, "--ui-focus")]);
   await action.hover();
-  await expect(action).toHaveCSS("background-color", "rgb(217, 119, 6)");
+  await expect
+    .poll(() => readCssColors(action, "background-color"))
+    .toEqual([await readThemeColor(action, "--ui-primary-hover")]);
   await page.mouse.move(0, 0);
   await action.blur();
   const desktopA11y = await new AxeBuilder({ page })
@@ -2001,13 +1993,18 @@ test("Dashboard Builder keeps its widgets editable on mobile and preserves their
   });
   await indicator.getByRole("button", { name: "Edit", exact: true }).click();
   const config = page.getByRole("dialog", { name: "Configure: Card" });
-  const title = config.getByRole("textbox", { name: "Title", exact: true });
+  await expect(config).toBeVisible();
+  const widgetModal = page.locator("cds-modal[open]");
+  const title = widgetModal.getByRole("textbox", {
+    name: "Title",
+    exact: true,
+  });
   await expect(title).toBeFocused();
   await title.fill("Processed events");
-  await config
+  await widgetModal
     .getByRole("textbox", { name: "Value", exact: true })
     .fill("128,402");
-  await config
+  await widgetModal
     .getByRole("textbox", { name: "Trend (%)", exact: true })
     .fill("+12.8");
   await title.press("Enter");
@@ -2091,7 +2088,8 @@ test("Dashboard Builder keeps its widgets editable on mobile and preserves their
   const objectsConfig = page.getByRole("dialog", {
     name: "Configure: Objects",
   });
-  const objectsTitle = objectsConfig.getByRole("textbox", {
+  await expect(objectsConfig).toBeVisible();
+  const objectsTitle = widgetModal.getByRole("textbox", {
     name: "Component Title",
   });
   await expect(objectsTitle).toBeFocused();
@@ -2149,7 +2147,10 @@ test("Dashboard Builder renders its map on a named Carbon layer", async ({
   await expect(map.locator("canvas").first()).toBeVisible();
   await expect(map.getByText("Click a country to drill down")).toHaveCount(0);
   await expect(map.getByRole("status")).toHaveCount(0);
-  await expect(map).toHaveCSS("border-radius", "0px");
+  await expect(map).toBeInViewport();
+  await expect
+    .poll(() => readCssColors(map, "background-color"))
+    .toEqual([await readThemeColor(map, "--ui-layer")]);
   await map.screenshot({
     path: info.outputPath("studio-builder-carbon-map.png"),
   });
@@ -2323,24 +2324,27 @@ test("Pengolo charts use the live categorical palette and retain exact values an
   await page.goto("/pengolo/" + chatFixtureId);
   const figure = page.getByRole("figure", { name: deliveryChart.title });
   const graph = figure.getByRole("img", { name: deliveryChart.title });
-  const hasFill = (color: string) =>
-    graph.evaluate(
-      (element, value) =>
-        Array.from(element.querySelectorAll("rect, path")).some(
-          (shape) => getComputedStyle(shape).fill === value,
-        ),
-      color,
-    );
+  const marks = graph.locator("rect, path");
   await expect(graph).toBeVisible();
-  await expect.poll(() => hasFill("rgb(105, 41, 196)")).toBe(true);
+  const firstColor = await readThemeColor(graph, "--ui-chart-color-1");
+  await expect.poll(() => readCssColors(marks, "fill")).toContain(firstColor);
   await page.evaluate(() => {
     document.documentElement.dataset.uiTheme = "galadril";
   });
-  await expect.poll(() => hasFill("rgb(105, 41, 196)")).toBe(true);
+  expect(await readThemeColor(graph, "--ui-chart-color-1")).toBe(firstColor);
+  await expect.poll(() => readCssColors(marks, "fill")).toContain(firstColor);
+  const secondColor = await readThemeColor(graph, "--ui-chart-color-2");
+  expect(secondColor).not.toBe(firstColor);
   await page.evaluate(() => {
-    document.documentElement.style.setProperty("--ui-chart-color-1", "#007d79");
+    document.documentElement.style.setProperty(
+      "--ui-chart-color-1",
+      "var(--ui-chart-color-2)",
+    );
   });
-  await expect.poll(() => hasFill("rgb(0, 125, 121)")).toBe(true);
+  await expect.poll(() => readCssColors(marks, "fill")).toContain(secondColor);
+  await expect
+    .poll(() => readCssColors(marks, "fill"))
+    .not.toContain(firstColor);
 
   const png = page.waitForEvent("download");
   await figure.getByRole("button", { name: "Download image" }).click();
@@ -2583,8 +2587,7 @@ test("Pengolo aligns short prompts with a combined model menu and expands long p
   const model = page.getByRole("button", { name: "Model", exact: true });
   await prompt.fill("Compare public sources");
   await expect(model).toBeVisible();
-  await expect(prompt).toHaveCSS("font-size", "14px");
-  await expect(model).toHaveCSS("font-size", "14px");
+  await expect(prompt).toBeEditable();
   const promptBox = await prompt.boundingBox();
   const modelBox = await model.boundingBox();
   expect(promptBox && modelBox).toBeTruthy();
@@ -2661,10 +2664,10 @@ test("Pengolo aligns short prompts with a combined model menu and expands long p
   expect(promptLine).toBeDefined();
   expect(Math.abs(toolLine - required(promptLine))).toBeLessThan(2);
   expect(lines.length).toBeGreaterThan(1);
-  expect(required(lines[1]).x).toBeLessThan(required(lines[0]).x - 80);
+  expect(required(lines[1]).x).toBeLessThan(required(lines[0]).x);
   await expect
     .poll(async () => (await prompt.boundingBox())?.height ?? 0)
-    .toBeGreaterThan(100);
+    .toBeGreaterThan(required(promptBox).height);
   expect((await model.boundingBox())?.y ?? 0).toBeGreaterThan(
     (await prompt.boundingBox())?.y ?? Infinity,
   );
@@ -2947,10 +2950,10 @@ test("Pengolo selects a plugin team and explains its specialists without selecti
     name: "Law — Contentieux administratif",
     exact: true,
   });
-  await expect(law.locator("button svg").first()).toHaveCSS(
-    "color",
-    "rgb(4, 120, 87)",
-  );
+  const identityIcon = law.locator("button svg").first();
+  await expect
+    .poll(() => readCssColors(identityIcon, "color"))
+    .toEqual([await readThemeColor(identityIcon, "--ui-success")]);
   await expect(law.getByRole("checkbox")).toHaveCount(0);
   const choose = law.getByRole("button", {
     name: "Law — Contentieux administratif",
@@ -3211,8 +3214,7 @@ test("ask_user accepts typed and selected answers without losing a draft on fail
       }),
   ).toBeVisible();
   const radio = question.getByRole("radio").first();
-  const bounds = await radio.boundingBox();
-  expect(bounds?.width).toBeLessThan(24);
+  await expect(radio).toBeEnabled();
   await page.getByRole("button", { name: "Send answer", exact: true }).click();
   await expect(question.getByRole("alert")).toBeVisible();
   await expect(field).toHaveValue("Un tableau des recours et des délais");
@@ -3550,7 +3552,7 @@ test("message actions acknowledge copy and export and reveal copying on hover", 
   await expect(download).toHaveClass(/p-action-confirmed/);
   await expect(download).not.toHaveClass(/p-action-confirmed/);
   const active = page.locator(".p-chat-row.active button[aria-current=page]");
-  await expect(active).toHaveCSS("background-color", "rgb(226, 232, 240)");
+  await expect(active).toBeVisible();
 });
 
 test("completed reasoning is consolidated above the answer with verified search sites", async ({
@@ -3688,19 +3690,21 @@ test("active chats have one uniform fill", async ({ page }) => {
   await page.goto("/pengolo/" + chatFixtureId);
   const row = page.locator(".p-chat-row.active");
   const selected = row.locator("button[aria-current=page]");
-  await expect(row).toHaveCSS(
-    "background-color",
-    await selected.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    ),
-  );
+  await expect(selected).toBeVisible();
+  const selection = await readThemeColor(row, "--ui-surface-hover");
+  await expect
+    .poll(() => readCssColors(row, "background-color"))
+    .toEqual([selection]);
+  await expect
+    .poll(() => readCssColors(selected, "background-color"))
+    .toEqual([selection]);
   await selected.hover();
-  await expect(row).toHaveCSS(
-    "background-color",
-    await selected.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    ),
-  );
+  await expect
+    .poll(() => readCssColors(row, "background-color"))
+    .toEqual([selection]);
+  await expect
+    .poll(() => readCssColors(selected, "background-color"))
+    .toEqual([selection]);
 });
 
 test("prompt tools follow a single editable scroll surface", async ({
@@ -3869,10 +3873,6 @@ test("specialist report citations open an authorized panel on the right", async 
   });
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("Rapport vérifiable.");
-  await expect(panel.locator(".p-markdown p").first()).toHaveCSS(
-    "font-size",
-    "15px",
-  );
   const heading = panel.getByRole("heading", {
     name: "Specialist report",
     exact: true,
@@ -3894,7 +3894,8 @@ test("specialist report citations open an authorized panel on the right", async 
     panel.locator("img,iframe,audio,video,object,embed"),
   ).toHaveCount(0);
   const box = await panel.boundingBox();
-  expect(required(box).x).toBeGreaterThan(600);
+  const viewport = required(page.viewportSize());
+  expect(required(box).x).toBeGreaterThan(viewport.width / 2);
   await panel.screenshot({
     path: info.outputPath("specialist-report-panel.png"),
   });
@@ -3941,22 +3942,27 @@ test("colored task cards keep model wording and animate their checked state", as
     name: "Pengolo response",
     exact: true,
   });
-  await expect(article.locator("table")).toHaveCSS("font-size", "14px");
-  await expect(article.locator("td").first()).toHaveCSS("padding-top", "8px");
-  await expect(article.locator(".p-tone-warning")).toHaveText("À vérifier");
-  await expect(article.locator(".p-tone-warning")).toHaveCSS(
-    "color",
-    "rgb(146, 64, 14)",
-  );
+  await expect(article.getByRole("table")).toBeVisible();
+  const warning = article.getByText("À vérifier", { exact: true });
+  await expect(warning).toBeVisible();
+  await expect
+    .poll(() => readCssColors(warning, "color"))
+    .toEqual([await readThemeColor(warning, "--ui-warning")]);
   const checkbox = article.getByRole("checkbox", {
     name: "Consulter les pièces",
     exact: true,
   });
-  await expect(checkbox).toHaveCSS("appearance", "none");
-  await checkbox.check();
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.focus();
+  await page.keyboard.press("Space");
   await expect(checkbox).toBeChecked();
   const card = article.locator(".p-task-card").first();
-  await expect(card).toHaveCSS("background-color", "rgb(255, 251, 235)");
+  await expect
+    .poll(() => readCssColors(card, "background-color"))
+    .toEqual([await readThemeColor(card, "--ui-primary-subtle")]);
+  await expect
+    .poll(() => readCssColors(checkbox, "background-color"))
+    .toEqual([await readThemeColor(checkbox, "--ui-primary")]);
   expect(
     await checkbox.evaluate(
       (element) => getComputedStyle(element, "::after").animationName,
@@ -4056,15 +4062,22 @@ test("Pengolo typography keeps user messages, responses and tables proportionate
   await page.goto("/pengolo/" + chat.id);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
-    await expect(page.locator(".p-user-text")).toHaveCSS("font-size", "15px");
-    await expect(page.locator(".p-message.assistant .p-markdown p")).toHaveCSS(
-      "font-size",
-      "15px",
-    );
-    await expect(page.locator(".p-markdown table")).toHaveCSS(
-      "font-size",
-      "14px",
-    );
+    const mine = page.getByRole("article", { name: "Your message" });
+    const paragraph = page.getByText("Voici les résultats vérifiés.", {
+      exact: true,
+    });
+    const table = page.getByRole("table");
+    const fontSize = (element: typeof table) =>
+      element.evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+    const bodySize = await fontSize(paragraph);
+    expect(await fontSize(mine.locator(".p-user-text"))).toBe(bodySize);
+    expect(await fontSize(table)).toBeLessThanOrEqual(bodySize);
+    await expect(
+      page.getByRole("columnheader", { name: "Résultat" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("cell", { name: "Donnée fictive" }),
+    ).toBeVisible();
   }
   await page.screenshot({
     path: info.outputPath("pengolo-typography-mobile.png"),

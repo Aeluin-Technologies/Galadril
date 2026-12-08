@@ -1,6 +1,17 @@
-import { expect } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
+import { readCssColors, readThemeColor } from "../src/testing.ts";
 import { test } from "../../testing/browser-test.ts";
 import AxeBuilder from "@axe-core/playwright";
+
+const expectTokenColor = async (
+  element: Locator,
+  property: Parameters<typeof readCssColors>[1],
+  token: Parameters<typeof readThemeColor>[1],
+) => {
+  await expect
+    .poll(() => readCssColors(element, property))
+    .toEqual([await readThemeColor(element, token)]);
+};
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
@@ -88,24 +99,36 @@ test("shared buttons apply Carbon action roles, tokens and sizes", async ({
     theme.setProperty("--cds-button-danger-secondary", "#750e13");
     theme.setProperty("--cds-background-selected", "#d0e2ff");
   });
-  await expect(primary).toHaveCSS("background-color", "rgb(0, 125, 121)");
-  await expect(secondary).toHaveCSS("border-top-color", "rgb(0, 65, 68)");
-  await expect(danger).toHaveCSS("border-top-color", "rgb(117, 14, 19)");
-  await expect(selected).toHaveCSS("background-color", "rgb(208, 226, 255)");
+  await expectTokenColor(primary, "background-color", "--cds-button-primary");
+  await expectTokenColor(
+    secondary,
+    "border-top-color",
+    "--cds-button-tertiary",
+  );
+  await expectTokenColor(
+    danger,
+    "border-top-color",
+    "--cds-button-danger-secondary",
+  );
+  await expectTokenColor(
+    selected,
+    "background-color",
+    "--cds-background-selected",
+  );
   await expect(selected).toHaveCSS("justify-content", "flex-start");
   await expect(selected).toHaveAttribute("aria-pressed", "true");
 
   await page.evaluate(
     () => (document.documentElement.dataset.uiTheme = "galadril"),
   );
-  await expect(selected).toHaveCSS("background-color", "rgb(254, 243, 199)");
+  await expectTokenColor(selected, "background-color", "--ui-accent-selected");
   await page.evaluate(() =>
     document.documentElement.style.setProperty(
       "--ui-accent-selected",
       "#9ef0f0",
     ),
   );
-  await expect(selected).toHaveCSS("background-color", "rgb(158, 240, 240)");
+  await expectTokenColor(selected, "background-color", "--ui-accent-selected");
 
   for (const [size, pixels] of [
     ["sm", "32px"],
@@ -129,17 +152,18 @@ test("outlined button text and fill change together on keyboard focus", async ({
     name: "secondary action",
     exact: true,
   });
-  const focusedColors = await outlined.evaluate((button) => {
-    const restFill = getComputedStyle(button).backgroundColor;
-    button.focus();
-    const style = getComputedStyle(button);
-    return { restFill, text: style.color, fill: style.backgroundColor };
-  });
-  expect(focusedColors).toEqual({
-    restFill: "rgba(0, 0, 0, 0)",
-    text: "rgb(255, 255, 255)",
-    fill: "rgb(146, 64, 14)",
-  });
+  const restFill = await readCssColors(outlined, "background-color");
+  await outlined.focus();
+  await expect(outlined).toBeFocused();
+  expect(await readCssColors(outlined, "background-color")).not.toEqual(
+    restFill,
+  );
+  await expectTokenColor(
+    outlined,
+    "background-color",
+    "--cds-button-tertiary-hover",
+  );
+  await expectTokenColor(outlined, "color", "--cds-text-inverse");
 });
 
 test("disabled and pending buttons keep their visual state on hover and press", async ({
@@ -539,8 +563,9 @@ test("the Galadril palette updates native and Carbon controls with readable acti
       ].map((token) => style.getPropertyValue(token).trim());
     });
   const statusBefore = await statusTokens();
-  await expect(action).toHaveCSS("background-color", "rgb(15, 98, 254)");
-  await expect(webAction).toHaveCSS("background-color", "rgb(15, 98, 254)");
+  const carbonPrimary = await readThemeColor(action, "--ui-primary");
+  await expectTokenColor(action, "background-color", "--ui-primary");
+  await expectTokenColor(webAction, "background-color", "--ui-primary");
   await page.screenshot({
     path: info.outputPath("studio-carbon-blue.png"),
     fullPage: true,
@@ -549,10 +574,11 @@ test("the Galadril palette updates native and Carbon controls with readable acti
   await page.evaluate(
     () => (document.documentElement.dataset.uiTheme = "galadril"),
   );
-  await expect(action).toHaveCSS("background-color", "rgb(245, 158, 11)");
-  await expect(webAction).toHaveCSS("background-color", "rgb(245, 158, 11)");
-  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
-  await expect(webAction).toHaveCSS("color", "rgb(22, 22, 22)");
+  await expectTokenColor(action, "background-color", "--ui-primary");
+  await expectTokenColor(webAction, "background-color", "--ui-primary");
+  expect(await readThemeColor(action, "--ui-primary")).not.toBe(carbonPrimary);
+  await expectTokenColor(action, "color", "--ui-on-primary");
+  await expectTokenColor(webAction, "color", "--ui-on-primary");
   expect(await statusTokens()).toEqual(statusBefore);
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
@@ -564,12 +590,12 @@ test("the Galadril palette updates native and Carbon controls with readable acti
   });
 
   await action.hover();
-  await expect(action).toHaveCSS("background-color", "rgb(217, 119, 6)");
-  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
+  await expectTokenColor(action, "background-color", "--ui-primary-hover");
+  await expectTokenColor(action, "color", "--ui-on-primary");
   await page.mouse.down();
   try {
-    await expect(action).toHaveCSS("background-color", "rgb(180, 83, 9)");
-    await expect(action).toHaveCSS("color", "rgb(255, 255, 255)");
+    await expectTokenColor(action, "background-color", "--ui-primary-active");
+    await expectTokenColor(action, "color", "--ui-on-primary-active");
   } finally {
     await page.mouse.move(0, 0);
     await page.mouse.up();
@@ -690,6 +716,42 @@ test("icon tooltips support focus, Escape, hover and dialog top layers", async (
   await page.keyboard.press("Escape");
   await expect(tip).toBeHidden();
   await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("the Carbon modal joins the transactional actions edge to edge", async ({
+  page,
+}, info) => {
+  await page.getByRole("button", { name: "Rename workspace" }).click();
+  const modal = page.getByRole("dialog", { name: "Rename workspace" });
+  const footer = modal.locator("footer");
+  await expect(modal).toHaveClass(/cds--dialog/);
+  const actionLayout = await footer.evaluate((element) => {
+    const buttons = Array.from(element.querySelectorAll("button"));
+    const first = buttons[0]?.getBoundingClientRect();
+    const last = buttons[1]?.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return (
+      first &&
+      last && {
+        aligned: Math.abs(first.right - last.left) < 1,
+        fullWidth:
+          Math.abs(first.left - bounds.left) < 1 &&
+          Math.abs(last.right - bounds.right) < 1,
+        equalWidths: Math.abs(first.width - last.width) < 1,
+        height: bounds.height,
+      }
+    );
+  });
+  expect(actionLayout).toEqual({
+    aligned: true,
+    fullWidth: true,
+    equalWidths: true,
+    height: 64,
+  });
+  await page.screenshot({
+    path: info.outputPath("carbon-transactional-modal.png"),
+    animations: "disabled",
+  });
 });
 
 test("dialog traps focus, validates fields and restores the opener", async ({

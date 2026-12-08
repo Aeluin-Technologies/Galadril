@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted } from "vue";
 import StatusIcon from "../internal/StatusIcon.vue";
 import type { Tone } from "../types";
 
@@ -6,12 +7,13 @@ withDefaults(defineProps<{ tone?: Tone; variant?: "tag" | "status" }>(), {
   tone: "neutral",
   variant: "tag",
 });
+onMounted(() => import("@carbon/web-components/es/components/tag/tag.js"));
 const tags: Record<Tone, string> = {
-  neutral: "cds--tag--gray",
-  info: "cds--tag--blue",
-  success: "cds--tag--green",
-  warning: "cds--tag--warm-gray",
-  danger: "cds--tag--red",
+  neutral: "gray",
+  info: "blue",
+  success: "green",
+  warning: "warm-gray",
+  danger: "red",
 };
 </script>
 
@@ -24,7 +26,7 @@ const tags: Record<Tone, string> = {
     <StatusIcon v-if="tone !== 'neutral'" :tone="tone" />
     <slot />
   </span>
-  <span v-else data-ui="badge" class="cds--tag" :class="tags[tone]">
+  <component v-else :is="'cds-tag'" data-ui="badge" :type="tags[tone]">
     <slot />
-  </span>
+  </component>
 </template>

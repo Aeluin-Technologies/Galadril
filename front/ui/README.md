@@ -216,6 +216,14 @@ and Reka's menu and select behavior. The select uses the official Carbon
 chevron. `UiInspector` adapts the IBM Products Web Components side panel
 and loads its registration on mount.
 
+The shared adapters load Core web components selectively. `UiCarbonModal`
+uses `cds-modal` and sends its confirmation through native form validation.
+Mark the first editable control with `data-modal-primary-focus`.
+`UiTabs` synchronizes `cds-tabs-selected` with its Vue model, and
+`UiSearch` uses `cds-search-input`. Tiles, tags and inline notifications
+use their respective Carbon custom elements. Native table markup, command
+palette behavior and existing compound controls keep their shared contracts.
+
 | Package | Version | License and integration |
 | --- | --- | --- |
 | `@carbon/styles` | 1.121.0 | Apache-2.0. Selective theme, tile and table Sass. |

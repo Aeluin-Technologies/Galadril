@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { Chart, DOMUtils } from "@carbon/charts";
+import type { Chart, DOMUtils, Events } from "@carbon/charts";
+import { Events as ChartEvents } from "@carbon/charts/interfaces";
 import {
   onActivated,
   onBeforeUnmount,
@@ -10,20 +11,43 @@ import {
 } from "vue";
 import type { CarbonChartHandle, CarbonChartSpec } from "./types";
 
-const props = defineProps<{ spec: CarbonChartSpec; label: string }>();
+const props = defineProps<{
+  spec: CarbonChartSpec;
+  label: string;
+  selectable?: boolean;
+}>();
 const emit = defineEmits<{
   ready: [ready: boolean];
   renderError: [error: unknown];
+  selectCategory: [category: string];
 }>();
 const host = ref<HTMLDivElement | null>(null);
 let chart: Chart | undefined;
 let exporter: DOMUtils | undefined;
+let events: Events | undefined;
 let active = false;
 let generation = 0;
+
+const selectBar = (event: Event) => {
+  if (!props.selectable || !(event instanceof CustomEvent)) return;
+  const detail: unknown = event.detail;
+  if (!detail || typeof detail !== "object" || !("datum" in detail)) return;
+  const { datum } = detail;
+  if (
+    datum &&
+    typeof datum === "object" &&
+    "category" in datum &&
+    typeof datum.category === "string"
+  ) {
+    emit("selectCategory", datum.category);
+  }
+};
 
 const stop = () => {
   active = false;
   generation++;
+  events?.removeEventListener(ChartEvents.Bar.BAR_CLICK, selectBar);
+  events = undefined;
   chart?.destroy();
   chart = undefined;
   exporter = undefined;
@@ -36,22 +60,36 @@ const start = async () => {
   active = true;
   const request = ++generation;
   try {
-    const { LineChart, GroupedBarChart, PieChart, DonutChart, DOMUtils } =
-      await import("@carbon/charts");
+    const {
+      LineChart,
+      GroupedBarChart,
+      ComboChart,
+      PieChart,
+      DonutChart,
+      DOMUtils,
+      Events: EventService,
+    } = await import("@carbon/charts");
     const element = host.value;
     if (request !== generation || !element?.isConnected) return;
 
-    const { kind, points, options } = props.spec;
+    const spec = props.spec;
+    const data = spec.points.map((point) => ({ ...point }));
     const Renderer = {
       line: LineChart,
       bar: GroupedBarChart,
       pie: PieChart,
       donut: DonutChart,
-    }[kind];
-    chart = new Renderer(element, {
-      data: points.map((point) => ({ ...point })),
-      options: { ...options, animations: false },
-    });
+    };
+    chart =
+      spec.kind === "combo"
+        ? new ComboChart(element, {
+            data,
+            options: { ...spec.options, animations: false },
+          })
+        : new Renderer[spec.kind](element, {
+            data,
+            options: { ...spec.options, animations: false },
+          });
     const services: unknown = chart.services;
     if (
       services &&
@@ -60,6 +98,16 @@ const start = async () => {
       services.domUtils instanceof DOMUtils
     ) {
       exporter = services.domUtils;
+    }
+    if (
+      spec.kind === "bar" &&
+      services &&
+      typeof services === "object" &&
+      "events" in services &&
+      services.events instanceof EventService
+    ) {
+      events = services.events;
+      events.addEventListener(ChartEvents.Bar.BAR_CLICK, selectBar);
     }
     emit("ready", exporter !== undefined);
   } catch (error: unknown) {
@@ -101,7 +149,17 @@ watch(
 </script>
 
 <template>
-  <div ref="host" role="group" :aria-label="label" />
+  <div
+    ref="host"
+    role="group"
+    :aria-label="label"
+    :class="{ 'carbon-chart--selectable': selectable && spec.kind === 'bar' }"
+  />
 </template>
 
 <style src="@carbon/charts/styles.css"></style>
+<style scoped>
+.carbon-chart--selectable :deep([aria-roledescription="bar"]) {
+  cursor: pointer;
+}
+</style>
