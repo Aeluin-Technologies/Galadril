@@ -275,12 +275,9 @@ async fn trace_context(
     }
 
     let response = next.run(request).instrument(span.clone()).await;
-    let status_code = response.status().as_u16();
+    let status_code = i64::from(response.status().as_u16());
     span.record("http.response.status_code", status_code);
-    let attributes = [KeyValue::new(
-        "http.response.status_code",
-        i64::from(status_code),
-    )];
+    let attributes = [KeyValue::new("http.response.status_code", status_code)];
     let metrics = http_metrics();
     metrics.requests.add(1, &attributes);
     metrics

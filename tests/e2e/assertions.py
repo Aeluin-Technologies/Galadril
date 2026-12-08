@@ -213,12 +213,12 @@ def _service_spans(
 
 
 def _span_links(
-    spans: Iterable[Mapping[str, object]], name: str
+    spans: Iterable[Mapping[str, object]], name: str | None = None
 ) -> dict[str, str]:
     return {
         span_id: parent
         for span in spans
-        if span.get("name") == name
+        if (name is None or span.get("name") == name)
         and isinstance(span_id := span.get("spanId"), str)
         and span_id
         and isinstance(parent := span.get("parentSpanId", ""), str)
@@ -266,12 +266,18 @@ def require_tempo_native_spans(
         and isinstance(parent := span.get("parentSpanId"), str)
     }
 
+    proxy_links = _span_links(_service_spans(trace, "api-proxy"))
+    confirmed_rpc_spans = {
+        proxy_links[span_id]
+        for span_id in effect_request_parents
+        if span_id in proxy_links
+    }
     confirmed_effects = {
         command_span
         for rpc_span, command_span in _span_links(
             vision, "vision.gol.rpc"
         ).items()
-        if rpc_span in effect_request_parents
+        if rpc_span in confirmed_rpc_spans
     }
 
     matched = 0

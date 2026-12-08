@@ -1707,6 +1707,7 @@ def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
         span("intake.process_object", "intake", "notification"),
     ]
     vision = [span("vision.ingress.kafka", "ingress", "intake")]
+    proxy: list[dict[str, object]] = []
     gateway: list[dict[str, object]] = []
     previous = "ingress"
     ordered = ("infer", "resolve", "sink")
@@ -1717,19 +1718,26 @@ def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
         rpc = f"rpc-{command}"
         vision.append(span("vision.gol.rpc", rpc, command))
         request = f"request-{command}"
-        gateway.append(span("http.server.request", request, rpc))
+        forwarded = f"proxy-{command}"
+        proxy.append(span("gateway_tools", forwarded, rpc))
+        gateway.append(span("http.server.request", request, forwarded))
         gateway.append(span("gol.http.effect", f"effect-{command}", request))
         previous = command
     trace = {
         "batches": [
             batch("galadril-intake", intake),
             batch("galadril-vision", vision),
+            batch("api-proxy", proxy),
             batch("galadril-gateway", gateway),
         ]
     }
     require_tempo_native_spans(trace, ordered)
     with pytest.raises(AssertionError, match="1 of 3 commands"):
         require_tempo_native_spans(trace, ("infer", "sink", "resolve"))
+    forwarded = proxy.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    proxy.append(forwarded)
     rpc = vision.pop()
     with pytest.raises(AssertionError, match="2 of 3 commands"):
         require_tempo_native_spans(trace, ordered)
