@@ -39,16 +39,16 @@ const graph = computed(() => {
       ...node,
       type: "custom",
       style: {
-        background: "rgb(var(--ui-surface))",
-        borderColor: "rgb(var(--ui-primary))",
-        color: "rgb(var(--ui-foreground))",
+        background: "var(--ui-surface)",
+        borderColor: "var(--ui-primary)",
+        color: "var(--ui-foreground)",
         fontSize: "12px",
       },
     })),
     edges: value.edges.map((edge) => ({
       ...edge,
       type: "smoothstep",
-      style: { stroke: "rgb(var(--ui-border-control))" },
+      style: { stroke: "var(--ui-border-control)" },
     })),
   };
 });

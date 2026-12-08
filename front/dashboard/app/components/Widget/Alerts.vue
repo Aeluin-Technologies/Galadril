@@ -1,49 +1,47 @@
-<script setup>
-import { ExclamationTriangleIcon } from "@heroicons/vue/24/outline";
+<script setup lang="ts">
+import type { WidgetAlert } from "~/types/widget-layout";
 
-defineProps({
-  title: { type: String, default: undefined },
-  alerts: {
-    type: Array,
-    default: () => [],
+withDefaults(
+  defineProps<{ title?: string; alerts?: readonly WidgetAlert[] }>(),
+  {
+    title: undefined,
+    alerts: () => [],
   },
-});
+);
 </script>
 
 <template>
-  <div class="bg-surface border border-border rounded-2xl flex flex-col">
-    <div class="px-5 py-4 border-b border-border">
-      <h3 class="text-sm font-semibold text-foreground flex items-center">
-        <ExclamationTriangleIcon class="w-4 h-4 mr-2 text-primary-foreground" />
-        {{ title }}
-      </h3>
-    </div>
-    <div class="flex-1 overflow-y-auto">
-      <div
-        v-for="alert in alerts"
-        :key="alert.id"
-        class="p-4 border-b border-border hover:bg-canvas transition cursor-pointer group"
-      >
-        <div class="flex justify-between items-start mb-1">
-          <span
-            class="text-xs font-medium text-foreground group-hover:text-primary-foreground"
-          >
+  <UiCard
+    :title="title || $t('builder.widgets.alerts')"
+    class="h-full border-0"
+  >
+    <p v-if="!alerts.length" class="text-ui text-muted" role="status">
+      {{ $t("builder.alerts_empty") }}
+    </p>
+    <UiTable v-else class="[overflow-wrap:anywhere]">
+      <thead>
+        <tr>
+          <th scope="col">{{ $t("builder.alert_title") }}</th>
+          <th scope="col">{{ $t("builder.alert_time") }}</th>
+          <th scope="col">{{ $t("builder.alert_status") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="alert in alerts" :key="alert.id">
+          <th scope="row">
             {{ alert.title }}
-          </span>
-          <span class="text-[10px] text-muted font-mono">{{ alert.time }}</span>
-        </div>
-        <p class="text-[11px] text-muted mb-2">{{ alert.meta }}</p>
-        <span
-          class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border border-border bg-primary-subtle text-primary-foreground"
-        >
-          {{ alert.status }}
-        </span>
-      </div>
-    </div>
-    <div class="p-3 bg-canvas text-center">
-      <UiButton variant="ghost">
-        {{ $t("dashboard.alerts.open_manager") }}
-      </UiButton>
-    </div>
-  </div>
+            <p v-if="alert.meta" class="text-ui-meta text-muted">
+              {{ alert.meta }}
+            </p>
+          </th>
+          <td class="font-mono text-ui-meta">{{ alert.time }}</td>
+          <td>
+            <UiBadge v-if="alert.status" variant="status">{{
+              alert.status
+            }}</UiBadge>
+          </td>
+        </tr>
+      </tbody>
+    </UiTable>
+  </UiCard>
 </template>

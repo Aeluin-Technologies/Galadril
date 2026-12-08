@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { test } from "../../testing/browser-test.ts";
 import { graphQL } from "./graphql-fixture.ts";
 
@@ -86,7 +87,7 @@ for (const outcome of [
     await startDashboard(page);
 
     const palette = await openPalette(page);
-    const input = palette.getByRole("textbox", { name: "Search Galadril" });
+    const input = palette.getByRole("combobox", { name: "Search Galadril" });
     const staging = page.getByRole("dialog", { name: "Upload a resource" });
     await expect(
       palette.getByText("Manage people", { exact: true }),
@@ -139,6 +140,115 @@ for (const outcome of [
   });
 }
 
+test("the shell exposes Pengolo state and opens a keyboard command palette", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/graphql", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          golOntologies: [],
+          golOntologyCanManage: false,
+          globalSearchPage: { items: [], navigation: [], after: null },
+          pengoloIdentity: {
+            version: "ui",
+            administrator: false,
+            webSearchAvailable: false,
+          },
+          pengoloModels: { defaultModel: null, models: [] },
+          pengoloProjects: [],
+          pengoloChats: { items: [], after: null },
+        },
+      },
+    }),
+  );
+  await startDashboard(page);
+  const search = page.getByRole("button", {
+    name: "Quick search or actions...",
+    includeHidden: true,
+  });
+  const pengolo = page.getByRole("button", { name: "Pengolo", exact: true });
+  await expect(pengolo).toHaveAttribute("aria-pressed", "false");
+  const pengoloIcon = pengolo.locator("svg");
+  await expect(pengoloIcon).toHaveCSS("color", "rgb(244, 244, 244)");
+  await expect(pengolo).toHaveCSS(
+    "border-inline-start-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await page.screenshot({
+    path: info.outputPath("studio-shell-pengolo-inactive.png"),
+  });
+  const resting = await pengolo.evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  await pengolo.click();
+  await expect(pengolo).toHaveAttribute("aria-pressed", "true");
+  await expect(pengoloIcon).toHaveCSS("color", "rgb(245, 158, 11)");
+  await expect(pengolo).toHaveCSS("box-shadow", "none");
+  await expect(
+    page.getByRole("complementary", { name: "Pengolo assistant" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      pengolo.evaluate((element) => getComputedStyle(element).backgroundColor),
+    )
+    .not.toBe(resting);
+  await page.screenshot({
+    path: info.outputPath("studio-shell-pengolo-active.png"),
+  });
+  await pengolo.click();
+  await expect(pengolo).toHaveAttribute("aria-pressed", "false");
+  await expect(pengoloIcon).toHaveCSS("color", "rgb(244, 244, 244)");
+  await expect(
+    page.getByRole("complementary", { name: "Pengolo assistant" }),
+  ).toBeHidden();
+
+  await search.focus();
+  await search.press("Tab");
+  await expect(pengolo).toBeFocused();
+  await expect(pengolo).not.toHaveCSS("box-shadow", "none");
+  await search.focus();
+  await search.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Search Galadril" });
+  const input = palette.getByRole("combobox", { name: "Search Galadril" });
+  await expect(input).toBeFocused();
+  await expect(search).toHaveAttribute("aria-expanded", "true");
+  const first = await input.getAttribute("aria-activedescendant");
+  expect(first).toBeTruthy();
+  await input.press("ArrowDown");
+  await expect(input).not.toHaveAttribute("aria-activedescendant", first ?? "");
+  await expect(palette.getByRole("option", { selected: true })).toBeVisible();
+  expect(
+    (
+      await new AxeBuilder({ page })
+        .include("dialog[open]")
+        .withTags(["wcag2a", "wcag2aa"])
+        .analyze()
+    ).violations,
+  ).toEqual([]);
+  await page.screenshot({
+    path: info.outputPath("studio-command-palette-desktop.png"),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(palette.getByText(/Navigate$/)).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("studio-command-palette-mobile.png"),
+  });
+  await input.press("Escape");
+  await expect(palette).toBeHidden();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveAttribute("aria-expanded", "false");
+  await search.press("Control+k");
+  await input.fill("Pipelines");
+  await expect(palette.getByRole("option", { selected: true })).toContainText(
+    "Pipelines",
+  );
+  await input.press("Enter");
+  await expect(page).toHaveURL(/\/pipeline$/);
+});
+
 test("command palette aborts a dismissed search and starts the next query afresh", async ({
   page,
 }) => {
@@ -170,7 +280,7 @@ test("command palette aborts a dismissed search and starts the next query afresh
   });
   await startDashboard(page);
   const palette = await openPalette(page);
-  const input = palette.getByRole("textbox", { name: "Search Galadril" });
+  const input = palette.getByRole("combobox", { name: "Search Galadril" });
   await input.fill("interrupted");
   try {
     await started.promise;

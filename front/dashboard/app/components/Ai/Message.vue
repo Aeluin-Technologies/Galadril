@@ -388,7 +388,10 @@ async function checkTask(event: Event) {
       >
         <template v-for="(block, index) in rendered.blocks" :key="index">
           <AiSafeHtml v-if="block.kind === 'markdown'" :html="block.html" />
-          <AiChart v-else-if="block.kind === 'chart'" :chart="block.chart" />
+          <LazyAiChart
+            v-else-if="block.kind === 'chart'"
+            :chart="block.chart"
+          />
           <template v-else-if="block.kind === 'checkpoint'">
             <details v-if="streaming" class="p-thinking">
               <summary>{{ $t("pengolo.analysis.thinking") }}</summary>

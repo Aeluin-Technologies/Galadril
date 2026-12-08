@@ -38,12 +38,13 @@ const fitGraph = () => {
   void flow.fitView({ padding: 0.2, maxZoom: 1 });
 };
 
-const revealNode = (nodeId: string) => {
+const revealNode = (nodeId: string, fit = true) => {
   const node = flow.findNode(nodeId);
   if (node) flow.addSelectedNodes([node]);
-  void nextTick(() =>
-    flow.fitView({ nodes: [nodeId], padding: 0.7, maxZoom: 1 }),
-  );
+  if (fit)
+    void nextTick(() =>
+      flow.fitView({ nodes: [nodeId], padding: 0.7, maxZoom: 1 }),
+    );
 };
 
 const selectAll = () => {
@@ -82,7 +83,7 @@ defineExpose({
       :default-edge-options="{
         type: 'smoothstep',
         style: {
-          stroke: 'rgb(var(--ui-border-control))',
+          stroke: 'var(--ui-border-control)',
           strokeWidth: 1.5,
         },
       }"
@@ -132,7 +133,7 @@ defineExpose({
       </template>
     </VueFlow>
     <details
-      class="absolute start-3 top-3 max-w-[calc(100%-24px)] border border-border bg-surface/95 p-2 text-xs text-muted"
+      class="absolute start-3 top-3 max-w-[calc(100%-24px)] border border-layer-border bg-layer p-2 text-ui-meta text-muted"
     >
       <summary class="cursor-pointer">
         {{ $t("pipeline.chrome.legend") }}

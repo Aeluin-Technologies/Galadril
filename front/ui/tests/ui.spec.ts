@@ -9,6 +9,139 @@ test.beforeEach(async ({ page }) => {
   ).toBeVisible();
 });
 
+test("Operations aligns its metric tiles and workspace panels", async ({
+  page,
+}, info) => {
+  const metrics = page.getByRole("term").filter({
+    hasText: /Configured sources|Records processed|Last synchronization/,
+  });
+  const tiles = metrics.locator("..");
+  const sources = page.getByRole("region", {
+    name: "Data sources",
+    exact: true,
+  });
+  const settings = page.getByRole("complementary", {
+    name: "Workspace settings",
+  });
+  await expect(tiles).toHaveCount(3);
+
+  const [first, middle, last, table, sidebar] = await Promise.all([
+    tiles.nth(0).boundingBox(),
+    tiles.nth(1).boundingBox(),
+    tiles.nth(2).boundingBox(),
+    sources.boundingBox(),
+    settings.boundingBox(),
+  ]);
+  if (!first || !middle || !last || !table || !sidebar) {
+    throw new Error("Missing dashboard regions");
+  }
+  expect(last.x).toBeCloseTo(sidebar.x, 0);
+  expect(middle.x + middle.width).toBeCloseTo(table.x + table.width, 0);
+  expect(first.x).toBeCloseTo(table.x, 0);
+  expect(last.x + last.width).toBeCloseTo(sidebar.x + sidebar.width, 0);
+  expect(table.y).toBe(sidebar.y);
+  expect(table.y + table.height).toBeCloseTo(sidebar.y + sidebar.height, 0);
+  await page.screenshot({
+    path: info.outputPath("operations-aligned-desktop.png"),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [mobileTable, mobileSidebar] = await Promise.all([
+    sources.boundingBox(),
+    settings.boundingBox(),
+  ]);
+  if (!mobileTable || !mobileSidebar) {
+    throw new Error("Missing mobile dashboard regions");
+  }
+  expect(mobileTable.x).toBe(mobileSidebar.x);
+  expect(mobileTable.width).toBe(mobileSidebar.width);
+  expect(mobileTable.y + mobileTable.height).toBeLessThan(mobileSidebar.y);
+  await page.screenshot({
+    path: info.outputPath("operations-aligned-mobile.png"),
+    fullPage: true,
+  });
+});
+
+test("shared buttons apply Carbon action roles, tokens and sizes", async ({
+  page,
+}) => {
+  await page.goto("/buttons?theme=carbon");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const primary = page.getByRole("button", {
+    name: "primary action",
+    exact: true,
+  });
+  const secondary = page.getByRole("button", {
+    name: "secondary action",
+    exact: true,
+  });
+  const danger = page.getByRole("button", {
+    name: "danger action",
+    exact: true,
+  });
+  const selected = page.getByRole("button", { name: "Selected action" });
+
+  await page.evaluate(() => {
+    const theme = document.documentElement.style;
+    theme.setProperty("--cds-button-primary", "#007d79");
+    theme.setProperty("--cds-button-tertiary", "#004144");
+    theme.setProperty("--cds-button-danger-secondary", "#750e13");
+    theme.setProperty("--cds-background-selected", "#d0e2ff");
+  });
+  await expect(primary).toHaveCSS("background-color", "rgb(0, 125, 121)");
+  await expect(secondary).toHaveCSS("border-top-color", "rgb(0, 65, 68)");
+  await expect(danger).toHaveCSS("border-top-color", "rgb(117, 14, 19)");
+  await expect(selected).toHaveCSS("background-color", "rgb(208, 226, 255)");
+  await expect(selected).toHaveCSS("justify-content", "flex-start");
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+
+  await page.evaluate(
+    () => (document.documentElement.dataset.uiTheme = "galadril"),
+  );
+  await expect(selected).toHaveCSS("background-color", "rgb(254, 243, 199)");
+  await page.evaluate(() =>
+    document.documentElement.style.setProperty(
+      "--ui-accent-selected",
+      "#9ef0f0",
+    ),
+  );
+  await expect(selected).toHaveCSS("background-color", "rgb(158, 240, 240)");
+
+  for (const [size, pixels] of [
+    ["sm", "32px"],
+    ["md", "40px"],
+    ["lg", "48px"],
+  ] as const) {
+    const button = page.getByRole("button", {
+      name: `Edit (${size})`,
+      exact: true,
+    });
+    await expect(button).toHaveCSS("width", pixels);
+    await expect(button).toHaveCSS("height", pixels);
+  }
+});
+
+test("outlined button text and fill change together on keyboard focus", async ({
+  page,
+}) => {
+  await page.goto("/buttons?theme=galadril");
+  const outlined = page.getByRole("button", {
+    name: "secondary action",
+    exact: true,
+  });
+  const focusedColors = await outlined.evaluate((button) => {
+    const restFill = getComputedStyle(button).backgroundColor;
+    button.focus();
+    const style = getComputedStyle(button);
+    return { restFill, text: style.color, fill: style.backgroundColor };
+  });
+  expect(focusedColors).toEqual({
+    restFill: "rgba(0, 0, 0, 0)",
+    text: "rgb(255, 255, 255)",
+    fill: "rgb(146, 64, 14)",
+  });
+});
+
 test("disabled and pending buttons keep their visual state on hover and press", async ({
   page,
 }) => {
@@ -106,15 +239,13 @@ test("tooltip typography and width respond to viewport size while open", async (
   expect(box && box.width <= 304).toBe(true);
 });
 
-test("select popup uses shared styling and keyboard selection with focus restoration", async ({
+test("select popup supports keyboard selection with focus restoration", async ({
   page,
 }) => {
   const trigger = page.getByRole("combobox", { name: "Status" });
   await trigger.click();
   const list = page.getByRole("listbox");
   await expect(list).toBeVisible();
-  await expect(list).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(list).toHaveCSS("border-radius", "12px");
   await expect(
     page.getByRole("option", { name: "All statuses" }),
   ).toHaveAttribute("aria-selected", "true");
@@ -326,14 +457,14 @@ test("navigation aligns icon columns and select uses a centered decorative chevr
     name: "Workspace navigation",
   });
   const positions = await navigation
-    .locator("button svg")
+    .locator("a svg")
     .evaluateAll((icons) =>
       icons.map((icon) => Math.round(icon.getBoundingClientRect().left)),
     );
   expect(new Set(positions).size, JSON.stringify(positions)).toBe(1);
   const select = page.getByRole("combobox", { name: "Status" });
   await expect(select).toHaveCSS("appearance", "none");
-  const arrow = select.locator("..").locator("svg");
+  const arrow = select.locator("[data-ui=select-chevron]");
   await expect(arrow).toHaveAttribute("aria-hidden", "true");
   const boxes = await Promise.all([select.boundingBox(), arrow.boundingBox()]);
   const control = boxes[0];
@@ -345,20 +476,134 @@ test("navigation aligns icon columns and select uses a centered decorative chevr
   ).toBeLessThan(1);
 });
 
-test("Nuxt registers UI components and Tailwind emits semantic styles", async ({
+test("the shell and controls load IBM Plex and follow the Carbon theme tokens", async ({
   page,
 }) => {
   const button = page.getByRole("button", {
     name: "Synchronize sources",
     exact: true,
   });
-  await expect(button).toHaveCSS("background-color", "rgb(245, 158, 11)");
-  await expect(button).toHaveCSS("color", "rgb(23, 33, 47)");
-  await expect(button).toHaveCSS("border-radius", "8px");
-  await expect(page.locator("[data-ui=card]").first()).toHaveCSS(
-    "background-color",
-    "rgb(255, 255, 255)",
+  const shell = page.locator("[data-ui=shell-header]");
+  const accent = async () =>
+    button.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const original = await accent();
+  await expect(button).toHaveCSS("font-family", /IBM Plex Sans/);
+  expect(
+    await page.evaluate(async () => {
+      const loaded = await document.fonts.load('14px "IBM Plex Sans"');
+      return (
+        loaded.length > 0 && loaded.every((font) => font.status === "loaded")
+      );
+    }),
+  ).toBe(true);
+  await expect(shell).toBeVisible();
+
+  await page.evaluate(() => {
+    const theme = document.documentElement.style;
+    theme.setProperty("--cds-button-primary", "#007d79");
+    theme.setProperty("--cds-focus", "#005d5d");
+  });
+  await expect.poll(accent).not.toBe(original);
+  const inspector = page.locator("[data-ui=inspector]");
+  await expect(inspector).toBeAttached();
+  const values = await inspector.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [
+      style.getPropertyValue("--cds-button-primary").trim(),
+      style.getPropertyValue("--cds-focus").trim(),
+    ];
+  });
+  expect(values).toEqual(["#007d79", "#005d5d"]);
+});
+
+test("the Galadril palette updates native and Carbon controls with readable action states", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?theme=carbon");
+  const action = page.getByRole("button", { name: "Synchronize sources" });
+  const webAction = page.getByRole("link", { name: "Open chart gallery" });
+  const checkbox = page.getByRole("checkbox", {
+    name: "Notify me about failures",
+  });
+  const sourceSearch = page.getByRole("searchbox", { name: "Search sources" });
+  const statusTokens = () =>
+    action.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [
+        "--cds-support-info",
+        "--cds-support-warning",
+        "--cds-support-success",
+        "--cds-support-error",
+        "--ui-info",
+      ].map((token) => style.getPropertyValue(token).trim());
+    });
+  const statusBefore = await statusTokens();
+  await expect(action).toHaveCSS("background-color", "rgb(15, 98, 254)");
+  await expect(webAction).toHaveCSS("background-color", "rgb(15, 98, 254)");
+  await page.screenshot({
+    path: info.outputPath("studio-carbon-blue.png"),
+    fullPage: true,
+  });
+
+  await page.evaluate(
+    () => (document.documentElement.dataset.uiTheme = "galadril"),
   );
+  await expect(action).toHaveCSS("background-color", "rgb(245, 158, 11)");
+  await expect(webAction).toHaveCSS("background-color", "rgb(245, 158, 11)");
+  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
+  await expect(webAction).toHaveCSS("color", "rgb(22, 22, 22)");
+  expect(await statusTokens()).toEqual(statusBefore);
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({
+    path: info.outputPath("studio-galadril-amber.png"),
+    fullPage: true,
+  });
+
+  await action.hover();
+  await expect(action).toHaveCSS("background-color", "rgb(217, 119, 6)");
+  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
+  await page.mouse.down();
+  try {
+    await expect(action).toHaveCSS("background-color", "rgb(180, 83, 9)");
+    await expect(action).toHaveCSS("color", "rgb(255, 255, 255)");
+  } finally {
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+  }
+
+  await sourceSearch.focus();
+  await expect(sourceSearch).toHaveCSS("outline-style", "solid");
+  await checkbox.focus();
+  expect(
+    await checkbox.evaluate((element) => {
+      const label = element.nextElementSibling;
+      return label && getComputedStyle(label, "::before").outlineColor;
+    }),
+  ).toBe("rgb(120, 53, 15)");
+  const select = page.getByRole("combobox", { name: "Status" });
+  await select.click();
+  const options = page.getByRole("listbox");
+  await expect(options).toBeVisible();
+  expect(
+    await options.evaluate((element) =>
+      getComputedStyle(element).getPropertyValue("--ui-primary-subtle").trim(),
+    ),
+  ).toBe("#fef3c7");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Inspect workspace" }).click();
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeVisible();
+  const close = page.getByRole("button", { name: "Close inspector" });
+  expect(
+    await close.evaluate((element) =>
+      getComputedStyle(element).getPropertyValue("--cds-focus").trim(),
+    ),
+  ).toBe("#78350f");
 });
 
 test("async actions block repeated clicks, announce results and release pending state", async ({
@@ -617,4 +862,47 @@ test("action menus support keyboard selection, dismissal and narrow screens", as
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test("the Carbon inspector opens and restores keyboard focus on close", async ({
+  page,
+}) => {
+  const trigger = page.getByRole("button", { name: "Inspect workspace" });
+  await trigger.focus();
+  await trigger.press("Enter");
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close inspector" }).click();
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test("the chart adapter renders ordered labels and thresholds", async ({
+  page,
+}) => {
+  await page.goto("/charts?axis=category");
+  const chart = page.getByRole("group", { name: "Example line chart" });
+  const ticks = chart.getByLabel("bottom ticks", { exact: true });
+  await expect(ticks.getByText("Before", { exact: true })).toBeVisible();
+  await expect(ticks.getByText("After", { exact: true })).toBeVisible();
+  const thresholds = chart.getByRole("img", { name: "threshold lines" });
+  await expect(thresholds.locator("line.threshold-line")).toHaveCount(1);
+  await expect(page.getByText("Before: 0. After: 8.")).toBeVisible();
+});
+
+test("the chart adapter recreates one chart after KeepAlive activation", async ({
+  page,
+}) => {
+  await page.goto("/charts");
+  const chart = page.getByRole("group", { name: "Example line chart" });
+  const canvas = chart.getByRole("img", { name: "lines", exact: true });
+  await expect(canvas).toHaveCount(1);
+  await page.getByRole("button", { name: "Hide chart" }).click();
+  await expect(chart).toBeHidden();
+  await page.getByRole("button", { name: "Show chart" }).click();
+  await expect(canvas).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

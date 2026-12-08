@@ -1,13 +1,19 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { resolve, join } from "node:path";
+import { delimiter, resolve, join } from "node:path";
 import { stageFrontend } from "../../testing/stage.ts";
 import { createServer } from "node:net";
 
 const stage = stageFrontend(resolve(process.cwd(), ".."), "ui");
 process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
-const environment = { ...process.env };
+const environment: NodeJS.ProcessEnv = {
+  ...process.env,
+  // Playwright may load shared fixtures through their original runfiles paths.
+  NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]
+    .filter(Boolean)
+    .join(delimiter),
+};
 if (!environment.GALADRIL_UI_TEST_ORIGIN) {
   if (environment.GALADRIL_UI_TEST_DEV !== "1")
     environment.GALADRIL_BROWSER_ASSETS = join(

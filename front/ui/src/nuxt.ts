@@ -24,8 +24,15 @@ export default defineNuxtModule({
   async setup(_options: Record<string, never>, nuxt: Nuxt) {
     const resolver = createResolver(import.meta.url);
     const resolve = (path: string) => resolver.resolve(path);
-    const tokens = resolve("./tokens.css");
-    if (!nuxt.options.css.includes(tokens)) nuxt.options.css.unshift(tokens);
+    const styles = [
+      "@ibm/plex-sans/css/ibm-plex-sans-default.css",
+      "@ibm/plex-mono/css/ibm-plex-mono-default.css",
+      resolve("./studio-theme.css"),
+      resolve("./carbon.scss"),
+    ];
+    nuxt.options.css.unshift(
+      ...styles.filter((style) => !nuxt.options.css.includes(style)),
+    );
     nuxt.options.build.transpile.push("@galadril/ui");
     for (const directory of ["components", "patterns"]) {
       addComponentsDir({

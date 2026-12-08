@@ -9,6 +9,7 @@ import AxeBuilder from "@axe-core/playwright";
 async function fixture(page: Page, author = true, listed = true) {
   const saveRevisions: string[] = [];
   const state = {
+    listed,
     saveRevisions,
     sourceReads: 0,
     saves: 0,
@@ -52,7 +53,7 @@ async function fixture(page: Page, author = true, listed = true) {
       return route.fulfill({ json: { errors: [{ message: "Unavailable" }] } });
     if (query.includes("golOntologies"))
       return route.fulfill({
-        json: { data: { golOntologies: listed ? [summary()] : [] } },
+        json: { data: { golOntologies: state.listed ? [summary()] : [] } },
       });
     if (query.includes("golOntologyPackages"))
       return route.fulfill({ json: { data: { golOntologyPackages: [] } } });
@@ -200,6 +201,99 @@ async function fixture(page: Page, author = true, listed = true) {
   return state;
 }
 
+test("the Registry toolbar adapts to the workspace and Pengolo opens above its results", async ({
+  page,
+}, info) => {
+  const state = await fixture(page, false);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/ontology");
+  const main = page.getByRole("main");
+  const heading = main.getByRole("heading", { name: "Ontologies", level: 1 });
+  const search = page.getByRole("textbox", { name: "Search ontologies" });
+  const searchRegion = page.getByRole("search", { name: "Ontologies" });
+  const result = page.getByRole("link", { name: "Mail", exact: true });
+  await expect(result).toBeVisible();
+  await expect(
+    searchRegion.getByText("1 ontology", { exact: true }),
+  ).toBeVisible();
+  const before = await Promise.all([
+    main.boundingBox(),
+    search.boundingBox(),
+    result.boundingBox(),
+  ]);
+  const searchRatio = (before[1]?.width ?? 0) / (before[0]?.width ?? 1);
+  expect(searchRatio).toBeGreaterThan(0.25);
+  expect(searchRatio).toBeLessThan(0.5);
+  expect((await searchRegion.boundingBox())?.x).toBe(
+    (await heading.boundingBox())?.x,
+  );
+
+  const pengolo = page.getByRole("button", { name: "Pengolo", exact: true });
+  await pengolo.click();
+  const drawer = page.getByRole("complementary", { name: "Pengolo assistant" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveCSS("position", "fixed");
+  expect(
+    await drawer.evaluate((element) => element.parentElement === document.body),
+  ).toBe(true);
+  expect(
+    await Promise.all([
+      main.boundingBox(),
+      search.boundingBox(),
+      result.boundingBox(),
+    ]),
+  ).toEqual(before);
+  await pengolo.click();
+  await expect(drawer).toBeHidden();
+  await page.screenshot({
+    path: info.outputPath("registry-search-desktop.png"),
+  });
+
+  await search.fill("unknown ontology");
+  await expect(result).toHaveCount(0);
+  await expect(
+    searchRegion.getByText("0 ontologies", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "No matching ontologies" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Clear ontology search" }).click();
+  await expect(search).toHaveValue("");
+  await expect(result).toBeVisible();
+
+  state.listed = false;
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  const empty = page.getByRole("heading", {
+    name: "No authorized ontologies found.",
+  });
+  await expect(empty).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Registry documentation" }),
+  ).toBeVisible();
+  await expect(
+    main.locator('svg[aria-hidden="true"].registry-illustration'),
+  ).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("registry-empty-desktop.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileRegion = await searchRegion.boundingBox();
+  const mobileSearch = await search.boundingBox();
+  expect(mobileRegion?.x).toBe((await heading.boundingBox())?.x);
+  expect(mobileSearch?.x ?? 0).toBeGreaterThan(mobileRegion?.x ?? 0);
+  expect(
+    (mobileSearch?.width ?? 0) / (mobileRegion?.width ?? 1),
+  ).toBeGreaterThan(0.85);
+  expect(
+    await main.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({ path: info.outputPath("registry-empty-mobile.png") });
+});
+
 test("GOL source validation precedes publishing and retains invalid drafts", async ({
   page,
 }) => {
@@ -340,14 +434,19 @@ test("an authorized direct ontology link works beyond the bounded catalog withou
 
 test("retrying a source conflict preserves the draft and its original comparison revision", async ({
   page,
-}) => {
+}, info) => {
   const state = await fixture(page);
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/ontology/edit/communication.mail");
   await page.getByRole("button", { name: "Edit GOL", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "GOL source", exact: true });
-  await editor.fill("own unfinished draft");
+  const unchanged = `// shared context\n${"// retained revision\n".repeat(90)}`;
+  const draftSource = `own unfinished draft\n${unchanged}`;
+  await editor.fill(draftSource);
   state.revision = "source-concurrent";
-  state.source = "concurrently saved source";
+  const concurrentSource = `concurrently saved source\n${unchanged}`;
+  state.source = concurrentSource;
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
@@ -357,26 +456,94 @@ test("retrying a source conflict preserves the draft and its original comparison
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect.poll(() => state.saveRevisions.length).toBe(2);
   expect(state.saveRevisions).toEqual(["source-1", "source-1"]);
-  expect(state.source).toBe("concurrently saved source");
-  await expect(editor).toHaveValue("own unfinished draft");
-  await page
-    .getByRole("button", { name: "Review latest sources", exact: true })
-    .click();
+  expect(state.source).toBe(concurrentSource);
+  await expect(editor).toHaveValue(draftSource);
+  const review = page.getByRole("button", {
+    name: "Review latest sources",
+    exact: true,
+  });
+  await review.click();
   const comparison = page.getByRole("dialog", {
     name: "Review latest sources",
     exact: true,
   });
   await expect(comparison).toContainText("concurrently saved source");
   await expect(comparison).toContainText("own unfinished draft");
-  await comparison
-    .getByRole("button", { name: "Keep my draft", exact: true })
-    .click();
+  expect(
+    (
+      await new AxeBuilder({ page })
+        .include("[open].ui-dialog--tearsheet")
+        .analyze()
+    ).violations,
+  ).toEqual([]);
+  const latest = comparison.getByRole("region", {
+    name: "Latest saved sources",
+  });
+  const draft = comparison.getByRole("region", {
+    name: "Your current draft",
+  });
+  const removed = latest.getByRole("listitem").filter({
+    has: page.getByText("Removed line 1:", { exact: true }),
+  });
+  const added = draft.getByRole("listitem").filter({
+    has: page.getByText("Added line 1:", { exact: true }),
+  });
+  await expect(removed.getByText("−", { exact: true })).toBeVisible();
+  await expect(added.getByText("+", { exact: true })).toBeVisible();
+  await expect(removed.locator("code")).toHaveText("concurrently saved source");
+  await expect(added.locator("code")).toHaveText("own unfinished draft");
+  const backgrounds = await Promise.all(
+    [removed, added].map((line) =>
+      line.evaluate((element) => getComputedStyle(element).backgroundColor),
+    ),
+  );
+  expect(new Set(backgrounds).size).toBe(2);
+  expect(backgrounds).not.toContain("rgba(0, 0, 0, 0)");
+  await expect(comparison.getByText(/(?:Added|Removed) line 2:/)).toHaveCount(
+    0,
+  );
+  const keep = comparison.getByRole("button", {
+    name: "Keep my draft",
+    exact: true,
+  });
+  const footerBefore = await keep.boundingBox();
+  await expect(latest).toHaveAttribute("tabindex", "0");
+  await latest.focus();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() => latest.evaluate((region) => region.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await keep.boundingBox()).toEqual(footerBefore);
+  await page.keyboard.press("Home");
+  await expect
+    .poll(() => latest.evaluate((region) => region.scrollTop))
+    .toBe(0);
+  await page.screenshot({
+    path: info.outputPath("registry-comparison-desktop.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(keep).toBeInViewport();
+  expect(
+    await comparison.evaluate((dialog) => dialog.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.screenshot({
+    path: info.outputPath("registry-comparison-mobile.png"),
+  });
+  await page.keyboard.press("Escape");
+  await expect(comparison).toBeHidden();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(draftSource);
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect.poll(() => state.saveRevisions.length).toBe(3);
+  await review.click();
+  await keep.click();
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect.poll(() => state.saves).toBe(1);
   expect(state.saveRevisions).toEqual([
     "source-1",
     "source-1",
+    "source-1",
     "source-concurrent",
   ]);
-  expect(state.source).toBe("own unfinished draft");
+  expect(state.source).toBe(draftSource);
 });

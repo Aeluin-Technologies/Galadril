@@ -15,6 +15,15 @@ packages:
 nodeLinker: hoisted
 
 packageExtensions:
+  # Resizer's generated JavaScript imports tslib.
+  "@carbon-labs/wc-resizer@0.5.0":
+    dependencies:
+      tslib: 2.8.1
+  # The published SidePanel imports both packages directly.
+  "@carbon/ibm-products-web-components@0.53.0":
+    dependencies:
+      "@carbon/icons": 11.93.0
+      "@carbon/motion": 11.58.0
   "@nuxtjs/i18n@10.6.0":
     dependencies:
       "@intlify/core-base": "^11.4.16"

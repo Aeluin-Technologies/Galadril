@@ -22,6 +22,7 @@ function closeMenu() {
 onClickOutside(dropdown, closeMenu);
 watch(() => route.fullPath, closeMenu);
 const label = computed(() => session.value?.displayName || "Account");
+const initials = computed(() => accountInitials(session.value?.displayName));
 </script>
 
 <template>
@@ -34,7 +35,12 @@ const label = computed(() => session.value?.displayName || "Account");
       aria-label="Account menu"
       class="list-none cursor-pointer [&::-webkit-details-marker]:hidden flex h-8 w-8 items-center justify-center rounded-full border border-border bg-primary-subtle text-xs font-semibold text-primary-foreground transition hover:bg-primary-subtle focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2"
     >
-      {{ accountInitials(session?.displayName) }}
+      <span
+        v-if="initials === '?'"
+        class="studio-account-icon"
+        aria-hidden="true"
+      />
+      <template v-else>{{ initials }}</template>
     </summary>
     <div
       class="absolute right-0 z-50 mt-2 w-64 origin-top-right rounded-xl border border-border bg-surface p-1 shadow-lg focus:outline-none"
@@ -73,3 +79,12 @@ const label = computed(() => session.value?.displayName || "Account");
     </div>
   </details>
 </template>
+
+<style scoped>
+.studio-account-icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+  background: currentColor;
+  mask: var(--ui-account-icon) center / contain no-repeat;
+}
+</style>

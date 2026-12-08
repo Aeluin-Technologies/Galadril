@@ -94,3 +94,8 @@ Follow the repository and `front/AGENTS.md` instructions as well as this file.
   frontend iteration. Run the workspace check when requested by repository policy
   unless the user explicitly requests targeted checks only. Distinguish targeted, whole-workspace
   results, browser evidence and blocked checks in the completion report.
+
+## Skill routing
+
+* Use `$galadril-registry-experience` for Studio GOL editing, revision review and publication workflows. Use `$galadril-ontology` when semantic contracts change.
+* Use `$galadril-dashboard-engineering` for linked analytical widgets and shared dashboard state. Use `$galadril-analytics` when query execution or analytical data contracts change.

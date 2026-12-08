@@ -58,17 +58,14 @@ function pointMeta(value: unknown): PointMeta | undefined {
   };
 }
 
-const severityColors: Record<PointMeta["severity"], string> = {
-  critical: "#ef4444",
-  warning: "#f59e0b",
-  normal: "#10b981",
-};
-
-const props = defineProps<{ points: MapPoint[] }>();
+const props = defineProps<{ points: MapPoint[]; preview?: boolean }>();
 const emit = defineEmits<{ (e: "select-node", meta: PointMeta): void }>();
 
 const mapStore = useMapStore();
-const currentMap = ref<string>("World");
+const currentMap = ref("World");
+const mapSurface = ref<HTMLElement | null>(null);
+const appearance = useCanvasTheme(mapSurface);
+const headingId = useId();
 
 const filteredPoints = computed(() => {
   const activeMap = currentMap.value.trim().toLowerCase();
@@ -79,7 +76,14 @@ const filteredPoints = computed(() => {
 });
 
 const chartOptions = computed(() => {
-  if (!mapStore.isRegistered(currentMap.value)) return {};
+  const theme = appearance.value;
+  if (!theme || !mapStore.isRegistered(currentMap.value)) return;
+
+  const severityColors: Record<PointMeta["severity"], string> = {
+    critical: theme.danger,
+    warning: theme.warning,
+    normal: theme.success,
+  };
 
   const points = filteredPoints.value;
   const linesData = points
@@ -87,7 +91,7 @@ const chartOptions = computed(() => {
     .map((p) => ({
       coords: [p.value, p.targetCoords],
       lineStyle: {
-        color: severityColors[p.meta.severity] || "#a1a1aa",
+        color: severityColors[p.meta.severity],
         width: p.meta.severity === "critical" ? 2.5 : 1.5,
         curveness: 0.3,
         opacity: 0.7,
@@ -95,45 +99,45 @@ const chartOptions = computed(() => {
     }));
 
   return {
-    backgroundColor: "transparent",
+    animation: false,
+    textStyle: { fontFamily: theme.font, color: theme.text },
     geo: {
       map: currentMap.value,
-      roam: true,
-      silent: false,
+      roam: !props.preview,
+      silent: props.preview ?? false,
       zoom: 1.1,
       label: {
         show: currentMap.value !== "World",
-        fontSize: 10,
-        fontWeight: 600,
-        color: "#71717a",
+        fontSize: 12,
+        color: theme.mutedText,
       },
       itemStyle: {
-        areaColor: "#f1f5f9",
-        borderColor: "#cbd5e1",
+        areaColor: theme.mutedSurface,
+        borderColor: theme.strongBorder,
         borderWidth: 1,
       },
       emphasis: {
-        itemStyle: { areaColor: "#e2e8f0" },
-        label: { show: true, color: "#18181b" },
+        itemStyle: { areaColor: theme.selected, borderColor: theme.accent },
+        label: { show: true, color: theme.text },
       },
     },
     tooltip: {
       trigger: "item",
-      backgroundColor: "rgba(255, 255, 255, 0.95)",
-      borderWidth: 0,
-      shadowBlur: 10,
-      shadowColor: "rgba(0,0,0,0.1)",
-      textStyle: { color: "#18181b" },
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderWidth: 1,
+      shadowBlur: 0,
+      textStyle: { color: theme.text },
       formatter: (params: unknown) => {
         const point = record(params);
         const data = record(point.data);
         const meta = pointMeta(data.meta);
         if (!meta || point.seriesType === "lines") return "";
-        const color = severityColors[meta.severity] || "#d4d4d8";
+        const color = severityColors[meta.severity];
         return `
-          <div style="padding: 4px;">
-            <div style="font-weight: 800; font-size: 12px; text-transform: uppercase; margin-bottom: 4px; color: #18181b;">${format.encodeHTML(String(data.name ?? ""))}</div>
-            <div style="font-size: 11px; color: #71717a; font-weight: 500;">
+          <div>
+            <div style="font-weight: 600; margin-bottom: 4px;">${format.encodeHTML(String(data.name ?? ""))}</div>
+            <div style="font-size: 12px; color: ${theme.mutedText};">
               ${t("map_component.status.tooltip_status")} : 
               <span style="color: ${color}; font-weight: 700;">${format.encodeHTML(meta.status)}</span>
             </div>
@@ -146,14 +150,8 @@ const chartOptions = computed(() => {
         type: "lines",
         coordinateSystem: "geo",
         zlevel: 1,
-        effect: {
-          show: true,
-          period: 4,
-          trailLength: 0.4,
-          symbol: "circle",
-          symbolSize: 3,
-          color: "#fff",
-        },
+        symbol: ["none", "arrow"],
+        symbolSize: 6,
         data: linesData,
       },
       {
@@ -165,19 +163,14 @@ const chartOptions = computed(() => {
         itemStyle: {
           color: (params: unknown) => {
             const meta = pointMeta(record(record(params).data).meta);
-            return meta ? severityColors[meta.severity] : "#d4d4d8";
+            return meta ? severityColors[meta.severity] : theme.mutedText;
           },
-          borderColor: "#fff",
+          borderColor: theme.surface,
           borderWidth: 2,
-          shadowBlur: 6,
-          shadowColor: "rgba(0,0,0,0.15)",
         },
         emphasis: {
           scale: true,
-          itemStyle: {
-            shadowBlur: 12,
-            shadowColor: "rgba(0, 0, 0, 0.25)",
-          },
+          itemStyle: { borderColor: theme.accent },
         },
       },
     ],
@@ -214,22 +207,23 @@ onMounted(async () => {
 
 <template>
   <div
-    class="w-full h-full bg-canvas border border-border rounded-xl overflow-hidden relative shadow-sm font-sans"
+    ref="mapSurface"
+    class="cds--layer-one flex h-full w-full flex-col overflow-hidden bg-layer font-sans"
+    role="region"
+    :aria-labelledby="headingId"
   >
-    <div class="absolute top-4 left-4 z-10 flex flex-col gap-2">
-      <div
-        class="bg-surface/95 backdrop-blur-md border border-border px-4 py-3 shadow-lg rounded-lg pointer-events-none"
-      >
-        <h2 class="text-sm font-black text-foreground uppercase tracking-tight">
+    <header
+      class="flex flex-wrap items-start justify-between gap-2 border-b border-layer-border px-4 py-3"
+    >
+      <div>
+        <h2 :id="headingId" class="ui-heading-section">
           {{
             currentMap === "World"
               ? $t("map_component.titles.global_title")
               : currentMap
           }}
         </h2>
-        <p
-          class="text-[10px] text-muted font-bold uppercase tracking-widest mt-0.5 opacity-80"
-        >
+        <p v-if="!preview" class="mt-1 text-ui-meta text-muted">
           {{
             currentMap === "World"
               ? $t("map_component.titles.global_subtitle")
@@ -238,45 +232,34 @@ onMounted(async () => {
         </p>
       </div>
 
-      <UiButton
-        v-if="currentMap !== 'World'"
-        variant="ghost"
-        class="w-fit uppercase flex items-center gap-2"
-        @click="resetMap"
-      >
-        <span>←</span> {{ $t("map_component.controls.back_to_global") }}
+      <UiButton v-if="currentMap !== 'World'" variant="ghost" @click="resetMap">
+        {{ $t("map_component.controls.back_to_global") }}
       </UiButton>
-    </div>
+    </header>
 
-    <div class="w-full h-full">
+    <div class="relative min-h-0 flex-1">
       <VChart
-        v-if="mapStore.isRegistered(currentMap)"
+        v-if="chartOptions"
         :key="currentMap"
         :option="chartOptions"
         autoresize
         class="w-full h-full"
         @click="onChartClick"
       />
-      <div
-        v-else
-        class="w-full h-full flex flex-col items-center justify-center gap-3 bg-surface"
+      <p
+        v-else-if="!mapStore.error"
+        class="grid h-full place-items-center text-ui text-muted"
+        role="status"
       >
-        <div
-          class="w-8 h-8 border-4 border-border border-t-zinc-900 rounded-full animate-spin"
-        />
-        <span
-          class="text-[10px] text-muted uppercase font-black tracking-widest"
-        >
-          {{ $t("map_component.status.loading") }}
-        </span>
-      </div>
-    </div>
-
-    <div
-      v-if="mapStore.error"
-      class="absolute bottom-4 right-4 bg-danger-subtle border border-danger text-danger text-[10px] px-4 py-2 rounded-lg shadow-md font-black uppercase"
-    >
-      {{ $t("map_component.status.error_unavailable") }}
+        {{ $t("map_component.status.loading") }}
+      </p>
+      <UiAlert
+        v-if="mapStore.error"
+        tone="danger"
+        class="absolute inset-x-4 bottom-4"
+      >
+        {{ $t("map_component.status.error_unavailable") }}
+      </UiAlert>
     </div>
   </div>
 </template>

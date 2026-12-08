@@ -62,6 +62,8 @@ UI primitives own color, typography, radii, elevation and interaction states.
 Use consumer classes for layout. Use `align="start"` for navigation instead of
 adding a contradictory `justify-start` to a centered button. Use `UiIconButton`
 for a consistently sized square target and a required accessible label.
+The shared buttons render native controls with the Carbon button styles. The
+`secondary` and `danger` variants use Carbon's outlined tertiary treatments.
 
 `UiRadio` binds a string model to a group name and option value. An enclosing
 label or `aria-label` supplies its accessible name, as with unlabeled `UiCheckbox`.
@@ -141,6 +143,10 @@ data and a legacy-adapter route; it does not bypass dashboard authentication or
 connect to production services. `playground/app/components/DataSources.vue` and
 `WorkspaceView.vue` separate source filtering from workspace orchestration.
 
+The playground uses Galadril amber by default. Open `/?theme=carbon` or
+`/?theme=galadril` to compare the same controls in both accents, including
+an official Carbon Web Component with styles inside its shadow root.
+
 Install Playwright Chromium for the execution host, then pass its cache explicitly
 because Bazel gives tests an isolated HOME:
 
@@ -198,3 +204,53 @@ navigations receive escaped diagnostics and a request reference matching
 `x-request-id` and the OTLP `request.id` field. An actual trace ID is also shown
 when Envoy exposes one; an absent span is never replaced by a fabricated ID.
 The generated copies are checked by `//infrastructure/envoy/tests:error_page_test`.
+
+## Carbon integration
+
+The Nuxt module loads IBM Plex and a selective Carbon Sass entry point alongside
+the semantic Tailwind preset. Studio consumes `studio-theme.css` and the Carbon theme together. The static
+error page consumes its standalone `tokens.css` contract. Carbon Core supplies the Gray 10 theme and styles for `UiCard` and
+`UiTable`. Pass native caption, header and body markup to `UiTable`. Add a
+named scroll region around wide tables. The Vue wrappers preserve the native button, form and dialog contracts
+and Reka's menu and select behavior. The select uses the official Carbon
+chevron. `UiInspector` adapts the IBM Products Web Components side panel
+and loads its registration on mount.
+
+| Package | Version | License and integration |
+| --- | --- | --- |
+| `@carbon/styles` | 1.121.0 | Apache-2.0. Selective theme, tile and table Sass. |
+| `@carbon/web-components` | 2.66.0 | Apache-2.0. Matches the IBM Products Web Components dependency. |
+| `@carbon/ibm-products-web-components` | 0.53.0 | Apache-2.0. Imports only the side panel entry point. |
+| `@carbon/icons` | 11.93.0 | Apache-2.0. Imports individual Carbon icons for shared controls and Studio workflows. |
+| `@ibm/plex-sans`, `@ibm/plex-mono` | 2.0.0, 2.5.0 | OFL-1.1. Self-hosted CSS and fonts. |
+| `@carbon/charts` | 1.27.27 | Apache-2.0. Optional chart entry point. |
+
+The Carbon and Plex distributions declare an IBM telemetry postinstall hook.
+The workspace build allowlist and Bazel exclusions keep those hooks disabled.
+The pinned packages ship their distributable CSS, JavaScript and font assets. The
+workspace declares the published SidePanel’s icon and motion imports and the
+Resizer’s `tslib` import so Bazel can resolve them without relying on hoisting.
+
+`@galadril/ui/charts` exposes `UiCarbonChart` for line, grouped bar, pie and
+donut charts. `UiLineChart` preserves the dashboard builder's line chart API.
+The dashboard loads chart modules and their stylesheet when a widget or
+Pengolo response displays a chart. The adapter destroys the renderer on
+KeepAlive deactivation and recreates it with the current props on activation.
+Pass new arrays and options objects when updating. Keep an accessible data
+alternative and handle `render-error` in the view that owns the data.
+
+Pengolo uses Carbon's PNG export and keeps the existing Excel and table actions.
+ECharts remains available for saved chart specifications with repeated labels
+or circular data outside Carbon's single-distribution model, and for maps with
+route and point overlays.
+
+Measure the CSS downloaded by the production dashboard's browser scenarios with
+the following command. The report lists each downloaded asset, its raw byte
+count and its gzip estimate, and identifies stylesheets attached to the document.
+
+```sh
+bazel test //front/dashboard:ui_browser_test \
+  --test_env=GALADRIL_UI_CSS_REPORT=1 \
+  --test_env=PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
+  --test_arg=--grep '--test_arg=Measure the production CSS loaded by Studio pages'
+```

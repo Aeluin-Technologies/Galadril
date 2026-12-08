@@ -3,8 +3,8 @@ export interface EditorCanvasHandle {
   /** Fits the authored graph at no more than its natural scale. */
   fitGraph(): void;
 
-  /** Selects a block and fits it after the inspector changes the available space. */
-  revealNode(nodeId: string): void;
+  /** Selects a block and optionally fits it in the current viewport. */
+  revealNode(nodeId: string, fit?: boolean): void;
 
   selectAll(): void;
 

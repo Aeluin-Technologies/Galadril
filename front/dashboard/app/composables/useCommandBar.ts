@@ -188,8 +188,7 @@ export const useCommandBarLogic = (
     invalidateRequest();
   };
 
-  const handleRemoveHistory = (index: number, event: Event) => {
-    event.stopPropagation();
+  const handleRemoveHistory = (index: number) => {
     removeHistoryItem(index);
     if (activeIndex.value >= visibleItems.value.length) {
       activeIndex.value = Math.max(0, visibleItems.value.length - 1);
@@ -243,7 +242,7 @@ export const useCommandBarLogic = (
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (!isCommandOpen.value) return;
+    if (!isCommandOpen.value || e.isComposing) return;
 
     if (e.key === "Escape") {
       e.preventDefault();
@@ -263,7 +262,6 @@ export const useCommandBarLogic = (
     }
   };
 
-  useEventListener("keydown", handleKeyDown);
   useEventListener("pengolo-access-invalidated", closeCommand);
   onBeforeUnmount(retireView);
 
@@ -283,16 +281,12 @@ export const useCommandBarLogic = (
   );
   watch(
     isCommandOpen,
-    async (open) => {
+    (open) => {
       if (!open) {
         retireView();
         return;
       }
       activeIndex.value = 0;
-      const opening = viewVersion;
-      await nextTick();
-      if (opening === viewVersion && isCommandOpen.value)
-        inputRef.value?.focus();
     },
     { flush: "sync" },
   );
@@ -310,6 +304,7 @@ export const useCommandBarLogic = (
     commandHistory,
     ...upload,
     closeCommand,
+    handleKeyDown,
     selectItem,
     handleRemoveHistory,
     getHitIcon,

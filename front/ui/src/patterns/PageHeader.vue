@@ -5,16 +5,13 @@ defineProps<{ title: string; description?: string; eyebrow?: string }>();
 <template>
   <header
     data-ui="page-header"
-    class="flex flex-wrap items-end justify-between gap-5"
+    class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4"
   >
     <div>
-      <p
-        v-if="eyebrow"
-        class="mb-2 text-ui-meta font-semibold uppercase tracking-widest text-muted"
-      >
+      <p v-if="eyebrow" class="mb-3 text-ui text-muted">
         {{ eyebrow }}
       </p>
-      <h1 class="text-ui-title font-semibold tracking-tight text-foreground">
+      <h1 class="ui-heading-page text-foreground">
         {{ title }}
       </h1>
       <p v-if="description" class="mt-2 max-w-2xl text-ui text-muted">

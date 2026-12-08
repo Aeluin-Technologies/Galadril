@@ -1,36 +1,46 @@
-<script setup>
-import { ArrowUpRightIcon } from "@heroicons/vue/24/outline";
+<script setup lang="ts">
+import type { WidgetObject } from "~/types/widget-layout";
 
-defineProps({
-  title: { type: String, default: undefined },
-  items: {
-    type: Array,
-    default: () => [],
+withDefaults(
+  defineProps<{ title?: string; items?: readonly WidgetObject[] }>(),
+  {
+    title: undefined,
+    items: () => [],
   },
-});
+);
 </script>
 
 <template>
-  <div class="bg-surface border border-border rounded-2xl p-6">
-    <div class="flex items-center justify-between mb-6">
-      <h3 class="text-sm font-semibold text-foreground">
-        {{ title }}
-      </h3>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      <div v-for="item in items" :key="item.id" class="relative group">
-        <WidgetCard
-          :title="item.id"
-          :value="item.name"
-          :icon="item.icon"
-          trend="Stable"
-          size="sm"
-          class="cursor-pointer border-border hover:border-border"
-        />
-        <ArrowUpRightIcon
-          class="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted group-hover:text-primary-foreground transition-colors pointer-events-none"
-        />
-      </div>
-    </div>
-  </div>
+  <UiCard
+    :title="title || $t('builder.widgets.objects')"
+    class="h-full border-0"
+  >
+    <p v-if="!items.length" class="text-ui text-muted" role="status">
+      {{ $t("builder.objects_empty") }}
+    </p>
+    <UiTable v-else class="[overflow-wrap:anywhere]">
+      <thead>
+        <tr>
+          <th scope="col">{{ $t("builder.object_name") }}</th>
+          <th scope="col">{{ $t("builder.object_id") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="item in items" :key="item.id">
+          <th scope="row">
+            <span class="flex items-start gap-2">
+              <component
+                :is="item.icon"
+                v-if="item.icon"
+                class="size-4 shrink-0 text-primary-foreground"
+                aria-hidden="true"
+              />
+              {{ item.name }}
+            </span>
+          </th>
+          <td class="font-mono text-ui-meta">{{ item.id }}</td>
+        </tr>
+      </tbody>
+    </UiTable>
+  </UiCard>
 </template>

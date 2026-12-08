@@ -16,11 +16,11 @@ const id = useId();
     :is="as"
     data-ui="card"
     :aria-labelledby="title ? id : undefined"
-    class="min-w-0 rounded-panel border border-border bg-surface text-foreground shadow-panel"
+    class="cds--tile ui-card min-w-0 border border-border text-foreground"
   >
     <header
       v-if="title || $slots.actions"
-      class="flex flex-wrap items-start justify-between gap-4 border-b border-border p-5"
+      class="flex flex-wrap items-start justify-between gap-4 border-b border-border p-4"
     >
       <div class="min-w-0">
         <h2
@@ -39,8 +39,8 @@ const id = useId();
       </div>
       <slot name="actions" />
     </header>
-    <div v-if="$slots.default" class="p-5"><slot /></div>
-    <footer v-if="$slots.footer" class="border-t border-border p-5">
+    <div v-if="$slots.default" class="p-4"><slot /></div>
+    <footer v-if="$slots.footer" class="border-t border-border p-4">
       <slot name="footer" />
     </footer>
   </component>

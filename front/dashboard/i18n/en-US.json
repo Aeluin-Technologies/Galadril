@@ -100,9 +100,20 @@
     "edit": "Edit"
   },
   "navbar": {
-    "brand": "Galadril Platform",
+    "brand": "Galadril Studio",
+    "pengolo": "Pengolo",
+    "location": "Current location",
+    "skip_to_content": "Skip to content",
+    "workspace_navigation": "Studio navigation",
+    "workspace_links": {
+      "library": "Document library",
+      "registry": "Registry",
+      "pipeline": "Pipelines",
+      "builder": "Dashboards"
+    },
     "search": {
       "placeholder": "Quick search or actions...",
+      "prompt": "Search or run a command",
       "shortcut": "⌘K"
     },
     "breadcrumbs": {
@@ -117,13 +128,38 @@
     "settings": "Settings",
     "supply-chain": "Supply Chain"
   },
+  "studioHome": {
+    "title": "Workspace overview",
+    "createPipeline": "Create a pipeline",
+    "allPipelines": "All pipelines",
+    "emptyPipelines": "Connect a source and define the steps that process its data.",
+    "documentation": "Documentation",
+    "guides": {
+      "studio": {
+        "title": "Get to know Studio",
+        "description": "See what you can do in a Galadril workspace."
+      },
+      "pipeline": {
+        "title": "Configure a pipeline",
+        "description": "Set up sources, processing steps, and outputs."
+      },
+      "dashboard": {
+        "title": "Dashboard builder guide",
+        "description": "Arrange widgets and configure access to your layout."
+      }
+    }
+  },
   "onboarding": {
+    "setup": "Set up your workspace",
+    "next": "Next step",
     "header": {
-      "title": "Deploy your data foundations.",
-      "description": "Welcome to Galadril. Use the command bar to orchestrate your objects or follow this engineering sequence to structure your first spaces."
+      "title": "Get started with Galadril",
+      "description": "Create a pipeline, bring in data, and build your first dashboard."
     },
     "status": {
       "completed": "Validated",
+      "locked": "Available after the previous step",
+      "current": "In progress",
       "active_production": "Active production component"
     },
     "actions": {
@@ -144,18 +180,18 @@
     "steps": {
       "pipeline": {
         "title": "Processing Pipelines",
-        "description": "Structure your transformation streams and logically interconnect your business nodes.",
+        "description": "Create a draft pipeline to connect sources and define how Galadril processes your data.",
         "label": "Create a flow"
       },
       "ingest": {
         "title": "Data Ingestion",
-        "description": "Drop your documents or declare your data structures directly from the global search bar.",
+        "description": "Open the command bar and upload a document to explore with Galadril.",
         "label": "Open search"
       },
       "dashboard": {
-        "title": "Decision Spaces",
-        "description": "Assemble your key performance indicators within a unified interactive application.",
-        "label": "Open Builder"
+        "title": "Dashboard builder",
+        "description": "Arrange widgets and save a dashboard definition to finish setting up your workspace.",
+        "label": "Build a dashboard"
       }
     }
   },
@@ -187,24 +223,33 @@
     }
   },
   "command_palette": {
-    "placeholder": "Search assets, entities, or properties...",
-    "empty_state": "No index entries match query bounds.",
+    "label": "Search Galadril",
+    "placeholder": "Search or run a command",
+    "searching": "Searching Galadril…",
+    "matches": "Matching commands and results",
+    "result_region": "Command palette results",
+    "close": "Close search",
+    "more": "Load more results",
+    "empty_state": "No results match your search.",
     "advanced_search": {
-      "title": "Advanced Search:",
-      "description": "Filter via structured platform flags:"
+      "title": "Search filters",
+      "description": "Filter by entity, event type, or modality. For example:"
     },
     "history": {
       "fallback_desc": "Past structural execution parameter"
     },
     "errors": {
-      "insufficient_privileges": "Permission denied: insufficient privileges."
+      "insufficient_privileges": "Permission denied: insufficient privileges.",
+      "search_failed": "Search could not be completed. Try again.",
+      "dismiss": "Dismiss search error"
     },
     "tooltips": {
-      "remove_trace": "Remove execution trace"
+      "remove_trace": "Remove recent search"
     },
     "sections": {
-      "quick_actions": "Quick actions",
-      "recent_executions": "Recent Executions"
+      "recent": "Recent searches",
+      "commands": "Commands",
+      "results": "Results"
     },
     "item_types": {
       "recent": "Recent",
@@ -243,7 +288,7 @@
       "navigate": "Navigate",
       "select": "Select",
       "press": "Press",
-      "close": "to close"
+      "close": "Close"
     }
   },
   "details_panel": {
@@ -300,9 +345,23 @@
     }
   },
   "builder": {
+    "title": "Dashboard builder",
+    "settings": "Dashboard settings",
+    "canvas": "Dashboard canvas",
     "title_placeholder": "Dashboard Name",
     "add_widget": "Add a widget",
     "save_dashboard": "Save Dashboard",
+    "alerts_empty": "No alerts to display.",
+    "alert_title": "Alert",
+    "alert_time": "Time",
+    "alert_status": "Status",
+    "objects_empty": "No objects to display.",
+    "object_name": "Name",
+    "object_id": "ID",
+    "chart_empty": "No data to display.",
+    "chart_error": "The chart could not be rendered.",
+    "chart_category": "Category",
+    "chart_value": "Value",
     "roles": {
       "label": "Roles with access",
       "placeholder": "Type a role and press Enter...",
@@ -2038,6 +2097,7 @@
   "gol": {
     "catalog": "Ontologies",
     "catalogHelp": "Explore authorized GOL ontologies and their active generations.",
+    "resultCount": "{count} ontology | {count} ontologies",
     "workspaceHelp": "Edit GOL sources, validate their contracts and publish a complete generation.",
     "newOntology": "New ontology",
     "edit": "Edit GOL",
@@ -2104,11 +2164,25 @@
     "updateDraft": "Update draft",
     "updateNamedPackage": "Update {name}",
     "empty": "No authorized ontologies found.",
+    "emptyHelp": "The catalog lists the types and relationships published for your workspace.",
+    "filteredEmpty": "No matching ontologies",
+    "filteredEmptyHelp": "Try searching by display name or ontology ID.",
+    "clearSearch": "Clear ontology search",
+    "clearFilters": "Clear filters",
+    "documentation": "Registry documentation",
     "workspace": "Ontology",
     "reviewLatest": "Review latest sources",
     "reviewLatestHelp": "Compare the latest saved sources with your draft. Keeping your draft selects this revision for the next save; another concurrent change can still prevent that save.",
     "latestSource": "Latest saved sources",
     "localSource": "Your current draft",
+    "comparison": {
+      "added": "Added line {line}:",
+      "removed": "Removed line {line}:",
+      "unchanged": "Line {line}:",
+      "missingFile": "File not present in this version.",
+      "highlightUnavailable": "Line highlighting is unavailable for this comparison.",
+      "noFinalNewline": "No newline at end of file"
+    },
     "keepDraft": "Keep my draft",
     "draftRebased": "Draft kept. Save and validate it before publishing.",
     "draftRetained": "Your draft is retained. Review the latest sources before replacing a concurrent change."

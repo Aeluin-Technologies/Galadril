@@ -73,7 +73,7 @@ defineEmits<{ configure: []; remove: [] }>();
   <div
     :data-pipeline-node="id"
     :data-step-kind="data.stepType"
-    class="relative w-60 border bg-surface text-foreground shadow-sm"
+    class="relative w-60 border bg-layer text-foreground"
     :class="
       issues?.length
         ? 'border-danger ring-1 ring-danger'
@@ -91,8 +91,8 @@ defineEmits<{ configure: []; remove: [] }>();
       :aria-label="$t('pipeline.composition.input')"
     />
     <div
-      class="flex items-center gap-2 px-3 py-2 text-white"
-      :style="{ backgroundColor: pipelinePalette[category].color }"
+      class="flex items-center gap-2 border-s-4 border-b border-b-layer-border px-3 py-2"
+      :style="{ borderInlineStartColor: pipelinePalette[category].color }"
     >
       <component :is="icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
       <p class="min-w-0 break-words text-sm font-semibold">{{ title }}</p>

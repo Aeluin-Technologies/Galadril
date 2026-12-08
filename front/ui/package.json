@@ -12,7 +12,8 @@
     "./components": "./src/components.ts",
     "./nuxt": "./src/nuxt.ts",
     "./types": "./src/types.ts",
-    "./static/service-unavailable.html": "./src/static/service-unavailable.html"
+    "./static/service-unavailable.html": "./src/static/service-unavailable.html",
+    "./charts": "./src/charts.ts"
   },
   "scripts": {
     "dev": "nuxt dev playground --host 127.0.0.1 --port 3101",
@@ -22,10 +23,18 @@
     "format:check": "prettier src tests playground *.json --check"
   },
   "dependencies": {
+    "@carbon/charts": "1.27.27",
+    "@carbon/ibm-products-web-components": "0.53.0",
+    "@carbon/icons": "11.93.0",
+    "@carbon/styles": "1.121.0",
+    "@carbon/web-components": "2.66.0",
     "@floating-ui/dom": "1.8.0",
+    "@ibm/plex-mono": "2.5.0",
+    "@ibm/plex-sans": "2.0.0",
     "@nuxt/kit": "4.6.2",
     "@opentelemetry/api": "^1.10.0",
-    "reka-ui": "2.11.0"
+    "reka-ui": "2.11.0",
+    "sass": "1.108.2"
   },
   "peerDependencies": {
     "@heroicons/vue": "^2.2.0",

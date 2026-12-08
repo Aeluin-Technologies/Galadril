@@ -34,12 +34,12 @@
   background:
     radial-gradient(
       ellipse 24rem 22rem at 15% 22%,
-      rgb(var(--ui-primary) / 0.1),
+      rgb(from var(--ui-primary) r g b / 0.1),
       transparent 75%
     ),
     radial-gradient(
       ellipse 26rem 24rem at 88% 78%,
-      rgb(var(--ui-primary) / 0.07),
+      rgb(from var(--ui-primary) r g b / 0.07),
       transparent 75%
     );
 }

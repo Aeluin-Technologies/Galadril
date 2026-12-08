@@ -183,16 +183,16 @@ const {
                 )
               }}
             </p>
-            <UiButton
-              type="button"
-              variant="secondary"
-              :disabled="!domain"
-              class="mt-4 me-3 mb-1"
-              @click="requestDomain"
-              >{{
-                $t("administration.copy.get_verification_instructions")
-              }}</UiButton
-            >
+            <div class="mt-4">
+              <UiButton
+                type="button"
+                variant="secondary"
+                :disabled="!domain"
+                @click="requestDomain"
+              >
+                {{ $t("administration.copy.get_verification_instructions") }}
+              </UiButton>
+            </div>
             <div v-if="challenge" class="mt-5 rounded-xl bg-canvas p-4">
               <h3>
                 {{
@@ -225,14 +225,16 @@ const {
                 </dd>
               </dl>
             </div>
-            <UiButton
-              type="button"
-              :disabled="!challenge"
-              variant="primary"
-              class="mt-5"
-              @click="providerStep = 2"
-              >{{ $t("authentication.continue") }}</UiButton
-            >
+            <div class="mt-4">
+              <UiButton
+                type="button"
+                :disabled="!challenge"
+                variant="primary"
+                @click="providerStep = 2"
+              >
+                {{ $t("authentication.continue") }}
+              </UiButton>
+            </div>
           </div>
           <div v-else-if="providerStep === 2">
             <h3>

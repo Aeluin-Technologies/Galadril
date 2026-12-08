@@ -1,4 +1,6 @@
 import { required } from "./support.ts";
+import { readFile, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { graphQL } from "./graphql-fixture.ts";
 import { record, text, parseObject } from "../shared/records.ts";
 import { expect, type Page } from "@playwright/test";
@@ -6,6 +8,7 @@ import { test } from "../../testing/browser-test.ts";
 import AxeBuilder from "@axe-core/playwright";
 import { parse, Kind } from "graphql";
 import type { GenerationReplay } from "../app/utils/pengolo-api.ts";
+import type { ChartSpec } from "../app/utils/pengolo-markdown.ts";
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => console.error(error.stack));
@@ -22,7 +25,15 @@ async function mockDashboard(
   } = {},
 ) {
   const shell = await page.request.get("/login");
-  for (const path of ["/pengolo", "/pengolo?*", "/pengolo/*", "/settings/sso"])
+  for (const path of [
+    "/pengolo",
+    "/pengolo?*",
+    "/pengolo/*",
+    "/settings/sso",
+    "/builder",
+    "/ontology",
+    "/pipeline",
+  ])
     await page.route(`**${path}`, (route) =>
       route.request().isNavigationRequest()
         ? route.fulfill({ response: shell })
@@ -800,6 +811,14 @@ test("access map connections expose names and actions to keyboard users", async 
     exact: true,
   });
   await expect(membership).toBeVisible({ timeout: 5_000 });
+  const gridMarks = map.locator("pattern circle");
+  await map.evaluate((element) => {
+    element.style.setProperty("--ui-layer-border", "#637985");
+  });
+  await expect(gridMarks).toHaveCSS("fill", "rgb(99, 121, 133)");
+  await map.evaluate((element) => {
+    element.style.removeProperty("--ui-layer-border");
+  });
   await expect(
     map.getByRole("group", {
       name: "From Role: analyst to Document: Quarterly report. 2 permissions.",
@@ -1840,6 +1859,302 @@ test("library explains an extraction credential failure and keeps the document a
   });
 });
 
+test("Studio serves Galadril amber in its shell and primary actions", async ({
+  page,
+}, info) => {
+  await mockDashboard(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-ui-theme",
+    "galadril",
+  );
+  const action = page.getByRole("link", { name: "Create a flow" });
+  const shell = page.locator("[data-ui=shell-header]");
+  await expect(action).toHaveCSS("background-color", "rgb(245, 158, 11)");
+  await expect(action).toHaveCSS("color", "rgb(22, 22, 22)");
+  const shellBackground = () =>
+    shell.evaluate((element) => {
+      const styles = getComputedStyle(element);
+      return {
+        token: styles.getPropertyValue("--cds-background").trim(),
+        background: styles.backgroundColor,
+      };
+    });
+  const amberShell = await shellBackground();
+  expect(amberShell.token).toBe("#161616");
+  const statusTokens = () =>
+    page.evaluate(() => {
+      const styles = getComputedStyle(document.documentElement);
+      return [
+        "--ui-info",
+        "--ui-success",
+        "--ui-warning",
+        "--ui-danger",
+        "--ui-chart-color-1",
+      ].map((name) => styles.getPropertyValue(name).trim());
+    });
+  const amberStatus = await statusTokens();
+  expect(new Set(amberStatus).size).toBe(5);
+  expect(amberStatus).not.toContain("");
+  await page.evaluate(() => delete document.documentElement.dataset.uiTheme);
+  await expect(action).toHaveCSS("background-color", "rgb(15, 98, 254)");
+  expect(await statusTokens()).toEqual(amberStatus);
+  expect(await shellBackground()).toEqual(amberShell);
+  await page.evaluate(
+    () => (document.documentElement.dataset.uiTheme = "galadril"),
+  );
+  await action.focus();
+  await expect(action).toBeFocused();
+  await expect(action).toHaveCSS("border-top-color", "rgb(120, 53, 15)");
+  await action.hover();
+  await expect(action).toHaveCSS("background-color", "rgb(217, 119, 6)");
+  await page.mouse.move(0, 0);
+  await action.blur();
+  const desktopA11y = await new AxeBuilder({ page })
+    .include("main")
+    .withTags(["wcag2a", "wcag2aa"])
+    .analyze();
+  expect(desktopA11y.violations).toEqual([]);
+  await page.screenshot({
+    path: info.outputPath("studio-amber-home-desktop.png"),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(action).toBeVisible();
+  expect(
+    await page
+      .getByRole("main")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.screenshot({
+    path: info.outputPath("studio-amber-home-mobile.png"),
+  });
+});
+
+test("a new Pengolo project uses the theme while existing projects keep their colors", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/pengolo");
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--ui-project-default-color",
+      "#005d5d",
+    );
+  });
+  await page.getByRole("button", { name: "Projects", exact: true }).hover();
+  await page
+    .getByRole("button", { name: "Create project", exact: true })
+    .click({ timeout: 5000 });
+  const create = page.getByRole("dialog", { name: "Create project" });
+  await create
+    .getByRole("button", { name: "Customize project appearance" })
+    .click();
+  const input = (dialog: typeof create) =>
+    dialog.locator('input[aria-label="Project color"]');
+  await expect(input(create)).toHaveValue("#005d5d");
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await page
+    .getByRole("button", {
+      name: "Options for project Operations",
+      exact: true,
+    })
+    .click();
+  await page.getByRole("menuitem", { name: "Rename and permissions" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit project" });
+  await edit
+    .getByRole("button", { name: "Customize project appearance" })
+    .click();
+  await expect(input(edit)).toHaveValue("#d97706");
+});
+
+test("Studio serves IBM Plex Sans and Mono to the browser", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/pengolo");
+  const loaded = await page.evaluate(async () =>
+    Promise.all(
+      ["Sans", "Mono"].map(async (face) => {
+        const fonts = await document.fonts.load(
+          `14px 'IBM Plex ${face}'`,
+          "Galadril",
+        );
+        return fonts.some((font) => font.status === "loaded");
+      }),
+    ),
+  );
+  expect(loaded).toEqual([true, true]);
+});
+
+test("Dashboard Builder keeps its widgets editable on mobile and preserves their exported layout", async ({
+  page,
+}, info) => {
+  await mockDashboard(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/builder");
+  const indicator = page.getByRole("group", {
+    name: "New Indicator",
+    exact: true,
+  });
+  await indicator.getByRole("button", { name: "Edit", exact: true }).click();
+  const config = page.getByRole("dialog", { name: "Configure: Card" });
+  const title = config.getByRole("textbox", { name: "Title", exact: true });
+  await expect(title).toBeFocused();
+  await title.fill("Processed events");
+  await config
+    .getByRole("textbox", { name: "Value", exact: true })
+    .fill("128,402");
+  await config
+    .getByRole("textbox", { name: "Trend (%)", exact: true })
+    .fill("+12.8");
+  await title.press("Enter");
+  await expect(config).toBeHidden();
+  const metric = page.getByRole("group", {
+    name: "Processed events",
+    exact: true,
+  });
+  await expect(metric.getByText("128,402", { exact: true })).toBeVisible();
+  await expect(metric.getByText("+12.8%", { exact: true })).toBeVisible();
+
+  const addWidget = page.getByRole("button", {
+    name: "Add a widget",
+    exact: true,
+  });
+  for (const [option, widget, message] of [
+    ["Alerts List", "New Alerts", "No alerts to display."],
+    ["Objects List", "New Objects", "No objects to display."],
+  ]) {
+    await addWidget.click();
+    await page.getByRole("menuitem", { name: option, exact: true }).click();
+    await expect(
+      page.getByRole("group", { name: widget, exact: true }).getByText(message),
+    ).toBeVisible();
+  }
+  const exportDashboard = async () => {
+    const pending = page.waitForEvent("download");
+    await page
+      .getByRole("button", { name: "Save Dashboard", exact: true })
+      .click();
+    return parseObject(await readFile(await (await pending).path(), "utf8"));
+  };
+  const desktopExport = await exportDashboard();
+  expect(desktopExport).toMatchObject({
+    layout: expect.arrayContaining([
+      expect.objectContaining({
+        type: "Card",
+        config: {
+          title: "Processed events",
+          value: "128,402",
+          trend: "+12.8",
+          iconRef: "ChartBarIcon",
+        },
+      }),
+    ]),
+  });
+  await page.screenshot({
+    path: info.outputPath("studio-builder-widgets-desktop.png"),
+    fullPage: true,
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const canvas = page.getByRole("region", { name: "Dashboard canvas" });
+  const objects = page.getByRole("group", { name: "New Objects", exact: true });
+  await expect
+    .poll(async () => {
+      const [metricBounds, objectBounds, canvasBounds] = await Promise.all([
+        metric.boundingBox(),
+        objects.boundingBox(),
+        canvas.boundingBox(),
+      ]);
+      if (!metricBounds || !objectBounds || !canvasBounds) return null;
+
+      return {
+        aligned:
+          Math.abs(metricBounds.x - objectBounds.x) < 1 &&
+          Math.abs(metricBounds.width - objectBounds.width) < 1,
+        fullWidth: metricBounds.width > canvasBounds.width * 0.85,
+        stacked: metricBounds.y + metricBounds.height <= objectBounds.y,
+        fits: await canvas.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth,
+        ),
+      };
+    })
+    .toEqual({ aligned: true, fullWidth: true, stacked: true, fits: true });
+  const editObjects = objects.getByRole("button", {
+    name: "Edit",
+    exact: true,
+  });
+  await editObjects.press("Enter");
+  const objectsConfig = page.getByRole("dialog", {
+    name: "Configure: Objects",
+  });
+  const objectsTitle = objectsConfig.getByRole("textbox", {
+    name: "Component Title",
+  });
+  await expect(objectsTitle).toBeFocused();
+  await expect(objectsTitle).toHaveValue("New Objects");
+  await page.keyboard.press("Escape");
+  await expect(objectsConfig).toBeHidden();
+  await expect(editObjects).toBeFocused();
+  expect(await exportDashboard()).toEqual(desktopExport);
+  await page.screenshot({
+    path: info.outputPath("studio-builder-widgets-mobile.png"),
+    fullPage: true,
+  });
+});
+
+test("the Dashboard Builder toolbar moves widgets on the desktop grid", async ({
+  page,
+}) => {
+  await mockDashboard(page);
+  await page.goto("/builder");
+  const metric = page.getByRole("group", {
+    name: "New Indicator",
+    exact: true,
+  });
+  const handle = metric.locator(".builder-widget__handle");
+  await expect(handle).toBeVisible();
+  const initial = await metric.boundingBox();
+  const grab = await handle.boundingBox();
+  if (!initial || !grab) throw new Error("Missing dashboard drag handle");
+  const x = grab.x + grab.width / 2;
+  const y = grab.y + grab.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + initial.width / 2, y, { steps: 6 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await metric.boundingBox())?.x ?? 0)
+    .toBeGreaterThan(initial.x);
+});
+
+test("Dashboard Builder renders its map on a named Carbon layer", async ({
+  page,
+}, info) => {
+  await mockDashboard(page);
+  await page.goto("/builder");
+  const addWidget = page.getByRole("button", { name: "Add a widget" });
+  await expect(addWidget).toBeVisible();
+  await addWidget.click();
+  const mapWidget = page.getByRole("menuitem", {
+    name: "World Map",
+    exact: true,
+  });
+  await expect(mapWidget).toBeVisible();
+  await mapWidget.click();
+  const map = page.getByRole("region", { name: "Global Supply Chain" });
+  await expect(map.locator("canvas").first()).toBeVisible();
+  await expect(map.getByText("Click a country to drill down")).toHaveCount(0);
+  await expect(map.getByRole("status")).toHaveCount(0);
+  await expect(map).toHaveCSS("border-radius", "0px");
+  await map.screenshot({
+    path: info.outputPath("studio-builder-carbon-map.png"),
+  });
+});
+
 const chatFixtureId = "a".repeat(32);
 function chatFixture(modelAlias = "small", generation: string | null = null) {
   return {
@@ -1873,6 +2188,108 @@ function chatFixture(modelAlias = "small", generation: string | null = null) {
     },
   };
 }
+
+const deliveryChart = {
+  type: "bar",
+  title: "Workspace deliveries",
+  labels: ["Monday", "Tuesday"],
+  series: [{ name: "Deliveries", values: [0, 12] }],
+} satisfies ChartSpec;
+
+const chartChat = (charts: readonly ChartSpec[] = [deliveryChart]) => {
+  const chat = chatFixture("fixture");
+  const message = {
+    ...chat.data.messages.items[0],
+    text: charts
+      .map(
+        (chart) =>
+          "\x60\x60\x60chart\n" + JSON.stringify(chart) + "\n\x60\x60\x60",
+      )
+      .join("\n\n"),
+  };
+  return {
+    ...chat,
+    data: { ...chat.data, messages: { items: [message], after: null } },
+  };
+};
+
+test("Measure the production CSS loaded by Studio pages", async ({
+  page,
+}, info) => {
+  test.skip(
+    process.env.GALADRIL_UI_TEST_DEV === "1",
+    "requires production CSS assets",
+  );
+  const chat = chartChat();
+  await mockDashboard(page, [], { activeChat: chat, pengoloChat: chat });
+  const measure = async (label: string) => {
+    const snapshot = await page.evaluate(() => ({
+      urls: [
+        ...new Set(
+          performance
+            .getEntriesByType("resource")
+            .map(({ name }) => name)
+            .filter((url) => new URL(url).pathname.endsWith(".css")),
+        ),
+      ],
+      linked: Array.from(document.styleSheets, (sheet) => sheet.href),
+      inlineCss: Array.from(
+        document.querySelectorAll("style"),
+        (style) => style.textContent,
+      ).join("\n"),
+    }));
+    const assets = await Promise.all(
+      snapshot.urls.map(async (url) => {
+        const response = await page.request.get(url);
+        expect(response.ok()).toBe(true);
+        const body = await response.body();
+        const content = body.toString("utf8");
+        return {
+          asset: new URL(url).pathname,
+          raw: body.byteLength,
+          gzip: gzipSync(body).byteLength,
+          carbonCore: content.includes(".cds--btn"),
+          carbonCharts: content.includes(".cds--chart-holder"),
+          tailwind: content.includes("--tw-translate-x"),
+          stylesheet: snapshot.linked.includes(url),
+        };
+      }),
+    );
+    return { label, assets, inlineRaw: Buffer.byteLength(snapshot.inlineCss) };
+  };
+
+  const pages = [];
+  for (const [label, url, title] of [
+    ["Home", "/", "Get started with Galadril"],
+    ["Registry", "/ontology", "Ontologies"],
+    ["Pipelines", "/pipeline", "Pipelines"],
+    ["Builder", "/builder", "Dashboard builder"],
+  ]) {
+    await page.goto(url);
+    await expect(
+      page.getByRole("heading", { name: title, level: 1 }),
+    ).toBeVisible();
+    pages.push(await measure(label));
+  }
+  await page.getByRole("button", { name: "Add a widget" }).click();
+  await page.getByRole("menuitem", { name: "Line Chart", exact: true }).click();
+  await expect(
+    page.getByText("No data to display.", { exact: true }),
+  ).toBeVisible();
+  pages.push(await measure("Builder with a chart"));
+
+  await page.goto("/pengolo/" + chatFixtureId);
+  const figure = page.getByRole("figure", { name: deliveryChart.title });
+  await expect(
+    figure.getByRole("img", { name: deliveryChart.title }),
+  ).toBeVisible();
+  pages.push(await measure("Pengolo with a chart"));
+  await writeFile(
+    info.outputPath("studio-production-css.json"),
+    JSON.stringify(pages, null, 2),
+  );
+});
+
 const questionFixture = {
   type: "question",
   id: "question-fixture",
@@ -1894,6 +2311,106 @@ const questionFixture = {
     },
   ],
 };
+
+test("Pengolo charts use the live categorical palette and retain exact values and exports", async ({
+  page,
+}) => {
+  const withChart = chartChat();
+  await mockDashboard(page, [], {
+    activeChat: withChart,
+    pengoloChat: withChart,
+  });
+  await page.goto("/pengolo/" + chatFixtureId);
+  const figure = page.getByRole("figure", { name: deliveryChart.title });
+  const graph = figure.getByRole("img", { name: deliveryChart.title });
+  const hasFill = (color: string) =>
+    graph.evaluate(
+      (element, value) =>
+        Array.from(element.querySelectorAll("rect, path")).some(
+          (shape) => getComputedStyle(shape).fill === value,
+        ),
+      color,
+    );
+  await expect(graph).toBeVisible();
+  await expect.poll(() => hasFill("rgb(105, 41, 196)")).toBe(true);
+  await page.evaluate(() => {
+    document.documentElement.dataset.uiTheme = "galadril";
+  });
+  await expect.poll(() => hasFill("rgb(105, 41, 196)")).toBe(true);
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--ui-chart-color-1", "#007d79");
+  });
+  await expect.poll(() => hasFill("rgb(0, 125, 121)")).toBe(true);
+
+  const png = page.waitForEvent("download");
+  await figure.getByRole("button", { name: "Download image" }).click();
+  const image = await png;
+  expect(image.suggestedFilename()).toBe("pengolo-chart.png");
+  expect(
+    (await readFile(await image.path())).subarray(0, 8).toString("hex"),
+  ).toBe("89504e470d0a1a0a");
+  await figure.getByRole("button", { name: "View as table" }).click();
+  await expect(
+    figure.getByRole("cell", { name: "0", exact: true }),
+  ).toBeVisible();
+  await expect(
+    figure.getByRole("cell", { name: "12", exact: true }),
+  ).toBeVisible();
+  await expect(
+    figure.getByRole("button", { name: "Download image" }),
+  ).toBeDisabled();
+  const spreadsheet = page.waitForEvent("download");
+  await figure.getByRole("button", { name: "Download Excel" }).click();
+  expect((await spreadsheet).suggestedFilename()).toBe("pengolo-chart.xlsx");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await figure.getByRole("button", { name: "View chart" }).click();
+  await expect(graph).toBeVisible();
+  expect(
+    await figure.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+});
+
+test("Pengolo renders Carbon line, pie and donut charts and keeps multi-series pie charts available", async ({
+  page,
+}) => {
+  const charts: ChartSpec[] = [
+    { ...deliveryChart, title: "Daily trend", type: "line" },
+    { ...deliveryChart, title: "Delivery share", type: "pie" },
+    { ...deliveryChart, title: "Delivery shares by day", type: "donut" },
+    {
+      ...deliveryChart,
+      title: "Multiple distributions",
+      type: "pie",
+      series: [...deliveryChart.series, { name: "Requests", values: [9, 2] }],
+    },
+  ];
+  const chat = chartChat(charts);
+  await mockDashboard(page, [], { activeChat: chat, pengoloChat: chat });
+  await page.goto("/pengolo/" + chatFixtureId);
+  for (const name of [
+    "Daily trend",
+    "Delivery share",
+    "Delivery shares by day",
+  ]) {
+    const figure = page.getByRole("figure", { name, exact: true });
+    await expect(figure.getByRole("img", { name, exact: true })).toBeVisible();
+    await expect(
+      figure.getByRole("button", { name: "Download image" }),
+    ).toBeEnabled();
+  }
+  const combined = page.getByRole("figure", { name: "Multiple distributions" });
+  await expect(combined.locator("canvas").first()).toBeVisible();
+  await combined.getByRole("button", { name: "View as table" }).click();
+  await expect(
+    combined.getByRole("columnheader", { name: "Requests" }),
+  ).toBeVisible();
+  await expect(
+    combined.getByRole("cell", { name: "9", exact: true }),
+  ).toBeVisible();
+});
 
 test("Pengolo interleaves collapsed checks with a readable timeline and risk table", async ({
   page,

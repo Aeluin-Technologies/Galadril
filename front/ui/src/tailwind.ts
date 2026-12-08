@@ -5,6 +5,14 @@ const names = [
   "surface",
   "surface-muted",
   "surface-hover",
+  "layer",
+  "layer-hover",
+  "layer-border",
+  "field",
+  "shell",
+  "shell-text",
+  "shell-hover",
+  "shell-focus",
   "border",
   "border-control",
   "foreground",
@@ -31,7 +39,10 @@ export default {
   theme: {
     extend: {
       colors: Object.fromEntries(
-        names.map((name) => [name, `rgb(var(--ui-${name}) / <alpha-value>)`]),
+        names.map((name) => [
+          name,
+          `rgb(from var(--ui-${name}) r g b / calc(alpha * <alpha-value>))`,
+        ]),
       ),
       borderRadius: {
         control: "var(--ui-radius-control)",
@@ -46,6 +57,13 @@ export default {
       transitionDuration: {
         fast: "var(--ui-duration-fast)",
         ui: "var(--ui-duration)",
+      },
+      fontFamily: {
+        sans: ["var(--ui-font-sans)"],
+        mono: ["var(--ui-font-mono)"],
+      },
+      transitionTimingFunction: {
+        ui: "var(--ui-ease-productive)",
       },
       fontSize: {
         "ui-meta": ["12px", "16px"],

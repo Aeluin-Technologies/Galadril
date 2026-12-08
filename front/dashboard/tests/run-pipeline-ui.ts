@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { resolve, join, dirname } from "node:path";
+import { delimiter, resolve, join, dirname } from "node:path";
 import { stageFrontend } from "../../testing/stage.ts";
 import { createServer } from "node:net";
 
@@ -9,6 +9,9 @@ process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
 const environment: NodeJS.ProcessEnv = {
   ...process.env,
+  NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]
+    .filter(Boolean)
+    .join(delimiter),
   GALADRIL_UI_TEST_SOURCE_ROOT: resolve(process.cwd(), ".."),
 };
 if (!environment.GALADRIL_UI_TEST_ORIGIN) {

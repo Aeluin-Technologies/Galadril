@@ -1,13 +1,26 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { resolve, join } from "node:path";
+import { delimiter, dirname, resolve, join } from "node:path";
 import { stageFrontend } from "../../testing/stage.ts";
 import { createServer } from "node:net";
 
 const stage = stageFrontend(resolve(process.cwd(), ".."), "dashboard");
 process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
-const environment = { ...process.env };
+const requireUi = createRequire(resolve(stage.path, "../ui/package.json"));
+const fontRoots = ["@ibm/plex-sans", "@ibm/plex-mono"].map((name) =>
+  dirname(requireUi.resolve(`${name}/package.json`)),
+);
+const environment: NodeJS.ProcessEnv = {
+  ...process.env,
+  GALADRIL_UI_TEST_FONT_ROOTS: fontRoots.join(delimiter),
+  NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]
+    .filter(Boolean)
+    .join(delimiter),
+};
+if (environment.GALADRIL_UI_CSS_REPORT === "1") {
+  environment.GALADRIL_UI_TEST_DEV = "0";
+}
 if (!environment.GALADRIL_UI_TEST_ORIGIN) {
   if (environment.GALADRIL_UI_TEST_DEV !== "1")
     environment.GALADRIL_BROWSER_ASSETS = join(

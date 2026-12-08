@@ -41,3 +41,9 @@ These rules extend the repository instructions for all files under `front/`.
   changes require link and consistency review rather than artificial unit tests.
 * Expose checks through Bazel. Validate changed shared controls across consumers
   and verify visual changes in a browser. Report failures and missing evidence.
+
+## Skill routing
+
+* Use `$galadril-design-system` for shared visual components and tokens, `$galadril-frontend-engineering` for Vue and Nuxt integration, and `$galadril-design-engineering` for interactions and prototypes.
+* Use `$galadril-ui-review` for independent browser and accessibility review and `$galadril-data-visualization` for charts and maps.
+* Follow [the active design charter](DESIGN_SYSTEM.md). The [Carbon reference](../.agents/references/design/CARBON.md) describes the implemented integration. Keep the charter and executable tokens synchronized. Use Tailwind for composition and shared semantic utilities.

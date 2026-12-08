@@ -303,14 +303,14 @@ watch(
   width: 100%;
   margin-top: 0.4rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid #d4d4d8;
-  border-radius: 0.5rem;
-  background: white;
-  color: #27272a;
+  border: 1px solid var(--ui-border-control);
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-field);
+  color: var(--ui-foreground);
   font-size: 0.875rem;
 }
 .admin-input:focus-visible {
-  outline: 2px solid #d97706;
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
 }
 fieldset:disabled {

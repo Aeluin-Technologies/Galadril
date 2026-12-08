@@ -428,7 +428,7 @@ async function respond(question: VisibleQuestion, cancelled = false) {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
   font-size: 0.8125rem;
 }
 .p-agent-typing {
@@ -465,9 +465,9 @@ async function respond(question: VisibleQuestion, cancelled = false) {
   }
 }
 .p-agent-warning {
-  border-left: 3px solid var(--p-accent, #b96713);
+  border-inline-start: 3px solid var(--ui-warning);
   padding: 0.5rem 0.75rem;
-  color: var(--p-muted, #737373);
+  color: var(--ui-muted);
 }
 .p-agent-activity svg {
   width: 1rem;
@@ -475,10 +475,10 @@ async function respond(question: VisibleQuestion, cancelled = false) {
   flex: none;
 }
 .p-agent-question {
-  border: 1px solid rgb(var(--ui-border));
+  border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-panel);
   padding: 0.625rem 0.75rem;
-  background: rgb(var(--ui-surface));
+  background: var(--ui-surface);
 }
 .p-agent-activity h2 {
   font-size: 0.875rem;
@@ -504,15 +504,15 @@ async function respond(question: VisibleQuestion, cancelled = false) {
     opacity 0.2s ease;
 }
 .p-agent-plan li[data-status="completed"] {
-  color: var(--p-muted, #737373);
+  color: var(--ui-muted);
 }
 .p-agent-plan li[data-status="completed"] > svg {
-  color: rgb(var(--ui-success));
+  color: var(--ui-success);
 }
 .p-agent-activity small {
   display: block;
   font-size: 0.75rem;
-  color: var(--p-muted, #737373);
+  color: var(--ui-muted);
   margin-top: 0.15rem;
 }
 .p-agent-question fieldset {
@@ -534,7 +534,7 @@ async function respond(question: VisibleQuestion, cancelled = false) {
 .p-agent-custom-answer summary {
   width: fit-content;
   cursor: pointer;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
   margin-bottom: 0.25rem;
 }
 .p-agent-option {
@@ -548,10 +548,10 @@ async function respond(question: VisibleQuestion, cancelled = false) {
   cursor: pointer;
 }
 .p-agent-option:has(input:checked) {
-  background: rgb(var(--ui-primary-subtle));
+  background: var(--ui-primary-subtle);
 }
 .p-agent-option:hover:not(:has(input:checked)) {
-  background: rgb(var(--ui-surface-muted));
+  background: var(--ui-surface-muted);
 }
 .p-agent-option > span:last-child {
   min-width: 0;

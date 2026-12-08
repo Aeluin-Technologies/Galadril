@@ -287,7 +287,7 @@ export function accessGraphLayout(
         : (relationshipLabels[edge.relations[0] ?? ""] ?? "Connected to"),
     data: { relations: edge.relations },
     type: "smoothstep",
-    style: { stroke: "rgb(var(--ui-primary-foreground))" },
+    style: { stroke: "var(--ui-primary-foreground)" },
   }));
   return { nodes, edges, truncated: graph.truncated === true };
 }

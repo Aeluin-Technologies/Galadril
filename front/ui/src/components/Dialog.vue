@@ -21,6 +21,7 @@ const props = withDefaults(
     closeLabel?: string;
     dismissible?: boolean;
     size?: "default" | "wide";
+    presentation?: "modal" | "tearsheet" | "command";
     placement?: "center" | "right";
     modal?: boolean;
   }>(),
@@ -28,6 +29,7 @@ const props = withDefaults(
     closeLabel: "Close dialog",
     dismissible: true,
     size: "default",
+    presentation: "modal",
     placement: "center",
     modal: true,
   },
@@ -166,50 +168,75 @@ onBeforeUnmount(() => {
       ref="dialog"
       tabindex="-1"
       data-ui="dialog"
-      :class="
-        placement === 'right'
-          ? 'fixed inset-y-0 right-0 z-[70] m-0 ml-auto h-dvh max-h-dvh w-full max-w-xl rounded-none'
-          : [
-              size === 'wide' ? 'max-w-6xl' : 'max-w-lg',
-              'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] rounded-dialog',
-            ]
-      "
+      :class="[
+        presentation === 'tearsheet'
+          ? 'ui-dialog--tearsheet'
+          : presentation === 'command'
+            ? 'ui-dialog--command'
+            : placement === 'right'
+              ? 'fixed inset-y-0 right-0 z-[70] m-0 ml-auto h-dvh max-h-dvh w-full max-w-xl rounded-none'
+              : [
+                  size === 'wide' ? 'max-w-6xl' : 'max-w-lg',
+                  'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] rounded-dialog',
+                ],
+        presentation === 'modal' &&
+          'overflow-y-auto border border-border bg-surface p-0 text-foreground shadow-dialog',
+      ]"
       :aria-labelledby="`${id}-title`"
       :aria-describedby="description ? `${id}-description` : undefined"
-      class="overflow-y-auto border border-border bg-surface p-0 text-foreground shadow-dialog"
       @cancel.prevent="close"
       @click="backdrop"
       @keydown="keydown"
     >
       <header
-        class="flex items-start justify-between gap-4 border-b border-border px-6 py-5"
+        :class="
+          presentation === 'command'
+            ? 'sr-only'
+            : presentation === 'tearsheet'
+              ? 'ui-dialog__heading'
+              : 'flex items-start justify-between gap-4 border-b border-border px-6 py-5'
+        "
       >
         <div class="min-w-0 flex-1">
           <h2
             :id="`${id}-title`"
-            class="text-ui-section font-semibold [overflow-wrap:anywhere]"
+            :class="
+              presentation === 'tearsheet'
+                ? 'ui-dialog__title'
+                : 'text-ui-section font-semibold [overflow-wrap:anywhere]'
+            "
           >
             {{ title }}
           </h2>
           <p
             v-if="description"
             :id="`${id}-description`"
-            class="mt-2 text-ui text-muted"
+            :class="
+              presentation === 'tearsheet'
+                ? 'ui-dialog__description'
+                : 'mt-2 text-ui text-muted'
+            "
           >
             {{ description }}
           </p>
         </div>
         <IconButton
-          v-if="dismissible"
+          v-if="dismissible && presentation !== 'command'"
           :icon="XMarkIcon"
           :label="closeLabel"
           @click="close"
         />
       </header>
-      <div class="p-6"><slot /></div>
+      <div :class="presentation === 'modal' ? 'p-6' : 'ui-dialog__body'">
+        <slot />
+      </div>
       <footer
         v-if="$slots.footer"
-        class="flex flex-wrap justify-end gap-3 border-t border-border bg-canvas px-6 py-4"
+        :class="
+          presentation === 'tearsheet'
+            ? 'ui-dialog__actions'
+            : 'flex flex-wrap justify-end gap-3 border-t border-border bg-canvas px-6 py-4'
+        "
       >
         <slot name="footer" />
       </footer>

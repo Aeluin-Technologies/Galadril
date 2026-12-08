@@ -101,7 +101,7 @@ const preview = computed(() => {
     document:
       '<!doctype html><html lang="en"><head><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src ' +
       imagePolicy +
-      '"><style>body{font:14px system-ui;color:#17212f;margin:12px;overflow-wrap:anywhere;white-space:pre-line}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>' +
+      '"><style>body{font:14px system-ui;color:CanvasText;margin:12px;overflow-wrap:anywhere;white-space:pre-line}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>' +
       content +
       "</body></html>",
   };
