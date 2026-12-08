@@ -396,3 +396,47 @@ fn resolver_entry_attests_the_exact_kafka_envelope()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn entry_admission_retries_only_unavailable_gateway()
+-> Result<(), Box<dyn Error>> {
+    use std::cell::Cell;
+
+    let attempts = Cell::new(0);
+    retry_entry_admission([Duration::ZERO; 2], || {
+        let attempt = attempts.get() + 1;
+        attempts.set(attempt);
+
+        async move {
+            if attempt < 3 {
+                Err(GolError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+    })
+    .await?;
+    assert_eq!(attempts.get(), 3);
+
+    for expected in
+        [GolError::Denied, GolError::Invalid, GolError::Unavailable]
+    {
+        attempts.set(0);
+        let result = retry_entry_admission([Duration::ZERO; 2], || {
+            attempts.set(attempts.get() + 1);
+            async { Err::<(), _>(expected) }
+        })
+        .await;
+        assert!(matches!(result, Err(error) if error == expected));
+        assert_eq!(
+            attempts.get(),
+            if expected == GolError::Unavailable {
+                3
+            } else {
+                1
+            }
+        );
+    }
+
+    Ok(())
+}

@@ -627,6 +627,27 @@ fn subscription_matches(
             .all(|partition| topics.contains(partition.topic()))
 }
 
+/// Repeats only admission, before acquiring any publication permit.
+async fn retry_entry_admission<T, F>(
+    delays: impl IntoIterator<Item = Duration>,
+    mut authorize: impl FnMut() -> F,
+) -> Result<T, GolError>
+where
+    F: std::future::Future<Output = Result<T, GolError>>,
+{
+    for delay in delays {
+        match authorize().await {
+            Err(GolError::Unavailable) => {
+                tracing::warn!(event.name = "vision.ingress.admission.retry");
+                tokio::time::sleep(delay).await;
+            },
+            result => return result,
+        }
+    }
+
+    authorize().await
+}
+
 async fn publish_entry(
     catalogue: &PublicationCatalog,
     gate: &GolPublicationGate<impl crate::authorization::AuthorizationPort>,
@@ -656,9 +677,17 @@ async fn publish_entry(
     };
     let recipient = scope()?;
     let token = command.admission().ok_or(GolError::Invalid)?;
-    let admitted = gate
-        .authorize_before_claim(scope()?, CommandAdmission::Admission(token))
-        .await?;
+    let admitted = retry_entry_admission(
+        [Duration::from_millis(250), Duration::from_secs(1)],
+        || async {
+            gate.authorize_before_claim(
+                scope()?,
+                CommandAdmission::Admission(token),
+            )
+            .await
+        },
+    )
+    .await?;
     let mut handoff = GolHandoff::new(&recipient, command.event_id());
     if let Some(input) =
         entry_input_digest(route, &command, gate.has_handoff_issuer())?
