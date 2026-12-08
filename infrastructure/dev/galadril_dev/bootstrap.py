@@ -281,6 +281,20 @@ class Bootstrap:
                 "DOCUMENT_COMPILER_S3_BUCKET": "galadril-document-compiler",
             }
         )
+        worker_settings = (
+            "GALADRIL_VISION_WORKER_CONFIG_PATH",
+            "GALADRIL_VISION_PROFILES_PATH",
+            "GALADRIL_VISION_SCIENTIFIC_CONNECTORS_PATH",
+            "VISION_DATABASE_URL",
+        )
+        configured = [name for name in worker_settings if env.get(name)]
+        if configured and len(configured) != len(worker_settings):
+            raise BootstrapError(
+                "Vision Local needs a worker config, immutable profiles, "
+                "scientific connectors, and an application database URL"
+            )
+        if configured:
+            env["COMPOSE_PROFILES"] += ",vision-local-worker"
         env["AUTH_ISSUER"] = (
             env["AUTH_PUBLIC_ORIGIN"] + "/"
             if env.get("GALADRIL_DEV_PUBLIC_ORIGIN")
@@ -529,6 +543,49 @@ class Bootstrap:
             self.state / "connectors.yaml",
             yaml.safe_dump(config, sort_keys=False).encode(),
         )
+
+        postgres = mapping(connectors["postgres"])
+        relay_connectors = {
+            "postgres": {
+                key: postgres[key]
+                for key in (
+                    "host",
+                    "database",
+                    "maintenance_user",
+                    "maintenance_password",
+                )
+            },
+            "kafka": {"brokers": mapping(connectors["kafka"])["brokers"]},
+            "spicedb": mapping(connectors["spicedb"]),
+            "telemetry": mapping(connectors["telemetry"]),
+        }
+        migration_connectors = {
+            "postgres": {
+                key: value
+                for key, value in postgres.items()
+                if key not in {"maintenance_user", "maintenance_password"}
+            },
+        }
+        for variable, filename, role_connectors in (
+            (
+                "GALADRIL_VISION_POSTGRES_CONFIG_PATH",
+                "vision-postgres.yaml",
+                migration_connectors,
+            ),
+            (
+                "GALADRIL_VISION_RELAY_CONFIG_PATH",
+                "vision-relay.yaml",
+                relay_connectors,
+            ),
+        ):
+            path = self.state / filename
+            write(
+                path,
+                yaml.safe_dump(
+                    {"connectors": role_connectors}, sort_keys=False
+                ).encode(),
+            )
+            env.setdefault(variable, str(path))
 
     def _envoy(self, env: dict[str, str]) -> None:
         raw_config = cast(

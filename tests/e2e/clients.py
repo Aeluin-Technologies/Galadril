@@ -6,12 +6,12 @@ import asyncio
 import ssl
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import Event
 from typing import Protocol, cast, runtime_checkable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import UUID, uuid4, uuid5
 
 import aioboto3
@@ -20,6 +20,8 @@ import httpx
 import psycopg
 from assertions import (
     eventually,
+    is_json_object,
+    iter_json_objects,
     require_mapping,
     require_sequence,
     tempo_error_spans,
@@ -44,6 +46,7 @@ from confluent_kafka import (
     KafkaError,
     KafkaException,
     Producer,
+    TopicPartition,
 )
 from confluent_kafka import (
     Message as KafkaMessage,
@@ -58,7 +61,8 @@ from galadril_pipeline.events import (
 )
 from galadril_registry_api import registry_pb2
 from google.protobuf.message import Message
-from pydantic import ConfigDict, JsonValue, TypeAdapter
+from psycopg import sql
+from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from infrastructure.envoy.testing import identity_files
 
@@ -124,8 +128,9 @@ class DerivedPipelineState:
 class S3ObjectEvidence:
     """Trusted metadata and tags persisted by Gateway on the final object."""
 
-    metadata: Mapping[str, str]
+    metadata: Mapping[str, str] = field(repr=False)
     tags: Mapping[str, str]
+    etag: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,6 +446,16 @@ class SpiceDBProbe:
 
     async def source_raw_id(self, entity_id: str) -> str | None:
         """Reads the derived entity's exact raw lineage edge."""
+        async with aclosing(self._entity_sources(entity_id)) as sources:
+            return await anext(sources, None)
+
+    async def entity_source_raw_ids(self, entity_id: str) -> frozenset[str]:
+        """Read all raw lineage edges for a derived entity."""
+        return frozenset(
+            [source async for source in self._entity_sources(entity_id)]
+        )
+
+    async def _entity_sources(self, entity_id: str) -> AsyncGenerator[str]:
         stream = self._client.ReadRelationships(
             ReadRelationshipsRequest(
                 consistency=Consistency(fully_consistent=True),
@@ -456,8 +471,7 @@ class SpiceDBProbe:
         async for response in stream:
             relationship = response.relationship
             if relationship.subject.object.object_type == "raw":
-                return relationship.subject.object.object_id
-        return None
+                yield relationship.subject.object.object_id
 
     async def event_sources(self) -> dict[str, str]:
         """Reads the complete event-to-raw lineage graph for this isolated tenant."""
@@ -571,6 +585,35 @@ async def _fetch_probe_rows(
 ) -> Sequence[tuple[object, ...]]:
     """Treat driver values as opaque until the query's result is checked."""
     return await cursor.fetchall()
+
+
+async def prepare_ray_journal(
+    *, database: str, owner: str, password: str, schema: bytes
+) -> None:
+    """Install the isolated controller-only Ray journal for a Vision test."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN, autocommit=True
+    ) as host:
+        await host.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(owner), sql.Literal(password)
+            )
+        )
+        await host.execute(
+            sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                sql.Identifier(database), sql.Identifier(owner)
+            )
+        )
+        await host.execute(
+            sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(
+                sql.Identifier(database)
+            )
+        )
+
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN, user=owner, password=password, dbname=database
+    ) as connection:
+        await connection.execute(schema, prepare=False)
 
 
 async def read_pipeline_state() -> DerivedPipelineState | None:
@@ -1062,19 +1105,18 @@ async def vision_database_ready() -> bool | None:
 
 def _vision_consumer_groups_have_members(
     member_counts: Mapping[str, int],
+    groups: tuple[str, ...],
 ) -> bool:
     """Requires every ingress and command group to have a live member."""
-    return all(
-        member_counts.get(group_id, 0) > 0
-        for group_id in _VISION_CONSUMER_GROUPS
-    )
+    return all(member_counts.get(group_id, 0) > 0 for group_id in groups)
 
 
-def _query_vision_members(admin: _ConsumerGroupAdmin) -> bool | None:
+def _query_vision_members(
+    admin: _ConsumerGroupAdmin,
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool | None:
     """Read live membership through the typed subset of the Kafka admin API."""
-    futures = admin.describe_consumer_groups(
-        list(_VISION_CONSUMER_GROUPS), request_timeout=3.0
-    )
+    futures = admin.describe_consumer_groups(list(groups), request_timeout=3.0)
     member_counts: dict[str, int] = {}
     try:
         for group_id, future in futures.items():
@@ -1087,10 +1129,16 @@ def _query_vision_members(admin: _ConsumerGroupAdmin) -> bool | None:
             member_counts[group_id] = len(cast(list[object], members))
     except KafkaException:
         return None
-    return True if _vision_consumer_groups_have_members(member_counts) else None
+    return (
+        True
+        if _vision_consumer_groups_have_members(member_counts, groups)
+        else None
+    )
 
 
-def _vision_consumers_ready() -> bool | None:
+def _vision_consumers_ready(
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool | None:
     """Query Redpanda for the live Vision consumer group membership."""
     return _query_vision_members(
         AdminClient(
@@ -1099,11 +1147,14 @@ def _vision_consumers_ready() -> bool | None:
                 "request.timeout.ms": 3000,
                 "socket.timeout.ms": 3000,
             }
-        )
+        ),
+        groups,
     )
 
 
-async def vision_runtime_ready() -> bool:
+async def vision_runtime_ready(
+    groups: tuple[str, ...] = _VISION_CONSUMER_GROUPS,
+) -> bool:
     """Confirms both Vision schema initialization and Kafka membership.
 
     Raises:
@@ -1116,7 +1167,7 @@ async def vision_runtime_ready() -> bool:
 
     if not database_ready:
         raise RuntimeError("Vision PostgreSQL schema is incomplete")
-    if not await asyncio.to_thread(_vision_consumers_ready):
+    if not await asyncio.to_thread(_vision_consumers_ready, groups):
         raise RuntimeError("Vision Kafka consumer groups are not ready")
 
     return True
@@ -1159,9 +1210,11 @@ async def read_s3_object(key: str) -> S3ObjectEvidence | None:
         if status == 404:
             return None
         raise
+    etag: object = head.get("ETag")
     return S3ObjectEvidence(
         metadata=head.get("Metadata", {}),
         tags={item["Key"]: item["Value"] for item in tagging.get("TagSet", [])},
+        etag=etag if isinstance(etag, str) else None,
     )
 
 
@@ -1218,6 +1271,323 @@ def _consume_dead_letter(stopped: Event) -> StepResult:
 async def consume_dead_letter() -> StepResult:
     """Read the isolated tenant's terminal event and close on cancellation."""
     return await _run_kafka_consumer(_consume_dead_letter)
+
+
+class _KafkaOffsetProbe(Protocol):
+    def get_watermark_offsets(
+        self, partition: TopicPartition, timeout: float
+    ) -> tuple[int, int] | None: ...
+
+
+_STREAMING_COMMAND_TOPICS = (
+    "pipeline.commands.cpu.v1",
+    "pipeline.commands.gpu.v1",
+    "pipeline.commands.causal.v1",
+)
+
+
+def require_empty_streaming_command_topics(consumer: _KafkaOffsetProbe) -> None:
+    """Require pristine isolated command topics before releasing a publication."""
+    for topic in _STREAMING_COMMAND_TOPICS:
+        bounds = consumer.get_watermark_offsets(TopicPartition(topic, 0), 3.0)
+        if bounds != (0, 0):
+            raise AssertionError(
+                f"Expected an empty command partition before publication: {topic}"
+            )
+
+
+async def assert_no_streaming_commands() -> None:
+    """Read the real command watermarks without joining a worker consumer group."""
+
+    def inspect_topics() -> None:
+        consumer = Consumer(
+            {
+                "bootstrap.servers": "127.0.0.1:19092",
+                "group.id": f"galadril-e2e-unpublished-{uuid4()}",
+                "enable.auto.commit": False,
+                "allow.auto.create.topics": False,
+            }
+        )
+        try:
+            require_empty_streaming_command_topics(consumer)
+        finally:
+            consumer.close()
+
+    await asyncio.to_thread(inspect_topics)
+
+
+def cpu_topic_offsets(
+    consumer: _KafkaOffsetProbe,
+) -> dict[str, tuple[int, int] | None]:
+    """Returns Kafka end-to-end fixture offsets without reading record contents."""
+    offsets: dict[str, tuple[int, int] | None] = {}
+    for topic in (
+        "s3-notification",
+        "e2e.raw",
+        "pipeline.commands.gpu.v1",
+        "pipeline.results.v1",
+        "pipeline.lineage.v1",
+    ):
+        try:
+            offsets[topic] = consumer.get_watermark_offsets(
+                TopicPartition(topic, 0), 1.0
+            )
+        except KafkaException:
+            offsets[topic] = None
+    return offsets
+
+
+def cpu_notification_matches(payload: bytes, source_key: str) -> bool:
+    """Identifies the isolated lake object without returning its data or name."""
+    try:
+        notification = _JSON.validate_json(payload)
+    except ValidationError:
+        return False
+    if not is_json_object(notification):
+        return False
+    for record in iter_json_objects(notification.get("Records")):
+        event = record.get("eventName")
+        location = record.get("s3")
+        if (
+            not isinstance(event, str)
+            or not event.startswith("s3:ObjectCreated:")
+            or not is_json_object(location)
+        ):
+            continue
+        bucket = location.get("bucket")
+        obj = location.get("object")
+        if (
+            is_json_object(bucket)
+            and bucket.get("name") == "lake"
+            and is_json_object(obj)
+            and isinstance(key := obj.get("key"), str)
+            and unquote(key) == source_key
+        ):
+            return True
+    return False
+
+
+def _observe_cpu_notification(
+    consumer: Consumer,
+    offsets: tuple[int, int] | None,
+    source_key: str,
+    stopped: Event,
+) -> bool | None:
+    """Searches a bounded recent notification window after a result timeout."""
+    if offsets is None:
+        return None
+    low, high = offsets
+    if low == high:
+        return False
+    first = max(low, high - 64)
+    deadline = time.monotonic() + 3.0
+    consumer.assign([TopicPartition("s3-notification", 0, first)])
+    while (
+        not stopped.is_set() and (remaining := deadline - time.monotonic()) > 0
+    ):
+        message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+        if message is None or message.error() is not None:
+            continue
+        offset = message.offset()
+        if type(offset) is not int:
+            continue
+        body = message.value()
+        if (
+            offset < high
+            and isinstance(body, bytes)
+            and cpu_notification_matches(body, source_key)
+        ):
+            return True
+        if offset >= high - 1:
+            return False if first == low else None
+    return None
+
+
+def _consume_cpu_result(
+    offset: int, pipeline: str, source_key: str, step: str, stopped: Event
+) -> tuple[int, StepResult]:
+    consumer = Consumer(
+        {
+            "bootstrap.servers": "127.0.0.1:19092",
+            "group.id": f"galadril-e2e-cpu-output-{uuid4()}",
+            "enable.auto.commit": False,
+            "enable.auto.offset.store": False,
+            "allow.auto.create.topics": False,
+        }
+    )
+    deadline = time.monotonic() + 120.0
+    try:
+        # The CPU fixture provisions a dedicated single-partition result topic.
+        consumer.assign([TopicPartition("pipeline.results.v1", 0, offset)])
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            message = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+            if message is None or message.error() is not None:
+                continue
+            body = message.value()
+            position = message.offset()
+            if not isinstance(body, bytes) or type(position) is not int:
+                raise PipelineExecutionError(
+                    "CPU fixture received an invalid Kafka result"
+                )
+            result = StepResult.model_validate_json(body)
+            if (
+                result.tenant_id != TENANT_ID
+                or result.pipeline != pipeline
+                or result.step != step
+            ):
+                raise PipelineExecutionError(
+                    "Unexpected CPU fixture publication"
+                )
+            return position + 1, result
+        error = PipelineExecutionError(
+            f"CPU fixture did not publish its {step} result"
+        )
+        if not stopped.is_set():
+            offsets = cpu_topic_offsets(consumer)
+            error.add_note(f"CPU fixture Kafka watermarks: {offsets}")
+            try:
+                observed = _observe_cpu_notification(
+                    consumer,
+                    offsets.get("s3-notification"),
+                    source_key,
+                    stopped,
+                )
+            except KafkaException:
+                observed = None
+            error.add_note(
+                f"CPU fixture promotion notification observed: {observed}"
+            )
+        raise error
+    finally:
+        consumer.close()
+
+
+async def consume_cpu_result(
+    offset: int, pipeline: str, source_key: str, *, step: str = "infer"
+) -> tuple[int, StepResult]:
+    """Starts at the exact next offset without waiting for a group rebalance."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_cpu_result(
+            offset, pipeline, source_key, step, stopped
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CpuIngressEvidence:
+    """Numeric broker evidence from one real promoted object and Vision command."""
+
+    notification_offset: int
+    raw_schema_id: int
+    command_offset: int
+
+
+def require_cpu_ingress_command(
+    command: PipelineCommand, pipeline: str, source_key: str
+) -> None:
+    """Requires the durable GOL handoff on the exact released Kafka command."""
+    source = command.payload.get("record")
+    if (
+        command.tenant_id != TENANT_ID
+        or command.pipeline != pipeline
+        or command.step != "infer"
+        or command.step_type is not StepType.INFERENCE
+        or command.resource_class is not ResourceClass.GPU
+        or command.admission is not None
+        or command.lineage is None
+        or not is_json_object(source)
+        or source.get("storage_path") != f"s3://lake/{source_key}"
+    ):
+        raise PipelineExecutionError(
+            "Vision command lost its released source or publication"
+        )
+
+
+def _consume_cpu_ingress(
+    pipeline: str, source_key: str, stopped: Event
+) -> CpuIngressEvidence:
+    consumer = Consumer(
+        {
+            "bootstrap.servers": "127.0.0.1:19092",
+            "group.id": f"galadril-e2e-ingress-observe-{uuid4()}",
+            "enable.auto.commit": False,
+            "allow.auto.create.topics": False,
+        }
+    )
+    notification_offset: int | None = None
+    raw_schema_id: int | None = None
+    command_offset: int | None = None
+    deadline = time.monotonic() + 120.0
+    try:
+        consumer.assign(
+            [
+                TopicPartition(topic, 0, 0)
+                for topic in (
+                    "s3-notification",
+                    "e2e.raw",
+                    "pipeline.commands.gpu.v1",
+                )
+            ]
+        )
+        while (
+            not stopped.is_set()
+            and (remaining := deadline - time.monotonic()) > 0
+        ):
+            record = consumer.poll(min(_KAFKA_POLL_SECONDS, remaining))
+            if record is None or record.error() is not None:
+                continue
+            payload = record.value()
+            offset = record.offset()
+            if not isinstance(payload, bytes) or type(offset) is not int:
+                continue
+            match record.topic():
+                case "s3-notification":
+                    if cpu_notification_matches(payload, source_key):
+                        notification_offset = offset
+                case "e2e.raw":
+                    if len(payload) <= 5 or payload[:1] != b"\x00":
+                        raise PipelineExecutionError(
+                            "Intake did not publish framed Avro"
+                        )
+                    raw_schema_id = int.from_bytes(payload[1:5], "big")
+                    if raw_schema_id <= 0:
+                        raise PipelineExecutionError(
+                            "Intake published an invalid Avro schema ID"
+                        )
+                case "pipeline.commands.gpu.v1":
+                    command = PipelineCommand.model_validate_json(payload)
+                    require_cpu_ingress_command(command, pipeline, source_key)
+                    command_offset = offset
+                case _:
+                    raise PipelineExecutionError(
+                        "Unexpected broker topic in the Intake proof"
+                    )
+            if (
+                notification_offset is not None
+                and raw_schema_id is not None
+                and command_offset is not None
+            ):
+                return CpuIngressEvidence(
+                    notification_offset, raw_schema_id, command_offset
+                )
+        raise PipelineExecutionError(
+            f"Incomplete CPU ingress proof: notification_offset={notification_offset}, "
+            f"raw_schema_id={raw_schema_id}, command_offset={command_offset}"
+        )
+    finally:
+        consumer.close()
+
+
+async def consume_cpu_ingress(
+    pipeline: str, source_key: str
+) -> CpuIngressEvidence:
+    """Observes exactly one isolated S3 notification, Avro source and admitted command."""
+    return await _run_kafka_consumer(
+        lambda stopped: _consume_cpu_ingress(pipeline, source_key, stopped)
+    )
 
 
 def _consume_lineage(

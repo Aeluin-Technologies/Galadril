@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 use crate::application::ports::access_store::{AccessStore, AccessTuple};
+use crate::application::ports::capability_activation::CapabilityActivation;
 use crate::application::ports::iam_store::{
     CedarPolicy, IamRole, IamStore, IamUser, RoleAssignment,
 };
@@ -23,6 +24,8 @@ use crate::domain::directory_label::{
     DirectorySubject, validate_display_name,
 };
 use crate::domain::key::sanitize_upload_group;
+
+mod capability_activation;
 
 /// Narrow data-domain privileges that a tenant administrator may delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub struct IamAdminService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     access: Option<Arc<dyn AccessStore>>,
+    capability_activation: Option<Arc<dyn CapabilityActivation>>,
 }
 
 #[cfg(test)]
@@ -146,9 +150,24 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct MemoryIamStore {
         state: Mutex<IamState>,
+        gol_clearance: Option<(
+            String,
+            String,
+            galadril_ontology::authorization::Clearance,
+        )>,
     }
 
     impl MemoryIamStore {
+        pub(crate) fn with_gol_clearance(
+            mut self,
+            tenant: &str,
+            user: &str,
+            clearance: galadril_ontology::authorization::Clearance,
+        ) -> Self {
+            self.gol_clearance = Some((tenant.into(), user.into(), clearance));
+            self
+        }
+
         /// Locks IAM state without hiding poisoning failures.
         fn lock(&self) -> Result<std::sync::MutexGuard<'_, IamState>> {
             self.state
@@ -159,6 +178,19 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl IamStore for MemoryIamStore {
+        async fn gol_clearance(
+            &self,
+            tenant: &str,
+            user: &str,
+        ) -> Result<Option<galadril_ontology::authorization::Clearance>>
+        {
+            Ok(self
+                .gol_clearance
+                .as_ref()
+                .filter(|(scope, actor, _)| scope == tenant && actor == user)
+                .map(|(_, _, clearance)| clearance.clone()))
+        }
+
         async fn search_users_page(
             &self,
             tenant: &str,
@@ -1178,12 +1210,22 @@ impl IamAdminService {
             auth,
             audit,
             access: None,
+            capability_activation: None,
         }
     }
 
     /// Shares the existing SpiceDB endpoint for bounded administration reads.
     pub fn with_access_store(mut self, access: Arc<dyn AccessStore>) -> Self {
         self.access = Some(access);
+        self
+    }
+
+    /// Connects the authoritative Registry activation port.
+    pub fn with_capability_activation(
+        mut self,
+        authority: Arc<dyn CapabilityActivation>,
+    ) -> Self {
+        self.capability_activation = Some(authority);
         self
     }
 

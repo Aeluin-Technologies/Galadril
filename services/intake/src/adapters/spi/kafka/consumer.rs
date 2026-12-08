@@ -385,48 +385,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_notification_stops_before_a_later_offset_can_commit()
+    async fn failed_notification_replays_before_later_offsets_commit()
     -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use rdkafka::consumer::BaseConsumer;
         use rdkafka::mocking::MockCluster;
         use rdkafka::producer::{FutureProducer, FutureRecord};
+        use rdkafka::{Offset, TopicPartitionList};
+
+        struct Recovery {
+            available: AtomicBool,
+            resumed: MockIngestionService,
+        }
+
+        #[async_trait]
+        impl IngestionServicePort for Recovery {
+            async fn process(&self, event: FileEvent) -> Result<()> {
+                if self.available.load(Ordering::Acquire) {
+                    return self.resumed.process(event).await;
+                }
+                anyhow::ensure!(
+                    !event.key.ends_with("/poison.txt"),
+                    "Object must be retried"
+                );
+                Ok(())
+            }
+        }
+
+        const TOPIC: &str = "raw-notifications";
+        const BROKER_TIMEOUT: Duration = Duration::from_secs(3);
 
         let cluster = MockCluster::new(1)?;
-        let topic = "raw-notifications";
-        cluster.create_topic(topic, 1, 1)?;
-
+        cluster.create_topic(TOPIC, 1, 1)?;
         let mut config = ClientConfig::new();
         config.set("bootstrap.servers", cluster.bootstrap_servers());
         let producer: FutureProducer = config.create()?;
-        let payload = br#"{"Records":[{"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant/raw/default/data.json"}}}]}"#;
-        producer
-            .send(
-                FutureRecord::to(topic).key("object").payload(payload),
-                Duration::from_secs(3),
-            )
-            .await
-            .map_err(|(error, _)| error)?;
-
-        let service = MockIngestionService {
-            processed: Mutex::new(Vec::new()),
-            should_fail: true,
-        };
         config
             .set("group.id", "intake-failure-regression")
             .set("enable.auto.commit", "false")
             .set("auto.offset.reset", "earliest");
+        for name in ["before.txt", "poison.txt", "poison.txt", "after.txt"] {
+            let key = format!("tenant/raw/default/{name}");
+            let body = serde_json::to_vec(&serde_json::json!({"Records": [{
+                "eventName": "s3:ObjectCreated:Copy",
+                "s3": {"bucket": {"name": "lake"}, "object": {"key": key, "eTag": "stable-etag"}},
+            }]}))?;
+            producer
+                .send(
+                    FutureRecord::to(TOPIC).key(&key).payload(&body),
+                    BROKER_TIMEOUT,
+                )
+                .await
+                .map_err(|(error, _)| error)?;
+        }
+
+        let inspector: BaseConsumer = config.create()?;
+        let committed_offset = || -> Result<Offset> {
+            let mut query = TopicPartitionList::new();
+            query.add_partition(TOPIC, 0);
+            let offsets =
+                inspector.committed_offsets(query, BROKER_TIMEOUT)?;
+            let partition = offsets.find_partition(TOPIC, 0).context(
+                "The source partition is missing from the offset response",
+            )?;
+            partition.error()?;
+            Ok(partition.offset())
+        };
+        let service = Recovery {
+            available: AtomicBool::new(false),
+            resumed: MockIngestionService {
+                processed: Mutex::new(Vec::new()),
+                should_fail: false,
+            },
+        };
         let consumer: StreamConsumer = config.create()?;
-        consumer.subscribe(&[topic])?;
+        consumer.subscribe(&[TOPIC])?;
         let adapter = KafkaConsumerAdapter {
             consumer,
             metrics: ConsumerMetrics::new(),
             service: &service,
         };
-
         let outcome =
-            tokio::time::timeout(Duration::from_secs(10), adapter.run()).await;
-        assert!(
-            matches!(outcome, Ok(Err(_))),
-            "The failed offset must stop consumption"
+            tokio::time::timeout(Duration::from_secs(12), adapter.run())
+                .await
+                .context(
+                    "The broker did not deliver the failing notification",
+                )?;
+        assert!(outcome.is_err(), "The invalid object must stop consumption");
+        let checkpoint = committed_offset()?;
+        assert_eq!(checkpoint, Offset::Offset(1));
+
+        // Seek to the persisted offset while retaining MockCluster membership.
+        service.available.store(true, Ordering::Release);
+        adapter
+            .consumer
+            .seek(TOPIC, 0, checkpoint, BROKER_TIMEOUT)?;
+        let acknowledged = async {
+            loop {
+                if committed_offset()? == Offset::Offset(4) {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            outcome = adapter.run() => outcome?,
+            outcome = tokio::time::timeout(Duration::from_secs(12), acknowledged) => {
+                outcome.context("The recovered consumer did not acknowledge the replay")??;
+            },
+        }
+
+        let processed = service
+            .resumed
+            .processed
+            .lock()
+            .map_err(|_| anyhow!("test ingestion lock poisoned"))?;
+        let [first, duplicate, last] = processed.as_slice() else {
+            anyhow::bail!(
+                "Expected the failed object, its duplicate and the next object"
+            );
+        };
+        assert!(first.key.ends_with("/poison.txt"));
+        assert!(last.key.ends_with("/after.txt"));
+        assert_eq!(
+            crate::application::layers::observation_ids(first),
+            crate::application::layers::observation_ids(duplicate),
         );
         Ok(())
     }
@@ -595,3 +679,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "consumer_mail_tests.rs"]
+mod mail_tests;

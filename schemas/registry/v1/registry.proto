@@ -25,6 +25,16 @@ service Registry {
       returns (ListPipelinesResponse);
   rpc GetRuntimePipeline(GetRuntimePipelineRequest) returns (Pipeline);
 
+  // The Gateway authorizes tenant inventory and passes its source credential.
+  rpc ListExecutableCapabilities(ListExecutableCapabilitiesRequest)
+      returns (ListExecutableCapabilitiesResponse);
+  // Resolves a managed exact version or explicitly recognized legacy selection.
+  rpc ResolveExecutableCapability(ResolveExecutableCapabilityRequest)
+      returns (ExecutableCapabilityResolution);
+  // Requires the Gateway source credential and an authorized tenant actor.
+  rpc SetExecutableCapabilityActivation(SetExecutableCapabilityActivationRequest)
+      returns (ExecutableCapabilityResolution);
+
   rpc SaveGolOntology(SaveGolOntologyRequest) returns (GolWorkspace);
   rpc GetGolWorkspace(GetGolWorkspaceRequest) returns (GolWorkspace);
   // Syntax-only import planning; only Gateway may approve source owners.
@@ -256,6 +266,20 @@ message GolBinding {
   repeated string symbols = 6;
   int64 updated_at_ms = 7;
   string head_revision_id = 8;
+  // Only authenticated GetGolBinding sets this field for a deployed role.
+  PublishedResourceResolver resource_resolver = 9;
+}
+
+message PublishedResourceResolver {
+  string tenant_id = 1;
+  string pipeline_id = 2;
+  string pipeline_revision_id = 3;
+  string block_id = 4;
+  string capability_id = 5;
+  string capability_version = 6;
+  string activation_revision = 7;
+  string publication_sha256 = 8;
+  ResourceResolverBinding release = 9;
 }
 message PutBindingRequest {
   string tenant_id = 1;
@@ -276,4 +300,117 @@ message GetGolBindingRequest {
   string pipeline_revision_id = 3;
   // A step ID from the compiled composition, including generated IDs.
   string block_id = 4;
+}
+
+
+// Registry decisions carry release metadata only while the activation is valid.
+enum ExecutableCapabilityState {
+  EXECUTABLE_CAPABILITY_STATE_UNSPECIFIED = 0;
+  EXECUTABLE_CAPABILITY_STATE_UNMANAGED = 1;
+  EXECUTABLE_CAPABILITY_STATE_INACTIVE = 2;
+  EXECUTABLE_CAPABILITY_STATE_ACTIVE = 3;
+  EXECUTABLE_CAPABILITY_STATE_REVOKED = 4;
+  EXECUTABLE_CAPABILITY_STATE_UNAPPROVED = 5;
+}
+
+message AlgorithmProposalBinding {
+  string artifact_sha256 = 1;
+  uint32 projection_version = 2;
+  string input_path = 3;
+  string output_key = 4;
+}
+
+// Operator-approved ingestion identity. Schema bytes are projected only into
+// the admitted compiled pipeline, never supplied on this metadata channel.
+message SourceReleaseBinding {
+  string artifact_sha256 = 1;
+  string schema_path = 2;
+  string parser = 3;
+  string source_kind = 4;
+  string schema_fullname = 5;
+  string schema_sha256 = 6;
+}
+
+// Operator-owned tool contract available only over the Gateway channel.
+message McpToolBinding {
+  string artifact_sha256 = 1;
+  string workload_alias = 2;
+  string audience = 3;
+  repeated string required_scopes = 4;
+  repeated McpToolContract tools = 5;
+}
+
+message McpToolContract {
+  string name = 1;
+  string description = 2;
+  bytes input_schema_json = 3;
+  optional bytes output_schema_json = 4;
+}
+
+// A resource resolver proposes evidence aliases after live host authorization.
+message ResourceResolverBinding {
+  string artifact_sha256 = 1;
+  string workload_alias = 2;
+  string transfer_symbol = 3;
+  uint32 projection_version = 4;
+}
+
+message ExecutableCapabilityRelease {
+  string capability_id = 1;
+  string capability_version = 2;
+  oneof binding {
+    AlgorithmProposalBinding algorithm_proposal = 3;
+    SourceReleaseBinding source = 4;
+    McpToolBinding mcp_tool = 5;
+    ResourceResolverBinding resource_resolver = 6;
+  }
+}
+
+// Discovery metadata for an exact operator-approved release. This kind
+// alone is neither a runtime binding nor an activation.
+enum ExecutableCapabilityKind {
+  EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED = 0;
+  EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL = 1;
+  EXECUTABLE_CAPABILITY_KIND_SOURCE = 2;
+  EXECUTABLE_CAPABILITY_KIND_MCP_TOOL = 3;
+  EXECUTABLE_CAPABILITY_KIND_RESOURCE_RESOLVER = 4;
+}
+
+message ExecutableCapabilityResolution {
+  string capability_id = 1;
+  optional string capability_version = 2;
+  ExecutableCapabilityState state = 3;
+  // Only an active selection has executable material.
+  ExecutableCapabilityRelease release = 4;
+  // Opaque CAS identity survives revocation. Absent before any transition.
+  optional string activation_revision = 5;
+  ExecutableCapabilityKind kind = 6;
+}
+
+message ListExecutableCapabilitiesRequest {
+  string tenant_id = 1;
+  uint32 limit = 2;
+  optional string page_token = 3;
+}
+
+message ListExecutableCapabilitiesResponse {
+  repeated ExecutableCapabilityResolution capabilities = 1;
+  optional string next_page_token = 2;
+}
+
+message ResolveExecutableCapabilityRequest {
+  string tenant_id = 1;
+  string capability_id = 2;
+  optional string capability_version = 3;
+}
+
+message SetExecutableCapabilityActivationRequest {
+  string tenant_id = 1;
+  string capability_id = 2;
+  string capability_version = 3;
+  // Only ACTIVE and REVOKED are valid mutation requests.
+  ExecutableCapabilityState desired_state = 4;
+  optional string expected_activation_revision = 5;
+  // Gateway-authenticated and authorized human actor.
+  string actor_id = 6;
 }

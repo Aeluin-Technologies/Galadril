@@ -20,6 +20,14 @@ _MAPPING = TypeAdapter(dict[str, object])
 _MAPPINGS = TypeAdapter(list[dict[str, object]])
 _SEQUENCE = TypeAdapter(list[object])
 _STRINGS = TypeAdapter(list[str])
+_EXECUTABLE_CAPABILITY_RPCS = {
+    f"/galadril.registry.v1.Registry/{method}"
+    for method in (
+        "ListExecutableCapabilities",
+        "ResolveExecutableCapability",
+        "SetExecutableCapabilityActivation",
+    )
+}
 
 
 def mapping(value: object) -> dict[str, object]:
@@ -150,6 +158,127 @@ class TrustBoundaryTest(unittest.TestCase):
                 )
             )
             self.assertNotIn("GetOntologySlice", (ROOT / filename).read_text())
+
+    def test_executable_capability_rpc_routes_are_exact_and_gateway_scoped(
+        self,
+    ) -> None:
+        gateway: list[dict[str, object]] = [
+            {
+                "authenticated": {
+                    "principal_name": {"exact": "spiffe://galadril/gateway"}
+                }
+            }
+        ]
+        for filename, authenticated_listener in (
+            ("local.yaml", "registry_tls"),
+            ("registry.yaml", "internal"),
+        ):
+            with self.subTest(configuration=filename):
+                expected: dict[str, list[dict[str, object]]] = {
+                    authenticated_listener: gateway,
+                }
+                if filename == "local.yaml":
+                    expected["local_registry"] = [{"any": True}]
+                seen: set[str] = set()
+                for listener, policy in listener_rbac_policies(
+                    load_yaml(ROOT / filename)
+                ):
+                    name = str(listener["name"])
+                    if (
+                        name not in expected
+                        and "/galadril.registry.v1.Registry/"
+                        not in json.dumps(policy)
+                    ):
+                        continue
+                    (permission,) = mappings(policy["permissions"])
+                    guards = mappings(
+                        configuration_at(permission, "and_rules", "rules")
+                    )
+                    paths = {
+                        configuration_at(rule, "url_path", "path", "exact")
+                        for guard in guards
+                        if "or_rules" in guard
+                        for rule in mappings(
+                            configuration_at(guard, "or_rules", "rules")
+                        )
+                    }
+                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                        continue
+                    self.assertNotIn(name, seen)
+                    self.assertEqual(policy["principals"], expected.get(name))
+                    self.assertCountEqual(
+                        guards,
+                        [
+                            {
+                                "header": {
+                                    "name": ":method",
+                                    "string_match": {"exact": "POST"},
+                                }
+                            },
+                            next(
+                                guard for guard in guards if "or_rules" in guard
+                            ),
+                        ],
+                    )
+                    if name == "local_registry":
+                        self.assertEqual(
+                            configuration_at(
+                                listener, "address", "socket_address"
+                            ),
+                            {"address": "127.0.0.1", "port_value": 50054},
+                        )
+                    self.assertTrue(_EXECUTABLE_CAPABILITY_RPCS <= paths)
+                    seen.add(name)
+                self.assertEqual(seen, set(expected))
+
+    def test_only_ambient_gateway_can_call_executable_capability_rpcs(
+        self,
+    ) -> None:
+        grants = []
+        for document in load_yaml_documents(
+            ROOT.parent / "kubernetes/security.yaml"
+        ):
+            if document["kind"] != "AuthorizationPolicy":
+                continue
+            for rule in mappings(mapping(document["spec"]).get("rules", [])):
+                for target in mappings(rule.get("to", [])):
+                    operation = mapping(target["operation"])
+                    paths = _STRINGS.validate_python(
+                        operation.get("paths", []), strict=True
+                    )
+                    if "50053" in _STRINGS.validate_python(
+                        operation.get("ports", []), strict=True
+                    ):
+                        self.assertTrue(paths)
+                        self.assertTrue(
+                            all(
+                                "*" not in path and "{" not in path
+                                for path in paths
+                            )
+                        )
+                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                        continue
+                    self.assertEqual(
+                        mapping(document["metadata"])["name"], "api-requests"
+                    )
+                    self.assertEqual(
+                        rule["from"],
+                        [
+                            {
+                                "source": {
+                                    "principals": [
+                                        "cluster.local/ns/galadril/sa/gateway"
+                                    ]
+                                }
+                            }
+                        ],
+                    )
+                    self.assertEqual(operation["methods"], ["POST"])
+                    self.assertEqual(operation["ports"], ["50053"])
+                    grants.append(
+                        _EXECUTABLE_CAPABILITY_RPCS.intersection(paths)
+                    )
+        self.assertEqual(grants, [_EXECUTABLE_CAPABILITY_RPCS])
 
     def test_workspace_oauth_cannot_authenticate_graphql_or_the_native_grant_route(
         self,
@@ -825,6 +954,24 @@ class TrustBoundaryTest(unittest.TestCase):
         self.assertIn('wsEndpoint: "/graphql"', config)
         self.assertNotIn('tokenName: "token"', config)
 
+    def test_local_registry_rechecks_cold_unhealthy_backend(self) -> None:
+        resources = mapping(load_yaml(ROOT / "local.yaml")["static_resources"])
+        registry = next(
+            item
+            for item in mappings(resources["clusters"])
+            if item["name"] == "registry"
+        )
+        health = mapping(configuration_at(registry, "health_checks", 0))
+        self.assertEqual(health["no_traffic_interval"], "3s")
+        self.assertEqual(health["no_traffic_healthy_interval"], "60s")
+        self.assertEqual(health["grpc_health_check"], {})
+        self.assertEqual(
+            configuration_at(
+                registry, "common_lb_config", "healthy_panic_threshold", "value"
+            ),
+            0,
+        )
+
     def test_sso_jwks_are_fetched_from_a_pinned_tls_upstream(self) -> None:
         config = load_yaml(ROOT / "local.yaml")
         resources = mapping(config["static_resources"])
@@ -876,19 +1023,32 @@ class TrustBoundaryTest(unittest.TestCase):
             for item in documents
             if item["kind"] == "VaultStaticSecret"
         }
+        vision_consumers = {
+            "vision-local-scientific": "vision-worker",
+            "vision-local-worker": "vision-worker",
+            "vision-runtime": "vision-worker",
+            "vision-authz-relay": "vision-authz-relay",
+        }
         self.assertEqual(
             set(secrets),
             {
                 "gateway-connectors",
                 "registry-connectors",
                 "intake-connectors",
-                "vision-connectors",
                 "gateway-runtime",
                 "registry-runtime",
                 "scribe-runtime",
                 "spicedb-bootstrap",
+                *vision_consumers,
             },
         )
+        for secret, deployment in vision_consumers.items():
+            with self.subTest(secret=secret, deployment=deployment):
+                self.assertEqual(
+                    secrets[secret]["rolloutRestartTargets"],
+                    [{"kind": "Deployment", "name": deployment}],
+                )
+
         for name, spec in secrets.items():
             with self.subTest(secret=name):
                 self.assertEqual(spec["vaultAuthRef"], "galadril")

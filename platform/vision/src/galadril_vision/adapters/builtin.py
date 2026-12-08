@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import orjson
 from galadril_inference.common.types import PredictionRequest
+from galadril_inference.core.engine import InferenceEngine
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from pydantic import JsonValue, TypeAdapter
@@ -42,6 +44,10 @@ from galadril_vision.compute.tasks import (
 )
 from galadril_vision.connectors.s3.client import S3Client
 from galadril_vision.identity.licorne import LicorneActorRuntime
+
+if TYPE_CHECKING:
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
+    from galadril_vision.connectors.postgres.vector import IdentityWork
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -128,16 +134,22 @@ class BuiltinStepAdapter:
         self,
         command: PipelineCommand,
         step: PipelineStep,
+        *,
+        execution_fence: ExecutionFence | None = None,
     ) -> dict[str, JsonValue]:
-        """Dispatches only after the tenant ontology context has been bound."""
+        """Run an admitted step, with the Rust fence for durable native writes."""
         config = self._config
         match step.type:
             case StepType.INFERENCE:
                 return await self._process_inference(command, step, config)
             case StepType.RESOLVE:
-                return await self._process_resolve(command, step, config)
+                return await self._process_resolve(
+                    command, step, config, execution_fence
+                )
             case StepType.SINK:
-                return await self._process_sink(command, step, config)
+                return await self._process_sink(
+                    command, step, config, execution_fence
+                )
             case StepType.CAUSAL:
                 return await self._process_causal(command, step, config)
             case StepType.DBT:
@@ -155,6 +167,34 @@ class BuiltinStepAdapter:
                     f"Unsupported step type: {step.type}"
                 )
 
+    async def close(self) -> None:
+        """Close connections after the owning worker has joined its work."""
+        async with AsyncExitStack() as stack:
+            if self._s3_client is not None:
+                stack.push_async_callback(self._s3_client.close)
+            if (stores := self._postgres_state.stores) is not None:
+                stack.push_async_callback(stores.client.close)
+
+    async def prepare_inference_model(
+        self, step: PipelineStep
+    ) -> InferenceEngine:
+        """Load the selected model from this route's trusted artifact store."""
+        if step.type is not StepType.INFERENCE or step.model is None:
+            raise CommandProcessingError(
+                "Step does not bind an inference model"
+            )
+
+        models_store = self._config.models_store
+        return await get_inference_engine(
+            model_name=step.model,
+            models_bucket=models_store.bucket,
+            models_prefix=models_store.prefix,
+            endpoint_url=models_store.endpoint_url,
+            access_key=models_store.access_key,
+            secret_key=models_store.secret_key,
+            region_name=models_store.region_name,
+        )
+
     async def _process_inference(
         self,
         command: PipelineCommand,
@@ -170,16 +210,7 @@ class BuiltinStepAdapter:
         raw_data = await self._load_raw_data(record, config, command.tenant_id)
         params = step.params.model_extra or {}
         action = str(params.get("action") or "embed")
-        models_store = config.models_store
-        engine = await get_inference_engine(
-            model_name=step.model,
-            models_bucket=models_store.bucket,
-            models_prefix=models_store.prefix,
-            endpoint_url=models_store.endpoint_url,
-            access_key=models_store.access_key,
-            secret_key=models_store.secret_key,
-            region_name=models_store.region_name,
-        )
+        engine = await self.prepare_inference_model(step)
         modality = raw_data["modality"]
         data = raw_data["data"]
         features: dict[str, object] = {
@@ -294,6 +325,7 @@ class BuiltinStepAdapter:
         command: PipelineCommand,
         step: PipelineStep,
         config: VisionConfig,
+        execution_fence: ExecutionFence | None,
     ) -> dict[str, JsonValue]:
         """Resolves a single inference result using the actor-local vector pool."""
         record = _required_object(command.payload, "record")
@@ -308,30 +340,45 @@ class BuiltinStepAdapter:
 
         if identity_config.enabled and self._identity_state.runtime is None:
             self._identity_state.runtime = LicorneActorRuntime(identity_config)
-        resolved = await resolve_entities_batch(
-            state=self._postgres_state,
-            postgres_config=config.postgres,
-            inference_results=[inference],
-            tenant_ids=[command.tenant_id],
-            modality=str(params.get("modality") or "data"),
-            threshold=identity_config.vector_similarity_midpoint
-            if threshold is None
-            else float(threshold),
-            resolver=self._identity_state.runtime
-            if identity_config.enabled
-            else None,
-            records=[record],
-            candidate_top_k=int(
-                params.get("candidate_top_k") or identity_config.candidate_top_k
-            ),
+
+        async def resolve(
+            identity_work: IdentityWork | None,
+        ) -> dict[str, JsonValue]:
+            resolved = await resolve_entities_batch(
+                state=self._postgres_state,
+                postgres_config=config.postgres,
+                inference_results=[inference],
+                tenant_ids=[command.tenant_id],
+                modality=str(params.get("modality") or "data"),
+                threshold=identity_config.vector_similarity_midpoint
+                if threshold is None
+                else float(threshold),
+                resolver=self._identity_state.runtime
+                if identity_config.enabled
+                else None,
+                records=[record],
+                identity_work=identity_work,
+                candidate_top_k=int(
+                    params.get("candidate_top_k")
+                    or identity_config.candidate_top_k
+                ),
+            )
+            return _json_object({"record": record, "data": resolved[0]})
+
+        if execution_fence is None or not identity_config.enabled:
+            return await resolve(None)
+
+        _, vector_store, _ = await get_pg_stores(
+            config.postgres, self._postgres_state
         )
-        return _json_object({"record": record, "data": resolved[0]})
+        return await vector_store.run_identity_work(execution_fence, resolve)
 
     async def _process_sink(
         self,
         command: PipelineCommand,
         step: PipelineStep,
         config: VisionConfig,
+        execution_fence: ExecutionFence | None,
     ) -> dict[str, JsonValue]:
         """Persists one resolved record in a database transaction."""
         record = _required_object(command.payload, "record")
@@ -373,6 +420,7 @@ class BuiltinStepAdapter:
                 params, "gol_embedding_symbol_key"
             ),
             event_values=[_required_object(record, "gol_value")],
+            execution_fence=execution_fence,
         )
         return _json_object(
             {"record": record, "data": {"persisted": success[0]}}

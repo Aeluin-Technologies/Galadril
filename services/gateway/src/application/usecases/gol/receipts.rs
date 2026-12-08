@@ -200,12 +200,83 @@ pub(super) struct ReceiptScope<'a> {
     pub lineage: Option<&'a LineageOrigin>,
 }
 
+/// The versioned SHA-256 digest of a recipient business input.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "CommandInputDigestWire")]
+pub(super) struct CommandInputDigest([u8; 32]);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandInputDigestWire {
+    version: u8,
+    sha256: String,
+}
+
+impl TryFrom<CommandInputDigestWire> for CommandInputDigest {
+    type Error = anyhow::Error;
+
+    fn try_from(value: CommandInputDigestWire) -> Result<Self> {
+        ensure!(value.version == 1, "Unsupported GOL command digest version");
+        let bytes: &[u8; 64] = value
+            .sha256
+            .as_bytes()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Invalid GOL command digest"))?;
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let mut digest = [0; 32];
+        for (byte, [high, low]) in digest.iter_mut().zip(pairs) {
+            let high = canonical_nibble(*high)
+                .context("Invalid GOL command digest")?;
+            let low = canonical_nibble(*low)
+                .context("Invalid GOL command digest")?;
+            *byte = (high << 4) | low;
+        }
+
+        Ok(Self(digest))
+    }
+}
+
+impl Serialize for CommandInputDigest {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        use std::fmt::Write as _;
+
+        let mut sha256 = String::with_capacity(64);
+        for byte in self.0 {
+            write!(&mut sha256, "{byte:02x}")
+                .map_err(serde::ser::Error::custom)?;
+        }
+        CommandInputDigestWire { version: 1, sha256 }.serialize(serializer)
+    }
+}
+
+impl std::fmt::Debug for CommandInputDigest {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("CommandInputDigest")
+    }
+}
+
+fn canonical_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
 /// Binds a broker lineage proof to one already-routed command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CommandHandoff {
     pub block_id: String,
     pub command_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<CommandInputDigest>,
 }
 
 /// Authenticates the origin needed to request a new calculation after restart.
@@ -268,6 +339,261 @@ impl LabelReceipt {
         }
         Ok(())
     }
+
+    /// Legacy lineage supplies no exact-input authority.
+    /// A signed digest must be verified before an upgraded lookup proceeds.
+    pub fn verify_lookup_input(
+        &self,
+        block: &str,
+        command_id: Uuid,
+        presented: Option<CommandInputDigest>,
+    ) -> Result<bool> {
+        self.verify_command(block, command_id)?;
+        let signed = self
+            .lineage
+            .as_ref()
+            .and_then(|origin| origin.handoff.as_ref())
+            .and_then(|handoff| handoff.input_digest);
+        if let Some(signed) = signed {
+            ensure!(
+                presented == Some(signed),
+                "GOL exact command input unavailable"
+            );
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+}
+
+/// Binds private stage provenance to the exact durable command and result.
+#[derive(Clone, Copy)]
+pub(super) struct StageCheckpointBinding<'a> {
+    pub tenant: &'a str,
+    pub source: &'a str,
+    pub pipeline: &'a str,
+    pub revision: &'a str,
+    pub command: &'a CommandHandoff,
+    pub command_proof_hash: [u8; 32],
+    pub result_hash: [u8; 32],
+    pub transfer_target: &'a str,
+}
+
+impl<'a> StageCheckpointBinding<'a> {
+    fn scope(&self) -> CheckpointScope<'a> {
+        CheckpointScope {
+            tenant: self.tenant,
+            source: self.source,
+            pipeline: self.pipeline,
+            revision: self.revision,
+            command: self.command,
+            transfer_target: self.transfer_target,
+        }
+    }
+}
+
+/// The exact built-in calculation that may resume without scientific I/O.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeCapability {
+    Forward,
+    Filter,
+    Metadata,
+}
+
+/// Authenticated broker input and exact attempt of a Native calculation.
+#[derive(Clone, Copy)]
+pub(super) struct NativeAuthorizationBinding<'a> {
+    pub tenant: &'a str,
+    pub source: &'a str,
+    pub pipeline: &'a str,
+    pub revision: &'a str,
+    pub command: &'a CommandHandoff,
+    pub command_proof_hash: [u8; 32],
+    pub attempt: u32,
+    pub capability: NativeCapability,
+    pub transfer_target: &'a str,
+}
+
+impl NativeAuthorizationBinding<'_> {
+    fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
+        ensure!(
+            self.command.input_digest.is_some(),
+            "Exact Native command input unavailable"
+        );
+        CheckpointScope {
+            tenant: self.tenant,
+            source: self.source,
+            pipeline: self.pipeline,
+            revision: self.revision,
+            command: self.command,
+            transfer_target: self.transfer_target,
+        }
+        .check_origin(origin)
+    }
+}
+
+struct CheckpointScope<'a> {
+    tenant: &'a str,
+    source: &'a str,
+    pipeline: &'a str,
+    revision: &'a str,
+    command: &'a CommandHandoff,
+    transfer_target: &'a str,
+}
+
+impl CheckpointScope<'_> {
+    fn check_origin(&self, origin: &LineageOrigin) -> Result<()> {
+        ensure!(
+            !self.tenant.is_empty() &&
+                self.tenant.len() <= 128 &&
+                self.source.len() <= 1024 &&
+                self.source.starts_with(&format!("raw:{}/", self.tenant)) &&
+                !self.pipeline.is_empty() &&
+                self.pipeline.len() <= 128 &&
+                !self.revision.is_empty() &&
+                self.revision.len() <= 128 &&
+                !self.command.block_id.is_empty() &&
+                self.command.block_id.len() <= 128 &&
+                !self.command.command_id.is_nil() &&
+                !self.transfer_target.is_empty() &&
+                self.transfer_target.len() <= 512,
+            "Invalid GOL checkpoint scope"
+        );
+        ensure!(
+            origin.source_object_id == self.source &&
+                origin.pipeline_id == self.pipeline &&
+                origin.pipeline_revision_id == self.revision &&
+                origin.handoff.as_ref() == Some(self.command),
+            "GOL checkpoint origin unavailable"
+        );
+
+        Ok(())
+    }
+}
+
+/// Stage state captured under the live Gateway calculation boundary.
+pub(super) struct StageCheckpointEvidence<'a> {
+    pub origin: &'a LineageOrigin,
+    pub flow: &'a Flow,
+    pub dependencies: &'a BTreeSet<Dependency>,
+}
+
+/// Authenticated provenance must be rechecked before a new permit is issued.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(
+        serialize = "Dependencies: Borrow<BTreeSet<Dependency>>",
+        deserialize = "Dependencies: From<BTreeSet<Dependency>>"
+    )
+)]
+pub(super) struct StageCheckpoint<Dependencies = BTreeSet<Dependency>> {
+    format: u8,
+    tenant: String,
+    command_proof_hash: [u8; 32],
+    result_hash: [u8; 32],
+    transfer_target: String,
+    pub origin: LineageOrigin,
+    pub flow: Flow,
+    #[serde(
+        serialize_with = "serialize_dependencies",
+        deserialize_with = "deserialize_dependencies"
+    )]
+    pub dependencies: Dependencies,
+}
+
+/// Complete authorization history captured before a Native result is prepared.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(
+        serialize = "Dependencies: Borrow<BTreeSet<Dependency>>",
+        deserialize = "Dependencies: From<BTreeSet<Dependency>>"
+    )
+)]
+pub(super) struct NativeAuthorization<Dependencies = BTreeSet<Dependency>> {
+    format: u8,
+    tenant: String,
+    command_proof_hash: [u8; 32],
+    attempt: u32,
+    capability: NativeCapability,
+    transfer_target: String,
+    pub origin: LineageOrigin,
+    pub flow: Flow,
+    #[serde(
+        serialize_with = "serialize_dependencies",
+        deserialize_with = "deserialize_dependencies"
+    )]
+    pub dependencies: Dependencies,
+}
+
+pub(super) const MAX_ATTACHMENT_GRANT_BYTES: usize = 4096;
+
+/// The exact input received by the independently authenticated Scribe host.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AttachmentClaim {
+    pub tenant_id: String,
+    pub source_key: String,
+    pub sha256: String,
+    pub mime: String,
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+impl AttachmentClaim {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=128).contains(&self.tenant_id.len()) &&
+                self.source_key.len() <= 1024 &&
+                self.source_key
+                    .starts_with(&format!("{}/raw/email/", self.tenant_id)) &&
+                self.sha256.len() == 64 &&
+                self.sha256
+                    .bytes()
+                    .all(|byte| canonical_nibble(byte).is_some()) &&
+                (1..=128).contains(&self.mime.len()) &&
+                self.mime.bytes().all(|byte| byte.is_ascii_graphic()) &&
+                valid_attachment_request_id(&self.request_id) &&
+                (1_000_000_000_000..=9_999_999_999_999)
+                    .contains(&self.deadline_ms),
+            "GOL attachment claim unavailable"
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn valid_attachment_request_id(request: &str) -> bool {
+    request.len() == 32 &&
+        request.bytes().all(|byte| canonical_nibble(byte).is_some()) &&
+        Uuid::parse_str(request).is_ok_and(|id| !id.is_nil())
+}
+
+/// Issuance binds the permit and authenticated command as well as receiver
+/// input.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AttachmentGrant {
+    version: u8,
+    permit_id: Uuid,
+    command_id: Uuid,
+    claim: AttachmentClaim,
+}
+
+impl AttachmentGrant {
+    pub fn new(
+        permit_id: Uuid,
+        command_id: Uuid,
+        claim: AttachmentClaim,
+    ) -> Self {
+        Self {
+            version: 1,
+            permit_id,
+            command_id,
+            claim,
+        }
+    }
 }
 
 pub(super) struct ReceiptSigner {
@@ -315,20 +641,167 @@ impl ReceiptSigner {
             dependencies: scope.dependencies,
             value_sha256: value_hash(value)?,
         };
-        let bytes = serde_json::to_vec(&receipt)?;
+        sign(&self.key, &receipt)
+    }
+
+    /// The caller attests that the completed stage has no pending effects.
+    /// The authenticated workload has to supply hashes of the signed original
+    /// command proof and exact stored result.
+    pub fn issue_stage_checkpoint(
+        &self,
+        binding: &StageCheckpointBinding<'_>,
+        evidence: &StageCheckpointEvidence<'_>,
+    ) -> Result<String> {
+        binding.scope().check_origin(evidence.origin)?;
         ensure!(
-            bytes.len() <= MAX_RECEIPT_BYTES,
-            "GOL provenance exceeds limit"
+            evidence.dependencies.len() <= MAX_DEPENDENCIES,
+            "GOL checkpoint exceeds dependency limit"
         );
-        let tag = hmac::sign(&self.key, &bytes);
-        let payload_len = base64::encoded_len(bytes.len(), false)
-            .context("GOL provenance exceeds limit")?;
-        let mut token =
-            String::with_capacity(payload_len + RECEIPT_TAG_SUFFIX_BYTES);
-        URL_SAFE_NO_PAD.encode_string(bytes, &mut token);
-        token.push('.');
-        URL_SAFE_NO_PAD.encode_string(tag.as_ref(), &mut token);
+        let checkpoint = StageCheckpoint {
+            format: 1,
+            tenant: binding.tenant.to_owned(),
+            command_proof_hash: binding.command_proof_hash,
+            result_hash: binding.result_hash,
+            transfer_target: binding.transfer_target.to_owned(),
+            origin: evidence.origin.clone(),
+            flow: evidence.flow.clone(),
+            dependencies: evidence.dependencies,
+        };
+        sign(&self.stage_checkpoint_key(), &checkpoint)
+    }
+
+    /// Verifies an isolated token that cannot authorize a value or a handoff.
+    pub fn verify_stage_checkpoint(
+        &self,
+        token: &str,
+        binding: &StageCheckpointBinding<'_>,
+    ) -> Result<StageCheckpoint> {
+        let checkpoint: StageCheckpoint = serde_json::from_slice(
+            &authenticate(&self.stage_checkpoint_key(), token)?,
+        )
+        .context("GOL checkpoint unavailable")?;
+        binding.scope().check_origin(&checkpoint.origin)?;
+        ensure!(
+            checkpoint.format == 1 &&
+                checkpoint.tenant == binding.tenant &&
+                checkpoint.command_proof_hash == binding.command_proof_hash &&
+                checkpoint.result_hash == binding.result_hash &&
+                checkpoint.transfer_target == binding.transfer_target,
+            "GOL checkpoint binding unavailable"
+        );
+
+        Ok(checkpoint)
+    }
+
+    /// Signs context for a confirmed Native running notification, with no
+    /// permission to execute a handler, perform effects or release results.
+    pub fn issue_native_authorization(
+        &self,
+        binding: &NativeAuthorizationBinding<'_>,
+        evidence: &StageCheckpointEvidence<'_>,
+    ) -> Result<String> {
+        binding.check_origin(evidence.origin)?;
+        ensure!(
+            evidence.dependencies.len() <= MAX_DEPENDENCIES,
+            "GOL Native authorization exceeds dependency limit"
+        );
+        let authorization = NativeAuthorization {
+            format: 1,
+            tenant: binding.tenant.to_owned(),
+            command_proof_hash: binding.command_proof_hash,
+            attempt: binding.attempt,
+            capability: binding.capability,
+            transfer_target: binding.transfer_target.to_owned(),
+            origin: evidence.origin.clone(),
+            flow: evidence.flow.clone(),
+            dependencies: evidence.dependencies,
+        };
+        sign(&self.native_authorization_key(), &authorization)
+    }
+
+    /// Verifies the immutable input binding. The complete recovered context
+    /// still requires live authorization before it can seal a result.
+    pub fn verify_native_authorization(
+        &self,
+        token: &str,
+        binding: &NativeAuthorizationBinding<'_>,
+    ) -> Result<NativeAuthorization> {
+        let authorization: NativeAuthorization = serde_json::from_slice(
+            &authenticate(&self.native_authorization_key(), token)?,
+        )
+        .context("GOL Native authorization unavailable")?;
+        binding.check_origin(&authorization.origin)?;
+        ensure!(
+            authorization.format == 1 &&
+                authorization.tenant == binding.tenant &&
+                authorization.command_proof_hash ==
+                    binding.command_proof_hash &&
+                authorization.attempt == binding.attempt &&
+                authorization.capability == binding.capability &&
+                authorization.transfer_target == binding.transfer_target,
+            "GOL Native authorization binding unavailable"
+        );
+        Ok(authorization)
+    }
+
+    fn native_authorization_key(&self) -> hmac::Key {
+        let domain = hmac::sign(&self.key, b"galadril.gol.native-auth.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
+    }
+
+    /// Signs an attachment claim for the Scribe receiver audience only.
+    pub fn issue_attachment_grant(
+        &self,
+        grant: &AttachmentGrant,
+    ) -> Result<String> {
+        grant.claim.validate()?;
+        ensure!(
+            !grant.permit_id.is_nil() && !grant.command_id.is_nil(),
+            "GOL attachment grant unavailable"
+        );
+        let token = sign(&self.attachment_grant_key(), grant)?;
+        ensure!(
+            token.len() <= MAX_ATTACHMENT_GRANT_BYTES,
+            "GOL attachment grant unavailable"
+        );
         Ok(token)
+    }
+
+    /// Validates receiver data before consulting the live one-use permit.
+    pub fn verify_attachment_grant(
+        &self,
+        token: &str,
+        claim: &AttachmentClaim,
+    ) -> Result<Uuid> {
+        ensure!(
+            token.len() <= MAX_ATTACHMENT_GRANT_BYTES,
+            "GOL attachment grant unavailable"
+        );
+        claim.validate()?;
+        let grant: AttachmentGrant = serde_json::from_slice(&authenticate(
+            &self.attachment_grant_key(),
+            token,
+        )?)?;
+        ensure!(
+            grant.version == 1 &&
+                grant.claim == *claim &&
+                !grant.permit_id.is_nil() &&
+                !grant.command_id.is_nil(),
+            "GOL attachment grant unavailable"
+        );
+        Ok(grant.permit_id)
+    }
+
+    fn attachment_grant_key(&self) -> hmac::Key {
+        let domain =
+            hmac::sign(&self.key, b"galadril.gol.scribe-attachment.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
+    }
+
+    fn stage_checkpoint_key(&self) -> hmac::Key {
+        let domain =
+            hmac::sign(&self.key, b"galadril.gol.stage-checkpoint.v1");
+        hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 
     /// A valid receipt only supplies a floor. The reader must still resolve
@@ -379,25 +852,7 @@ impl ReceiptSigner {
     }
 
     fn authenticate(&self, token: &str, tenant: &str) -> Result<LabelReceipt> {
-        ensure!(
-            token.len() <= MAX_RECEIPT_TOKEN_BYTES,
-            "GOL provenance unavailable"
-        );
-        let (payload, signature) = token
-            .split_once('.')
-            .context("GOL provenance unavailable")?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(payload)
-            .context("GOL provenance unavailable")?;
-        let tag = URL_SAFE_NO_PAD
-            .decode(signature)
-            .context("GOL provenance unavailable")?;
-        ensure!(
-            bytes.len() <= MAX_RECEIPT_BYTES,
-            "GOL provenance unavailable"
-        );
-        hmac::verify(&self.key, &bytes, &tag)
-            .map_err(|_| anyhow::anyhow!("GOL provenance unavailable"))?;
+        let bytes = authenticate(&self.key, token)?;
         let receipt: LabelReceipt = serde_json::from_slice(&bytes)
             .context("GOL provenance unavailable")?;
         ensure!(
@@ -407,6 +862,46 @@ impl ReceiptSigner {
         receipt.generation.parse::<Generation>()?;
         Ok(receipt)
     }
+}
+
+fn sign(key: &hmac::Key, value: &impl Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(
+        bytes.len() <= MAX_RECEIPT_BYTES,
+        "GOL provenance exceeds limit"
+    );
+    let tag = hmac::sign(key, &bytes);
+    let payload_len = base64::encoded_len(bytes.len(), false)
+        .context("GOL provenance exceeds limit")?;
+    let mut token =
+        String::with_capacity(payload_len + RECEIPT_TAG_SUFFIX_BYTES);
+    URL_SAFE_NO_PAD.encode_string(bytes, &mut token);
+    token.push('.');
+    URL_SAFE_NO_PAD.encode_string(tag.as_ref(), &mut token);
+    Ok(token)
+}
+
+fn authenticate(key: &hmac::Key, token: &str) -> Result<Vec<u8>> {
+    ensure!(
+        token.len() <= MAX_RECEIPT_TOKEN_BYTES,
+        "GOL provenance unavailable"
+    );
+    let (payload, signature) = token
+        .split_once('.')
+        .context("GOL provenance unavailable")?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(payload)
+        .context("GOL provenance unavailable")?;
+    let tag = URL_SAFE_NO_PAD
+        .decode(signature)
+        .context("GOL provenance unavailable")?;
+    ensure!(
+        bytes.len() <= MAX_RECEIPT_BYTES,
+        "GOL provenance unavailable"
+    );
+    hmac::verify(key, &bytes, &tag)
+        .map_err(|_| anyhow::anyhow!("GOL provenance unavailable"))?;
+    Ok(bytes)
 }
 
 struct Counter(usize);

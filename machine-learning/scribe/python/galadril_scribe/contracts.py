@@ -2,9 +2,12 @@
 
 from decimal import Decimal
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
+from galadril_mcp_core.client import McpToolContract
 from galadril_pipeline.capabilities import CapabilityId
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -148,8 +151,103 @@ class Chunk(BaseModel):
     content: str = ""
 
 
+def _secure_mcp_url(value: str) -> str:
+    """Preserve the exact HTTPS identifier verified by Gateway and the workload."""
+    try:
+        parts = urlsplit(value)
+        valid = (
+            value.startswith("https://")
+            and parts.hostname is not None
+            and parts.username is None
+            and parts.port != 0
+            and bool(parts.path)
+            and not any(
+                not ch.isascii()
+                or ch.isspace()
+                or ord(ch) < 32
+                or ord(ch) == 127
+                or ch in "?#\\"
+                for ch in value
+            )
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("MCP routes require an unambiguous HTTPS URL")
+    return value
+
+
+McpUrl = Annotated[
+    str, Field(min_length=1, max_length=2048), AfterValidator(_secure_mcp_url)
+]
+McpWorkloadAlias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+McpArtifactDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+McpCapabilityVersion = Annotated[str, Field(pattern=r"^[A-Za-z0-9.+_-]{1,64}$")]
+
+
+class RegisteredMcpRoute(BaseModel):
+    """The workload endpoint is resolved exclusively by operator settings."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True
+    )
+    audience: McpUrl
+    endpoint: McpUrl
+    artifact_sha256: McpArtifactDigest
+
+
+class RegisteredMcpDescriptor(BaseModel):
+    """A generation references one immutable Registry MCP release."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True
+    )
+    capability_id: CapabilityId
+    capability_version: McpCapabilityVersion
+    artifact_sha256: McpArtifactDigest
+    activation_revision: str = Field(
+        pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+    )
+    workload_alias: McpWorkloadAlias
+    audience: McpUrl
+    tools: tuple[McpToolContract, ...] = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def unique_tools(self) -> "RegisteredMcpDescriptor":
+        """Do not resolve ambiguous tool names at the provider."""
+        if len({tool.name for tool in self.tools}) != len(self.tools):
+            raise ValueError("Registered MCP tool names must be distinct")
+        return self
+
+
 class GenerationRequest(RunRequest):
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    registered_mcp: tuple[RegisteredMcpDescriptor, ...] = Field(
+        default=(), max_length=8
+    )
+
+    @model_validator(mode="after")
+    def bounded_mcp(self) -> "GenerationRequest":
+        """Keep plug-in transfers outside isolated execution contexts."""
+        if not self.registered_mcp:
+            return self
+        ids = {binding.capability_id for binding in self.registered_mcp}
+        if len(ids) != len(self.registered_mcp) or ids.intersection(
+            self.tool_ids
+        ):
+            raise ValueError("Registered MCP capability IDs must be distinct")
+        if (
+            sum(len(binding.tools) for binding in self.registered_mcp) > 64
+            or sum(
+                len(binding.model_dump_json().encode())
+                for binding in self.registered_mcp
+            )
+            > 256 * 1024
+        ):
+            raise ValueError(
+                "Registered MCP catalogue exceeds generation budget"
+            )
+        return self
 
 
 class LibraryFile(BaseModel):
@@ -287,6 +385,12 @@ class Settings(BaseSettings):
         default="gpt-5.6-terra", min_length=1, max_length=128
     )
     mcp_urls: list[str] = Field(default_factory=list, max_length=8)
+    legacy_chat_mcp: dict[CapabilityId, McpCapabilityVersion] = Field(
+        default_factory=dict, max_length=32
+    )
+    registered_mcp_routes: dict[McpWorkloadAlias, RegisteredMcpRoute] = Field(
+        default_factory=dict, max_length=64
+    )
     workspace_mcp_url: str | None = None
     workspace_mcp_resource: str = "https://mcp.gravitalia.com/workspace/mcp"
     max_concurrent_runs: int = Field(default=1, ge=1, le=32)

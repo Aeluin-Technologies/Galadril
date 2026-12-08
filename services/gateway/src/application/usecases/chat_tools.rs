@@ -16,7 +16,6 @@ use crate::application::ports::conversation_store::{
     ConversationStore, EvidenceSource,
 };
 use crate::application::ports::document_compiler::DocumentCompiler;
-use crate::application::ports::email::{EmailAuthority, EmailRejection};
 use crate::application::ports::pengolo_store::Collection;
 use crate::application::ports::relations_store::{
     GraphNode, GraphNodeKind, GraphSubgraph,
@@ -32,6 +31,7 @@ use crate::application::usecases::explore::ExploreService;
 use crate::application::usecases::identity::{
     IdentityService, IdentityUnavailable,
 };
+use crate::application::usecases::mcp_delegation::McpAccess;
 use crate::application::usecases::pengolo::{
     CompiledArtifact, PengoloService, Principal,
 };
@@ -46,7 +46,6 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 262_144;
 /// An operation-specific refusal established by trusted admission.
 #[derive(Debug)]
 enum ToolAccessRefused {
-    EmailTenant,
     CompilerGeneration,
     TemplateGeneration,
 }
@@ -57,7 +56,6 @@ impl std::fmt::Display for ToolAccessRefused {
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::EmailTenant => "Email permission denied",
             Self::CompilerGeneration => {
                 "Compilation requires a Pengolo generation"
             },
@@ -254,9 +252,6 @@ pub enum ToolRequest {
     DocumentJob {
         request: JobOperation,
     },
-    Email {
-        request: Value,
-    },
     Search {
         question: String,
         #[serde(default)]
@@ -304,7 +299,6 @@ const fn default_depth() -> u8 {
 pub struct ChatTools {
     mcp: super::mcp_delegation::McpDelegations,
     compiler: OnceLock<Arc<dyn DocumentCompiler>>,
-    email: OnceLock<Arc<dyn crate::application::ports::email::EmailService>>,
     pub capabilities: Arc<Capabilities>,
     pengolo:
         OnceLock<Weak<crate::application::usecases::pengolo::PengoloService>>,
@@ -429,7 +423,6 @@ impl ChatTools {
         Self {
             mcp: super::mcp_delegation::McpDelegations::default(),
             compiler: OnceLock::new(),
-            email: OnceLock::new(),
             capabilities: Arc::new(Capabilities::default()),
             pengolo: OnceLock::new(),
             identity,
@@ -440,20 +433,6 @@ impl ChatTools {
             causal,
             store,
         }
-    }
-
-    /// Installs the email port used by delegated tools.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the email service has already been installed.
-    pub fn set_email(
-        &self,
-        service: Arc<dyn crate::application::ports::email::EmailService>,
-    ) -> Result<()> {
-        self.email
-            .set(service)
-            .map_err(|_| anyhow::anyhow!("Email service already configured"))
     }
 
     /// Rechecks the parent generation before exposing delegated MCP scopes.
@@ -472,7 +451,7 @@ impl ChatTools {
         if self.authorize_conversation_mcp(&grant).await? {
             return mcp_authorization_response(
                 &grant,
-                ["workspace:use".into()],
+                McpAccess::unmanaged(vec!["workspace:use".into()]),
                 Instant::now(),
             );
         }
@@ -487,7 +466,7 @@ impl ChatTools {
         self.identity
             .verify_user(&grant.tenant, &grant.user)
             .await?;
-        let scopes = service
+        let access = service
             .authorize_mcp(
                 &actor,
                 &generation,
@@ -497,7 +476,7 @@ impl ChatTools {
             )
             .await?;
         let response =
-            mcp_authorization_response(&grant, scopes, Instant::now())?;
+            mcp_authorization_response(&grant, access, Instant::now())?;
         tracing::info!(event.name="mcp.delegation.authorized", mcp_id=%capability_id, generation_id=%grant.generation);
         Ok(response)
     }
@@ -675,7 +654,7 @@ impl ChatTools {
                 capability_id,
                 resource,
             } => {
-                if scope.pengolo {
+                let approved_access = if scope.pengolo {
                     let service = self.pengolo_service()?;
                     let generation = service.store.get(&scope.tenant_id, crate::application::ports::pengolo_store::Collection::Generation, &scope.generation_id, scope.temporary).await?.context("MCP generation unavailable")?;
                     let actor = Principal {
@@ -691,7 +670,7 @@ impl ChatTools {
                             &capability_id,
                             &resource,
                         )
-                        .await?;
+                        .await?
                 } else {
                     ensure!(
                         scope.workspace.is_none() &&
@@ -701,7 +680,8 @@ impl ChatTools {
                                 crate::domain::mcp_workspace::resource(),
                         "MCP delegation denied"
                     );
-                }
+                    McpAccess::unmanaged(vec!["workspace:use".into()])
+                };
                 let issued =
                     self.mcp.issue(super::mcp_delegation::McpContext {
                         tenant: scope.tenant_id.clone(),
@@ -710,6 +690,7 @@ impl ChatTools {
                         temporary: scope.temporary,
                         capability: capability_id,
                         resource,
+                        access: approved_access,
                         expires: Instant::now() + Duration::from_secs(60),
                         parent: token.into(),
                     })?;
@@ -795,31 +776,6 @@ impl ChatTools {
             },
             ToolRequest::DocumentJob { request } => {
                 self.execute_document_job(token, scope, context, request)
-                    .await
-            },
-            ToolRequest::Email { request } => {
-                ensure!(
-                    self.auth
-                        .is_authorized(
-                            &scope.user_id,
-                            &scope.tenant_id,
-                            Permission::View,
-                            "tenant",
-                            &scope.tenant_id,
-                            Some(context)
-                        )
-                        .await?,
-                    ToolAccessRefused::EmailTenant
-                );
-                let service =
-                    self.email.get().context("Email tools unavailable")?;
-                service
-                    .operation(
-                        &scope.tenant_id,
-                        &scope.user_id,
-                        &request,
-                        EmailAuthority::Delegated,
-                    )
                     .await
             },
             ToolRequest::Context { kind, id } => {
@@ -1183,12 +1139,7 @@ async fn execute_audited_tool(
             Ok(value)
         },
         Err(error) => {
-            if error.is::<ToolAccessRefused>() ||
-                matches!(
-                    error.downcast_ref(),
-                    Some(EmailRejection::Forbidden)
-                )
-            {
+            if error.is::<ToolAccessRefused>() {
                 operation.denied("authorization_denied").await?;
             } else {
                 operation.failed("authorized_tool_failed").await?;
@@ -1234,18 +1185,19 @@ fn tool_output_fits(value: &Value, limit: usize) -> Result<bool> {
 /// Returns an error when the response would report a zero-second lifetime.
 fn mcp_authorization_response(
     grant: &super::mcp_delegation::McpContext,
-    scopes: impl IntoIterator<Item = String>,
+    mut access: McpAccess,
     now: Instant,
 ) -> Result<Value> {
     let expires_in = grant.remaining_seconds_at(now)?;
-    let scopes = Value::Array(scopes.into_iter().map(Value::String).collect());
+    access.scopes.sort_unstable();
+    ensure!(access == grant.access, "MCP grant authority changed");
     Ok(json!({
         "active": true,
         "subject": grant.user,
         "tenant": grant.tenant,
         "generation": grant.generation,
         "resource": grant.resource,
-        "scopes": scopes,
+        "scopes": access.scopes,
         "expires_in": expires_in,
     }))
 }
@@ -1521,99 +1473,25 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Default)]
-    struct MailOperations {
-        calls: Mutex<Vec<String>>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::application::ports::email::EmailService for MailOperations {
-        fn authenticates(&self, _supplied: &str) -> bool {
-            false
+    #[test]
+    fn chat_rejects_retired_mail_requests_and_accepts_document_search() {
+        for operation in
+            ["accounts", "contacts", "messages", "save_draft", "send"]
+        {
+            assert!(
+                serde_json::from_value::<ToolRequest>(json!({
+                    "operation": "email", "request": {"operation": operation},
+                }))
+                .is_err(),
+                "{operation}"
+            );
         }
-
-        async fn operation(
-            &self,
-            tenant: &str,
-            user: &str,
-            request: &Value,
-            authority: EmailAuthority,
-        ) -> Result<Value> {
-            ensure!(tenant == "tenant_a" && user == "user_a");
-            ensure!(authority == EmailAuthority::Delegated);
-            let operation = request
-                .get("operation")
-                .and_then(Value::as_str)
-                .context("Missing email operation")?;
-            self.calls
-                .lock()
-                .map_err(|error| {
-                    anyhow::anyhow!("email test lock poisoned: {error}")
-                })?
-                .push(operation.into());
-            if operation == "label" {
-                bail!(EmailRejection::Forbidden);
-            }
-            Ok(json!({"accounts": []}))
-        }
-    }
-
-    #[tokio::test]
-    async fn execute_distinguishes_mail_policy_refusals() -> Result<()> {
-        let fixture = tool_fixture(None).await?;
-        let mail = Arc::new(MailOperations::default());
-        fixture.tools.set_email(mail.clone())?;
-        let lease = fixture.tools.capabilities.issue(scope())?;
-        let email = |name| ToolRequest::Email {
-            request: json!({"operation": name}),
-        };
-        assert_eq!(
-            fixture
-                .tools
-                .execute(lease.token(), email("accounts"))
-                .await?,
-            json!({"accounts": []})
-        );
-        assert!(
-            fixture
-                .tools
-                .execute(lease.token(), email("label"))
-                .await
-                .is_err()
-        );
-
-        fixture
-            .authorization
-            .denied_permissions
-            .lock()
-            .map_err(|error| {
-                anyhow::anyhow!("authorization test lock poisoned: {error}")
-            })?
-            .push(Permission::View);
-        assert!(
-            fixture
-                .tools
-                .execute(lease.token(), email("accounts"))
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            mail.calls
-                .lock()
-                .map_err(|error| {
-                    anyhow::anyhow!("email test lock poisoned: {error}")
-                })?
-                .as_slice(),
-            ["accounts", "label"]
-        );
-        assert_tool_audit(
-            &fixture.audit,
-            &[
-                AuditOutcome::Succeeded,
-                AuditOutcome::Denied,
-                AuditOutcome::Denied,
-            ],
-        )
+        assert!(matches!(
+            serde_json::from_value::<ToolRequest>(json!({
+                "operation": "search", "question": "document evidence",
+            })),
+            Ok(ToolRequest::Search { .. })
+        ));
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -1982,22 +1860,97 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "resource".into(),
+            access: McpAccess::unmanaged(vec!["workspace:use".into()]),
             expires: now + Duration::from_secs(2),
             parent: "private".into(),
         };
-        let response =
-            mcp_authorization_response(&grant, ["workspace:use".into()], now)?;
+        let response = mcp_authorization_response(
+            &grant,
+            McpAccess::unmanaged(vec!["workspace:use".into()]),
+            now,
+        )?;
         assert_eq!(response.get("expires_in"), Some(&json!(2)));
         assert_eq!(response.get("resource"), Some(&json!("resource")));
         assert!(response.get("parent").is_none());
         assert!(
-            mcp_authorization_response(&grant, [], grant.expires).is_err()
+            mcp_authorization_response(
+                &grant,
+                McpAccess::unmanaged(vec![
+                    "workspace:use".into(),
+                    "workspace:admin".into()
+                ]),
+                now,
+            )
+            .is_err()
         );
         assert!(
             mcp_authorization_response(
                 &grant,
-                [],
+                McpAccess::unmanaged(Vec::new()),
+                grant.expires
+            )
+            .is_err()
+        );
+        assert!(
+            mcp_authorization_response(
+                &grant,
+                McpAccess::unmanaged(Vec::new()),
                 grant.expires - Duration::from_millis(1),
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_grant_cannot_follow_a_reactivated_or_replaced_release() -> Result<()>
+    {
+        use super::super::mcp_delegation::McpReleasePin;
+
+        let now = Instant::now();
+        let initial = McpReleasePin {
+            version: "7.2.1".into(),
+            artifact_sha256: "a".repeat(64),
+            activation_revision: uuid::Uuid::new_v4(),
+        };
+        let access = |release| McpAccess {
+            scopes: vec!["signals:read".into()],
+            release: Some(release),
+        };
+        let grant = super::super::mcp_delegation::McpContext {
+            tenant: "tenant".into(),
+            user: "actor".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "signalprobe.mcp.find".into(),
+            resource: "https://mcp.example/signalprobe/mcp".into(),
+            access: access(initial.clone()),
+            expires: now + Duration::from_secs(30),
+            parent: "private".into(),
+        };
+
+        assert!(
+            mcp_authorization_response(&grant, access(initial.clone()), now)
+                .is_ok()
+        );
+        let mut reactivated = initial.clone();
+        reactivated.activation_revision = uuid::Uuid::new_v4();
+        assert!(
+            mcp_authorization_response(&grant, access(reactivated), now)
+                .is_err()
+        );
+        let replaced = McpReleasePin {
+            artifact_sha256: "b".repeat(64),
+            ..initial
+        };
+        assert!(
+            mcp_authorization_response(&grant, access(replaced), now).is_err()
+        );
+        assert!(
+            mcp_authorization_response(
+                &grant,
+                McpAccess::unmanaged(vec!["signals:read".into()]),
+                now,
             )
             .is_err()
         );

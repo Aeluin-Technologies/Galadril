@@ -311,6 +311,7 @@ async def _assert_public_api_inventory(
         "setRoleParent",
         "setResourceAccess",
         "configureGeneralAccess",
+        "setExecutableCapabilityActivation",
     }
     for alias, expected in (
         ("administrationQuery", expected_admin_queries),

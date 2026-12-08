@@ -9,6 +9,8 @@ use crate::domain::ports::{
     validate_pipeline_tenant,
 };
 
+const PUBLISHED_PIPELINES_LIMIT: u32 = 100;
+
 /// Tenant-scoped pipeline catalogue backed exclusively by Registry.
 pub struct RegistryPipelineCatalog {
     client: RegistryClient,
@@ -49,17 +51,29 @@ impl PipelineCatalog for RegistryPipelineCatalog {
         let pipelines = client
             .list_published_pipelines(proto::ListPublishedPipelinesRequest {
                 tenant_id: tenant_id.to_owned(),
-                limit: 100,
+                limit: PUBLISHED_PIPELINES_LIMIT,
             })
             .await
             .context("Registry published pipeline request failed")?
             .into_inner()
             .pipelines;
-        pipelines
-            .into_iter()
-            .map(|pipeline| decode_publication(tenant_id, pipeline))
-            .collect()
+        decode_complete_catalog(tenant_id, pipelines)
     }
+}
+
+fn decode_complete_catalog(
+    tenant_id: &str,
+    pipelines: Vec<proto::Pipeline>,
+) -> Result<Vec<PublishedPipeline>> {
+    // Registry caps the response without reporting whether it was truncated.
+    ensure!(
+        pipelines.len() < PUBLISHED_PIPELINES_LIMIT as usize,
+        "Registry response reached the published pipeline limit"
+    );
+    pipelines
+        .into_iter()
+        .map(|pipeline| decode_publication(tenant_id, pipeline))
+        .collect()
 }
 
 /// Converts the runtime view into the coordinates forwarded to Vision.
@@ -89,6 +103,30 @@ mod tests {
     use galadril_registry::grpc::registry_client;
 
     use super::*;
+
+    #[test]
+    fn refuses_a_catalogue_at_its_unmarked_limit() -> Result<()> {
+        let publication = proto::Pipeline {
+            pipeline_id: "daily".into(),
+            head_revision_id: "revision_1".into(),
+            definition_json: b"{}".to_vec(),
+            ..Default::default()
+        };
+        let limit = PUBLISHED_PIPELINES_LIMIT as usize;
+        assert_eq!(
+            decode_complete_catalog(
+                "tenant",
+                vec![publication.clone(); limit - 1],
+            )?
+            .len(),
+            limit - 1
+        );
+        assert!(
+            decode_complete_catalog("tenant", vec![publication; limit])
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn runtime_views_preserve_the_revision_and_require_utf8() -> Result<()> {

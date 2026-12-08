@@ -534,6 +534,22 @@
       }
     },
     {
+      "id": "law.algorithm.normalize_dossier",
+      "plugin_id": "law",
+      "plugin_version": "0.3.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Normalize a litigation dossier",
+      "description": "Normalize one approved dossier and its validated relationships.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "law.algorithm.dossier",
       "plugin_id": "law",
       "plugin_version": "0.3.0",
@@ -647,8 +663,23 @@
     "law.skill.relecture": {
       "skill": "skills/administratif/relecture.md"
     },
+    "law.algorithm.normalize_dossier": {
+      "proposal": "galadril_plugins.law.dossier.propose_dossier",
+      "proposal_schema": {
+        "type": "object",
+        "properties": {
+          "law_dossier": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "law_dossier"
+        ],
+        "additionalProperties": false
+      }
+    },
     "law.algorithm.dossier": {
-      "pipeline": "galadril_plugins.law.dossier.dossier_block",
+      "pipeline": "galadril_plugins.law.pipeline.dossier_block",
       "scribe": "galadril_plugins.law.tools.tools"
     },
     "law.skill.raisonnement": {

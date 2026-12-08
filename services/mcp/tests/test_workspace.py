@@ -61,9 +61,6 @@ class Verifier:
     resource = "https://mcp.example/workspace/mcp"
     scopes = [
         "workspace:use",
-        "mail:read",
-        "mail:draft",
-        "mail:send",
         "documents:read",
         "documents:write",
     ]
@@ -190,7 +187,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                     interface = _json_at(plugin_metadata, "interface")
                     self.assertEqual(
                         _json_at(interface, "shortDescription"),
-                        "Legal research, email and LaTeX documents",
+                        "Legal research and LaTeX documents",
                     )
 
     def test_chatgpt_bundle_keeps_both_manifests_and_hosted_app(self) -> None:
@@ -307,6 +304,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             _json_text_at(skill, "frontmatter", "name"): skill
             for skill in _json_array_at(result, "result", "skills")
         }
+        self.assertNotIn("galadril-email", skills)
         jurisprudence = skills["galadril-legal-research"]
         self.assertIn(
             "skill://galadril/galadril-legal-research/references/recherche-jurisprudence/procedure.md",
@@ -369,6 +367,67 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             _json_at(result, "result", "content", 0, "type"), "text"
         )
 
+    async def test_retired_mail_tools_are_not_discoverable_or_invokable(
+        self,
+    ) -> None:
+        retired: dict[str, dict[str, JsonValue]] = {
+            "read_email": {"request": {"operation": "accounts"}},
+            "save_email_draft": {
+                "request": {
+                    "account": "a" * 32,
+                    "content": {
+                        "to": ["recipient@example.test"],
+                        "subject": "Fixture",
+                        "body": "Fixture",
+                    },
+                },
+            },
+            "send_email": {
+                "account": "a" * 32,
+                "draft": "b" * 32,
+                "revision": 1,
+            },
+        }
+        for resource in (
+            "https://mcp.example/workspace/mcp",
+            "https://mcp.example/",
+        ):
+            verifier = Verifier()
+            verifier.resource = resource
+            verifier.scopes = [
+                *Verifier.scopes,
+                "mail:read",
+                "mail:draft",
+                "mail:send",
+                "email:read",
+                "email:write",
+            ]
+            with self.subTest(resource=resource):
+                response = await self.request(
+                    "tools/list", {}, verifier=verifier
+                )
+                names = {
+                    _json_text_at(tool, "name")
+                    for tool in _json_array_at(response, "result", "tools")
+                }
+                self.assertIn("document_templates", names)
+                self.assertTrue(
+                    names.isdisjoint(retired), names.intersection(retired)
+                )
+
+                for name, arguments in retired.items():
+                    result = await self.request(
+                        "tools/call",
+                        {"name": name, "arguments": arguments},
+                        verifier=verifier,
+                    )
+                    self.assertTrue(
+                        "error" in result
+                        or _json_at(result, "result", "isError"),
+                        result,
+                    )
+        self.assertEqual(self.calls, [])
+
     async def test_root_advertises_workflows_before_any_tool_call(self) -> None:
         verifier = Verifier()
         verifier.resource = "https://mcp.example/"
@@ -386,9 +445,9 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             "document.source",
             "document_job",
             "verify_citation",
-            "read_email",
         ):
             self.assertIn(name, instructions)
+        self.assertNotIn("read_email", instructions)
         self.assertEqual(self.calls, [])
 
     async def test_root_serves_packaged_skills_as_resources(self) -> None:
@@ -407,13 +466,17 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             {
                 "skill://galadril/galadril-legal-research/SKILL.md",
-                "skill://galadril/galadril-email/SKILL.md",
                 "skill://galadril/galadril-latex/SKILL.md",
                 "skill://galadril/galadril-latex/references/compilation.md",
                 "skill://galadril/galadril-legal-research/references/corpus.md",
-                "skill://galadril/galadril-email/references/mail.md",
             }
             <= uris,
+        )
+        self.assertFalse(
+            any(
+                uri.startswith("skill://galadril/galadril-email/")
+                for uri in uris
+            )
         )
         for uri in uris:
             result = await self.request(
@@ -498,8 +561,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         result = await self.request(
             "tools/call",
             {
-                "name": "read_email",
-                "arguments": {"request": {"operation": "accounts"}},
+                "name": "document_templates",
+                "arguments": {"request": {"action": "list"}},
             },
             gateway_stream=OversizedReply(),
         )
@@ -518,8 +581,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                     "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
                     "baggage": "private=fixture",
                 },
-                "name": "read_email",
-                "arguments": {"request": {"operation": "accounts"}},
+                "name": "document_templates",
+                "arguments": {"request": {"action": "list"}},
             },
         )
         headers = self.gateway_headers[-1]
@@ -534,13 +597,13 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         verifier = Verifier()
         verifier.resource = "https://mcp.example/"
-        verifier.scopes = ["workspace:use", "email:read"]
+        verifier.scopes = ["workspace:use", "documents:read"]
         result = await self.request("tools/list", {}, verifier=verifier)
         tools = {
             _json_text_at(tool, "name"): tool
             for tool in _json_array_at(result, "result", "tools")
         }
-        self.assertIn("read_email", tools)
+        self.assertIn("document_templates", tools)
         self.assertIn("verify_citation", tools)
         for name in ("document_case_status", "document_job_status"):
             self.assertTrue(
@@ -551,16 +614,20 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("invoke_tool", tools)
         self.assertIn(
-            "email:read",
+            "documents:read",
             _json_array_at(
-                tools["read_email"], "_meta", "securitySchemes", 0, "scopes"
+                tools["document_templates"],
+                "_meta",
+                "securitySchemes",
+                0,
+                "scopes",
             ),
         )
         read = await self.request(
             "tools/call",
             {
-                "name": "read_email",
-                "arguments": {"request": {"operation": "accounts"}},
+                "name": "document_templates",
+                "arguments": {"request": {"action": "list"}},
             },
             verifier=verifier,
         )
@@ -584,22 +651,18 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             'resource_metadata="https://mcp.example/.well-known/oauth-protected-resource"',
             challenge,
         )
-        send = await self.request(
+        write = await self.request(
             "tools/call",
             {
-                "name": "send_email",
-                "arguments": {
-                    "account": "a" * 32,
-                    "draft": "b" * 32,
-                    "revision": 1,
-                },
+                "name": "document_job_status",
+                "arguments": {"job_id": "a" * 64},
             },
             verifier=verifier,
         )
-        self.assertTrue(_json_at(send, "result", "isError"))
+        self.assertTrue(_json_at(write, "result", "isError"))
         self.assertIn(
-            'scope="workspace:use email:write"',
-            _json_text_at(send, "result", "_meta", "mcp/www_authenticate", 0),
+            'scope="workspace:use documents:write"',
+            _json_text_at(write, "result", "_meta", "mcp/www_authenticate", 0),
         )
         self.assertEqual(len(self.calls), 1)
 
@@ -894,19 +957,6 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("search_data", tools)
         self.assertNotIn("invoke_tool", tools)
         self.assertTrue(
-            _json_at(tools["read_email"], "annotations", "readOnlyHint")
-        )
-        self.assertFalse(
-            _json_at(tools["send_email"], "annotations", "readOnlyHint")
-        )
-        self.assertTrue(
-            _json_at(tools["send_email"], "annotations", "destructiveHint")
-        )
-        self.assertEqual(
-            _json_at(tools["send_email"], "_meta", "securitySchemes"),
-            [{"type": "oauth2", "scopes": ["workspace:use", "mail:send"]}],
-        )
-        self.assertTrue(
             _json_at(tools["document_templates"], "annotations", "readOnlyHint")
         )
         self.assertFalse(
@@ -927,8 +977,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         result = await self.request(
             "tools/call",
             {
-                "name": "read_email",
-                "arguments": {"request": {"operation": "accounts"}},
+                "name": "document_templates",
+                "arguments": {"request": {"action": "list"}},
             },
         )
         self.assertFalse(
@@ -940,97 +990,11 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "project_id": None,
                     "request": {
-                        "operation": "email",
-                        "request": {"operation": "accounts"},
+                        "operation": "document_templates",
+                        "request": {"action": "list", "after": ""},
                     },
                 }
             ],
-        )
-
-    async def test_read_tool_cannot_approve_or_send_a_draft(self) -> None:
-        for operation in ("approve", "send", "reveal", "grant", "save_profile"):
-            result = await self.request(
-                "tools/call",
-                {
-                    "name": "read_email",
-                    "arguments": {"request": {"operation": operation}},
-                },
-            )
-            self.assertTrue(_json_at(result, "result", "isError"))
-        self.assertFalse(self.calls)
-
-    async def test_sending_requests_review_without_approving_or_sending(
-        self,
-    ) -> None:
-        self.response = {
-            "status": "approval_required",
-            "review_url": "https://galadril.example/mcp/email/review",
-        }
-        result = await self.request(
-            "tools/call",
-            {
-                "name": "send_email",
-                "arguments": {
-                    "account": "a" * 32,
-                    "draft": "b" * 32,
-                    "revision": 7,
-                },
-            },
-        )
-        self.assertEqual(
-            _json_at(result, "result", "structuredContent", "status"),
-            "approval_required",
-        )
-        self.assertEqual(
-            self.calls,
-            [
-                {
-                    "project_id": None,
-                    "request": {
-                        "operation": "email_send",
-                        "account": "a" * 32,
-                        "draft": "b" * 32,
-                        "revision": 7,
-                    },
-                }
-            ],
-        )
-
-    async def test_drafts_attach_only_file_identifiers_through_trusted_gateway(
-        self,
-    ) -> None:
-        self.response = {"id": "b" * 32, "revision": 1}
-        result = await self.request(
-            "tools/call",
-            {
-                "name": "save_email_draft",
-                "arguments": {
-                    "request": {
-                        "account": "a" * 32,
-                        "content": {
-                            "to": ["recipient@example.test"],
-                            "subject": "Fixture",
-                            "body": "Review this draft.",
-                        },
-                    },
-                    "file_ids": ["c" * 32, "d" * 32],
-                },
-            },
-        )
-        self.assertFalse(
-            _json_object_at(result, "result").get("isError", False)
-        )
-        self.assertEqual(
-            _json_at(self.calls[0], "request", "operation"), "email_save_draft"
-        )
-        self.assertEqual(
-            _json_at(self.calls[0], "request", "file_ids"), ["c" * 32, "d" * 32]
-        )
-        self.assertEqual(
-            _json_at(
-                self.calls[0], "request", "request", "content", "attachments"
-            ),
-            [],
         )
 
     async def test_published_pdf_has_resource_link_and_text_without_storage_keys(

@@ -6,8 +6,8 @@ import argparse
 import csv
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Iterator
-from contextlib import closing
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
@@ -24,8 +24,9 @@ TRIAL_SHA256 = (
 
 class _ExtractionArguments(argparse.Namespace):
     retail_zip: Path
-    trial_xlsx: Path
+    trial_xlsx: Path | None
     output_dir: Path
+    retail_load: bool
 
 
 class _Worksheet(Protocol):
@@ -76,8 +77,9 @@ def _verify(path: Path, digest: str) -> None:
         raise ValueError(f"Unexpected source digest: {path}")
 
 
-def _retail_rows(source: Path) -> list[tuple[str, ...]]:
-    """Selects stable real invoices, including one cancellation per customer."""
+@contextmanager
+def _retail_source(source: Path) -> Generator[Iterator[tuple[object, ...]]]:
+    """Open the retail sheet and validate the column contract once."""
     with (
         ZipFile(source) as archive,
         archive.open("Online Retail.xlsx") as source_workbook,
@@ -98,6 +100,12 @@ def _retail_rows(source: Path) -> list[tuple[str, ...]]:
             "Country",
         ):
             raise ValueError("Unexpected retail columns")
+        yield iterator
+
+
+def _retail_rows(source: Path) -> list[tuple[str, ...]]:
+    """Selects stable real invoices, including one cancellation per customer."""
+    with _retail_source(source) as iterator:
         by_customer: dict[
             int,
             tuple[
@@ -169,6 +177,54 @@ def _retail_rows(source: Path) -> list[tuple[str, ...]]:
         return output
 
 
+def _retail_load_rows(source: Path) -> list[tuple[str, ...]]:
+    """Take the first 144 positive, distinct invoices for the fixed retail SKU."""
+    cohort: list[tuple[str, ...]] = []
+    invoices: set[str] = set()
+    with _retail_source(source) as rows:
+        for index, values in enumerate(rows, start=2):
+            invoice, stock, label, quantity, date, price, customer, country = (
+                values
+            )
+            if (
+                stock != "85123A"
+                or label != "WHITE HANGING HEART T-LIGHT HOLDER"
+            ):
+                continue
+            if (
+                invoice is None
+                or not str(invoice).isdecimal()
+                or str(invoice) in invoices
+                or type(quantity) is not int
+                or quantity <= 0
+                or not isinstance(price, (int, float))
+                or price <= 0
+                or not isinstance(customer, (int, float))
+                or not isinstance(date, datetime)
+                or not isinstance(country, str)
+                or not country
+            ):
+                continue
+            invoices.add(str(invoice))
+            cohort.append(
+                (
+                    str(index),
+                    str(int(customer)),
+                    str(invoice),
+                    str(stock),
+                    str(label),
+                    str(quantity),
+                    date.isoformat(),
+                    str(float(price)),
+                    country,
+                )
+            )
+            if len(cohort) == 144:
+                return cohort
+
+    raise ValueError("Retail source lacks the pinned single-SKU cohort")
+
+
 def _trial_rows(source: Path) -> list[tuple[str, ...]]:
     """Retains assignment and primary outcome without participant identifiers."""
     output: list[tuple[str, ...]] = []
@@ -202,14 +258,19 @@ def main() -> None:
     """Checks both originals and regenerates the committed minimal extracts."""
     parser = argparse.ArgumentParser()
     parser.add_argument("retail_zip", type=Path)
-    parser.add_argument("trial_xlsx", type=Path)
+    parser.add_argument("trial_xlsx", nargs="?", type=Path)
     parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--retail-load", action="store_true")
     args = parser.parse_args(namespace=_ExtractionArguments())
+    if args.retail_load == (args.trial_xlsx is not None):
+        parser.error("Provide either the trial workbook or --retail-load")
     _verify(args.retail_zip, RETAIL_SHA256)
-    _verify(args.trial_xlsx, TRIAL_SHA256)
+    if args.trial_xlsx is not None:
+        _verify(args.trial_xlsx, TRIAL_SHA256)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     _write(
-        args.output_dir / "retail.csv",
+        args.output_dir
+        / ("retail_local_load.csv" if args.retail_load else "retail.csv"),
         (
             "source_row",
             "customer_id",
@@ -221,13 +282,16 @@ def main() -> None:
             "unit_price",
             "country",
         ),
-        _retail_rows(args.retail_zip),
+        _retail_load_rows(args.retail_zip)
+        if args.retail_load
+        else _retail_rows(args.retail_zip),
     )
-    _write(
-        args.output_dir / "trial.csv",
-        ("record_id", "condition", "units_selected"),
-        _trial_rows(args.trial_xlsx),
-    )
+    if (trial := args.trial_xlsx) is not None:
+        _write(
+            args.output_dir / "trial.csv",
+            ("record_id", "condition", "units_selected"),
+            _trial_rows(trial),
+        )
 
 
 if __name__ == "__main__":

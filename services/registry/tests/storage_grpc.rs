@@ -363,6 +363,13 @@ async fn run_registry(
 
 const PEOPLE_SOURCE: &str = r#"ontology people version "1.0.0" {
         entity Person { field name: String; }
+        struct MetadataOnly {}
+        access MetadataOnly {
+            resource: "gol_resource";
+            permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+            permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+            permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        }
         access Person {
             resource: "gol_resource";
             permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
@@ -433,8 +440,29 @@ async fn grpc_gol_publication_retains_authority_and_generation_pins()
         registered_external_types()?,
         Arc::new(metadata),
     )?;
-    let registry =
-        Registry::new(storage.source_store()?).with_gol(publication);
+    let approvals = json!({"capabilities": [
+        {
+            "capability_id":"fixture.resource.people", "capability_version":"1.0.0",
+            "resource_resolver_binding": {
+                "artifact_sha256": "a".repeat(64), "workload_alias":"fixture-resource",
+                "transfer_symbol":"people::Person", "projection_version":1
+            }
+        },
+        {
+            "capability_id":"fixture.resource.read_only", "capability_version":"1.0.0",
+            "resource_resolver_binding": {
+                "artifact_sha256": "c".repeat(64), "workload_alias":"fixture-read-only",
+                "transfer_symbol":"people::MetadataOnly", "projection_version":1
+            }
+        }
+    ]});
+    let registry = Registry::new(storage.source_store()?)
+        .with_gol(publication)
+        .with_executable_capability_catalog(
+            galadril_registry::capabilities::ExecutableCapabilityCatalog::parse(
+                &serde_json::to_vec(&approvals)?
+            )?
+        );
 
     run_registry(registry, async |mut client| {
         let source_revision =
@@ -459,6 +487,8 @@ async fn grpc_gol_publication_retains_authority_and_generation_pins()
         let validation = plan.validate(&mut client).await?;
         ensure!(validation.status == "valid", "{:?}", validation.diagnostics);
         let first = plan.publish(&mut client, None).await?;
+        assert_resource_resolver_requires_a_compiled_transfer(&mut client)
+            .await?;
         let remote = RemoteStore::connect_namespace(
             storage.s3_client.clone(),
             "ontology-artifacts",
@@ -502,6 +532,239 @@ async fn grpc_gol_publication_retains_authority_and_generation_pins()
         storage.assert_artifact("gol/sources.json").await
     })
     .await
+}
+
+async fn assert_resource_resolver_requires_a_compiled_transfer(
+    client: &mut RegistryClient,
+) -> Result<()> {
+    let release = "fixture.resource.read_only";
+    client
+        .set_executable_capability_activation(
+            proto::SetExecutableCapabilityActivationRequest {
+                tenant_id: "tenant_a".into(),
+                capability_id: release.into(),
+                capability_version: "1.0.0".into(),
+                desired_state: proto::ExecutableCapabilityState::Active.into(),
+                expected_activation_revision: None,
+                actor_id: "test".into(),
+            },
+        )
+        .await?;
+    let revision = bind_resource_fixture(
+        client,
+        "read-only",
+        Some(release),
+        "people::MetadataOnly",
+    )
+    .await?;
+    ensure!(
+        client
+            .publish_pipeline(proto::PublishPipelineRequest {
+                tenant_id: "tenant_a".into(),
+                pipeline_id: "read-only".into(),
+                revision_id: revision,
+            })
+            .await
+            .is_err(),
+        "A selected symbol with metadata routes but no compiled value Transfer cannot authorize a resource resolver"
+    );
+    assert_protected_resource_role(client).await
+}
+
+async fn assert_protected_resource_role(
+    client: &mut RegistryClient,
+) -> Result<()> {
+    const CAPABILITY: &str = "fixture.resource.people";
+    let transition = |to: proto::ExecutableCapabilityState, expected| {
+        proto::SetExecutableCapabilityActivationRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: CAPABILITY.into(),
+            capability_version: "1.0.0".into(),
+            desired_state: to.into(),
+            expected_activation_revision: expected,
+            actor_id: "test".into(),
+        }
+    };
+    let active = client
+        .set_executable_capability_activation(transition(
+            proto::ExecutableCapabilityState::Active,
+            None,
+        ))
+        .await?
+        .into_inner();
+    let revision = bind_resource_fixture(
+        client,
+        "resource",
+        Some(CAPABILITY),
+        "people::Person",
+    )
+    .await?;
+    client
+        .publish_pipeline(proto::PublishPipelineRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: "resource".into(),
+            revision_id: revision.clone(),
+        })
+        .await?;
+    let request = proto::GetGolBindingRequest {
+        tenant_id: "tenant_a".into(),
+        pipeline_id: "resource".into(),
+        pipeline_revision_id: revision.clone(),
+        block_id: "terminal".into(),
+    };
+    let gol = client.get_gol_binding(request.clone()).await?.into_inner();
+    let authored_approval = client
+        .put_binding(proto::PutBindingRequest {
+            tenant_id: "tenant_a".into(),
+            binding: Some(gol.clone()),
+            expected_revision_id: revision.clone(),
+        })
+        .await
+        .err()
+        .context("Runtime projection accepted in a binding write")?;
+    assert_eq!(authored_approval.code(), tonic::Code::InvalidArgument);
+    let selected = gol
+        .resource_resolver
+        .context("Published resolver role unavailable")?;
+    let approved = selected.release.context("Resolver release unavailable")?;
+    let runtime = client
+        .get_runtime_pipeline(proto::GetRuntimePipelineRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: "resource".into(),
+            revision_id: revision.clone(),
+        })
+        .await?
+        .into_inner();
+    assert_eq!(selected.tenant_id, "tenant_a");
+    assert_eq!(selected.pipeline_id, "resource");
+    assert_eq!(selected.pipeline_revision_id, revision);
+    assert_eq!(selected.block_id, "terminal");
+    assert_eq!(selected.capability_id, CAPABILITY);
+    assert_eq!(selected.capability_version, "1.0.0");
+    assert_eq!(
+        Some(selected.activation_revision),
+        active.activation_revision
+    );
+    assert_eq!(
+        selected.publication_sha256,
+        format!("{:x}", Sha256::digest(runtime.definition_json))
+    );
+    assert_eq!(gol.symbols, ["people::Person"]);
+    assert_eq!(approved.artifact_sha256, "a".repeat(64));
+    assert_eq!(approved.workload_alias, "fixture-resource");
+    assert_eq!(approved.transfer_symbol, "people::Person");
+    assert_eq!(approved.projection_version, 1);
+
+    let plain =
+        bind_resource_fixture(client, "plain", None, "people::Person").await?;
+    client
+        .publish_pipeline(proto::PublishPipelineRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: "plain".into(),
+            revision_id: plain.clone(),
+        })
+        .await?;
+    assert!(
+        client
+            .get_gol_binding(proto::GetGolBindingRequest {
+                pipeline_id: "plain".into(),
+                pipeline_revision_id: plain,
+                ..request.clone()
+            })
+            .await?
+            .into_inner()
+            .resource_resolver
+            .is_none()
+    );
+    client
+        .put_tenant(proto::PutTenantRequest {
+            tenant_id: "tenant_b".into(),
+        })
+        .await?;
+    assert!(
+        client
+            .get_gol_binding(proto::GetGolBindingRequest {
+                tenant_id: "tenant_b".into(),
+                ..request.clone()
+            })
+            .await
+            .is_err()
+    );
+    client
+        .set_executable_capability_activation(transition(
+            proto::ExecutableCapabilityState::Revoked,
+            active.activation_revision.clone(),
+        ))
+        .await?;
+    let denied = client
+        .get_gol_binding(request)
+        .await
+        .err()
+        .context("Revoked role returned")?;
+    assert_eq!(denied.code(), tonic::Code::FailedPrecondition);
+    let history = client
+        .get_pipeline(proto::GetPipelineRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: "resource".into(),
+            revision_id: Some(revision),
+        })
+        .await?
+        .into_inner();
+    let history: Value = serde_json::from_slice(&history.definition_json)?;
+    assert_eq!(
+        history.pointer("/pipeline/0/resource_resolver"),
+        Some(
+            &json!({"capability_id":CAPABILITY,"capability_version":"1.0.0"})
+        )
+    );
+    Ok(())
+}
+
+async fn bind_resource_fixture(
+    client: &mut RegistryClient,
+    pipeline: &str,
+    capability: Option<&str>,
+    symbol: &str,
+) -> Result<String> {
+    let mut step =
+        json!({"step":"terminal","type":"sink","input_from":["source"]});
+    if let Some(capability) = capability {
+        step.as_object_mut().context("missing fixture step")?.insert(
+            "resource_resolver".to_owned(),
+            json!({"capability_id":capability,"capability_version":"1.0.0"}),
+        );
+    }
+    let definition = json!({"name":pipeline, "sources":[{"id":"source"}], "pipeline":[step]});
+    let draft = client
+        .put_pipeline(proto::PutPipelineRequest {
+            tenant_id: "tenant_a".into(),
+            pipeline_id: pipeline.into(),
+            name: pipeline.into(),
+            owner_id: "test".into(),
+            author_id: "test".into(),
+            message: "Create resource publication".into(),
+            definition_json: serde_json::to_vec(&definition)?,
+            expected_revision_id: None,
+            create_only: true,
+            authoring_command_json: None,
+        })
+        .await?
+        .into_inner();
+    let binding = client
+        .put_binding(proto::PutBindingRequest {
+            tenant_id: "tenant_a".into(),
+            expected_revision_id: draft.head_revision_id,
+            binding: Some(proto::GolBinding {
+                pipeline_id: pipeline.into(),
+                block_id: "terminal".into(),
+                ontology_id: "people".into(),
+                symbols: vec![symbol.into()],
+                ..proto::GolBinding::default()
+            }),
+        })
+        .await?
+        .into_inner();
+    Ok(binding.head_revision_id)
 }
 
 async fn save_people(
@@ -851,6 +1114,98 @@ async fn assert_publication_cycle_rejected(
         "publication cycle changed active generation"
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn grpc_executable_activation_and_revocation_survive_a_registry_restart()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+
+    const ID: &str = "fixture.algorithm.classify";
+    const VERSION: &str = "1.0.0";
+    let store = RegistryStorage::start("executable-activation").await?;
+    let catalogue = serde_json::to_vec(&json!({"capabilities": [{
+        "capability_id": ID,
+        "capability_version": VERSION,
+        "capability_binding": {
+            "artifact_sha256": "c".repeat(64), "projection_version": 1,
+            "input_path": "data.label", "output_key": "classification"
+        }
+    }]}))?;
+    let registry = || -> Result<_> {
+        Ok(Registry::new(store.source_store()?)
+            .with_executable_capability_catalog(
+                ExecutableCapabilityCatalog::parse(&catalogue)?,
+            ))
+    };
+    let selection = || proto::ResolveExecutableCapabilityRequest {
+        tenant_id: "tenant_a".into(),
+        capability_id: ID.into(),
+        capability_version: Some(VERSION.into()),
+    };
+    let transition = |to: State, expected_activation_revision| {
+        proto::SetExecutableCapabilityActivationRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: ID.into(),
+            capability_version: VERSION.into(),
+            desired_state: to.into(),
+            expected_activation_revision,
+            actor_id: "authorized-test-principal".into(),
+        }
+    };
+
+    run_registry(registry()?, async |mut client| {
+        client
+            .put_tenant(proto::PutTenantRequest {
+                tenant_id: "tenant_a".into(),
+            })
+            .await?;
+        let active = client
+            .set_executable_capability_activation(transition(
+                State::Active,
+                None,
+            ))
+            .await?
+            .into_inner();
+        assert_eq!(active.state, State::Active as i32);
+        assert!(active.activation_revision.is_some());
+        Ok(())
+    })
+    .await?;
+
+    run_registry(registry()?, async |mut client| {
+        let active = client
+            .resolve_executable_capability(selection())
+            .await?
+            .into_inner();
+        assert_eq!(active.state, State::Active as i32);
+        assert!(active.release.is_some());
+        let revoked = client
+            .set_executable_capability_activation(transition(
+                State::Revoked,
+                active.activation_revision.clone(),
+            ))
+            .await?
+            .into_inner();
+        assert_eq!(revoked.state, State::Revoked as i32);
+        assert_ne!(revoked.activation_revision, active.activation_revision);
+        Ok(())
+    })
+    .await?;
+
+    run_registry(registry()?, async |mut client| {
+        let revoked = client
+            .resolve_executable_capability(selection())
+            .await?
+            .into_inner();
+        assert_eq!(revoked.state, State::Revoked as i32);
+        assert!(revoked.release.is_none());
+        assert!(revoked.activation_revision.is_some());
+        Ok(())
+    })
+    .await?;
+    store.assert_artifact("pipeline/state.json").await
 }
 
 #[tokio::test]

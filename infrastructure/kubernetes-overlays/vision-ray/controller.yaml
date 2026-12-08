@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision-native-candidate
+  namespace: galadril
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: vision-native-candidate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vision-native
+        app.kubernetes.io/component: controller
+        app.kubernetes.io/instance: vision-native-candidate
+    spec:
+      serviceAccountName: vision
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 180
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vision
+          image: example.invalid/galadril-vision-controller:configure
+          args: ["/etc/galadril/vision.json"]
+          env:
+            - name: VISION_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: vision-native-database
+                  key: url
+            - name: VISION_RAY_JOURNAL_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: vision-native-ray-journal
+                  key: url
+                  optional: true
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector.observability.svc.cluster.local:4317
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/galadril
+              readOnly: true
+            - name: gol
+              mountPath: /run/gol-worker-secrets
+              readOnly: true
+            - name: ray
+              mountPath: /run/vision-ray
+              readOnly: true
+            - name: schemas
+              mountPath: /schemas/avro
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: config
+          secret:
+            secretName: vision-native-config
+            defaultMode: 0440
+        - name: gol
+          secret:
+            secretName: gol-worker-key
+            defaultMode: 0440
+        - name: ray
+          secret:
+            secretName: vision-native-ray-client
+            defaultMode: 0440
+            optional: true
+        - name: schemas
+          configMap:
+            name: galadril-schemas
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi

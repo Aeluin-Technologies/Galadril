@@ -23,10 +23,15 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 from structlog.stdlib import get_logger
 
+from galadril_scribe.gol_transport import (
+    bounded_provider_model,
+    is_fenced_scribe_request,
+)
 from galadril_scribe.model_residency import ModelResidency
 from galadril_scribe.private_context import PrivateContextProcessor
 from galadril_scribe.retrieval import Fact, fuse_ranks, structural_chunks
 from galadril_scribe.retrieval_contracts import (
+    DocumentMime,
     EmbeddedTexts,
     EmbedTexts,
     ExtractedFacts,
@@ -263,28 +268,33 @@ class DocumentRuntime:
                     units=units,
                     warnings=("pseudonymized_text",),
                 )
-            if request.mime in {"text/plain", "text/csv"}:
-                text = content.decode("utf-8-sig", errors="strict")
-                units = tuple(
-                    TextUnit(
-                        ordinal=index,
-                        text=chunk.text,
-                        start=chunk.start,
-                        end=chunk.end,
-                    )
-                    for index, chunk in enumerate(
-                        await asyncio.to_thread(structural_chunks, text)
-                    )
+            return await self.parse_local(content, request.mime)
+
+    async def parse_local(
+        self, content: bytes, mime: DocumentMime
+    ) -> ParsedDocument:
+        """Decode bytes whose size and integrity the ingress already verified."""
+        if mime in {"text/plain", "text/csv"}:
+            text = content.decode("utf-8-sig", errors="strict")
+            units = tuple(
+                TextUnit(
+                    ordinal=index,
+                    text=chunk.text,
+                    start=chunk.start,
+                    end=chunk.end,
                 )
-            elif self.parser is not None:
-                units = await self.parser.parse(content, request.mime)
-            else:
-                return ParsedDocument(
-                    units=(), warnings=("parser_unavailable",)
+                for index, chunk in enumerate(
+                    await asyncio.to_thread(structural_chunks, text)
                 )
-            return ParsedDocument(
-                units=units, warnings=() if units else ("no_extractable_text",)
             )
+        elif self.parser is not None:
+            units = await self.parser.parse(content, mime)
+        else:
+            return ParsedDocument(units=(), warnings=("parser_unavailable",))
+
+        return ParsedDocument(
+            units=units, warnings=() if units else ("no_extractable_text",)
+        )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
         if self.embedder is None:
@@ -294,7 +304,11 @@ class DocumentRuntime:
                 result = await self.embedder.embed(request)
                 if len(result.vectors) != len(request.texts):
                     raise ValueError("Invalid embedding batch count")
-                if not request.query and not any(request.images):
+                if (
+                    not is_fenced_scribe_request()
+                    and not request.query
+                    and not any(request.images)
+                ):
                     for text, vector in zip(
                         request.texts, result.vectors, strict=True
                     ):
@@ -326,6 +340,8 @@ class DocumentRuntime:
         self._entity_task = task
         task.add_done_callback(self._entity_finished)
         async with asyncio.timeout(_ENTITY_PROPOSAL_TIMEOUT):
+            if is_fenced_scribe_request():
+                return await task
             return await asyncio.shield(task)
 
     async def _extract_passage(
@@ -359,11 +375,18 @@ class DocumentRuntime:
                                 facts=(), candidates=len(entities), rejected=0
                             )
                         else:
+                            configured = self._relation_agent.model
+                            provider = (
+                                bounded_provider_model(configured)
+                                if isinstance(configured, Model)
+                                else None
+                            )
                             async with asyncio.timeout(45):
                                 result = await self._relation_agent.run(
                                     OpenInformationPipeline.prompt(
                                         passage.text, entities, policy
                                     ),
+                                    model=provider,
                                     usage_limits=UsageLimits(
                                         request_limit=2,
                                         output_tokens_limit=4096,
@@ -393,6 +416,8 @@ class DocumentRuntime:
                         "extraction.rejected", projection.rejected
                     )
                 except Exception as error:
+                    if is_fenced_scribe_request():
+                        raise
                     warnings.append("graph_extraction_unavailable")
                     status = (
                         error.status_code
@@ -415,12 +440,20 @@ class DocumentRuntime:
             if request.ontology is not None
             else ExtractionPolicy.active_registry()
         )
-        results = await asyncio.gather(
-            *(
-                self._extract_passage(passage, policy)
-                for passage in request.passages
+        if is_fenced_scribe_request():
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(self._extract_passage(passage, policy))
+                    for passage in request.passages
+                ]
+            results = [task.result() for task in tasks]
+        else:
+            results = await asyncio.gather(
+                *(
+                    self._extract_passage(passage, policy)
+                    for passage in request.passages
+                )
             )
-        )
         return ExtractedFacts(
             passages=tuple(result for result, _ in results),
             warnings=tuple(

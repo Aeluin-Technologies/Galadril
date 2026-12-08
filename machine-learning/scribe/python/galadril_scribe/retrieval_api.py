@@ -5,9 +5,11 @@ from typing import TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
+from galadril_ontology.effect_deadline import EFFECT_COMPLETE_HEADER
 from pydantic import BaseModel, ValidationError
 from structlog.stdlib import get_logger
 
+from galadril_scribe.gol_transport import scientific_effect_window
 from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
     ExtractFacts,
@@ -92,13 +94,23 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
 
     @app.post("/documents/embed")
     async def embed(incoming: Request) -> Response:
-        return await execute(
-            "embed", await payload(incoming, EmbedTexts, 36_000_000)
-        )
+        async with scientific_effect_window(incoming) as request_id:
+            response = await execute(
+                "embed", await payload(incoming, EmbedTexts, 36_000_000)
+            )
+        if request_id is not None:
+            response.headers[EFFECT_COMPLETE_HEADER] = request_id
+        return response
 
     @app.post("/documents/extract")
     async def extract(incoming: Request) -> Response:
-        return await execute("extract", await payload(incoming, ExtractFacts))
+        async with scientific_effect_window(incoming) as request_id:
+            response = await execute(
+                "extract", await payload(incoming, ExtractFacts)
+            )
+        if request_id is not None:
+            response.headers[EFFECT_COMPLETE_HEADER] = request_id
+        return response
 
     @app.post("/documents/rank")
     async def rank(incoming: Request) -> Response:

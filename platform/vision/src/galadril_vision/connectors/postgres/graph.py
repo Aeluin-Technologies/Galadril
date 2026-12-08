@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
@@ -141,6 +142,59 @@ def _permitted_relations(
     except ValueError as exc:
         raise GraphOperationError("graph_contract", str(exc)) from exc
     return tuple(dict.fromkeys(values))
+
+
+@dataclass(frozen=True, slots=True)
+class CausalLinkWrite:
+    """One exact graph effect and its tenant-scoped AGE keys."""
+
+    tenant_id: str
+    source_id: str
+    target_id: str
+    inference_id: str
+    instance_id: str
+    properties: dict[str, JsonValue]
+    proposal: dict[str, JsonValue]
+
+    def effect(self) -> GolEffect:
+        """Describe this write for a live Gateway batch."""
+        return make_gol_state_effect(
+            operation="write",
+            tenant_id=self.tenant_id,
+            destination="eskg",
+            purpose="causal_analysis",
+            derived=True,
+            instance_id=self.instance_id,
+            proposal=self.proposal,
+        )
+
+
+def prepare_causal_link(
+    source_feature: str,
+    target_feature: str,
+    properties: dict[str, JsonValue],
+    tenant_id: str,
+) -> CausalLinkWrite:
+    """Describe a CAUSES write against the admitted derived-state contract."""
+    inference_id = properties.get("inference_id")
+    if not isinstance(inference_id, str) or not inference_id:
+        raise GraphOperationError(
+            "upsert_causal_link", "inference_id is required"
+        )
+    tenant = normalize_tenant_id(tenant_id)
+    value: dict[str, JsonValue] = {
+        **properties,
+        "source_feature": source_feature,
+        "target_feature": target_feature,
+    }
+    source_id = "causal-variable:" + sha256(source_feature.encode()).hexdigest()
+    target_id = "causal-variable:" + sha256(target_feature.encode()).hexdigest()
+    instance = scoped_instance_id(
+        f"link:{inference_id}:{source_id}:{target_id}"
+    )
+    return CausalLinkWrite(
+        tenant, source_id, target_id, inference_id, instance, properties, value
+    )
 
 
 class GraphStore:
@@ -584,91 +638,103 @@ class GraphStore:
         tenant_id: str,
     ) -> None:
         """Atomically versions one first-class CAUSES relationship and its variables."""
-        inference_id = properties.get("inference_id")
-        if not isinstance(inference_id, str) or not inference_id:
-            raise GraphOperationError(
-                "upsert_causal_link", "inference_id is required"
-            )
-        tenant_id_val = normalize_tenant_id(tenant_id)
-        value: dict[str, JsonValue] = {
-            **properties,
-            "source_feature": source_feature,
-            "target_feature": target_feature,
-        }
-        source_id = (
-            "causal-variable:" + sha256(source_feature.encode()).hexdigest()
-        )
-        target_id = (
-            "causal-variable:" + sha256(target_feature.encode()).hexdigest()
-        )
-        instance = scoped_instance_id(
-            f"link:{inference_id}:{source_id}:{target_id}"
+        link = prepare_causal_link(
+            source_feature, target_feature, properties, tenant_id
         )
         async with protected_gol_state_effect(
             operation="write",
-            tenant_id=tenant_id_val,
+            tenant_id=link.tenant_id,
             destination="eskg",
             purpose="causal_analysis",
             derived=True,
-            instance_id=instance,
-            proposal=value,
+            instance_id=link.instance_id,
+            proposal=link.proposal,
         ) as receipt:
-            if not receipt:
-                raise GraphOperationError(
-                    "upsert_causal_link", "GOL receipt unavailable"
-                )
-            properties = {
-                **properties,
-                "gol_value": value,
-                "gol_receipt": receipt,
-                "gol_id": instance,
-            }
-            set_clause, set_params = _cypher_set_clause("r", properties)
-            params = {
-                "tenant_id": tenant_id_val,
-                "source_id": source_id,
-                "target_id": target_id,
-                "source_name": source_feature,
-                "target_name": target_feature,
-                "inference_id": inference_id,
-                **set_params,
-            }
-            query = sql.SQL("""
-            SELECT * FROM cypher({graph}, $$
-                MERGE (a:CausalVariable {{tenant_id: $tenant_id, id: $source_id}})
-                SET a.name = $source_name
-                MERGE (b:CausalVariable {{tenant_id: $tenant_id, id: $target_id}})
-                SET b.name = $target_name
-                MERGE (a)-[r:CAUSES {{
-                    tenant_id: $tenant_id,
-                    inference_id: $inference_id
-                }}]->(b)
-                {set_clause}
-                RETURN r
-            $$, %s::agtype) AS (r agtype)
-            """).format(
-                graph=sql.Literal(self._graph_name),
-                set_clause=set_clause,
-            )
-
             try:
                 async with self._client.tenant_connection(
-                    tenant_id_val
+                    link.tenant_id
                 ) as conn:
-                    async with conn.transaction():
-                        # One tenant lock covers shared variables across concurrent analyses.
-                        await conn.execute(
-                            "SELECT pg_advisory_xact_lock(hashtextextended("
-                            "'causal-variables:' || %s, 0))",
-                            (tenant_id_val,),
-                        )
-                        await conn.execute(
-                            query, (orjson.dumps(params).decode(),)
-                        )
+                    await self.write_causal_links(
+                        conn, link.tenant_id, ((link, receipt),)
+                    )
             except Exception as exc:
                 raise GraphOperationError(
                     "upsert_causal_link", str(exc)
                 ) from exc
+
+    async def write_causal_links(
+        self,
+        conn: AsyncConnection[TupleRow],
+        tenant_id: str,
+        links: tuple[tuple[CausalLinkWrite, str | None], ...],
+    ) -> None:
+        """Write graph effects using the caller's tenant transaction and permit.
+
+        The caller owns commit, rollback and the live Gateway permit covering
+        every receipt. A tenant lock covers variables shared across analyses.
+        """
+        tenant = normalize_tenant_id(tenant_id)
+        if any(
+            link.tenant_id != tenant or not receipt for link, receipt in links
+        ):
+            raise GraphOperationError(
+                "upsert_causal_link", "GOL receipt or tenant scope unavailable"
+            )
+        if not links:
+            return
+
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "'causal-variables:' || %s, 0))",
+            (tenant,),
+        )
+        for link, receipt in links:
+            await self._write_causal_link(conn, link, receipt)
+
+    async def _write_causal_link(
+        self,
+        conn: AsyncConnection[TupleRow],
+        link: CausalLinkWrite,
+        receipt: str | None,
+    ) -> None:
+        if not receipt:
+            raise GraphOperationError(
+                "upsert_causal_link", "GOL receipt unavailable"
+            )
+        properties: dict[str, JsonValue] = {
+            **link.properties,
+            "gol_value": link.proposal,
+            "gol_receipt": receipt,
+            "gol_id": link.instance_id,
+        }
+        set_clause, set_params = _cypher_set_clause("r", properties)
+        params = {
+            "tenant_id": link.tenant_id,
+            "source_id": link.source_id,
+            "target_id": link.target_id,
+            "source_name": link.proposal["source_feature"],
+            "target_name": link.proposal["target_feature"],
+            "inference_id": link.inference_id,
+            **set_params,
+        }
+        query = sql.SQL("""
+        SELECT * FROM cypher({graph}, $$
+            MERGE (a:CausalVariable {{tenant_id: $tenant_id, id: $source_id}})
+            SET a.name = $source_name
+            MERGE (b:CausalVariable {{tenant_id: $tenant_id, id: $target_id}})
+            SET b.name = $target_name
+            MERGE (a)-[r:CAUSES {{
+                tenant_id: $tenant_id,
+                inference_id: $inference_id
+            }}]->(b)
+            {set_clause}
+            RETURN r
+        $$, %s::agtype) AS (r agtype)
+        """).format(
+            graph=sql.Literal(self._graph_name),
+            set_clause=set_clause,
+        )
+        await conn.execute(query, (orjson.dumps(params).decode(),))
 
     async def get_relationship_observations(
         self,

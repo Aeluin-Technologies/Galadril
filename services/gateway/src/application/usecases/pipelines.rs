@@ -18,12 +18,57 @@ use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
 use crate::application::usecases::capabilities::DiscoveryError;
+use crate::application::usecases::executable_capabilities::{
+    ExecutableCapabilityAuthority, LegacyValidation, legacy_validation,
+};
 use crate::application::usecases::identity::IdentityService;
 use crate::domain::capabilities::{CapabilityCatalog, builtin_catalog};
 
 const MAX_PIPELINE_ID_BYTES: usize = 128;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024;
+
+fn capability_catalog_failure_kind(error: &anyhow::Error) -> &'static str {
+    if let Some(status) = error.downcast_ref::<tonic::Status>() {
+        return match status.code() {
+            tonic::Code::Unavailable => "registry_unavailable",
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
+                "registry_denied"
+            },
+            tonic::Code::NotFound => "registry_not_found",
+            tonic::Code::Unimplemented => "registry_unsupported",
+            tonic::Code::DeadlineExceeded => "deadline",
+            _ => "registry_rpc",
+        };
+    }
+    if let Some(transport) = error.downcast_ref::<reqwest::Error>() {
+        return if transport.is_timeout() {
+            "deadline"
+        } else {
+            "scribe_transport"
+        };
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return "deadline";
+    }
+    if error.is::<serde_json::Error>() {
+        return "invalid_catalog";
+    }
+    "catalog_unavailable"
+}
+
+fn capability_catalog_unavailable(
+    phase: &'static str,
+    error: &anyhow::Error,
+) -> DiscoveryError {
+    tracing::warn!(
+        event.name = "pipeline.capabilities.failed",
+        phase,
+        reason = capability_catalog_failure_kind(error),
+        "Pipeline capability discovery failed closed"
+    );
+    DiscoveryError::Unavailable
+}
 
 /// Keeps authorization failures distinguishable from malformed graph errors.
 #[derive(Debug)]
@@ -48,6 +93,7 @@ pub struct PipelineService {
     audit: Arc<AuditService>,
     catalog: Option<Arc<CapabilityCatalog>>,
     runtime_catalog: Option<Arc<dyn ConversationAgent>>,
+    executable_catalog: Option<Arc<dyn ExecutableCapabilityAuthority>>,
 }
 
 impl PipelineService {
@@ -535,12 +581,29 @@ impl PipelineService {
                 })
         });
         if has_plugins {
-            self.runtime_catalog
-                .as_ref()
-                .context("Pipeline plugin validation is unavailable")?
-                .validate_pipeline_capabilities(&compiled.definition)
-                .await
-                .context("plugin_capabilities")?;
+            let authority = self.executable_catalog.as_ref().context(
+                "Pipeline executable capability authority is unavailable",
+            )?;
+            let validation = legacy_validation(
+                authority.as_ref(),
+                tenant_id,
+                &compiled.definition,
+            )
+            .await
+            .context("plugin_capabilities")?;
+            let legacy_definition = match &validation {
+                LegacyValidation::NotRequired => None,
+                LegacyValidation::Original => Some(&compiled.definition),
+                LegacyValidation::Projected(definition) => Some(definition),
+            };
+            if let Some(definition) = legacy_definition {
+                self.runtime_catalog
+                    .as_ref()
+                    .context("Pipeline plugin validation is unavailable")?
+                    .validate_pipeline_capabilities(definition)
+                    .await
+                    .context("plugin_capabilities")?;
+            }
         }
         Ok(compiled)
     }
@@ -571,6 +634,7 @@ impl PipelineService {
             audit,
             catalog,
             runtime_catalog: None,
+            executable_catalog: None,
         }
     }
 
@@ -580,6 +644,14 @@ impl PipelineService {
         runtime: Arc<dyn ConversationAgent>,
     ) -> Self {
         self.runtime_catalog = Some(runtime);
+        self
+    }
+
+    pub(crate) fn with_executable_catalog(
+        mut self,
+        authority: Arc<dyn ExecutableCapabilityAuthority>,
+    ) -> Self {
+        self.executable_catalog = Some(authority);
         self
     }
 
@@ -595,18 +667,33 @@ impl PipelineService {
             .verify_user(tenant_id, user_id)
             .await
             .map_err(|_| DiscoveryError::Forbidden)?;
-        if let Some(runtime) = &self.runtime_catalog {
-            return runtime
-                .pipeline_capabilities()
+        let mut catalog = if let Some(runtime) = &self.runtime_catalog {
+            runtime.pipeline_capabilities().await.map_err(|error| {
+                capability_catalog_unavailable("scribe_catalog", &error)
+            })?
+        } else {
+            match self.catalog.as_deref() {
+                Some(catalog) => catalog.clone(),
+                None => builtin_catalog().cloned().map_err(|error| {
+                    capability_catalog_unavailable("builtin_catalog", &error)
+                })?,
+            }
+        };
+
+        if let Some(authority) = &self.executable_catalog {
+            let available = authority
+                .available_versions(tenant_id)
                 .await
-                .map_err(|_| DiscoveryError::Unavailable);
+                .map_err(|error| {
+                    capability_catalog_unavailable("registry_catalog", &error)
+                })?;
+            catalog.capabilities.retain(|item| {
+                available.get(&item.id).is_some_and(|versions| {
+                    versions.contains(&item.plugin_version)
+                })
+            });
         }
-        match self.catalog.as_deref() {
-            Some(catalog) => Ok(catalog.clone()),
-            None => builtin_catalog()
-                .cloned()
-                .map_err(|_| DiscoveryError::Unavailable),
-        }
+        Ok(catalog)
     }
 
     /// Starts audit before applying identity, SpiceDB, and Cedar checks.
@@ -1423,6 +1510,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn capability_catalog_diagnostics_use_bounded_failure_kinds() {
+        let invalid = serde_json::from_str::<Value>("invalid response");
+        assert_eq!(
+            invalid.map_err(|error| capability_catalog_failure_kind(
+                &error.into()
+            )),
+            Err("invalid_catalog")
+        );
+        for (code, expected) in [
+            (tonic::Code::Unavailable, "registry_unavailable"),
+            (tonic::Code::PermissionDenied, "registry_denied"),
+            (tonic::Code::NotFound, "registry_not_found"),
+            (tonic::Code::Unimplemented, "registry_unsupported"),
+            (tonic::Code::DeadlineExceeded, "deadline"),
+            (tonic::Code::Internal, "registry_rpc"),
+        ] {
+            let error = anyhow::Error::new(tonic::Status::new(
+                code,
+                "private upstream details",
+            ))
+            .context("private request details");
+            assert_eq!(capability_catalog_failure_kind(&error), expected);
+        }
+        assert_eq!(
+            capability_catalog_failure_kind(&anyhow::anyhow!(
+                "private opaque details"
+            )),
+            "catalog_unavailable"
+        );
+    }
+
     #[tokio::test]
     async fn capabilities_require_active_membership_and_use_trusted_composition()
     -> Result<()> {
@@ -1450,6 +1569,92 @@ mod tests {
                 ensure!(matches!(result, Err(DiscoveryError::Forbidden)));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn capabilities_catalog_intersects_exact_live_tenant_versions()
+    -> Result<()> {
+        use crate::application::usecases::executable_capabilities::{
+            AvailableExecutableVersions, ExecutableCapability, ExecutableClass,
+        };
+
+        struct DiscoveryAuthority;
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for DiscoveryAuthority {
+            async fn classify(
+                &self,
+                _: &str,
+                _: ExecutableCapability<'_>,
+            ) -> Result<ExecutableClass> {
+                bail!("The catalog must read the tenant inventory in bulk")
+            }
+
+            async fn available_versions(
+                &self,
+                tenant: &str,
+            ) -> Result<AvailableExecutableVersions> {
+                match tenant {
+                    "tenant_a" => Ok(AvailableExecutableVersions::from([
+                        (
+                            "signalprobe.algorithm.count".into(),
+                            HashSet::from([Some("7.2.1".into())]),
+                        ),
+                        (
+                            "signalprobe.algorithm.normalize".into(),
+                            HashSet::from([Some("7.3.0".into())]),
+                        ),
+                    ])),
+                    "tenant_b" => Ok(AvailableExecutableVersions::new()),
+                    _ => bail!("Authority unavailable"),
+                }
+            }
+        }
+
+        let rows: Vec<_> = ["count", "normalize", "revoked"]
+            .into_iter()
+            .map(|name| serde_json::json!({
+                "id": format!("signalprobe.algorithm.{name}"),
+                "plugin_id": "signalprobe", "plugin_version": "7.2.1",
+                "kind": "algorithm", "targets": ["pipeline"], "step_type": "algorithm",
+                "name": name, "description": "Telemetry transformation",
+                "parameters_schema": {"type": "object"},
+            }))
+            .collect();
+        let catalog = Arc::new(CapabilityCatalog::parse(
+            &serde_json::to_vec(
+                &serde_json::json!({"schema_version": 1, "capabilities": rows}),
+            )?,
+        )?);
+        let (audit, _) = audit();
+        let service = PipelineService::with_catalog(
+            Arc::new(MemoryPipelineStore::default()),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Deny),
+            audit,
+            Some(catalog),
+        )
+        .with_executable_catalog(Arc::new(DiscoveryAuthority));
+
+        let active = service.capabilities("tenant_a", "user_a").await?;
+        let visible: Vec<_> = active
+            .capabilities
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(visible, ["signalprobe.algorithm.count"]);
+        assert!(
+            service
+                .capabilities("tenant_b", "user_a")
+                .await?
+                .capabilities
+                .is_empty()
+        );
+        assert!(matches!(
+            service.capabilities("offline", "user_a").await,
+            Err(DiscoveryError::Unavailable)
+        ));
         Ok(())
     }
 
@@ -1808,6 +2013,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn executable_revocation_blocks_publication_but_preserves_authorized_history()
+    -> Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::application::usecases::executable_capabilities::{
+            AlgorithmProposal, ExecutableCapability, ExecutableClass,
+        };
+
+        struct ReleaseAuthority(AtomicBool);
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for ReleaseAuthority {
+            async fn classify(
+                &self,
+                tenant: &str,
+                capability: ExecutableCapability<'_>,
+            ) -> Result<ExecutableClass> {
+                ensure!(tenant == "tenant_a", "Capability unavailable");
+                ensure!(
+                    capability.id == "fixture.algorithm.approved" &&
+                        capability.version == Some("1.0.0"),
+                    "Capability unavailable"
+                );
+                ensure!(
+                    !self.0.load(Ordering::Relaxed),
+                    "Capability unavailable"
+                );
+                Ok(ExecutableClass::Approved {
+                    activation_revision: uuid::Uuid::from_u128(
+                        0x11111111_1111_4111_8111_111111111111,
+                    ),
+                    binding: AlgorithmProposal {
+                        artifact_sha256: "a".repeat(64),
+                        projection_version: 1,
+                        input_path: "data".into(),
+                        output_key: "count".into(),
+                    },
+                })
+            }
+        }
+
+        let store = Arc::new(MemoryPipelineStore::default());
+        let authority = Arc::new(ReleaseAuthority(AtomicBool::new(false)));
+        let (audit, _) = audit();
+        let service = PipelineService::new(
+            store.clone(),
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit.clone(),
+        )
+        .with_executable_catalog(authority.clone());
+        let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.approved","capability_version":"1.0.0"}]});
+        let context = QueryContext::default();
+        let created = service
+            .create(
+                "tenant_a",
+                "user_a",
+                &context,
+                "example",
+                "example",
+                &definition,
+                "first",
+            )
+            .await?;
+        let revision = &created.head_revision_id;
+        service
+            .publish("tenant_a", "user_a", &context, "example", revision)
+            .await?;
+        authority.0.store(true, Ordering::Relaxed);
+
+        assert!(
+            service
+                .publish("tenant_a", "user_a", &context, "example", revision)
+                .await
+                .is_err()
+        );
+        let historical = service
+            .read("tenant_a", "user_a", &context, "example", Some(revision))
+            .await?
+            .context("Published revision missing")?;
+        assert_eq!(historical.definition, definition);
+        assert_eq!(historical.published_revision_id.as_ref(), Some(revision));
+        let denied = PipelineService::new(
+            store,
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Deny),
+            audit,
+        );
+        assert!(
+            denied
+                .read(
+                    "tenant_a",
+                    "user_a",
+                    &context,
+                    "example",
+                    Some(revision)
+                )
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn plugin_validation_precedes_storage_and_requires_a_live_runtime()
     -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1844,6 +2153,24 @@ mod tests {
                 Ok(())
             }
         }
+        struct LegacyAuthority;
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for LegacyAuthority {
+            async fn classify(
+                &self,
+                tenant: &str,
+                capability: super::super::executable_capabilities::ExecutableCapability<'_>,
+            ) -> Result<super::super::executable_capabilities::ExecutableClass>
+            {
+                ensure!(
+                    tenant == "tenant_a" &&
+                        capability.id == "fixture.algorithm.count"
+                );
+                Ok(super::super::executable_capabilities::ExecutableClass::Unmanaged)
+            }
+        }
+
         let store = Arc::new(MemoryPipelineStore::default());
         let (audit_service, _) = audit();
         let validator = Arc::new(Validator(AtomicUsize::new(0)));
@@ -1853,7 +2180,8 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit_service,
         )
-        .with_runtime_catalog(validator.clone());
+        .with_runtime_catalog(validator.clone())
+        .with_executable_catalog(Arc::new(LegacyAuthority));
         let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.count","capability_version":"2.0.0"}]});
         ensure!(
             service
@@ -1895,14 +2223,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_catalog_is_requested_only_for_active_members()
+    async fn runtime_capability_catalog_is_requested_only_for_active_members()
     -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::application::ports::conversation_agent::{
             AgentModelCatalog, AgentRequest, AgentStream, ConversationAgent,
         };
-        struct RuntimeCatalog(AtomicUsize);
+        struct RuntimeCatalog {
+            calls: AtomicUsize,
+            available: bool,
+        }
         #[async_trait::async_trait]
         impl ConversationAgent for RuntimeCatalog {
             async fn models(&self) -> Result<AgentModelCatalog> {
@@ -1919,15 +2250,23 @@ mod tests {
             async fn pipeline_capabilities(
                 &self,
             ) -> Result<CapabilityCatalog> {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                ensure!(self.available, "Private runtime failure details");
                 Ok(CapabilityCatalog {
                     schema_version: 1,
                     capabilities: Vec::new(),
                 })
             }
         }
-        let runtime = Arc::new(RuntimeCatalog(AtomicUsize::new(0)));
-        for active in [false, true] {
+        for (active, available, expected) in [
+            (false, true, Some(DiscoveryError::Forbidden)),
+            (true, true, None),
+            (true, false, Some(DiscoveryError::Unavailable)),
+        ] {
+            let runtime = Arc::new(RuntimeCatalog {
+                calls: AtomicUsize::new(0),
+                available,
+            });
             let (audit, _) = audit();
             let service = PipelineService::new(
                 Arc::new(MemoryPipelineStore::default()),
@@ -1937,10 +2276,13 @@ mod tests {
             )
             .with_runtime_catalog(runtime.clone());
             assert_eq!(
-                service.capabilities("tenant_a", "user_a").await.is_ok(),
-                active
+                service.capabilities("tenant_a", "user_a").await.err(),
+                expected
             );
-            assert_eq!(runtime.0.load(Ordering::SeqCst), usize::from(active));
+            assert_eq!(
+                runtime.calls.load(Ordering::SeqCst),
+                usize::from(active)
+            );
         }
         Ok(())
     }

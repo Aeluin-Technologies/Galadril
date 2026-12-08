@@ -9,7 +9,9 @@ use crate::authoring::{
     PipelineRelease, definition_hash, merge_definitions, valid_branch,
     validate_draft, validate_executable,
 };
-use crate::domain::{PipelineValidation, PipelineView, PutPipeline, Registry};
+use crate::domain::{
+    CompilationInput, PipelineValidation, PipelineView, PutPipeline, Registry,
+};
 use crate::state::{GolBindingRecord, PipelineRecord, TenantState};
 use crate::storage::{RevisionStore, valid_tenant};
 
@@ -76,7 +78,7 @@ impl<S: RevisionStore> Registry<S> {
     #[tracing::instrument(skip_all, fields(operation = command.operation_name()))]
     pub async fn author_pipeline(
         &self,
-        input: PutPipeline<'_>,
+        mut input: PutPipeline<'_>,
         command: AuthoringCommand,
     ) -> Result<PipelineView> {
         ensure!(
@@ -131,6 +133,7 @@ impl<S: RevisionStore> Registry<S> {
             owner_id: input.owner_id.to_owned(),
             published_revision_id: None,
             definition: serde_json::Value::Null,
+            source_pins: Default::default(),
             author_id: input.author.to_owned(),
             message: input.message.to_owned(),
             created_at_ms: now,
@@ -158,6 +161,8 @@ impl<S: RevisionStore> Registry<S> {
             },
             AuthoringCommand::SaveDraft { branch } => {
                 validate_draft(&input.definition)?;
+                self.executable_capabilities
+                    .materialize(&mut input.definition)?;
                 ensure!(
                     input
                         .definition
@@ -166,7 +171,11 @@ impl<S: RevisionStore> Registry<S> {
                         Some(input.name),
                     "pipeline name mismatch"
                 );
+                let source_pins = self
+                    .executable_capabilities
+                    .source_pins(&input.definition)?;
                 if branch == "main" {
+                    record.source_pins = source_pins;
                     record.definition = input.definition;
                     record.name = input.name.to_owned();
                     record.authoring.approval = None;
@@ -316,6 +325,9 @@ impl<S: RevisionStore> Registry<S> {
                     .and_then(serde_json::Value::as_str)
                     .context("pipeline name missing")?
                     .to_owned();
+                record.source_pins = self
+                    .executable_capabilities
+                    .source_pins(&preview.definition)?;
                 record.definition = preview.definition;
                 record.authoring.approval = None;
                 record.authoring.proposals.remove(&proposal_id);
@@ -342,7 +354,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.tenant_id,
                     input.pipeline_id,
                     &snapshot.revision_id,
-                    &record.definition,
+                    CompilationInput::from_record(&record, &state),
                     PipelineValidation::Draft,
                 )
                 .await?;
@@ -375,7 +387,7 @@ impl<S: RevisionStore> Registry<S> {
                     input.tenant_id,
                     input.pipeline_id,
                     &snapshot.revision_id,
-                    &record.definition,
+                    CompilationInput::from_record(&record, &state),
                     PipelineValidation::Release,
                 )
                 .await?;

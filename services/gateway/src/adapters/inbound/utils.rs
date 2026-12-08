@@ -58,17 +58,9 @@ struct MailCallbackAuthority<'a> {
 }
 
 #[derive(Serialize)]
-struct MailboxPolicy {
+struct MailboxPublication {
     pipeline_id: String,
     revision_id: String,
-    policy: Option<MailboxAction>,
-}
-
-#[derive(Serialize)]
-struct MailboxAction {
-    sender_account_id: String,
-    mode: super::resource_policy::ActionMode,
-    decision_required: bool,
 }
 
 impl<'a> From<&'a GatewayServices> for MailCallbackAuthority<'a> {
@@ -225,7 +217,7 @@ async fn authorize_request(
                 })
                 .then_some(&capability.parameters_schema)
         };
-        let mut policies = Vec::new();
+        let mut publications = Vec::new();
         for candidate in candidates {
             if actor
                 .pipeline_id
@@ -279,43 +271,27 @@ async fn authorize_request(
                         "Mail pipeline unavailable",
                     )
                 })?;
-            if let Some(pinned) = pinned &&
-                let Some(selection) = super::resource_policy::authorize(
+            if pinned.is_some_and(|pinned| {
+                super::resource_policy::selects(
                     &pinned.definition,
                     "mailbox",
                     account,
                     resolve,
                 )
-            {
-                let policy = selection.action.and_then(|action| {
-                    if action.target.len() != 32 ||
-                        !action
-                            .target
-                            .bytes()
-                            .all(|byte| byte.is_ascii_hexdigit())
-                    {
-                        return None;
-                    }
-                    Some(MailboxAction {
-                        sender_account_id: action.target.to_owned(),
-                        mode: action.mode,
-                        decision_required: action.decision_required,
-                    })
-                });
-                policies.push(MailboxPolicy {
+            }) {
+                publications.push(MailboxPublication {
                     pipeline_id: candidate.pipeline_id,
                     revision_id: revision,
-                    policy,
                 });
             }
         }
-        if actor.pipeline_id.is_some() && policies.len() > 1 {
+        if actor.pipeline_id.is_some() && publications.len() > 1 {
             return Err((
                 StatusCode::FORBIDDEN,
                 "Deployed mailbox configuration unavailable",
             ));
         }
-        if !policies.is_empty() {
+        if !publications.is_empty() {
             // Pinned reads give historical definitions. Check all selected
             // revisions against one fresh, tenant-scoped publication snapshot.
             let current = pipelines
@@ -335,11 +311,12 @@ async fn authorize_request(
                         .map(|revision| (pipeline.pipeline_id, revision))
                 })
                 .collect();
-            policies.retain(|policy| {
-                published.get(&policy.pipeline_id) == Some(&policy.revision_id)
+            publications.retain(|publication| {
+                published.get(&publication.pipeline_id) ==
+                    Some(&publication.revision_id)
             });
         }
-        return Ok(Json(json!({"active":true,"pipelines":policies})));
+        return Ok(Json(json!({"active":true,"pipelines":publications})));
     }
     match (&actor.pipeline_id, &actor.revision_id) {
         (Some(pipeline), Some(revision)) => {

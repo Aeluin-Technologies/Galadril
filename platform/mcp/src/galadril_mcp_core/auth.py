@@ -259,37 +259,15 @@ class GatewayVerifier:
 
     async def _native(self, token: str) -> AccessToken | None:
         """Bind a bounded live Gateway decision to this namespace."""
-        body = bytearray()
-        async with self.http.stream(
-            "POST",
+        identity = await resolve_native_grant(
+            self.http,
             self.gateway,
-            headers={
-                "authorization": "Bearer " + token,
-                "accept-encoding": "identity",
-            },
-            json={
-                "operation": "mcp_authorize",
-                "capability_id": self.capability_id,
-                "resource": self.settings.resource,
-            },
-            timeout=10,
-            follow_redirects=False,
-        ) as response:
-            if response.status_code != 200 or any(
-                encoding.lower() != "identity"
-                for encoding in response.headers.get_list("content-encoding")
-            ):
-                return None
-            async for chunk in response.aiter_bytes():
-                if len(body) + len(chunk) > 4096:
-                    return None
-                body.extend(chunk)
-
-        identity = _DelegationIdentity.model_validate_json(body)
-        if (
-            not identity.active
-            or identity.resource != self.settings.resource
-            or not set(self.settings.scopes) <= set(identity.scopes)
+            token,
+            capability_id=self.capability_id,
+            resource=self.settings.resource,
+        )
+        if identity is None or not set(self.settings.scopes) <= set(
+            identity.scopes
         ):
             return None
         trace.get_current_span().add_event(
@@ -307,6 +285,47 @@ class GatewayVerifier:
             expires_at=int(time.time()) + identity.expires_in,
             resource=identity.resource,
         )
+
+
+async def resolve_native_grant(
+    http: httpx.AsyncClient,
+    gateway: str,
+    token: str,
+    *,
+    capability_id: str,
+    resource: str,
+) -> _DelegationIdentity | None:
+    """Check that the exact bearer still has authority for this MCP resource."""
+    body = bytearray()
+    async with http.stream(
+        "POST",
+        gateway,
+        headers={
+            "authorization": "Bearer " + token,
+            "accept-encoding": "identity",
+        },
+        json={
+            "operation": "mcp_authorize",
+            "capability_id": capability_id,
+            "resource": resource,
+        },
+        timeout=10,
+        follow_redirects=False,
+    ) as response:
+        if response.status_code != 200 or any(
+            encoding.lower() != "identity"
+            for encoding in response.headers.get_list("content-encoding")
+        ):
+            return None
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > 4096:
+                return None
+            body.extend(chunk)
+
+    identity = _DelegationIdentity.model_validate_json(body)
+    return (
+        identity if identity.active and identity.resource == resource else None
+    )
 
 
 class _DelegationIdentity(BaseModel):

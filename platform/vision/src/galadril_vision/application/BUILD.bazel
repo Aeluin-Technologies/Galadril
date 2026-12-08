@@ -10,8 +10,10 @@ py_library(
     ],
     imports = ["../.."],
     visibility = [
-        "//platform/vision/src:__subpackages__",
+        "//machine-learning/scribe/tests:__pkg__",
         "//platform/telemetry/contracts:__pkg__",
+        "//platform/vision/scientific_worker:__pkg__",
+        "//platform/vision/src:__subpackages__",
         "//platform/vision/tests:__subpackages__",
     ],
     deps = [

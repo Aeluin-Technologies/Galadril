@@ -1,8 +1,11 @@
 //! Boundary interfaces for dynamic external ingestion resources.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use bytes::Bytes;
+use galadril_registry::source_schema::SourceSchema;
 
 use crate::domain::models::FileEvent;
 
@@ -129,7 +132,13 @@ pub trait PipelineCatalog: Send + Sync {
     /// requirements.
     fn authorize_tenant(&self, tenant_id: &str) -> Result<()>;
 
-    /// Returns immutable published JSON definitions, excluding deleted drafts.
+    /// Returns the complete set of immutable published JSON definitions,
+    /// excluding deleted drafts. A partial set cannot establish a trusted
+    /// routing decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalogue cannot be loaded in full.
     async fn published(
         &self,
         tenant_id: &str,
@@ -141,6 +150,46 @@ pub trait PipelineCatalog: Send + Sync {
 pub trait IngestionServicePort: Send + Sync {
     /// Ingests storage records into broker streams.
     async fn process(&self, event: FileEvent) -> Result<()>;
+}
+
+/// Exact Avro writer contract bound to a tenant's published source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedAvro {
+    identity: SourceSchema,
+    document: Arc<str>,
+}
+
+impl PublishedAvro {
+    /// Validates the full Avro document supplied by the published Registry
+    /// view.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid Avro documents and a conflicting published identity.
+    pub fn from_publication(
+        identity: SourceSchema,
+        document: String,
+    ) -> Result<Self> {
+        let (actual, _) = SourceSchema::compile_avro(&document)?;
+        ensure!(
+            actual == identity,
+            "Published Avro document identity mismatch"
+        );
+        Ok(Self {
+            identity,
+            document: document.into(),
+        })
+    }
+
+    /// Borrows the exact Avro document identity and its published digest.
+    pub fn identity(&self) -> &SourceSchema {
+        &self.identity
+    }
+
+    /// Borrows the self-contained Avro writer document.
+    pub fn document(&self) -> &str {
+        &self.document
+    }
 }
 
 /// Driven messaging port.
@@ -155,6 +204,19 @@ pub trait EventProducer: Send + Sync {
         payload: &serde_json::Value,
         identity: &PipelineIdentity,
     ) -> Result<()>;
+
+    /// Publishes a plugin record under its immutable Avro writer, retaining
+    /// the broker's tenant, pipeline and revision scope.
+    async fn publish_versioned(
+        &self,
+        _topic: &str,
+        _schema: &PublishedAvro,
+        _key: &str,
+        _payload: &serde_json::Value,
+        _identity: &PipelineIdentity,
+    ) -> Result<()> {
+        anyhow::bail!("Producer does not support published Avro releases");
+    }
 }
 
 /// Multi-tenant tenancy boundaries.
@@ -259,16 +321,54 @@ impl AuthzHints {
     }
 }
 
+/// Gateway-authenticated facts obtained from one immutable object head.
+pub struct ObjectMetadata {
+    /// Gateway authorization attached during raw object finalization.
+    pub authorization: AuthzHints,
+    /// Storage HTTP validator for the finalized object bytes.
+    pub e_tag: String,
+    /// Content type of the finalized object, when available.
+    pub content_type: Option<String>,
+}
+
+impl ObjectMetadata {
+    /// Binds event routing and lineage to the finalized object version.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a missing storage validator or a conflicting reported version.
+    pub fn bind_event(&self, event: &mut FileEvent) -> Result<()> {
+        let actual = self.e_tag.trim_matches('"');
+        let reported = event.e_tag.trim_matches('"');
+        ensure!(
+            !actual.is_empty() &&
+                actual.len() <= 256 &&
+                actual.bytes().all(|byte| {
+                    byte.is_ascii_graphic() &&
+                        !matches!(byte, b'"' | b',' | b'*')
+                }) &&
+                (reported.is_empty() || reported == actual),
+            "Storage notification and finalized object versions disagree"
+        );
+        event.e_tag.clone_from(&self.e_tag);
+        event.content_type = self.content_type.clone().unwrap_or_default();
+        Ok(())
+    }
+}
+
 /// Driven port for remote binary interactions.
 #[async_trait]
 pub trait BlobStorage: Send + Sync {
     /// Reads the raw object bytes after admission; adapters must bound the
-    /// payload size.
-    async fn download_file(&self, key: &str) -> Result<Bytes>;
+    /// payload size and require the exact validated ETag.
+    async fn download_file(&self, key: &str, e_tag: &str) -> Result<Bytes>;
 
-    /// Queries associated ownership and reader tags.
-    async fn authz_hints(&self, bucket: &str, key: &str)
-    -> Result<AuthzHints>;
+    /// Queries the finalized version, content type and Gateway authorization.
+    async fn object_metadata(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> Result<ObjectMetadata>;
 }
 
 #[cfg(test)]

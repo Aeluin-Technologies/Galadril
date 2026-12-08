@@ -6,10 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from pathlib import Path
-from typing import Protocol, TypeIs, runtime_checkable
+from typing import Annotated, Protocol, TypedDict, TypeIs, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import Field, TypeAdapter
 from structlog.stdlib import get_logger
 
 from galadril_inference.common.exceptions import (
@@ -34,6 +35,7 @@ logger = get_logger(__name__)
 _MODEL_NAME = "siglip2"
 _MODEL_VERSION = "2.1.0"
 _ONNX_REPO = "onnx-community/siglip2-base-patch16-384-ONNX"
+_DEFAULT_TEXT_WIDTH = 64
 type _Embedding = np.ndarray[tuple[int], np.dtype[np.float32]]
 
 
@@ -51,6 +53,17 @@ class SigLIPAction(StrEnum):
 
     EMBED_IMAGE = "embed_image"
     EMBED_TEXT = "embed_text"
+
+
+class _TextConfig(TypedDict, total=False):
+    max_position_embeddings: Annotated[int, Field(gt=0)]
+
+
+class _EncoderConfig(TypedDict, total=False):
+    text_config: _TextConfig
+
+
+_ENCODER_CONFIG = TypeAdapter(_EncoderConfig)
 
 
 class _SessionFactory(Protocol):
@@ -71,6 +84,8 @@ class _Processor(Protocol):
         images: Sequence[NDArray[np.generic]] | None = None,
         text: Sequence[str] | None = None,
         padding: str | None = None,
+        max_length: int | None = None,
+        truncation: bool = False,
         return_tensors: str,
     ) -> Mapping[str, NDArray[np.generic]]: ...
 
@@ -82,6 +97,30 @@ class _LoadedEncoders:
     image: OnnxSession
     text: OnnxSession
     processor: _Processor
+    text_width: int
+
+
+def _text_width(root: Path, session: OnnxSession) -> int:
+    """Use a static input width, then the position table size for dynamic exports."""
+    for tensor in session.get_inputs():
+        if tensor.name == "input_ids" and tensor.shape is not None:
+            match tuple(tensor.shape):
+                case (_, int(width)) if width > 0:
+                    return width
+                case _:
+                    pass
+
+    config_path = root / "config.json"
+    if config_path.is_file():
+        config = _ENCODER_CONFIG.validate_json(
+            config_path.read_bytes(), strict=True
+        )
+        if width := config.get("text_config", {}).get(
+            "max_position_embeddings"
+        ):
+            return width
+
+    return _DEFAULT_TEXT_WIDTH
 
 
 def _open_encoders(
@@ -107,7 +146,7 @@ def _open_encoders(
     if not isinstance(image, OnnxSession) or not isinstance(text, OnnxSession):
         raise TypeError("SigLIP requires two ONNX encoder sessions.")
 
-    return _LoadedEncoders(image, text, processor)
+    return _LoadedEncoders(image, text, processor, _text_width(root, text))
 
 
 class SigLIPModel(BaseModel):
@@ -246,7 +285,11 @@ class SigLIPModel(BaseModel):
 
         try:
             inputs = loaded.processor(
-                text=[text], padding="max_length", return_tensors="np"
+                text=[text],
+                padding="max_length",
+                max_length=loaded.text_width,
+                truncation=True,
+                return_tensors="np",
             )
             text_features = self._run_encoder(
                 loaded.text,

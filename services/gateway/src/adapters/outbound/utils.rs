@@ -6,38 +6,12 @@ use anyhow::{Result, ensure};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
-use crate::application::ports::email::{
-    EmailAuthority, EmailRejection, EmailService,
-};
+use crate::application::ports::email::{EmailRejection, EmailService};
 
 pub struct UtilsClient {
     client: reqwest::Client,
     endpoint: String,
     key: SecretString,
-}
-
-/// Models may prepare drafts but cannot grant permission or approve effects.
-pub fn validate_tool_operation(request: &Value) -> Result<()> {
-    ensure!(
-        matches!(
-            request.get("operation").and_then(Value::as_str),
-            Some(
-                "accounts" |
-                    "contacts" |
-                    "messages" |
-                    "message" |
-                    "thread" |
-                    "attachment" |
-                    "drafts" |
-                    "draft" |
-                    "proposal_status" |
-                    "save_draft" |
-                    "label"
-            )
-        ),
-        "Email tool operation rejected"
-    );
-    Ok(())
 }
 
 impl UtilsClient {
@@ -101,12 +75,7 @@ impl EmailService for UtilsClient {
         tenant: &str,
         user: &str,
         request: &Value,
-        authority: EmailAuthority,
     ) -> Result<Value> {
-        let delegated = authority == EmailAuthority::Delegated;
-        if delegated {
-            validate_tool_operation(request)?;
-        }
         let body = serde_json::to_vec(request)?;
         ensure!(
             body.len() <= 16 * 1024 * 1024,
@@ -118,10 +87,7 @@ impl EmailService for UtilsClient {
             .header("x-utils-key", self.key.expose_secret())
             .header("x-utils-tenant", tenant)
             .header("x-utils-user", user)
-            .header(
-                "x-utils-delegated",
-                if delegated { "true" } else { "false" },
-            )
+            .header("x-utils-delegated", "false")
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()

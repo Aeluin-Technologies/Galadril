@@ -1,0 +1,25 @@
+ontology signalprobe.text version "1.0.0" {
+    entity Document {
+        field words: u64;
+    }
+
+    access Document {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}

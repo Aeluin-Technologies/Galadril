@@ -10,7 +10,7 @@ import os
 import secrets
 import signal
 import tarfile
-from collections import deque
+from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
     Iterable,
@@ -19,6 +19,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -38,6 +39,10 @@ from galadril_pipeline.telemetry_contract import (
     VisionPhase,
 )
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
+from vision_cpu_fixture import (
+    VISION_CPU_SERVICES,
+    VisionCpuConfiguration,
+)
 
 from infrastructure.envoy.testing import identity_files
 
@@ -48,6 +53,7 @@ _AVRO_SCHEMA_NAMES = (
     "authz.avsc",
     "authz_tuple.avsc",
     "document.avsc",
+    "email.avsc",
     "image.avsc",
     "ingestion_manifest.avsc",
     "observation_context.avsc",
@@ -103,6 +109,27 @@ _PROXY_CONFIGURATION_PROBE = (
     'test -z "$(find /config/application /config/observability '
     '/config/database -name key.pem)"'
 )
+_PIPELINE_EXECUTION_PROGRESS = """
+    SELECT json_build_object(
+        'executions', COALESCE((
+            SELECT json_agg(row_to_json(execution))
+            FROM (
+                SELECT step, status, COUNT(*) AS count
+                FROM pipeline_executions
+                WHERE tenant_id = 'debug_tenant'
+                GROUP BY step, status
+                ORDER BY step, status
+                LIMIT 32
+            ) AS execution
+        ), '[]'::json),
+        'entity_count', (
+            SELECT COUNT(*) FROM entity_states WHERE tenant_id = 'debug_tenant'
+        ),
+        'outbox_count', (
+            SELECT COUNT(*) FROM authz_outbox WHERE tenant_id = 'debug_tenant'
+        )
+    );
+"""
 
 
 class CommandFailure(RuntimeError):
@@ -165,6 +192,16 @@ def _otlp_int(value: Mapping[str, object]) -> int:
     raise ValueError("Expected an OTLP integer value")
 
 
+def _is_vision_ingress_ready(record: Mapping[str, object]) -> bool:
+    if record.get("body") != {"stringValue": "Vision source ingress ready"}:
+        return False
+    return record.get("eventName") == "service.ready" or any(
+        item.get("key") == "event.name"
+        and item.get("value") == {"stringValue": "service.ready"}
+        for item in iter_json_objects(record.get("attributes"))
+    )
+
+
 def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
     event = record.get("eventName")
     if not isinstance(event, str) or event not in (
@@ -217,6 +254,67 @@ def _pipeline_failure_events(
             if (event := _failure_event(record)) is not None:
                 recent.append(event)
     return list(recent)
+
+
+_INTAKE_GROUP = "galadril-e2e"
+
+
+def intake_error_stages(lines: Iterable[str]) -> dict[str, int]:
+    """Classifies known Intake error contexts from bounded service logs."""
+    contexts = {
+        "Failed to deserialize S3 event notification": "notification_decode",
+        "Failed to retrieve authz hints": "source_head",
+        "Untrusted or invalid ingestion delegation": "source_delegation",
+        "GOL admission is required": "admission_missing",
+        "invalid GOL admission handle": "admission_invalid",
+        "No pipeline source rule matches key": "route_unmapped",
+        "Failed to initialize routing state for tenant": "route_unavailable",
+        "Tenant configuration is invalid": "route_invalid",
+        "Data payload missing or inaccessible": "source_download",
+        "failed on resource": "source_parse",
+        "Observation validation failed": "observation_validation",
+        "Failed to inject trusted authorization context": "authz_encode",
+        "Broker publication failure for pipeline": "broker_publication",
+        "kafka transfer failure": "broker_transfer",
+        "failed registering Avro schema": "schema_registration",
+        "intake.avro.registry_request": "avro_registry_request",
+        "intake.avro.registry_response": "avro_registry_response",
+        "intake.avro.schema_definition": "avro_schema_definition",
+        "intake.avro.schema_reference": "avro_schema_reference",
+        "intake.avro.record_value": "avro_record_value",
+        "intake.avro.record_resolution": "avro_record_resolution",
+        "intake.avro.record_encoding": "avro_record_encoding",
+        "Could not get Avro bytes": "avro_write",
+        "Could not transform to apache_avro value": "avro_value",
+        'error: "Failed to resolve"': "avro_resolution",
+        "Failed to commit Kafka notification": "offset_commit",
+    }
+    counts: Counter[str] = Counter()
+    for line in lines:
+        for context, stage in contexts.items():
+            if context in line:
+                counts[stage] += 1
+    return dict(counts)
+
+
+def intake_group_progress(output: str) -> dict[str, int]:
+    """Reads only the local Intake notification group's counts and offsets."""
+    diagnostics: dict[str, int] = {}
+    for group in iter_json_objects(_JSON.validate_json(output)):
+        if group.get("group_name") != _INTAKE_GROUP:
+            continue
+        members = group.get("members")
+        if type(members) is int:
+            diagnostics["members"] = members
+        for partition in iter_json_objects(group.get("partitions")):
+            if (
+                partition.get("topic") == "s3-notification"
+                and partition.get("partition") == 0
+            ):
+                value = partition.get("current_offset")
+                if type(value) is int:
+                    diagnostics["committed_offset"] = value
+    return diagnostics
 
 
 def image_loader_command(loader: Path) -> tuple[str, str]:
@@ -347,6 +445,12 @@ def configuration_archive(*, streaming: bool = True) -> bytes:
                 runfile("tests/e2e/fixtures/vision_sitecustomize.py"),
                 "application/site-packages/sitecustomize.py",
             )
+            if os.environ.get("GALADRIL_E2E_VISION_SIGLIP") == "1":
+                _add_archive_file(
+                    archive,
+                    runfile("tests/e2e/fixtures/vision_kafka_siglip2.py"),
+                    "application/site-packages/vision_kafka_siglip2.py",
+                )
             for schema_name in _AVRO_SCHEMA_NAMES:
                 _add_archive_file(
                     archive,
@@ -508,7 +612,7 @@ class ComposeEnvironment:
         """Loads the application images and bounded inference protocol fixture."""
         for service in self._images:
             target = f"tests/e2e/load_{service}.sh"
-            timeout_seconds = 1200.0 if service == "vision" else 600.0
+            timeout_seconds = 1200.0 if service.startswith("vision") else 600.0
             started = monotonic()
             print(f"E2E stage: loading {target}", flush=True)
             print(
@@ -553,7 +657,8 @@ class ComposeEnvironment:
             ),
             input_bytes=configuration_archive(
                 streaming=any(
-                    service in self._images for service in ("vision", "intake")
+                    service in self._images
+                    for service in ("vision_postgres_admin", "intake")
                 )
             ),
         )
@@ -689,54 +794,256 @@ class ComposeEnvironment:
         )
         return True if studio.get("status") == "ok" else None
 
-    async def start_vision(self) -> None:
-        """Starts Vision before provisioning to exercise publication waiting."""
-        if "vision" not in self._images:
-            raise AssertionError("Vision must be declared in the Bazel runtime")
-        print("E2E stage: starting Vision", flush=True)
+    async def prepare_vision_database(self) -> None:
+        """Apply the same technical PostgreSQL initialization used by Rust roles."""
+        if "vision_postgres_admin" not in self._images:
+            raise AssertionError(
+                "Vision PostgreSQL admin must be declared in Bazel"
+            )
         await _run(
-            (*self._command, "up", "--detach", "vision"),
+            (
+                *self._command,
+                "run",
+                "--rm",
+                "--no-deps",
+                "--no-TTY",
+                "vision-postgres-admin",
+            ),
             environment=self._environment,
         )
 
-    async def assert_vision_did_not_restart(self) -> None:
-        """Rejects recovery through a restart that would mask cold-start failures."""
-        container_id = await _run(
-            (*self._command, "ps", "--all", "--quiet", "vision"),
+    async def start_streaming_vision_ingress(
+        self, ingress: dict[str, JsonValue]
+    ) -> None:
+        """Start source ingress before the tenant's publication becomes available."""
+        await self.prepare_vision_database()
+        await self._create_cpu_topics(
+            (
+                "e2e.raw",
+                "pipeline.commands.cpu.v1",
+                "pipeline.commands.gpu.v1",
+                "pipeline.commands.causal.v1",
+                "pipeline.results.v1",
+                "pipeline.lineage.v1",
+                "pipeline.dead-letter.v1",
+            ),
+            1,
+        )
+        await self._install_native_cpu_configuration(
+            {"vision-cpu-ingress.json": ingress}
+        )
+        print("E2E stage: starting Vision ingress", flush=True)
+        await _run(
+            (*self._command, "up", "--detach", "vision-cpu-ingress"),
             environment=self._environment,
         )
-        state = await _run(
+
+    async def streaming_vision_ingress_ready(self) -> bool | None:
+        """Observe the Rust ingress after its first Registry snapshot."""
+        await self._assert_cpu_services_stable(("vision-cpu-ingress",), None)
+        with TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "otlp.jsonl"
+            if await self._copy_collector_log(log_path):
+                with log_path.open(encoding="utf-8") as logs:
+                    for line in logs:
+                        for record in _collector_log_records(line):
+                            if _is_vision_ingress_ready(record):
+                                return True
+        return None
+
+    async def start_streaming_vision_workers(
+        self, settings: VisionCpuConfiguration
+    ) -> None:
+        """Start workers for the exact published revision without replacing ingress."""
+        await self._start_cpu_services(settings, skip_ingress=True)
+
+    async def assert_streaming_vision_stable(
+        self, settings: VisionCpuConfiguration
+    ) -> None:
+        """Verify that ingress and all configured worker lanes remain live."""
+        await self.assert_cpu_vision_stable(settings)
+
+    async def start_cpu_vision(self, settings: VisionCpuConfiguration) -> float:
+        """Prepare the common schema and start only the selected CPU services."""
+        await self.prepare_vision_database()
+        topics = ("e2e.raw", "pipeline.results.v1", "pipeline.lineage.v1")
+        if settings.cpu_command_topic:
+            topics += ("pipeline.commands.cpu.v1",)
+        if settings.causal_command_topic:
+            topics += ("pipeline.commands.causal.v1",)
+        command_topic = ("pipeline.commands.gpu.v1",)
+        if settings.command_partitions == 1:
+            topics += command_topic
+        else:
+            await self._create_cpu_topics(
+                command_topic, settings.command_partitions
+            )
+        await self._create_cpu_topics(topics, 1)
+        return await self._start_cpu_services(settings, skip_ingress=False)
+
+    async def _start_cpu_services(
+        self, settings: VisionCpuConfiguration, *, skip_ingress: bool
+    ) -> float:
+        native = settings.native
+        files = {
+            "vision-cpu-worker.json": native.worker,
+            "vision-cpu-profiles.json": native.profiles,
+        }
+        if not skip_ingress:
+            files["vision-cpu-ingress.json"] = native.ingress
+        if native.command_worker is not None:
+            files["vision-cpu-command-worker.json"] = native.command_worker
+        if native.causal_worker is not None:
+            files["vision-cpu-causal-worker.json"] = native.causal_worker
+        await self._install_native_cpu_configuration(files)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            compose = deepcopy(settings.compose)
+            if settings.ray_journal is not None:
+                journal_env = root / "vision-journal.env"
+                journal_env.write_text(
+                    f"VISION_RAY_JOURNAL_DATABASE_URL={settings.ray_journal.controller_url}\n",
+                    encoding="utf-8",
+                )
+                for service in settings.services:
+                    if service != "vision-cpu-ingress":
+                        compose["services"][service]["env_file"] = [
+                            str(journal_env)
+                        ]
+            override_path = root / "vision-cpu-compose.json"
+            override_path.write_text(json.dumps(compose), encoding="utf-8")
+            services = tuple(
+                service
+                for service in settings.services
+                if not skip_ingress or service != "vision-cpu-ingress"
+            )
+            if settings.cpu_command_topic:
+                services += ("vision-authz-relay",)
+            started = monotonic()
+            await _run(
+                (
+                    *self._command,
+                    "--file",
+                    str(override_path),
+                    "up",
+                    "--detach",
+                    *services,
+                ),
+                environment=self._environment,
+            )
+        return started
+
+    async def _create_cpu_topics(
+        self, topics: tuple[str, ...], partitions: int
+    ) -> None:
+        await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "redpanda",
+                "rpk",
+                "topic",
+                "create",
+                *topics,
+                "--if-not-exists",
+                "--partitions",
+                str(partitions),
+                "--replicas",
+                "1",
+            ),
+            environment=self._environment,
+        )
+
+    async def _install_native_cpu_configuration(
+        self, files: dict[str, dict[str, JsonValue]]
+    ) -> None:
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            for name, value in files.items():
+                content = json.dumps(value).encode("utf-8")
+                entry = tarfile.TarInfo(name)
+                entry.size = len(content)
+                entry.mode = 0o644
+                archive.addfile(entry, io.BytesIO(content))
+
+        await _run(
             (
                 "docker",
-                "inspect",
-                "--format",
-                "{{.State.Status}} {{.RestartCount}}",
-                container_id.strip(),
-            )
-        )
-        assert state.strip() == "running 0", (
-            f"Vision restarted or exited: {state}"
+                "run",
+                "--rm",
+                "--interactive",
+                "--volume",
+                f"{self._config_volume}-application:/application",
+                CONFIGURATION_IMAGE,
+                "tar",
+                "-xf",
+                "-",
+                "-C",
+                "/application",
+            ),
+            input_bytes=output.getvalue(),
         )
 
-    async def vision_waiting_for_publication(self) -> bool | None:
-        """Observes the worker waiting without depending on the collector tail."""
-        await self.assert_vision_did_not_restart()
-        logs = await _run(
-            (*self._command, "logs", "--no-color", "--tail", "50", "vision"),
-            environment=self._environment,
+    async def cpu_vision_container_ids(
+        self, services: tuple[str, ...] = VISION_CPU_SERVICES
+    ) -> tuple[str, ...]:
+        """Resolve each exact container ID owned by the selected CPU fixture."""
+        containers: list[str] = []
+        for service in services:
+            result = await _run(
+                (*self._command, "ps", "--all", "--quiet", service),
+                environment=self._environment,
+            )
+            identifier = result.strip()
+            if not 12 <= len(identifier) <= 64 or not all(
+                character in "0123456789abcdef" for character in identifier
+            ):
+                raise ValueError(
+                    f"Expected one isolated CPU container for {service}"
+                )
+            containers.append(identifier)
+        return tuple(containers)
+
+    async def assert_cpu_vision_stable(
+        self, settings: VisionCpuConfiguration | None = None
+    ) -> None:
+        """Verify exact cgroup limits and reject hidden Vision restarts."""
+        services = (
+            VISION_CPU_SERVICES if settings is None else settings.services
         )
-        event = '{"event.name":"pipeline.publication.pending"}'
-        return next(
-            (
-                True
-                for line in logs.splitlines()
-                if line.partition("|")[2].strip() == event
-            ),
-            None,
-        )
+        await self._assert_cpu_services_stable(services, settings)
+
+    async def _assert_cpu_services_stable(
+        self, services: tuple[str, ...], settings: VisionCpuConfiguration | None
+    ) -> None:
+        containers = await self.cpu_vision_container_ids(services)
+        for service, container in zip(services, containers, strict=True):
+            actual = await _run(
+                (
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.State.Status}} {{.RestartCount}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}",
+                    container.strip(),
+                ),
+            )
+            cpus, memory = (
+                (3, 4 << 30) if settings is None else settings.limits(service)
+            )
+            assert actual.strip() == f"running 0 {cpus * 10**9} {memory}", (
+                f"Unexpected CPU qualification runtime state for {service}: {actual}"
+            )
 
     async def logs(self) -> str:
         """Returns bounded service state and logs for a failed test."""
+        vision_services = (
+            *VISION_CPU_SERVICES,
+            "vision-cpu-command-worker",
+            "vision-cpu-causal-worker",
+            "vision-authz-relay",
+        )
         state = await _run(
             (*self._command, "ps", "--all"),
             environment=self._environment,
@@ -760,7 +1067,7 @@ class ComposeEnvironment:
                 "scribe",
                 "registry",
                 "intake",
-                "vision",
+                *vision_services,
             ),
             environment=self._environment,
             check=False,
@@ -867,7 +1174,7 @@ class ComposeEnvironment:
                 *self._command,
                 "exec",
                 "--no-TTY",
-                "vision",
+                vision_services[-1],
                 "/bin/sh",
                 "-c",
                 "for file in /tmp/ray/session_latest/logs/worker-*.err "
@@ -925,30 +1232,118 @@ class ComposeEnvironment:
             f"\nIntake and Vision consumer offsets:\n{consumer_offsets}"
         )
 
+    async def _copy_collector_log(self, log_path: Path) -> bool:
+        await _run(
+            (
+                *self._command,
+                "cp",
+                "otel-collector:/tmp/galadril-e2e-logs.jsonl",
+                str(log_path),
+            ),
+            environment=self._environment,
+            check=False,
+            timeout_seconds=90.0,
+        )
+        return log_path.is_file()
+
     async def pipeline_failure_events(self) -> list[PipelineFailureEvent]:
         """Reads the bounded Collector file for correlated pipeline events."""
         with TemporaryDirectory() as temporary:
             log_path = Path(temporary) / "otlp.jsonl"
-            await _run(
-                (
-                    *self._command,
-                    "cp",
-                    "otel-collector:/tmp/galadril-e2e-logs.jsonl",
-                    str(log_path),
-                ),
-                environment=self._environment,
-                check=False,
-                timeout_seconds=90.0,
-            )
-            if log_path.is_file():
+            if await self._copy_collector_log(log_path):
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []
 
+    async def intake_process_state(self) -> dict[str, object]:
+        """Reads this project's Intake process state and restart evidence."""
+        identifier = await _run(
+            (*self._command, "ps", "--all", "--quiet", "intake"),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        if not identifier.strip():
+            return {}
+        output = await _run(
+            (
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.State.OOMKilled}}",
+                identifier.strip(),
+            ),
+            timeout_seconds=10.0,
+        )
+        status, code, restarts, oom = output.split()
+        return {
+            "status": status
+            if status
+            in {
+                "created",
+                "running",
+                "paused",
+                "restarting",
+                "removing",
+                "exited",
+                "dead",
+            }
+            else "unknown",
+            "exit_code": int(code),
+            "restart_count": int(restarts),
+            "oom_killed": oom == "true",
+        }
+
+    async def intake_group_state(self) -> dict[str, int]:
+        """Reads this project's Intake notification partition and committed offset."""
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "redpanda",
+                "rpk",
+                "group",
+                "describe",
+                _INTAKE_GROUP,
+                "--format",
+                "json",
+            ),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        return intake_group_progress(output)
+
+    async def _intake_error_stages(self) -> dict[str, int]:
+        output = await _run(
+            (*self._command, "logs", "--no-color", "--tail", "200", "intake"),
+            environment=self._environment,
+            timeout_seconds=10.0,
+        )
+        return intake_error_stages(output.splitlines())
+
+    async def intake_smoke_diagnostics(self) -> dict[str, object]:
+        """Returns a bounded Intake failure summary for the one-record smoke."""
+        keys = ("consumer", "container", "error_stages")
+        values = await asyncio.gather(
+            self.intake_group_state(),
+            self.intake_process_state(),
+            self._intake_error_stages(),
+            return_exceptions=True,
+        )
+        return {
+            key: value
+            for key, value in zip(keys, values, strict=True)
+            if not isinstance(value, BaseException)
+        }
+
     async def _postgres_diagnostics(self, filename: str) -> object:
         """Reads bounded summaries without serializing SQL text or parameters."""
-        statement = runfile(f"database/diagnostics/{filename}.sql").read_text(
-            encoding="utf-8"
+        statement = (
+            _PIPELINE_EXECUTION_PROGRESS
+            if filename == "pipeline"
+            else runfile(f"database/diagnostics/{filename}.sql").read_text(
+                encoding="utf-8"
+            )
         )
         if filename == "statements":
             query = statement.rstrip().removesuffix(";")
@@ -979,14 +1374,15 @@ class ComposeEnvironment:
 
     async def failure_artifact(self) -> dict[str, object]:
         """Collects operational failure identifiers and bounded SQL data before teardown."""
-        keys = ("failure_events", "postgres", "dominant_statements")
-        events, snapshot, statements = await asyncio.gather(
+        keys = ("failure_events", "postgres", "dominant_statements", "pipeline")
+        events, snapshot, statements, pipeline = await asyncio.gather(
             self.pipeline_failure_events(),
             self._postgres_diagnostics("snapshot"),
             self._postgres_diagnostics("statements"),
+            self._postgres_diagnostics("pipeline"),
             return_exceptions=True,
         )
-        values: tuple[object, ...] = (events, snapshot, statements)
+        values: tuple[object, ...] = (events, snapshot, statements, pipeline)
         return {
             key: value
             for key, value in zip(keys, values, strict=True)

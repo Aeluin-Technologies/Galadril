@@ -1,0 +1,31 @@
+# gazelle:ignore
+# The protocol library is used in processes without Ray installed.
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "execution_protocol",
+    srcs = [
+        "__init__.py",
+        "local.py",
+        "wire.py",
+        "worker.py",
+    ],
+    imports = [".."],
+    visibility = [
+        "//machine-learning/scribe/python/galadril_scribe:__pkg__",
+        "//platform/vision:__subpackages__",
+        "//plugins:__pkg__",
+    ],
+    deps = ["@pip//pydantic"],
+)
+
+py_library(
+    name = "ray_backend",
+    srcs = ["ray_backend.py"],
+    visibility = ["//platform/vision:__subpackages__"],
+    deps = [
+        ":execution_protocol",
+        "@pip//pydantic",
+        "@pip//ray",
+    ],
+)

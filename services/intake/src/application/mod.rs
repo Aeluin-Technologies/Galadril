@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tracing::Instrument as _;
 
-use crate::application::router::PipelineRouter;
+use crate::application::router::{EventRoutes, PipelineRouter};
 use crate::domain::models::FileEvent;
 use crate::domain::ports::{
     AuthzHints, BlobStorage, EventProducer, IngestionServicePort,
@@ -162,22 +162,26 @@ impl IngestionServicePort for IngestionService {
 }
 
 impl IngestionService {
-    async fn ingest(&self, event: FileEvent) -> Result<()> {
+    async fn ingest(&self, mut event: FileEvent) -> Result<()> {
         crate::telemetry::record_current_trace_identifiers();
         let trace = crate::telemetry::current_trace_metadata();
+        let metadata = self
+            .storage
+            .object_metadata(&event.bucket, &event.key)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to inspect finalized object s3://{}/{}",
+                    event.bucket, event.key
+                )
+            })?;
+        let hints = &metadata.authorization;
+        let tenant = hints
+            .require_trusted_ingestion(&event.key)
+            .context("Untrusted or invalid ingestion delegation")?;
+        metadata.bind_event(&mut event)?;
         let bucket = &event.bucket;
         let key = &event.key;
-        let hints = self.storage.authz_hints(bucket, key).await.with_context(
-            || {
-                format!(
-                    "Failed to retrieve authz hints for s3://{bucket}/{key}"
-                )
-            },
-        )?;
-
-        let tenant = hints
-            .require_trusted_ingestion(key)
-            .context("Untrusted or invalid ingestion delegation")?;
         tracing::info!(
             event.name = "security.context.accepted",
             tenant_id = tenant,
@@ -195,14 +199,21 @@ impl IngestionService {
             .resolve_event_routes(tenant, key, &event.content_type)
             .await
         {
-            Ok(routes) => routes,
+            Ok(EventRoutes::Matched(routes)) => routes,
+            Ok(EventRoutes::NoMatch) => {
+                tracing::info!(
+                    event.name = "pipeline.route.no_match",
+                    "authorized object has no published source route"
+                );
+                return Ok(());
+            },
             Err(err) => {
                 tracing::warn!(
                     event.name = "pipeline.route.rejected",
                     ?err,
                     tenant = %tenant,
                     file = format!("s3://{bucket}/{key}"),
-                    "routing rejected or unmapped object path"
+                    "published source routing failed"
                 );
                 return Err(err);
             },
@@ -220,9 +231,14 @@ impl IngestionService {
             .iter()
             .any(|route| parser::requires_content(&route.parser))
         {
-            self.storage.download_file(key).await.with_context(|| {
-                format!("Data payload missing or inaccessible for {key}")
-            })?
+            self.storage
+                .download_file(key, &event.e_tag)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Expected object version is inaccessible for {key}"
+                    )
+                })?
         } else {
             bytes::Bytes::new()
         };
@@ -249,25 +265,37 @@ impl IngestionService {
                 .with_context(|| {
                     format!("Observation validation failed for {key}")
                 })?;
-                Self::inject_authz(record, &hints).context(
+                Self::inject_authz(record, hints).context(
                     "Failed to inject trusted authorization context",
                 )?;
 
-                self.producer
-                    .publish(
-                        &route.topic,
-                        route.schema_path.as_deref(),
-                        &observation_id,
-                        record,
-                        &route.identity,
-                    )
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Broker publication failure for pipeline {}",
-                            route.identity.execution_identity()
+                let published = if let Some(schema) = &route.published_schema {
+                    self.producer
+                        .publish_versioned(
+                            &route.topic,
+                            schema,
+                            &observation_id,
+                            record,
+                            &route.identity,
                         )
-                    })?;
+                        .await
+                } else {
+                    self.producer
+                        .publish(
+                            &route.topic,
+                            route.schema_path.as_deref(),
+                            &observation_id,
+                            record,
+                            &route.identity,
+                        )
+                        .await
+                };
+                published.with_context(|| {
+                    format!(
+                        "Broker publication failure for pipeline {}",
+                        route.identity.execution_identity()
+                    )
+                })?;
                 records_published += 1;
             }
         }

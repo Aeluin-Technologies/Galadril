@@ -41,24 +41,78 @@ class Packaging(unittest.TestCase):
                 metadata
             )
         )
+        attachment_fields = _fields(
+            json_at(metadata["attachments"], "type", "items")
+        )
+        for field in ("source_key", "source_sha256"):
+            self.assertEqual(
+                json_at(attachment_fields[field], "type"), ["null", "string"]
+            )
+            self.assertIsNone(json_at(attachment_fields[field], "default"))
 
-    def test_official_email_service_and_skill_are_discovered(self) -> None:
+    def test_catalog_publishes_only_the_read_only_email_input(self) -> None:
         registry = PluginRegistry.discover()
-        skill = next(
-            item
-            for item in registry.catalog.capabilities
-            if item.id == "utils.skill.email"
+        utils = [
+            cap
+            for cap in registry.catalog.capabilities
+            if cap.plugin_id == "utils"
+        ]
+        self.assertEqual([cap.id for cap in utils], ["utils.input.email"])
+        self.assertEqual(utils[0].step_type, "source")
+        self.assertFalse(
+            any(
+                skill.capability.plugin_id == "utils"
+                for skill in registry.skills()
+            )
         )
-        self.assertIn("utils.mcp.email", skill.compatibility.requires)
-        self.assertIn(
-            "utils.input.email",
-            {item.id for item in registry.catalog.capabilities},
+        self.assertFalse(
+            any(
+                cap.plugin_id == "utils"
+                for cap in registry.registered_mcp_capabilities()
+            )
         )
-        self.assertIn(
-            "utils.skill.email",
-            {item.capability.id for item in registry.skills()},
+        self.assertFalse(
+            any(cap.plugin_id == "utils" for cap, _ in registry.toolsets())
         )
-        self.assertIn(("utils", "email"), registry.services())
+        self.assertEqual(
+            [entry for entry in registry.services() if entry[0] == "utils"],
+            [("utils", "email")],
+        )
+
+    def test_deferred_email_capabilities_cannot_be_authorized_by_new_publications(
+        self,
+    ) -> None:
+        registry = PluginRegistry.discover()
+        for capability, kind in (
+            ("utils.algorithm.email", "algorithm"),
+            ("utils.algorithm.observe_mail", "algorithm"),
+            ("utils.algorithm.email_context", "algorithm"),
+            ("utils.algorithm.decide_reply", "algorithm"),
+            ("utils.algorithm.compose_reply", "algorithm"),
+            ("utils.output.reply", "sink"),
+        ):
+            with (
+                self.subTest(capability=capability),
+                self.assertRaisesRegex(
+                    ValueError, "Unknown pipeline capability"
+                ),
+            ):
+                registry.validate_pipeline(
+                    {
+                        "name": "Mail",
+                        "sources": [],
+                        "pipeline": [
+                            {
+                                "step": "deferred",
+                                "type": kind,
+                                "capability_id": capability,
+                                "capability_version": "1.0.0",
+                            }
+                        ],
+                    }
+                )
+        with self.assertRaisesRegex(ValueError, "Unknown pipeline capability"):
+            registry.proposal_contract("utils.algorithm.observe_mail", "1.0.0")
 
     def test_operator_can_exclude_email_inventory(self) -> None:
         with patch.dict(environ, {"GALADRIL_PLUGIN_ALLOWLIST": "law"}):

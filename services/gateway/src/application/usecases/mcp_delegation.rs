@@ -7,7 +7,32 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
-/// Pins a grant to its parent, actor, generation, and exact MCP resource.
+/// The approved executable release and the tenant activation that selected it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct McpReleasePin {
+    pub(crate) version: String,
+    pub(crate) artifact_sha256: String,
+    pub(crate) activation_revision: Uuid,
+}
+
+/// Live authority returned for an exact, previously selected MCP resource.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct McpAccess {
+    pub(crate) scopes: Vec<String>,
+    pub(crate) release: Option<McpReleasePin>,
+}
+
+impl McpAccess {
+    /// Retains authority issued by a reviewed legacy namespace.
+    pub(crate) fn unmanaged(scopes: Vec<String>) -> Self {
+        Self {
+            scopes,
+            release: None,
+        }
+    }
+}
+
+/// Pins a grant to its parent, actor, generation, and approved MCP authority.
 pub struct McpContext {
     pub tenant: String,
     pub user: String,
@@ -15,6 +40,7 @@ pub struct McpContext {
     pub temporary: bool,
     pub capability: String,
     pub resource: String,
+    pub(crate) access: McpAccess,
     pub expires: Instant,
     pub parent: String,
 }
@@ -67,10 +93,24 @@ impl McpDelegations {
     ///
     /// Returns an error for an oversized scope, a lifetime outside one to
     /// ninety seconds, a full registry, or an unavailable registry lock.
-    pub fn issue(&self, context: McpContext) -> Result<IssuedMcpGrant> {
+    pub fn issue(&self, mut context: McpContext) -> Result<IssuedMcpGrant> {
         ensure!(
             context.capability.len() <= 128 && context.resource.len() <= 2048,
             "Invalid MCP scope"
+        );
+        context.access.scopes.sort_unstable();
+        ensure!(
+            !context.access.scopes.is_empty() &&
+                context.access.scopes.len() <= 32 &&
+                context.access.scopes.iter().all(|scope| {
+                    !scope.is_empty() &&
+                        scope.len() <= 128 &&
+                        scope.bytes().all(|byte| byte.is_ascii_graphic())
+                }) &&
+                context.access.scopes.windows(2).all(|pair| {
+                    matches!(pair, [left, right] if left != right)
+                }),
+            "Invalid approved MCP scopes"
         );
         let mut grants = self.grants.lock().map_err(|_| {
             anyhow::anyhow!("MCP delegation registry unavailable")
@@ -94,6 +134,7 @@ impl McpDelegations {
                     entry.parent == context.parent &&
                     entry.capability == context.capability &&
                     entry.resource == context.resource &&
+                    entry.access == context.access &&
                     entry.user == context.user &&
                     entry.tenant == context.tenant &&
                     entry.generation == context.generation &&
@@ -146,7 +187,7 @@ mod tests {
 
     use anyhow::Result;
 
-    use super::{McpContext, McpDelegations};
+    use super::{McpAccess, McpContext, McpDelegations};
 
     #[test]
     fn repeated_tools_reuse_live_authority_instead_of_exhausting_the_registry()
@@ -159,6 +200,7 @@ mod tests {
             temporary: false,
             capability: "core.mcp.workspace".into(),
             resource: "https://mcp.example/workspace/mcp".into(),
+            access: McpAccess::unmanaged(vec!["fixture:read".into()]),
             expires: Instant::now() + Duration::from_secs(60),
             parent: "parent".into(),
         };
@@ -166,6 +208,33 @@ mod tests {
         for _ in 0..512 {
             assert_eq!(grants.issue(scope())?.token, token.token);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_scope_requires_a_new_grant() -> Result<()> {
+        let grants = McpDelegations::default();
+        let now = Instant::now();
+        let scope = |scopes: &[&str]| McpContext {
+            tenant: "tenant".into(),
+            user: "user".into(),
+            generation: "run".into(),
+            temporary: false,
+            capability: "signalprobe.mcp.find".into(),
+            resource: "https://mcp.example/signalprobe/mcp".into(),
+            access: McpAccess::unmanaged(
+                scopes.iter().map(|value| (*value).to_owned()).collect(),
+            ),
+            expires: now + Duration::from_secs(60),
+            parent: "parent".into(),
+        };
+        let initial = grants.issue(scope(&["find:read", "find:list"]))?;
+        let reordered = grants.issue(scope(&["find:list", "find:read"]))?;
+        let attenuated = grants.issue(scope(&["find:read"]))?;
+
+        assert_eq!(initial.token, reordered.token);
+        assert_ne!(initial.token, attenuated.token);
+        assert!(grants.issue(scope(&["find:read", "find:read"])).is_err());
         Ok(())
     }
 
@@ -180,6 +249,7 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "https://mcp.example".into(),
+            access: McpAccess::unmanaged(vec!["fixture:read".into()]),
             expires: now + Duration::from_secs(seconds),
             parent: "parent".into(),
         };
@@ -209,6 +279,7 @@ mod tests {
             temporary: false,
             capability: "fixture".into(),
             resource: "https://mcp.example".into(),
+            access: McpAccess::unmanaged(vec!["fixture:read".into()]),
             expires: Instant::now() + Duration::from_millis(999),
             parent: "parent".into(),
         });
@@ -226,6 +297,7 @@ mod tests {
             temporary: false,
             capability: "fixture.mcp.research".into(),
             resource: "https://mcp.example/research".into(),
+            access: McpAccess::unmanaged(vec!["fixture:read".into()]),
             expires: Instant::now() + Duration::from_secs(30),
             parent: "generation-only-authority".into(),
         })?;

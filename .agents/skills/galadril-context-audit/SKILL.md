@@ -14,7 +14,7 @@ assessing dependency direction or ownership of invariants.
 
 1. Identify the requested module, entry points and authoritative documentation.
    Consult `../../references/GALADRIL_CONTRACTS.md` selectively.
-2. Trace actual call paths, including failure, timeout, retry and asynchronous
+2. Map each bounded context and its inbound and outbound ports. Check dependency direction through re-exports and default implementation types as well as direct imports. Identify the composition root. Trace actual call paths, including failure, timeout, retry and asynchronous
    paths. For each material boundary, record the inputs, outputs, state owner,
    invariants, trust level and dependent calls.
 3. Separate what code *enforces* from what comments, function names, external

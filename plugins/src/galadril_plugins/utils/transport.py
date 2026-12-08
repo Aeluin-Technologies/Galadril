@@ -185,13 +185,7 @@ class MailTransport:
     ) -> None:
         """Verify pinned TLS handshakes without sending credentials or mail."""
         if imap_host:
-            with SafeIMAP(
-                imap_host,
-                993,
-                resolve_host(imap_host, 993, self._networks),
-                timeout=5,
-            ):
-                pass
+            self.validate_receiving(imap_host)
         with SafeSMTP(
             smtp_host,
             smtp_port,
@@ -209,8 +203,27 @@ class MailTransport:
             _smtp_login(client, credentials)
             if client.noop()[0] != 250:
                 raise MailError("Mail connection rejected")
+        if config.imap_host:
+            self.test_receiving(config, credentials)
+
+    def validate_receiving(self, imap_host: str) -> None:
+        """Check only the pinned TLS endpoint for incoming mail."""
+        if not imap_host:
+            raise MailError("Receiving is not configured for this connection")
+        with SafeIMAP(
+            imap_host,
+            993,
+            resolve_host(imap_host, 993, self._networks),
+            timeout=5,
+        ):
+            pass
+
+    def test_receiving(
+        self, config: ConnectionInput, credentials: Credentials
+    ) -> None:
+        """Verify inbound authentication without changing the mailbox."""
         if not config.imap_host:
-            return
+            raise MailError("Receiving is not configured for this connection")
         with SafeIMAP(
             config.imap_host,
             config.imap_port,

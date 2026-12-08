@@ -9,7 +9,11 @@ import {
   validateConnections,
 } from "../app/utils/pipeline.ts";
 import type { Definition, GraphNode } from "../app/utils/pipeline.ts";
-import { parameterFields, sourceConfig } from "../app/utils/plugin-blocks.ts";
+import {
+  parameterFields,
+  pluginConfig,
+  sourceConfig,
+} from "../app/utils/plugin-blocks.ts";
 import { reviewChanges } from "../app/utils/pipeline-review.ts";
 
 test("registered parameter metadata can hide fields until a matching choice", () => {
@@ -39,6 +43,29 @@ test("registered parameter metadata can hide fields until a matching choice", ()
     parameter: "mode",
     equals: "template",
   });
+});
+
+test("a source keeps its registered schema when it only declares a constant", () => {
+  const schema = "schemas/avro/signalprobe/v2.avsc";
+  const config = pluginConfig({
+    id: "signalprobe.input.events",
+    pluginId: "signalprobe",
+    pluginVersion: "7.2.1",
+    origin: "PLUGIN",
+    execution: "REGISTERED",
+    kind: "INPUT",
+    targets: ["PIPELINE"],
+    name: "Read telemetry events",
+    description: "Read events from a registered source.",
+    stepType: "source",
+    compatibility: { allowedModels: [], requires: [] },
+    parametersSchemaJson: JSON.stringify({
+      properties: { schema_path: { type: "string", const: schema } },
+    }),
+  });
+
+  assert.equal(config.capability_version, "7.2.1");
+  assert.equal(config.schema_path, schema);
 });
 
 test("review groups additions, removals and field changes by authored block", () => {

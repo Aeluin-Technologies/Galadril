@@ -81,12 +81,23 @@ pub fn enrich_record(
             "ingested_at".to_string(),
             json!(event.received_at.timestamp_millis()),
         );
-        object
-            .entry("storage_path".to_string())
-            .or_insert_with(|| Value::String(storage_uri(event)));
-        object
-            .entry("source".to_string())
-            .or_insert_with(|| Value::String(route.source_id.clone()));
+        if route.published_schema.is_some() {
+            object.insert(
+                "storage_path".to_string(),
+                Value::String(storage_uri(event)),
+            );
+            object.insert(
+                "source".to_string(),
+                Value::String(route.source_id.clone()),
+            );
+        } else {
+            object
+                .entry("storage_path".to_string())
+                .or_insert_with(|| Value::String(storage_uri(event)));
+            object
+                .entry("source".to_string())
+                .or_insert_with(|| Value::String(route.source_id.clone()));
+        }
         (observation_id, event_time)
     };
 
@@ -421,6 +432,7 @@ mod tests {
             source_id: "camera-east".to_string(),
             topic: "vision.silver".to_string(),
             schema_path: Some("image.avsc".to_string()),
+            published_schema: None,
             parser: "metadata".to_string(),
             source_kind: "camera".to_string(),
             sensor_id: Some("cam-1".to_string()),

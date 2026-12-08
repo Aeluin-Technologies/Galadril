@@ -419,18 +419,19 @@ impl Drop for Http {
 }
 
 #[tokio::test]
-async fn mailbox_callback_omits_a_publication_replaced_during_policy_lookup()
+async fn mailbox_callback_returns_read_bindings_from_current_publications()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
     let http = Http::new(&fixture).await?;
     let body =
         json!({"tenant":"tenant_a", "user":"owner", "account_id":MAILBOX});
     let initial = http.authorized(AUTHORIZE, body.clone()).await?;
-    let expected = ["mail", "followup"].map(|pipeline_id| json!({
-        "pipeline_id": pipeline_id,
-        "revision_id": PUBLISHED,
-        "policy": {"sender_account_id": MAILBOX, "mode": "draft", "decision_required": false},
-    }));
+    let expected = ["mail", "followup"].map(|pipeline_id| {
+        json!({
+            "pipeline_id": pipeline_id,
+            "revision_id": PUBLISHED,
+        })
+    });
     assert_eq!(initial, json!({"active":true,"pipelines":expected}));
     assert_eq!(fixture.registry.listings.load(Ordering::SeqCst), 2);
     let other_mailbox = json!({

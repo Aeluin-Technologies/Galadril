@@ -60,11 +60,13 @@ test("structured evidence and real tool checkpoints render in response order", (
   assert.equal(injected.blocks[0]?.kind, "markdown");
 });
 
-test("mail references in prose and inline code open authorized correspondence", () => {
+test("historical mail references remain readable without offering a live lookup", () => {
   const ref = "GDR-0123456789ABCDEF0123456789ABCDEF";
   for (const text of [ref, `\`${ref}\``]) {
     const result = renderPengoloMarkdown(text, "message", false, "Table");
-    assert.match(JSON.stringify(result.blocks), /data-email-reference/);
+    const rendered = JSON.stringify(result.blocks);
+    assert.match(rendered, new RegExp(ref));
+    assert.doesNotMatch(rendered, /data-email-reference|\/email\//);
   }
 });
 

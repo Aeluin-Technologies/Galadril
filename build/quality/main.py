@@ -81,15 +81,20 @@ def _print_warning(message: str) -> None:
 
 
 def print_findings(
-    findings: list[Finding], *, warn_high_crap: bool = False
+    findings: list[Finding],
+    *,
+    warn_high_crap: bool = False,
+    warn_missing_coverage: bool = False,
 ) -> bool:
-    """Emit diagnostics and apply the optional CI policy for high CRAP scores."""
+    """Emit diagnostics and apply the selected CRAP severity policy."""
 
     blocked = False
     for finding in findings:
         location = f"{finding.path}:{finding.line}"
         if warn_high_crap and finding.rule == "crap-block":
             _print_warning(f"{location}: crap-high: {finding.detail}")
+        elif warn_missing_coverage and finding.rule == "coverage-missing":
+            _print_warning(f"{location}: {finding.rule}: {finding.detail}")
         elif finding.rule == "crap-target":
             print(f"{location}: warning: {finding.rule}: {finding.detail}")
         else:
@@ -249,6 +254,7 @@ class Arguments(argparse.Namespace):
     execution_root: list[str]
     output: Path | None = None
     warn_high_crap: bool = False
+    warn_missing_coverage: bool = False
 
 
 def main() -> int:
@@ -275,10 +281,13 @@ def main() -> int:
     parser.add_argument("--execution-root", action="append", default=[])
     parser.add_argument("--output", type=Path)
     parser.add_argument("--warn-high-crap", action="store_true")
+    parser.add_argument("--warn-missing-coverage", action="store_true")
     args = Arguments()
     parser.parse_args(namespace=args)
     if args.warn_high_crap and args.check != "crap":
         parser.error("--warn-high-crap requires the crap check")
+    if args.warn_missing_coverage and args.check != "crap":
+        parser.error("--warn-missing-coverage requires the crap check")
     root = Path(os.environ["BUILD_WORKSPACE_DIRECTORY"]).resolve()
     paths = source_paths(root)
     if not paths:
@@ -361,7 +370,9 @@ def main() -> int:
             encoding="utf-8",
         )
     blocked = print_findings(
-        findings_for(metrics), warn_high_crap=args.warn_high_crap
+        findings_for(metrics),
+        warn_high_crap=args.warn_high_crap,
+        warn_missing_coverage=args.warn_missing_coverage,
     )
     return int(blocked or receipt.exit_code != 0)
 

@@ -1,4 +1,4 @@
-# Domain design and review
+# Domain design and hexagonal architecture
 
 - Identify each bounded context by its model, invariant owner and public contract.
   Keep domain rules free of transport, persistence, framework and plugin
@@ -6,6 +6,7 @@
   adapters translate transport and persistence representations. Composition roots
   bind implementations. Plugins declare capabilities through extension contracts
   with explicit versioning and ownership.
+- Define ports in business terms, such as atomic execution acquisition or scoped authorization. Keep serialization and transport details in adapters. Use the composition root to choose implementations, and enforce inward dependencies with crate boundaries or dependency tests.
 - Parse at the trust boundary. Decode into a wire DTO, authorize trusted context,
   and construct the domain value through a validating factory. Preserve which
   input was invalid in a safe, structured error. Avoid handing raw strings or

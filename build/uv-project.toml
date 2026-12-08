@@ -12,6 +12,7 @@ galadril = [
     "galadril",
     "galadril-document-memory",
     "galadril-inference",
+    "onnxruntime-gpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "galadril-mcp-core",
     "galadril-mcp-service",
     "galadril-ontology",

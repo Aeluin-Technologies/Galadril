@@ -3,25 +3,14 @@
 from __future__ import annotations
 
 from typing import Never
-from uuid import uuid4
 
 import pytest
 from galadril_ontology import (
-    GolDenied,
     GolLease,
     GolRequest,
     GolRuntimeManager,
     GolSymbolKind,
-    active_gol_lease,
 )
-from galadril_pipeline.config import StepType
-from galadril_pipeline.events import PipelineCommand, ResourceClass
-from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
-from galadril_vision.actors.processor import (
-    CommandProcessingError,
-    VisionCommandProcessor,
-)
-from galadril_vision.common.config import VisionConfig
 from galadril_vision.common.eskg import (
     GraphNodeKind,
     resolve_gol_reference,
@@ -52,53 +41,6 @@ class StubRegistryStore:
 
     def authorized_reads(self, *_args: object, **_kwargs: object) -> Never:
         raise AssertionError("Unexpected state read")
-
-
-def _config() -> VisionConfig:
-    return VisionConfig.model_validate(
-        {
-            "name": "vision",
-            "connectors": {
-                "kafka": {
-                    "brokers": ["localhost:9092"],
-                    "schema_registry": "http://localhost:8081",
-                    "consumer_group": "test",
-                },
-                "s3": {
-                    "endpoint": "http://localhost:9000",
-                    "access_key": "test",
-                    "secret_key": "test",
-                    "region": "us-east-1",
-                    "bucket": "raw",
-                },
-                "postgres": {
-                    "database": "test",
-                    "host": "localhost:5432",
-                    "user": "test",
-                    "password": "test",
-                },
-                "spicedb": {
-                    "endpoint": "localhost:50051",
-                    "token": "test",
-                },
-            },
-            "pipeline": [
-                {
-                    "step": "transform",
-                    "type": "dbt",
-                    "input_from": ["source"],
-                }
-            ],
-            "sources": [
-                {
-                    "id": "source",
-                    "topic": "raw",
-                    "match_pattern": ".*",
-                    "schema_path": "schema.avsc",
-                }
-            ],
-        }
-    )
 
 
 def _registry_slice() -> GolLease:
@@ -157,54 +99,6 @@ async def test_graph_classification_pins_active_registry_revision() -> None:
             "core::Customer", "tenant-a", GraphNodeKind.ENTITY
         )
     assert resolve_gol_reference(None, "tenant-a", GraphNodeKind.ENTITY) is None
-
-
-def _command() -> PipelineCommand:
-    return PipelineCommand(
-        correlation_id=uuid4(),
-        admission="server-admission",
-        payload={
-            "record": {"storage_path": "s3://lake/tenant-a/source/object"}
-        },
-        tenant_id="tenant-a",
-        pipeline="vision",
-        step="transform",
-        step_type=StepType.DBT,
-        resource_class=ResourceClass.CPU,
-    )
-
-
-@pytest.mark.anyio
-async def test_processor_binds_registry_runtime_slice() -> None:
-    """Binds the Registry response before dispatch and always resets it."""
-    store = StubRegistryStore(_registry_slice())
-    processor = VisionCommandProcessor(
-        _config(), ontology_runtime=GolRuntimeManager(store)
-    )
-
-    assert active_gol_lease() is None
-    with pytest.raises(CommandProcessingError, match="dedicated event-driven"):
-        await processor.process(_command())
-    assert active_gol_lease() is None
-    assert store.load_count == 1
-
-
-@pytest.mark.anyio
-async def test_processor_fails_closed_without_registry_binding() -> None:
-    """Prevents execution when Registry cannot resolve the pinned binding."""
-    cause = GolDenied("ontology unavailable")
-    store = StubRegistryStore(cause)
-    processor = VisionCommandProcessor(
-        _config(), ontology_runtime=GolRuntimeManager(store)
-    )
-
-    with pytest.raises(CommandProcessingError) as rejected:
-        await processor.process(_command())
-
-    assert rejected.value.failure.code is ErrorCode.ACCESS_DENIED
-    assert rejected.value.failure.phase is VisionPhase.RUNTIME_OPEN
-    assert rejected.value.__cause__ is cause
-    assert store.load_count == 1
 
 
 @pytest.fixture

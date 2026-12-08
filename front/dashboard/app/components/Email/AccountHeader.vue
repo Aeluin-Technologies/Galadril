@@ -17,7 +17,6 @@ import {
 } from "~/utils/email";
 const props = defineProps<{
   account: EmailAccount;
-  view: string;
   busy: boolean;
 }>();
 const emit = defineEmits<{ action: [action: EmailAccountAction | "sync"] }>();
@@ -26,7 +25,7 @@ const { t } = useI18n();
 const actions = computed<MenuItem[]>(() => {
   const labels = {
     test: t("email.test"),
-    edit: t("email.senderAndCredentials"),
+    edit: t("email.editCredentials"),
     servers: t("email.editServers"),
     collection: t("email.editCollection"),
     access: t("email.manageAccess"),
@@ -49,25 +48,6 @@ const actions = computed<MenuItem[]>(() => {
     tone: id === "delete" ? "danger" : "default",
   }));
 });
-const sections = computed(() =>
-  [
-    {
-      id: "messages",
-      label: t(
-        props.account.config.imap_host
-          ? "email.messagesSection"
-          : "email.drafts",
-      ),
-      visible: can(props.account, "read"),
-    },
-    {
-      id: "replies",
-      label: t("email.repliesSection"),
-      visible: can(props.account, "use"),
-    },
-    { id: "connection", label: t("email.connectionSection"), visible: true },
-  ].filter((section) => section.visible),
-);
 function selectAction(id: string) {
   const action = emailAccountActions(props.account.rights).find(
     (action) => action === id,
@@ -110,28 +90,21 @@ function selectAction(id: string) {
             $t(
               account.config.imap_host
                 ? `email.sync.${account.sync_status}`
-                : "email.sendingOnly",
+                : "email.noIncomingServer",
             )
           }}</UiBadge
         >
         <UiBadge v-if="!account.config.enabled" tone="warning">{{
           $t("email.disabled")
         }}</UiBadge>
-        <UiBadge
-          :tone="
-            account.sending_status === 'verified'
-              ? 'success'
-              : account.sending_status === 'authentication_failed'
-                ? 'warning'
-                : 'neutral'
-          "
-        >
-          {{ $t(`email.sending.${account.sending_status ?? "not_checked"}`) }}
-        </UiBadge>
       </div>
       <div class="flex items-center gap-2">
         <UiButton
-          v-if="can(account, 'use') && account.config.imap_host"
+          v-if="
+            can(account, 'use') &&
+            account.config.enabled &&
+            account.config.imap_host
+          "
           variant="secondary"
           :loading="busy"
           @click="$emit('action', 'sync')"
@@ -152,24 +125,4 @@ function selectAction(id: string) {
       </div>
     </div>
   </UiCard>
-  <nav
-    :aria-label="$t('email.accountSections')"
-    class="flex gap-2 overflow-x-auto pb-1"
-  >
-    <UiNavigationLink
-      v-for="section in sections"
-      :key="section.id"
-      :active="view === section.id"
-    >
-      <NuxtLink
-        :to="{
-          path: route.path,
-          hash: '#email',
-          query: { ...route.query, account: account.id, view: section.id },
-        }"
-        class="shrink-0"
-        >{{ section.label }}</NuxtLink
-      >
-    </UiNavigationLink>
-  </nav>
 </template>

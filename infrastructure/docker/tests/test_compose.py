@@ -59,18 +59,6 @@ class ComposeContractTest(unittest.TestCase):
                         {"grafana", "mimir", "loki", "tempo", "pyroscope"},
                     )
 
-    def test_ray_metrics_are_scraped_on_an_internal_port(self) -> None:
-        vision = mapping(services("streaming.yaml")["vision"])
-        self.assertNotIn("ports", vision)
-        self.assertEqual(
-            mapping(vision["environment"])["RAY_METRICS_EXPORT_PORT"], "18089"
-        )
-        config = load_yaml(OBSERVABILITY_ROOT / "otel-collector.yaml")
-        self.assertIn(
-            "api-proxy:18089",
-            str(mapping(config["receivers"])["prometheus/ray"]),
-        )
-
     def test_expensive_profiling_is_opt_in_and_backends_are_local(self) -> None:
         telemetry = services("observability.yaml")
         for service in ("profiler", "pyroscope"):
@@ -94,23 +82,23 @@ class ComposeContractTest(unittest.TestCase):
                 )
 
     def test_gol_workload_key_is_private_to_gateway_and_vision(self) -> None:
-        for filename, service in (
-            ("dashboard.yaml", "gateway"),
-            ("streaming.yaml", "vision"),
+        gateway = mapping(services("dashboard.yaml")["gateway"])
+        vision = services("streaming.yaml")
+        self.assertEqual(
+            mapping(gateway["environment"])["GOL_WORKER_KEY_PATH"],
+            "/run/gol-worker-secrets/worker-key",
+        )
+        for configuration in (
+            gateway,
+            mapping(vision["vision"]),
+            mapping(vision["vision-worker"]),
         ):
-            configuration = mapping(services(filename)[service])
-            environment = mapping(configuration["environment"])
-            self.assertEqual(
-                environment["GOL_WORKER_KEY_PATH"],
-                "/run/gol-worker-secrets/worker-key",
-            )
-            mounts = sequence(configuration["volumes"])
             self.assertTrue(
                 any(
                     not isinstance(mount, str)
                     and mapping(mount).get("target")
                     == "/run/gol-worker-secrets/worker-key"
-                    for mount in mounts
+                    for mount in sequence(configuration["volumes"])
                 )
             )
         registry = mapping(services("streaming.yaml")["registry"])
@@ -291,13 +279,6 @@ class ComposeContractTest(unittest.TestCase):
         ):
             self.assertNotIn("platform", mapping(services(filename)[name]))
 
-    def test_vision_uses_the_stable_embedded_ray_resolver(self) -> None:
-        environment = mapping(
-            mapping(services("streaming.yaml")["vision"])["environment"]
-        )
-        self.assertEqual(environment["GRPC_DNS_RESOLVER"], "native")
-        self.assertEqual(environment["RAY_raylet_start_wait_time_s"], "60")
-
     def test_gateway_waits_for_the_canonical_authorization_schema(self) -> None:
         dependencies = mapping(
             mapping(services("dashboard.yaml")["gateway"])["depends_on"]
@@ -440,15 +421,9 @@ class ComposeContractTest(unittest.TestCase):
         self.assertNotIn("VISION_PIPELINE_ID", environment)
         self.assertNotIn("VISION_TENANT_IDS", environment)
 
-    def test_vision_reserves_shared_memory_for_ray(self) -> None:
-        """Keeps Ray's object store out of the container filesystem."""
-        vision = mapping(services("streaming.yaml")["vision"])
-        self.assertEqual(vision["shm_size"], "${VISION_SHM_SIZE:-6gb}")
-
     def test_services_mount_one_trusted_connector_file(self) -> None:
         for filename, service in (
             ("streaming.yaml", "intake"),
-            ("streaming.yaml", "vision"),
             ("dashboard.yaml", "gateway"),
         ):
             volumes = sequence(mapping(services(filename)[service])["volumes"])

@@ -57,3 +57,15 @@ py_test(
         "@pip//testcontainers",
     ],
 )
+
+py_test(
+    name = "test_relay",
+    srcs = ["test_relay.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/authz:relay_lib",
+        "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//pytest",
+    ],
+)

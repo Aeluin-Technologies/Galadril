@@ -32,6 +32,7 @@ py_library(
         "@pip//huggingface_hub",
         "@pip//llama_cpp_python",
         "@pip//numpy",
+        "@pip//pillow",  # keep: Transformers loads the CPU image processor by name.
         "@pip//pydantic",
         "@pip//structlog",
         "@pip//tokenizers",

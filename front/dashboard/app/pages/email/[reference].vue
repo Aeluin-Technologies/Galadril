@@ -1,9 +1,7 @@
 <script setup lang="ts">
-const route = useRoute();
-const reference = computed(() =>
-  typeof route.params.reference === "string" ? route.params.reference : "",
+await navigateTo(
+  { path: "/settings/user", hash: "#email" },
+  { replace: true, redirectCode: 302 },
 );
 </script>
-<template>
-  <EmailReference :reference="reference" @close="navigateTo('/pengolo')" />
-</template>
+<template><div /></template>

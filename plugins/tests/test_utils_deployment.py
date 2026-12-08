@@ -104,6 +104,11 @@ class Deployment(unittest.TestCase):
     def test_compose_worker_has_persistence_and_no_public_port(self) -> None:
         root = Path(__file__).resolve().parents[2]
         config = _read_manifest(root / "infrastructure/docker/utils-email.yaml")
+        services = _DOCUMENT.validate_python(
+            json_at(config, "services"), strict=True
+        )
+        self.assertEqual(set(services), {"utils-email"})
+
         worker = json_at(config, "services", "utils-email")
         if not isinstance(worker, dict):
             self.fail("The email service must have a Compose mapping")
@@ -111,10 +116,21 @@ class Deployment(unittest.TestCase):
         self.assertIs(worker["read_only"], True)
         self.assertEqual(worker["tmpfs"], ["/tmp:size=32m,mode=1777"])
         self.assertNotIn("ports", worker)
+        self.assertNotIn("profiles", worker)
         self.assertEqual(worker["network_mode"], "service:api-proxy")
+        environment = _DOCUMENT.validate_python(
+            json_at(worker, "environment"), strict=True
+        )
+        self.assertNotIn("UTILS_TRACKING_KEY_FILE", environment)
+        self.assertNotIn("UTILS_TRACKING_PUBLIC_URL", environment)
+
         volumes = worker["volumes"]
         if not isinstance(volumes, list):
             self.fail("Email service volumes must be a list")
+        self.assertCountEqual(
+            [json_at(mount, "target", expected=str) for mount in volumes],
+            ["/var/lib/galadril/utils", "/run/galadril-utils"],
+        )
         state = next(
             item
             for item in volumes
@@ -123,57 +139,53 @@ class Deployment(unittest.TestCase):
         )
         self.assertIs(json_at(state, "bind", "create_host_path"), False)
 
-
-class TrackerDeployment(unittest.TestCase):
-    def test_tunnel_and_tracker_are_opt_in_and_hold_separate_secrets(
-        self,
-    ) -> None:
+    def test_tunnel_is_opt_in_and_mounts_only_its_token(self) -> None:
         root = Path(__file__).resolve().parents[2]
-        config = _read_manifest(root / "infrastructure/docker/utils-email.yaml")
-        tracker = json_at(config, "services", "utils-email-tracker")
         proxy = _read_manifest(root / "infrastructure/docker/proxy.yaml")
-        tunnel = json_at(proxy, "services", "tunnel")
-        if not isinstance(tracker, dict) or not isinstance(tunnel, dict):
-            self.fail("The tracker and tunnel must have Compose mappings")
-        self.assertEqual(tracker["profiles"], ["email-tracking"])
-        self.assertEqual(tunnel["profiles"], ["email-tracking", "tunnel"])
+        services = _DOCUMENT.validate_python(
+            json_at(proxy, "services"), strict=True
+        )
+        self.assertNotIn("utils-email-tracker", services)
+        tunnel = _DOCUMENT.validate_python(
+            json_at(proxy, "services", "tunnel"), strict=True
+        )
+
+        self.assertEqual(tunnel["profiles"], ["tunnel"])
         self.assertEqual(
             tunnel["depends_on"],
             {"api-proxy": {"condition": "service_started"}},
         )
-        self.assertNotIn("ports", tracker)
-        environment = tracker["environment"]
-        volumes = tracker["volumes"]
-        command = tunnel["command"]
-        if (
-            not isinstance(environment, dict)
-            or not isinstance(volumes, list)
-            or not isinstance(command, list)
-        ):
-            self.fail(
-                "Expected the tracker environment, mounts and tunnel command"
-            )
-        self.assertEqual(environment["UTILS_TRACKER_BIND"], "127.0.0.1:8096")
-        self.assertEqual(environment["UTILS_TRACKER_IP_SOURCE"], "cloudflare")
-        self.assertNotIn("UTILS_SERVICE_KEY_FILE", environment)
-        self.assertEqual(len(volumes), 1)
-        self.assertTrue(
-            json_at(volumes[0], "source", expected=str).endswith(
-                "/tracking-key"
-            )
+        self.assertEqual(tunnel["network_mode"], "service:api-proxy")
+        self.assertNotIn("ports", tunnel)
+        self.assertIn(
+            "@sha256:",
+            json_at(proxy, "services", "tunnel", "image", expected=str),
         )
-        self.assertIn("--token-file", command)
-        self.assertIn("@sha256:", json_at(tunnel, "image", expected=str))
-        overlay = (
-            root
-            / "infrastructure/kubernetes-overlays/email-tracking/kustomization.yaml"
+
+        self.assertEqual(
+            tunnel["command"],
+            [
+                "tunnel",
+                "--no-autoupdate",
+                "run",
+                "--token-file",
+                "/run/tunnel/token",
+            ],
         )
-        self.assertTrue(overlay.is_file())
-        settings = _read_manifest(overlay)
-        base = (
-            overlay.parent / json_at(settings, "resources", 0, expected=str)
-        ).resolve()
-        self.assertFalse(overlay.parent.is_relative_to(base))
+        self.assertEqual(
+            tunnel["volumes"],
+            [
+                {
+                    "type": "bind",
+                    "source": "${GALADRIL_UTILS_TUNNEL_TOKEN_FILE:-../../.local/utils-email/cloudflare/token}",
+                    "target": "/run/tunnel/token",
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }
+            ],
+        )
+        for source in ("environment", "env_file", "secrets", "volumes_from"):
+            self.assertNotIn(source, tunnel)
 
 
 if __name__ == "__main__":

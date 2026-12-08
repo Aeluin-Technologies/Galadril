@@ -8,6 +8,7 @@ from typing import Literal
 import httpx
 import pytest
 from fastapi import FastAPI
+from galadril_scribe import background
 from galadril_scribe.background import execute, install_generations
 from galadril_scribe.contracts import (
     Chunk,
@@ -24,7 +25,7 @@ from pydantic_ai.models.test import TestModel
 class Callback(BaseModel):
     generationId: str
     sequence: int
-    kind: Literal["heartbeat", "content", "activity", "completed"]
+    kind: Literal["heartbeat", "content", "activity", "completed", "failed"]
     content: str
 
 
@@ -226,6 +227,88 @@ def test_callback_retry_replays_the_same_cursor_before_advancing() -> None:
             (3, "content", "three"),
             (4, "completed", ""),
         ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("failing_kind", "expected_phase", "attempts"),
+    [
+        ("heartbeat", "heartbeat", [(0, "heartbeat"), (1, "failed")]),
+        (None, "model", [(0, "heartbeat"), (1, "failed")]),
+        (
+            "activity",
+            "callback",
+            [(0, "heartbeat"), (1, "activity"), (1, "failed")],
+        ),
+        (
+            "content",
+            "callback",
+            [(0, "heartbeat"), (1, "content"), (1, "failed")],
+        ),
+        (
+            "completed",
+            "settlement",
+            [
+                (0, "heartbeat"),
+                (1, "activity"),
+                (2, "completed"),
+                (2, "failed"),
+            ],
+        ),
+    ],
+)
+def test_failure_phase_does_not_change_the_callback_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+    failing_kind: str | None,
+    expected_phase: str,
+    attempts: list[tuple[int, str]],
+) -> None:
+    """Retain the original failed event cursor and expose only a bounded phase."""
+    failures: list[dict[str, object]] = []
+
+    class FailureLog:
+        def warning(self, event: str, **fields: object) -> None:
+            if event == "scribe.background.failed":
+                failures.append(fields)
+
+    monkeypatch.setattr(background, "logger", FailureLog())
+
+    async def scenario() -> None:
+        attempted: list[tuple[int, str]] = []
+
+        class ProducingRuntime(Runtime):
+            __slots__ = ()
+
+            async def stream(
+                self, request: RunRequest
+            ) -> AsyncGenerator[Chunk]:
+                if failing_kind is None:
+                    raise RuntimeError("private model exception text")
+                if failing_kind == "content":
+                    yield Chunk(kind="content", content="private content")
+                else:
+                    yield Chunk(kind="activity", content="private activity")
+                yield Chunk(kind="completed")
+
+        async def gateway(incoming: httpx.Request) -> httpx.Response:
+            callback = Callback.model_validate_json(incoming.content)
+            attempted.append((callback.sequence, callback.kind))
+            return httpx.Response(403 if callback.kind == failing_kind else 200)
+
+        request = generation()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(gateway)
+        ) as client:
+            runtime = ProducingRuntime(
+                settings(), client, model=TestModel(call_tools=[])
+            )
+            async with asyncio.timeout(5):
+                await execute(runtime, request)
+
+        assert attempted == attempts
+        assert request.id not in runtime.progress
+        assert failures == [{"phase": expected_phase}]
 
     asyncio.run(scenario())
 

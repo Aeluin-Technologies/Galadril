@@ -54,6 +54,10 @@ fn approved_mounts_are_bound_to_their_purpose() {
             DeploymentFile::WorkerKey,
             "/run/gol-worker-secrets/worker-key",
         ),
+        (
+            DeploymentFile::ExecutableCapabilityCatalog,
+            "/etc/galadril/executable-capabilities.json",
+        ),
         (DeploymentFile::EffectKey, "/run/secrets/gol-effect-key"),
     ] {
         assert_eq!(
@@ -61,4 +65,26 @@ fn approved_mounts_are_bound_to_their_purpose() {
             Some(Path::new(path))
         );
     }
+}
+
+#[test]
+fn executable_catalog_is_scoped_to_approved_configuration_mounts() {
+    let catalogue = DeploymentFile::ExecutableCapabilityCatalog;
+    assert!(
+        catalogue
+            .approved_path(Path::new("/e2e/executable-capabilities.json"))
+            .is_ok()
+    );
+    assert!(
+        catalogue
+            .approved_path(Path::new("/e2e/gol-runtime.json"))
+            .is_err()
+    );
+    assert_eq!(
+        catalogue
+            .read_key(Path::new("/e2e/executable-capabilities.json"))
+            .err()
+            .map(|error| error.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
 }

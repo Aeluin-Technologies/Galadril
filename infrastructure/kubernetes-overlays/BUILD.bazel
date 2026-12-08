@@ -1,6 +1,11 @@
 # gazelle:ignore
 filegroup(
     name = "configuration",
-    srcs = glob(["email-tracking/*.yaml", "email-tracking/settings.env", "document-compiler/*.yaml", "production/*.yaml"], allow_empty = True),
+    srcs = glob([
+        "document-compiler/*.yaml",
+        "production/*.yaml",
+        "vision-ray/*.json",
+        "vision-ray/*.yaml",
+    ], allow_empty = True),
     visibility = ["//visibility:public"],
 )

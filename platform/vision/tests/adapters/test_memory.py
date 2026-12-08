@@ -18,11 +18,21 @@ from galadril_ontology import (
     GolLease,
     GolSymbolKind,
 )
+from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
+    EFFECT_REQUEST_HEADER,
+    RemoteEffect,
+)
+from galadril_ontology.errors import GolUnavailable
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_vision.adapters.memory import MemorySink, evidence_units
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 from pydantic import JsonValue
 
 
@@ -173,8 +183,9 @@ def test_actor_reuses_owned_http_until_idle_and_then_opens_another_pool(
             return httpx.Response(503)
 
         def open_client(
-            *, timeout: httpx.Timeout, follow_redirects: bool
+            *, timeout: httpx.Timeout, follow_redirects: bool, trust_env: bool
         ) -> httpx.AsyncClient:
+            assert not trust_env
             transport = _TrackingTransport(
                 respond, allow_close=allow_close if not opened else None
             )
@@ -240,9 +251,10 @@ def test_cancellation_releases_only_the_last_http_user(
         transport = _TrackingTransport(respond)
 
         def open_client(
-            *, timeout: httpx.Timeout, follow_redirects: bool
+            *, timeout: httpx.Timeout, follow_redirects: bool, trust_env: bool
         ) -> httpx.AsyncClient:
             nonlocal opens
+            assert not trust_env
             opens += 1
             return client_type(
                 timeout=timeout,
@@ -292,6 +304,173 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
     assert all(len(unit["text"]) <= 2048 for unit in first)
     with pytest.raises(ValueError):
         evidence_units("tenant_a", "record", {"content": "x" * 300000})
+
+
+@pytest.mark.parametrize(
+    ("stale_claim", "confirmed"), [(False, True), (True, True), (False, False)]
+)
+def test_native_memory_commits_a_replay_receipt_with_evidence(
+    monkeypatch: pytest.MonkeyPatch, stale_claim: bool, confirmed: bool
+) -> None:
+    async def run() -> None:
+        command = _memory_command().model_copy(
+            update={"pipeline": "tenant_a/mail/" + "a" * 32}
+        )
+        fence = ExecutionFence.for_command(
+            tenant_id=command.tenant_id,
+            pipeline_identity=command.pipeline,
+            publication_revision="a" * 32,
+            step=command.step,
+            command_id=command.event_id,
+            attempt=command.attempt,
+            lease_token=uuid4(),
+            admission="accepted",
+        )
+        stages: list[str] = []
+        active: GolEffect | None = None
+
+        @asynccontextmanager
+        async def hold(
+            effects: Sequence[GolEffect],
+            *,
+            tenant_id: str,
+            remote_effect: RemoteEffect | None = None,
+        ) -> AsyncGenerator[tuple[str, ...]]:
+            nonlocal active
+            assert tenant_id == command.tenant_id
+            assert active is None
+            (active,) = effects
+            stages.append(active.operation)
+            assert (remote_effect is not None) == (
+                active.operation == "transfer"
+            )
+            try:
+                yield ("receipt",)
+            finally:
+                active = None
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            assert active is not None and active.operation == "transfer"
+            assert request.headers.get("x-galadril-effect-deadline")
+            assert request.url.host == "scribe"
+            proof = (
+                {EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]}
+                if confirmed
+                else {}
+            )
+            if request.url.path == "/documents/extract":
+                data = cast("dict[str, JsonValue]", json.loads(request.content))
+                passages = cast("list[dict[str, JsonValue]]", data["passages"])
+                return httpx.Response(
+                    200,
+                    headers=proof,
+                    json={
+                        "passages": [
+                            {"id": passage["id"]} for passage in passages
+                        ]
+                    },
+                )
+            assert request.url.path == "/documents/embed"
+            return httpx.Response(
+                200,
+                headers=proof,
+                json={"profile_id": "a" * 64, "vectors": [[0.1, 0.2]]},
+            )
+
+        async def write(
+            _statement: str, rows: list[tuple[object, ...]]
+        ) -> None:
+            assert active is not None and active.operation == "write"
+            assert len(rows) == 1
+            stages.append("rows")
+
+        cursor = MagicMock(executemany=write)
+        connection = MagicMock(
+            cursor=MagicMock(return_value=nullcontext(cursor))
+        )
+
+        @asynccontextmanager
+        async def tenant_connection(
+            tenant_id: str,
+            *,
+            execution_fence: ExecutionFence,
+            effect_deadline: float,
+        ) -> AsyncGenerator[MagicMock]:
+            assert active is not None and active.operation == "write"
+            assert tenant_id == command.tenant_id
+            assert execution_fence == fence
+            remaining = effect_deadline - asyncio.get_running_loop().time()
+            assert 0 < remaining <= 20
+            if stale_claim:
+                raise ExecutionFenceLost()
+            yield connection
+            assert active is not None and active.operation == "write"
+            stages.append("commit")
+
+        async def record_result(
+            self: ExecutionFence, conn: object, result: dict[str, JsonValue]
+        ) -> None:
+            assert self == fence and conn is connection
+            assert active is not None and active.operation == "write"
+            assert result == {"indexed_units": 1}
+            stages.append("receipt")
+
+        monkeypatch.setattr(ExecutionFence, "record_result", record_result)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as http:
+            sink = MemorySink(_memory_config(), http=http)
+            with (
+                patch(
+                    "galadril_vision.adapters.memory.active_gol_lease",
+                    _memory_lease,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.protected_gol_effects",
+                    hold,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.scoped_instance_id",
+                    side_effect=str,
+                ),
+                patch(
+                    "galadril_vision.adapters.memory.get_pg_stores",
+                    return_value=(
+                        MagicMock(tenant_connection=tenant_connection),
+                        None,
+                        None,
+                    ),
+                ),
+            ):
+                if not confirmed:
+                    with pytest.raises(GolUnavailable):
+                        await sink.execute(
+                            command, _memory_step(), execution_fence=fence
+                        )
+                    assert stages == ["transfer"]
+                elif stale_claim:
+                    with pytest.raises(ExecutionFenceLost):
+                        await sink.execute(
+                            command, _memory_step(), execution_fence=fence
+                        )
+                    assert stages == ["transfer", "transfer", "write"]
+                else:
+                    output = await sink.execute(
+                        command, _memory_step(), execution_fence=fence
+                    )
+                    assert output == {"indexed_units": 1}
+                    assert stages == [
+                        "transfer",
+                        "transfer",
+                        "write",
+                        "rows",
+                        "receipt",
+                        "commit",
+                    ]
+            await sink.close()
+            assert not http.is_closed
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

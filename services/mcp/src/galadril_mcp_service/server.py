@@ -57,9 +57,7 @@ DOCUMENT_WORKFLOW = (
     "requested text for the document_source_target returned by the template. "
     "Use document_case_status to check project fields and private profile readiness. "
     "Poll with document_job_status, then save with document_job and return its "
-    "download link. Compiling and saving a PDF do not send or file anything. "
-    "For email, use read_email to identify the mailbox, contact and original "
-    "thread, then save_email_draft. Sending is a separate confirmed action."
+    "download link. Compiling and saving a PDF do not send or file anything."
 )
 LEGAL_WORKFLOW = (
     "Use the recherche-jurisprudence and recherche-normes skills. Send only "

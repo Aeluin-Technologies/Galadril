@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol, SupportsFloat, SupportsIndex, cast
+from typing import (
+    TYPE_CHECKING,
+    Literal,
+    Protocol,
+    SupportsFloat,
+    SupportsIndex,
+    cast,
+)
 
 import orjson
 from amarth.observations import (
@@ -29,9 +37,24 @@ from galadril_ontology import (
 from galadril_vision.common.exceptions import GaladrilVisionError
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.graph import GraphStore
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
+from galadril_vision.connectors.postgres.graph import (
+    CausalLinkWrite,
+    GraphStore,
+    prepare_causal_link,
+)
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+if TYPE_CHECKING:
+    from psycopg import AsyncConnection
+    from psycopg.rows import TupleRow
+
+# Keep the entire commit inside Gateway's 30-second effect permit.
+_EFFECT_BUDGET_SECONDS = 20.0
+_MAX_GOL_EFFECTS = 64
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _STATE_SCOPE = (
     "tenant_id",
@@ -156,10 +179,10 @@ def _parse_entity_target(target: str) -> str | None:
     return entity_id or None
 
 
-async def _has_successful_run(
+async def _successful_run(
     client: PostgresClient, tenant_id: str, cache_key: str, target: str
-) -> bool:
-    """Returns whether the exact cached run is signed as successful."""
+) -> GolEffect | None:
+    """Return the signed evidence for an exact, currently admitted cache hit."""
     if active_gol_lease() is None:
         raise GolDenied("Causal cache requires an admitted generation")
     async with client.tenant_connection(tenant_id) as conn:
@@ -173,13 +196,13 @@ async def _has_successful_run(
         )
         row = await result.fetchone()
     if row is None:
-        return False
+        return None
     (metadata,) = cast(tuple[object], row)
     effect = _read_evidence(metadata, fields=("cache_key", "target", "status"))
     (signed,) = await _admitted_evidence((effect,), tenant_id)
     if signed.get("cache_key") != cache_key or signed.get("target") != target:
         raise GolDenied("Causal cache scope changed")
-    return signed.get("status") == "success"
+    return effect if signed.get("status") == "success" else None
 
 
 def _causal_run_value(summary: Mapping[str, object]) -> dict[str, JsonValue]:
@@ -208,71 +231,156 @@ def _causal_run_value(summary: Mapping[str, object]) -> dict[str, JsonValue]:
     return typed
 
 
-async def _cache_put(
-    client: PostgresClient,
-    *,
-    tenant_id: str,
-    cache_key: str,
-    target: str,
-    window_start: datetime,
-    window_end: datetime,
-    status: str,
-    result_summary: Mapping[str, object],
-) -> None:
-    value = {
-        **_causal_run_value(result_summary),
-        "cache_key": cache_key,
-        "target": target,
-        "window_start": window_start.isoformat(),
-        "window_end": window_end.isoformat(),
-        "status": status,
-    }
-    effect = make_gol_state_effect(
-        operation="write",
-        tenant_id=tenant_id,
-        destination="causal_state",
-        purpose="causal_analysis",
-        instance_id=scoped_instance_id("causal-cache:" + cache_key),
-        proposal=value,
-    )
-    async with protected_gol_effects((effect,), tenant_id=tenant_id) as (
-        receipt,
-    ):
-        if not receipt:
+class _CacheAlreadyCommitted(Exception):
+    """Abort the losing fence before reauthorizing the winning cache entry."""
+
+
+@dataclass(frozen=True, slots=True)
+class _CausalCacheWrite:
+    cache_key: str
+    target: str
+    window_start: datetime
+    window_end: datetime
+    status: Literal["success", "skipped", "failed"]
+    result_summary: Mapping[str, object]
+
+    def effect(self, tenant_id: str) -> GolEffect:
+        return make_gol_state_effect(
+            operation="write",
+            tenant_id=tenant_id,
+            destination="causal_state",
+            purpose="causal_analysis",
+            instance_id=scoped_instance_id("causal-cache:" + self.cache_key),
+            proposal={
+                **_causal_run_value(self.result_summary),
+                "cache_key": self.cache_key,
+                "target": self.target,
+                "window_start": self.window_start.isoformat(),
+                "window_end": self.window_end.isoformat(),
+                "status": self.status,
+            },
+        )
+
+    async def write(
+        self,
+        connection: AsyncConnection[TupleRow],
+        tenant_id: str,
+        effect: GolEffect,
+        receipt: str | None,
+    ) -> bool:
+        """Reserve this key for the transaction unless success has committed."""
+        if not receipt or effect.proposal is None:
             raise GolDenied("Causal cache receipt unavailable")
-        async with client.tenant_connection(tenant_id) as conn:
-            await conn.execute(
-                """
-                INSERT INTO causal_runs (
-                    tenant_id, cache_key, target, window_start, window_end,
-                    status, result_summary
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
-                ON CONFLICT (tenant_id, cache_key) DO UPDATE SET
-                    created_at = NOW(),
-                    status = EXCLUDED.status,
-                    result_summary = EXCLUDED.result_summary,
-                    window_start = EXCLUDED.window_start,
-                    window_end = EXCLUDED.window_end,
-                    target = EXCLUDED.target
-                """,
-                (
-                    tenant_id,
-                    cache_key,
-                    target,
-                    window_start,
-                    window_end,
-                    status,
-                    orjson.dumps(
-                        {
-                            "gol_value": value,
-                            "gol_receipt": receipt,
-                            "gol_symbol_key": effect.target,
-                            "gol_id": effect.instance_id,
-                        }
-                    ).decode(),
-                ),
+        cursor = await connection.execute(
+            """
+            INSERT INTO causal_runs (
+                tenant_id, cache_key, target, window_start, window_end,
+                status, result_summary
             )
+            VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+            ON CONFLICT (tenant_id, cache_key) DO UPDATE SET
+                created_at = NOW(),
+                status = EXCLUDED.status,
+                result_summary = EXCLUDED.result_summary,
+                window_start = EXCLUDED.window_start,
+                window_end = EXCLUDED.window_end,
+                target = EXCLUDED.target
+            WHERE causal_runs.status <> 'success'
+            """,
+            (
+                tenant_id,
+                self.cache_key,
+                self.target,
+                self.window_start,
+                self.window_end,
+                self.status,
+                orjson.dumps(
+                    {
+                        "gol_value": effect.proposal,
+                        "gol_receipt": receipt,
+                        "gol_symbol_key": effect.target,
+                        "gol_id": effect.instance_id,
+                    }
+                ).decode(),
+            ),
+        )
+
+        return cursor.rowcount == 1
+
+
+async def _reserve_causal_cache(
+    connection: AsyncConnection[TupleRow], tenant_id: str, cache_key: str
+) -> None:
+    """Serialize writers before obtaining a Gateway permit for this key."""
+    await connection.execute(
+        """
+        SELECT pg_advisory_xact_lock(
+            hashtextextended('causal-cache:' || %s || ':' || %s, 0)
+        )
+        """,
+        (tenant_id, cache_key),
+    )
+    cursor = await connection.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM causal_runs
+            WHERE tenant_id = %s AND cache_key = %s AND status = 'success'
+        )
+        """,
+        (tenant_id, cache_key),
+    )
+    committed = await cursor.fetchone()
+    if committed == (True,):
+        raise _CacheAlreadyCommitted()
+    if committed != (False,):
+        raise CausalJobError("Causal cache ownership unavailable")
+
+
+@asynccontextmanager
+async def _causal_transaction(
+    client: PostgresClient,
+    tenant_id: str,
+    effects: Sequence[GolEffect],
+    fence: ExecutionFence | None,
+    *,
+    cache_key: str | None = None,
+) -> AsyncGenerator[tuple[AsyncConnection[TupleRow], tuple[str | None, ...]]]:
+    """Keep one exact Gateway permit through commit or rollback.
+
+    A cache writer reserves the key before asking Gateway for a write permit.
+    Readers put the transaction entirely inside their already active permit.
+    Causal graph writes and the cache write must fit in the initial batch.
+    """
+    if len(effects) > _MAX_GOL_EFFECTS:
+        raise GolDenied("Causal effects exceed the Gateway batch limit")
+    deadline = asyncio.get_running_loop().time() + _EFFECT_BUDGET_SECONDS
+    db_transaction = client.tenant_connection(
+        tenant_id, execution_fence=fence, effect_deadline=deadline
+    )
+    async with asyncio.timeout_at(deadline), AsyncExitStack() as reservation:
+        connection: AsyncConnection[TupleRow] | None = None
+        if cache_key is not None:
+            connection = await reservation.enter_async_context(db_transaction)
+            await _reserve_causal_cache(connection, tenant_id, cache_key)
+
+        # The existing transaction now commits or rolls back before the
+        # Gateway effect permit is completed. A denied permit leaves the
+        # reservation with the outer stack so the provisional fence rolls back.
+        async with (
+            protected_gol_effects(effects, tenant_id=tenant_id) as receipts,
+            reservation.pop_all() as transaction,
+        ):
+            if len(receipts) != len(effects) or any(
+                effect.operation == "write" and not receipt
+                for effect, receipt in zip(effects, receipts, strict=True)
+            ):
+                raise GolDenied("Causal write receipts unavailable")
+
+            if connection is None:
+                connection = await transaction.enter_async_context(
+                    db_transaction
+                )
+            yield connection, receipts
 
 
 def _read_evidence(
@@ -716,11 +824,18 @@ class AmarthCausalRunner:
         spec: CausalSliceSpec | None = None,
         target_outcome: str | None = None,
         window_size: str | None = None,
-    ) -> dict[str, object]:
+        at: datetime | None = None,
+        execution_fence: ExecutionFence | None = None,
+    ) -> dict[str, JsonValue]:
         """Run tenant-bound causal inference and persist only a completed result.
 
         Cancellation drains an admitted native analysis before leaving the
         request scope. The native outcome is discarded on that path.
+
+        The Rust worker supplies an immutable occurrence and its private fence.
+        Cache updates, graph mutations and the replay outcome commit together.
+        A committed success owns its cache key. Reusing its result requires
+        a fresh Gateway read permit for the contender's execution fence.
         """
         effective_spec = spec or self.spec
         effective_outcome = target_outcome or self.target_outcome
@@ -733,7 +848,13 @@ class AmarthCausalRunner:
 
         bucket = _bucket_timedelta(effective_spec.bucket)
         bucket_seconds = bucket.total_seconds()
-        now = datetime.now(UTC)
+        if execution_fence is not None and (
+            execution_fence.tenant_id != self._tenant_id or at is None
+        ):
+            raise ExecutionFenceLost()
+        now = at if at is not None else datetime.now(UTC)
+        if now.utcoffset() is None:
+            raise CausalJobError("Causal occurrence must include a UTC offset")
         window_end = datetime.fromtimestamp(
             int(now.timestamp() // bucket_seconds) * bucket_seconds,
             tz=UTC,
@@ -762,14 +883,13 @@ class AmarthCausalRunner:
             "include_presence_links": effective_spec.include_presence_links,
         }
         cache_key = _make_cache_key(cache_payload)
-        if await _has_successful_run(
+        cached = await _successful_run(
             self._pg, self._tenant_id, cache_key, effective_spec.target
-        ):
-            return {
-                "status": "skipped",
-                "reason": "cache_hit",
-                "cache_key": cache_key,
-            }
+        )
+        if cached is not None:
+            return await self._report_cache_hit(
+                cached, cache_key, execution_fence
+            )
 
         entity_id = _parse_entity_target(effective_spec.target)
         if not entity_id:
@@ -779,6 +899,7 @@ class AmarthCausalRunner:
                 window_start,
                 window_end,
                 "unsupported_target",
+                execution_fence,
             )
 
         if effective_spec.k_max == 0:
@@ -827,6 +948,7 @@ class AmarthCausalRunner:
                 window_start,
                 window_end,
                 "empty_slice",
+                execution_fence,
             )
 
         router = AmarthRouter(strict_dag=True)
@@ -844,16 +966,20 @@ class AmarthCausalRunner:
             await _drain_owned(analysis)
             raise
         except (ValueError, TypeError, RuntimeError):
-            await _cache_put(
-                self._pg,
-                tenant_id=self._tenant_id,
-                cache_key=cache_key,
-                target=effective_spec.target,
-                window_start=window_start,
-                window_end=window_end,
-                status="failed",
-                result_summary={"error": "causal_analysis_failed"},
+            outcome = await self._write_run(
+                _CausalCacheWrite(
+                    cache_key,
+                    effective_spec.target,
+                    window_start,
+                    window_end,
+                    "failed",
+                    {"error": "causal_analysis_failed"},
+                ),
+                {"status": "failed", "cache_key": cache_key},
+                execution_fence,
             )
+            if outcome["status"] == "skipped":
+                return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
         links = result["causal_links"]
@@ -862,6 +988,7 @@ class AmarthCausalRunner:
         effects_by_edge = {
             (effect.treatment, effect.outcome): effect for effect in effects
         }
+        graph_writes: list[CausalLinkWrite] = []
         for link in links:
             properties = self._causal_properties(
                 link=link,
@@ -875,12 +1002,22 @@ class AmarthCausalRunner:
                 target=effective_spec.target,
                 samples_processed=metadata["samples_processed"],
             )
-            await self._graph.upsert_causal_link(
-                source_feature=link.source_feature,
-                target_feature=link.target_feature,
-                properties=properties,
-                tenant_id=self._tenant_id,
-            )
+            if execution_fence is None:
+                await self._graph.upsert_causal_link(
+                    source_feature=link.source_feature,
+                    target_feature=link.target_feature,
+                    properties=properties,
+                    tenant_id=self._tenant_id,
+                )
+            else:
+                graph_writes.append(
+                    prepare_causal_link(
+                        link.source_feature,
+                        link.target_feature,
+                        properties,
+                        self._tenant_id,
+                    )
+                )
 
         summary: dict[str, object] = {
             "root_estimates": _root_estimates(entity_id, links),
@@ -893,17 +1030,81 @@ class AmarthCausalRunner:
             "relationship_count": len(observation_window.relationships),
             "counterfactual_ready": metadata["counterfactual_ready"],
         }
-        await _cache_put(
-            self._pg,
-            tenant_id=self._tenant_id,
-            cache_key=cache_key,
-            target=effective_spec.target,
-            window_start=window_start,
-            window_end=window_end,
-            status="success",
-            result_summary=summary,
+        output: dict[str, JsonValue] = {
+            "status": "success",
+            "cache_key": cache_key,
+        }
+        return await self._write_run(
+            _CausalCacheWrite(
+                cache_key,
+                effective_spec.target,
+                window_start,
+                window_end,
+                "success",
+                summary,
+            ),
+            output,
+            execution_fence,
+            graph_writes=graph_writes,
         )
-        return {"status": "success", "cache_key": cache_key}
+
+    async def _write_run(
+        self,
+        cache: _CausalCacheWrite,
+        result: dict[str, JsonValue],
+        fence: ExecutionFence | None,
+        *,
+        graph_writes: Sequence[CausalLinkWrite] = (),
+    ) -> dict[str, JsonValue]:
+        effect = cache.effect(self._tenant_id)
+        effects = (effect, *(link.effect() for link in graph_writes))
+        try:
+            async with _causal_transaction(
+                self._pg,
+                self._tenant_id,
+                effects,
+                fence,
+                cache_key=cache.cache_key,
+            ) as (connection, receipts):
+                cache_receipt, *graph_receipts = receipts
+                if not await cache.write(
+                    connection, self._tenant_id, effect, cache_receipt
+                ):
+                    raise GolDenied("Causal cache changed during publication")
+
+                if graph_writes:
+                    await self._graph.write_causal_links(
+                        connection,
+                        self._tenant_id,
+                        tuple(zip(graph_writes, graph_receipts, strict=True)),
+                    )
+                if fence is not None:
+                    await fence.record_result(connection, result)
+        except _CacheAlreadyCommitted:
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache.cache_key, cache.target
+            )
+            if cached is None:
+                raise GolDenied(
+                    "Committed causal evidence unavailable"
+                ) from None
+            return await self._report_cache_hit(cached, cache.cache_key, fence)
+        return result
+
+    async def _report_cache_hit(
+        self, cached: GolEffect, cache_key: str, fence: ExecutionFence | None
+    ) -> dict[str, JsonValue]:
+        result: dict[str, JsonValue] = {
+            "status": "skipped",
+            "reason": "cache_hit",
+            "cache_key": cache_key,
+        }
+        if fence is not None:
+            async with _causal_transaction(
+                self._pg, self._tenant_id, (cached,), fence
+            ) as (connection, _):
+                await fence.record_result(connection, result)
+        return result
 
     async def _graph_window(
         self,
@@ -1014,18 +1215,25 @@ class AmarthCausalRunner:
         window_start: datetime,
         window_end: datetime,
         reason: str,
-    ) -> dict[str, object]:
-        await _cache_put(
-            self._pg,
-            tenant_id=self._tenant_id,
-            cache_key=cache_key,
-            target=spec.target,
-            window_start=window_start,
-            window_end=window_end,
-            status="skipped",
-            result_summary={"reason": reason},
+        fence: ExecutionFence | None,
+    ) -> dict[str, JsonValue]:
+        result: dict[str, JsonValue] = {
+            "status": "skipped",
+            "reason": reason,
+            "cache_key": cache_key,
+        }
+        return await self._write_run(
+            _CausalCacheWrite(
+                cache_key,
+                spec.target,
+                window_start,
+                window_end,
+                "skipped",
+                {"reason": reason},
+            ),
+            result,
+            fence,
         )
-        return {"status": "skipped", "reason": reason, "cache_key": cache_key}
 
     @staticmethod
     def _causal_properties(

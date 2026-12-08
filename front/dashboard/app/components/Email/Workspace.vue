@@ -14,20 +14,6 @@ const accounts = ref<EmailAccount[]>([]),
 const selected = computed(() =>
   accounts.value.find((account) => account.id === selectedId.value),
 );
-const view = computed(() => {
-  const requested = route.query.view;
-  if (requested === "messages" && selected.value && can(selected.value, "read"))
-    return "messages";
-  if (requested === "replies" && selected.value && can(selected.value, "use"))
-    return "replies";
-  if (
-    requested !== "connection" &&
-    selected.value &&
-    can(selected.value, "read")
-  )
-    return "messages";
-  return "connection";
-});
 const loading = ref(true),
   busy = ref(false),
   error = ref(""),
@@ -240,13 +226,13 @@ async function consent(provider: string) {
     <UiPageHeader
       :title="$t('email.title')"
       :description="$t('email.description')"
-      ><template v-if="!selected" #actions
+      ><template #actions
         ><UiButton
           variant="secondary"
           :action="load"
           :pending-label="$t('email.loading')"
           ><ArrowPathIcon class="h-4 w-4" />{{ $t("email.refresh") }}</UiButton
-        ><UiButton @click="connect"
+        ><UiButton v-if="!selected" @click="connect"
           ><PlusIcon class="h-4 w-4" />{{ $t("email.connect") }}</UiButton
         ></template
       ></UiPageHeader
@@ -302,23 +288,13 @@ async function consent(provider: string) {
     <div v-if="selected" :key="selected.id" class="min-w-0 space-y-6">
       <EmailAccountHeader
         :account="selected"
-        :view="view"
         :busy="busy"
         @action="accountAction"
       />
       <EmailAccountSettings
-        v-if="view === 'connection'"
         :account="selected"
         :busy="busy"
         @action="accountAction"
-      />
-      <EmailMailbox
-        v-else-if="view === 'messages' && can(selected, 'read')"
-        :account="selected"
-      />
-      <EmailProfile
-        v-else-if="view === 'replies' && can(selected, 'use')"
-        :account="selected"
       />
       <EmailAccess
         v-if="can(selected, 'share')"

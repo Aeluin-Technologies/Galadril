@@ -8,8 +8,6 @@ from galadril_mcp_service.providers import piste, workspace
 SCOPES = (
     "workspace:use",
     "legal:read",
-    "email:read",
-    "email:write",
     "documents:read",
     "documents:write",
     "data:read",
@@ -18,5 +16,5 @@ SCOPES = (
 
 def register(server: MCPServer[None], http: httpx.AsyncClient) -> None:
     """Keep each tool's authorization checks even though discovery is shared."""
-    workspace.register(server, http, unified=True)
+    workspace.register(server, http)
     piste.register(server, http, unified=True)

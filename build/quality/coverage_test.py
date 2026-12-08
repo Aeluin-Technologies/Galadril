@@ -101,6 +101,88 @@ class CoverageContractTest(unittest.TestCase):
                 ):
                     main()
 
+    def test_ci_metric_warnings_preserve_coverage_collection_failures(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = ["measured.py", "unmeasured.py"]
+            cases = "\n".join(
+                f"    if value == {n}: return {n}" for n in range(7)
+            )
+            (root / "measured.py").write_text(
+                f"def classify(value: int) -> int:\n{cases}\n    return -1\n",
+                encoding="utf-8",
+            )
+            (root / "unmeasured.py").write_text(
+                "def run() -> bool:\n    return True\n", encoding="utf-8"
+            )
+            lcov = root / "run.lcov"
+            records = "".join(f"DA:{line},0\n" for line in range(2, 10))
+            lcov.write_text(
+                f"SF:measured.py\n{records}end_of_record\n", encoding="utf-8"
+            )
+            artifact = root / "artifact"
+            arguments = [
+                "check",
+                "crap",
+                "--warn-high-crap",
+                "--warn-missing-coverage",
+                "--artifact",
+                "artifact",
+                "--output",
+                "result.json",
+            ]
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "BUILD_WORKSPACE_DIRECTORY": directory,
+                        "GITHUB_ACTIONS": "true",
+                    },
+                ),
+                patch("main.source_paths", return_value=paths),
+                patch.object(sys, "argv", arguments),
+            ):
+                for status in (0, 3):
+                    events = (
+                        '{"started":{"uuid":"00000000-0000-4000-8000-000000000001",'
+                        '"command":"coverage","buildToolVersion":"9.3.0"}}\n'
+                        f'{{"finished":{{"exitCode":{{"code":{status}}}}},'
+                        '"lastMessage":true}\n'
+                    )
+                    capture(
+                        root,
+                        paths,
+                        lcov,
+                        events,
+                        source_fingerprint(root, paths),
+                        artifact,
+                    )
+                    with (
+                        self.subTest(status=status),
+                        patch("builtins.print") as output,
+                    ):
+                        self.assertEqual(main(), int(status != 0))
+                        output.assert_any_call(
+                            "::warning::measured.py:1: crap-high: classify CC=8 "
+                            "coverage=0.00%25 CRAP=72.0000"
+                        )
+                        output.assert_any_call(
+                            "::warning::unmeasured.py:1: coverage-missing: run CC=1"
+                        )
+                    report = (root / "result.json").read_text(encoding="utf-8")
+                    self.assertIn('"name": "classify"', report)
+                    self.assertIn('"name": "run"', report)
+
+                (artifact / "coverage.lcov").write_text(
+                    "corrupt", encoding="utf-8"
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "LCOV digest does not match"
+                ):
+                    main()
+
     def test_explicit_executor_root_does_not_match_another_checkout(
         self,
     ) -> None:

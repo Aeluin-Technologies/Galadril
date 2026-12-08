@@ -1,6 +1,7 @@
 """Tests for Vision's ESKG-to-Amarth observation bridge."""
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
@@ -11,7 +12,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from amarth.observations import CausalLink, ObservationWindow
-from galadril_ontology import GolDenied, GolEffect, GolLease
+from galadril_ontology import (
+    GatewayGolClient,
+    GolDenied,
+    GolEffect,
+    GolLease,
+    GolRequest,
+)
 from galadril_vision.causal.runner import (
     AmarthCausalRunner,
     CausalJobError,
@@ -19,7 +26,11 @@ from galadril_vision.causal.runner import (
     build_slice_spec_from_step_params,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.graph import GraphStore
+from galadril_vision.connectors.postgres.fence import ExecutionFence
+from galadril_vision.connectors.postgres.graph import (
+    CausalLinkWrite,
+    GraphStore,
+)
 from pydantic import JsonValue, TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -34,8 +45,11 @@ _LEASE = GolLease(
 
 
 class _Cursor:
-    def __init__(self, rows: list[tuple[object, ...]] | None = None) -> None:
+    def __init__(
+        self, rows: list[tuple[object, ...]] | None = None, *, rowcount: int = 1
+    ) -> None:
         self.rows = rows or []
+        self.rowcount = rowcount
 
     async def fetchone(self) -> tuple[object, ...] | None:
         return None
@@ -58,6 +72,8 @@ class _Connection:
         assert query.count("%s") == len(parameters)
         assert "$1" not in query
         self.calls.append((query, parameters))
+        if "SELECT EXISTS" in query:
+            return Mock(spec=_Cursor, fetchone=AsyncMock(return_value=(False,)))
         return _Cursor()
 
 
@@ -70,9 +86,14 @@ class _Client:
 
     @asynccontextmanager
     async def tenant_connection(
-        self, tenant_id: str
+        self,
+        tenant_id: str,
+        *,
+        execution_fence: ExecutionFence | None = None,
+        effect_deadline: float | None = None,
     ) -> AsyncGenerator[_Connection]:
         assert tenant_id == "tenant-a"
+        assert execution_fence is None
         yield self.connection
 
 
@@ -135,9 +156,11 @@ async def test_causal_queries_use_psycopg_placeholders() -> None:
     result = await _causal_runner(client, graph=_graph_scope(), k_max=2).run()
 
     assert result["reason"] == "empty_slice"
-    assert client.connection.statements == 5
+    assert client.connection.statements == 7
     queries = [query for query, _ in client.connection.calls]
-    assert sum("FROM causal_runs" in query for query in queries) == 1
+    assert sum("SELECT result_summary" in query for query in queries) == 1
+    assert sum("SELECT EXISTS" in query for query in queries) == 1
+    assert sum("pg_advisory_xact_lock(" in query for query in queries) == 1
     assert sum("FROM entity_states" in query for query in queries) == 1
     assert sum("FROM entity_embeddings" in query for query in queries) == 1
     assert sum("FROM eskg_events" in query for query in queries) == 1
@@ -166,7 +189,7 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
         async def execute(
             self, query: str, parameters: tuple[object, ...]
         ) -> _Cursor:
-            await super().execute(query, parameters)
+            result = await super().execute(query, parameters)
             if "FROM entity_states" in query:
                 return _Cursor(
                     [
@@ -197,7 +220,7 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
                         )
                     ]
                 )
-            return _Cursor()
+            return result
 
     client = _Client()
     client.connection = Connection()
@@ -393,8 +416,8 @@ async def test_causal_observation_uses_signed_values_only(
         async def execute(
             self, query: str, parameters: tuple[object, ...]
         ) -> _Cursor:
-            await super().execute(query, parameters)
-            return Cursor()
+            result = await super().execute(query, parameters)
+            return result if "SELECT EXISTS" in query else Cursor()
 
     @asynccontextmanager
     async def authorize(
@@ -504,9 +527,12 @@ async def _unit_effects(
     yield tuple("unit-receipt" for _ in effects)
 
 
-def _unit_state_effect(*, tenant_id: str, **kwargs: object) -> GolEffect:
+def _unit_state_effect(
+    *, tenant_id: str, derived: bool = False, **kwargs: object
+) -> GolEffect:
     assert tenant_id == "tenant-a"
-    return GolEffect.model_validate({**kwargs, "target": "test::CausalRun"})
+    target = "test::CausalLink" if derived else "test::CausalRun"
+    return GolEffect.model_validate({**kwargs, "target": target})
 
 
 @pytest.fixture
@@ -532,6 +558,14 @@ def admitted_sql_transport() -> Iterator[None]:
             "galadril_vision.causal.runner.protected_gol_effects",
             new=_unit_effects,
         ),
+        patch(
+            "galadril_vision.connectors.postgres.graph.scoped_instance_id",
+            side_effect=str,
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.graph.make_gol_state_effect",
+            new=_unit_state_effect,
+        ),
     ):
         yield
 
@@ -551,7 +585,7 @@ async def test_unsigned_causal_cache_hit_is_never_returned() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("target", "reason", "statements"),
-    [("entity:one", "empty_slice", 3), ("other", "unsupported_target", 2)],
+    [("entity:one", "empty_slice", 5), ("other", "unsupported_target", 4)],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_skips_without_starting_analysis(
@@ -585,16 +619,90 @@ async def test_causal_runner_records_skips_without_starting_analysis(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("fails", "target_node"), [(False, "one"), (False, "other"), (True, "one")]
+    ("fails", "target_node", "fenced", "rollback", "over_budget"),
+    [
+        (False, "one", False, False, False),
+        (False, "other", False, False, False),
+        (True, "one", False, False, False),
+        (False, "one", True, False, False),
+        (True, "one", True, False, False),
+        (False, "one", True, True, False),
+        (False, "one", True, False, True),
+    ],
 )
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_runner_records_native_outcome(
-    fails: bool, target_node: str
+    fails: bool,
+    target_node: str,
+    fenced: bool,
+    rollback: bool,
+    over_budget: bool,
 ) -> None:
 
     upsert_link = AsyncMock()
-    graph: GraphStore = Mock(spec=GraphStore, upsert_causal_link=upsert_link)
+    writes: list[
+        tuple[_Connection, str, tuple[tuple[CausalLinkWrite, str | None], ...]]
+    ] = []
+
+    async def write_links(
+        conn: _Connection,
+        tenant_id: str,
+        links: tuple[tuple[CausalLinkWrite, str | None], ...],
+    ) -> None:
+        writes.append((conn, tenant_id, links))
+        if rollback:
+            raise RuntimeError("AGE unavailable")
+
+    graph: GraphStore = Mock(
+        spec=GraphStore,
+        upsert_causal_link=upsert_link,
+        write_causal_links=write_links,
+    )
     client = _Client()
+    fence: ExecutionFence | None = None
+    marker = AsyncMock()
+    commits: list[str] = []
+    fenced_transactions: list[str] = []
+    committed_cache_writes: list[tuple[object, ...]] = []
+    if fenced:
+        fence = Mock(
+            spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
+        )
+
+        @asynccontextmanager
+        async def tenant_connection(
+            tenant_id: str,
+            *,
+            execution_fence: ExecutionFence | None = None,
+            effect_deadline: float | None = None,
+        ) -> AsyncGenerator[_Connection]:
+            assert tenant_id == "tenant-a"
+            if execution_fence is None:
+                yield client.connection
+                return
+            assert execution_fence is fence
+            assert effect_deadline is not None
+            fenced_transactions.append(tenant_id)
+            transaction_start = client.connection.statements
+            try:
+                yield client.connection
+            except RuntimeError:
+                commits.append("rolled back")
+                raise
+            else:
+                marker.assert_awaited_once()
+                committed_cache_writes.extend(
+                    parameters
+                    for query, parameters in client.connection.calls[
+                        transaction_start:
+                    ]
+                    if "INSERT INTO causal_runs" in query
+                )
+                commits.append("committed")
+
+        client.pg = Mock(
+            spec=PostgresClient, tenant_connection=tenant_connection
+        )
     runner = AmarthCausalRunner(
         pg=client.pg,
         graph=graph,
@@ -631,15 +739,42 @@ async def test_causal_runner_records_native_outcome(
         ate=2.5,
         refutation_passed=True,
     )
+    links = (
+        tuple(
+            link.model_copy(
+                update={"source_feature": f"private-source::signal-{index}"}
+            )
+            for index in range(64)
+        )
+        if over_budget
+        else (link,)
+    )
     analyze = Mock(
         return_value={
-            "causal_links": (link,),
+            "causal_links": links,
             "causal_effects": (effect,),
             "metadata": {"samples_processed": 1, "counterfactual_ready": False},
         },
         side_effect=ValueError("private native detail") if fails else None,
     )
+
+    @asynccontextmanager
+    async def protected(
+        effects: Sequence[GolEffect], *, tenant_id: str | None = None
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
+        if fenced:
+            assert fenced_transactions == ["tenant-a"]
+        try:
+            async with _unit_effects(effects, tenant_id=tenant_id) as receipts:
+                yield receipts
+        finally:
+            if fenced:
+                assert commits == ["rolled back" if rollback else "committed"]
+
     with (
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects", new=protected
+        ),
         patch.object(runner, "_graph_window", side_effect=graph_window),
         patch(
             "galadril_vision.causal.runner.active_gol_lease",
@@ -650,21 +785,45 @@ async def test_causal_runner_records_native_outcome(
             return_value=SimpleNamespace(analyze_observation_window=analyze),
         ),
     ):
-        if fails:
+        occurred_at = datetime(2026, 6, 1, 12, tzinfo=UTC) if fenced else None
+        if over_budget:
+            with pytest.raises(GolDenied, match="Gateway batch limit"):
+                await runner.run(at=occurred_at, execution_fence=fence)
+        elif rollback:
+            with pytest.raises(RuntimeError, match="AGE unavailable"):
+                await runner.run(at=occurred_at, execution_fence=fence)
+        elif fails:
             with pytest.raises(
                 CausalJobError, match="Causal analysis unavailable"
             ):
-                await runner.run()
+                await runner.run(at=occurred_at, execution_fence=fence)
         else:
-            assert (await runner.run())["status"] == "success"
+            output = await runner.run(at=occurred_at, execution_fence=fence)
+            assert output["status"] == "success"
 
     analyze.assert_called_once()
+    if rollback or over_budget:
+        if over_budget:
+            assert fenced_transactions == commits == writes == []
+        else:
+            assert commits == ["rolled back"]
+            assert len(writes) == 1
+        upsert_link.assert_not_awaited()
+        marker.assert_not_awaited()
+        attempts = [
+            query
+            for query, _ in client.connection.calls
+            if "INSERT INTO causal_runs" in query
+        ]
+        assert len(attempts) == int(rollback)
+        assert committed_cache_writes == []
+        return
     (write,) = (
         parameters
         for query, parameters in client.connection.calls
         if "INSERT INTO causal_runs" in query
     )
-    tenant, _, target, _, _, status, stored = write
+    tenant, cache_key, target, _, _, status, stored = write
     assert tenant == "tenant-a"
     assert target == "entity:one"
     assert isinstance(stored, str)
@@ -675,26 +834,47 @@ async def test_causal_runner_records_native_outcome(
     assert "private-source" not in str(value)
     assert "root_estimates" not in value
 
+    if fenced:
+        assert commits == ["committed"]
+        assert committed_cache_writes == [write]
+        marker.assert_awaited_once_with(
+            client.connection, {"status": status, "cache_key": cache_key}
+        )
+        upsert_link.assert_not_awaited()
+    else:
+        assert writes == []
+
     if fails:
         upsert_link.assert_not_awaited()
+        assert writes == []
         assert status == "failed"
         assert value["error"] == "causal_analysis_failed"
         assert "private native detail" not in str(value)
     else:
-        upsert_link.assert_awaited_once()
-        assert upsert_link.await_args is not None
-        assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
-        assert (
-            upsert_link.await_args.kwargs["source_feature"]
-            == "private-source::signal"
-        )
-        assert upsert_link.await_args.kwargs["target_feature"] == "target"
-        assert (
-            upsert_link.await_args.kwargs["properties"][
-                "average_treatment_effect"
-            ]
-            == 2.5
-        )
+        if fenced:
+            ((connection, scope, links),) = writes
+            assert connection is client.connection
+            assert scope == "tenant-a"
+            ((edge, receipt),) = links
+            assert receipt == "unit-receipt"
+            assert edge.proposal["source_feature"] == "private-source::signal"
+            assert edge.proposal["target_feature"] == "target"
+            assert edge.proposal["average_treatment_effect"] == 2.5
+        else:
+            upsert_link.assert_awaited_once()
+            assert upsert_link.await_args is not None
+            assert upsert_link.await_args.kwargs["tenant_id"] == "tenant-a"
+            assert (
+                upsert_link.await_args.kwargs["source_feature"]
+                == "private-source::signal"
+            )
+            assert upsert_link.await_args.kwargs["target_feature"] == "target"
+            assert (
+                upsert_link.await_args.kwargs["properties"][
+                    "average_treatment_effect"
+                ]
+                == 2.5
+            )
         assert status == "success"
         assert value["effect_sizes"] == ([2.0] if target_node == "one" else [])
         assert value["p_values"] == ([None] if target_node == "one" else [])
@@ -750,9 +930,9 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
         async def execute(
             self, query: str, parameters: tuple[object, ...]
         ) -> _Cursor:
-            await super().execute(query, parameters)
-            if "FROM causal_runs" not in query:
-                return _Cursor()
+            result = await super().execute(query, parameters)
+            if "SELECT result_summary" not in query:
+                return result
             tenant, key, target = parameters
             assert tenant == "tenant-a"
             assert isinstance(key, str)
@@ -798,7 +978,7 @@ async def test_causal_replay_uses_only_admitted_cache_scope(
                 await _causal_runner(client).run()
 
     assert client.connection.statements == (
-        3 if signed_scope == "failed" else 1
+        5 if signed_scope == "failed" else 1
     )
     analysis.assert_not_called()
 
@@ -1057,6 +1237,302 @@ async def test_malformed_relational_state_is_rejected_before_authorization() -> 
     authorize.assert_not_called()
     analyze.assert_not_called()
     assert client.connection.statements == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_fenced_skip_persists_exact_result_in_one_authorized_transaction() -> (
+    None
+):
+    """Use the trigger time and persist cache plus replay data under one lease."""
+    client = _Client()
+    record_result = AsyncMock()
+    fence: ExecutionFence = Mock(
+        spec=ExecutionFence, tenant_id="tenant-a", record_result=record_result
+    )
+    transaction_events: list[str] = []
+
+    @asynccontextmanager
+    async def tenant_connection(
+        tenant_id: str,
+        *,
+        execution_fence: object | None = None,
+        effect_deadline: float | None = None,
+    ) -> AsyncGenerator[_Connection]:
+        assert tenant_id == "tenant-a"
+        if execution_fence is None:
+            yield client.connection
+            return
+        assert execution_fence is fence
+        assert effect_deadline is not None
+        transaction_events.append("fence")
+        yield client.connection
+        record_result.assert_awaited_once()
+        transaction_events.append("commit")
+
+    client.pg = Mock(spec=PostgresClient, tenant_connection=tenant_connection)
+    runner = _causal_runner(client)
+    scheduled_at = datetime(2026, 6, 1, 12, 0, 0, 123, tzinfo=UTC)
+    result = await runner.run(at=scheduled_at, execution_fence=fence)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "empty_slice"
+    assert transaction_events == ["fence", "commit"]
+    record_result.assert_awaited_once_with(client.connection, result)
+    (write,) = (
+        parameters
+        for query, parameters in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert write[4] == datetime(2026, 6, 1, 12, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    ("analysis_fails", "revoked", "outside_writer"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (False, False, True),
+    ],
+)
+async def test_lost_causal_cache_race_rolls_back_before_reusing_signed_success(
+    analysis_fails: bool, revoked: bool, outside_writer: bool
+) -> None:
+    """A competing winner keeps its graph and requires fresh read authority."""
+    transactions: list[str] = []
+    read_permits: list[GolEffect] = []
+    write_permits: list[GolEffect] = []
+    completions: list[bool] = []
+    poisoned = False
+    key_held = False
+    lock_acquisitions = 0
+    active_permit: str | None = None
+    gateway = GatewayGolClient("http://gateway")
+    request = GolRequest(
+        tenantId="tenant-a",
+        pipelineId="pipeline",
+        pipelineRevisionId="revision",
+        blockId="causal",
+        sourceObjectId="raw:tenant-a/fixture",
+    )
+    graph_write = AsyncMock()
+    marker = AsyncMock()
+    fence: ExecutionFence = Mock(
+        spec=ExecutionFence, tenant_id="tenant-a", record_result=marker
+    )
+    client = _Client()
+    winning_key: str | None = None
+
+    class Connection(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            nonlocal key_held, lock_acquisitions, winning_key
+            result = await super().execute(query, parameters)
+            if "pg_advisory_xact_lock(" in query:
+                assert not key_held
+                assert not completions
+                key_held = True
+                lock_acquisitions += 1
+            if "SELECT EXISTS" in query:
+                assert key_held
+                key = parameters[1]
+                assert isinstance(key, str)
+                winning_key = key
+                return Mock(
+                    spec=_Cursor,
+                    fetchone=AsyncMock(return_value=(not outside_writer,)),
+                )
+            if "INSERT INTO causal_runs" in query:
+                key = parameters[1]
+                assert isinstance(key, str)
+                winning_key = key
+                if "WHERE causal_runs.status <> 'success'" in query:
+                    return _Cursor(rowcount=0)
+            if "FROM causal_runs" in query and winning_key is not None:
+                assert transactions == ["rollback"]
+                signed = {
+                    "gol_symbol_key": "test::CausalRun",
+                    "gol_id": "winner",
+                    "gol_receipt": "winner-receipt",
+                    "gol_value": {
+                        "cache_key": winning_key,
+                        "target": "entity:one",
+                        "status": "success",
+                    },
+                }
+                return Mock(
+                    spec=_Cursor, fetchone=AsyncMock(return_value=(signed,))
+                )
+            return result
+
+    client.connection = Connection()
+
+    @asynccontextmanager
+    async def tenant_connection(
+        tenant_id: str,
+        *,
+        execution_fence: ExecutionFence | None = None,
+        effect_deadline: float | None = None,
+    ) -> AsyncGenerator[_Connection]:
+        nonlocal key_held
+        assert tenant_id == "tenant-a"
+        if execution_fence is None:
+            yield client.connection
+            return
+        assert execution_fence is fence
+        assert effect_deadline is not None
+        try:
+            yield client.connection
+        except Exception:
+            marker.assert_not_awaited()
+            transactions.append("rollback")
+            raise
+        else:
+            transactions.append("commit")
+        finally:
+            key_held = False
+
+    async def post(
+        _client: GatewayGolClient, path: str, payload: bytes, *, phase: str
+    ) -> bytes:
+        nonlocal active_permit, poisoned
+        assert path == "/internal/gol/effect"
+        wire = _JSON_OBJECT.validate_json(payload)
+        assert wire["contextId"] == _LEASE.context_id
+        if phase == "finish":
+            assert active_permit is not None
+            assert wire["completion"] == active_permit
+            active_permit = None
+            succeeded = wire["succeeded"]
+            assert isinstance(succeeded, bool)
+            if write_permits:
+                assert transactions == ["rollback"]
+                assert not key_held
+            elif len(read_permits) == 2:
+                assert transactions == ["rollback", "commit"]
+            completions.append(succeeded)
+            poisoned = not succeeded
+            return b'{"allowed":true}'
+
+        assert phase == "begin"
+        assert active_permit is None
+        if poisoned:
+            raise GolDenied("Gateway invalidated the failed calculation")
+        effects = TypeAdapter(list[GolEffect]).validate_python(wire["effects"])
+        for effect in effects:
+            if effect.operation == "read":
+                assert transactions == ["rollback"]
+                assert not key_held
+                read_permits.append(effect)
+                if revoked and len(read_permits) == 2:
+                    raise GolDenied("Causal cache authorization was revoked")
+            else:
+                write_permits.append(effect)
+        active_permit = f"permit-{len(completions)}"
+        return json.dumps(
+            {
+                "allowed": True,
+                "permit": active_permit,
+                "receipts": [
+                    None if effect.operation == "read" else "unit-receipt"
+                    for effect in effects
+                ],
+            }
+        ).encode()
+
+    @asynccontextmanager
+    async def protected(
+        effects: Sequence[GolEffect], *, tenant_id: str | None = None
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
+        assert tenant_id == "tenant-a"
+        async with gateway.protected(
+            request, _LEASE, "test-admission", effects=effects
+        ) as receipts:
+            yield receipts
+
+    client.pg = Mock(spec=PostgresClient, tenant_connection=tenant_connection)
+    graph: GraphStore = Mock(spec=GraphStore, write_causal_links=graph_write)
+    runner = _causal_runner(client, graph=graph, k_max=2)
+    at = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    graph_window = (
+        ("one",),
+        ("event",),
+        ((at, "State", {"confidence": 0.9}, "one", "event"),),
+        (),
+        (),
+        (),
+    )
+    link = CausalLink(
+        source_feature="source",
+        target_feature="target",
+        confidence_score=0.9,
+        time_lag_seconds=1.0,
+        lag_steps=1,
+        effect_size=2.0,
+        stability=0.95,
+        method="granger",
+        source_node_ids=("one",),
+        target_node_ids=("one",),
+    )
+    analyze = Mock(
+        return_value={
+            "causal_links": (link,),
+            "causal_effects": (),
+            "metadata": {"samples_processed": 1, "counterfactual_ready": False},
+        },
+        side_effect=ValueError("native failure") if analysis_fails else None,
+    )
+    with (
+        patch.object(GatewayGolClient, "_post", new=post),
+        patch.object(runner, "_graph_window", return_value=graph_window),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=SimpleNamespace(analyze_observation_window=analyze),
+        ),
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects", new=protected
+        ),
+    ):
+        if outside_writer:
+            with pytest.raises(
+                GolDenied, match="cache changed during publication"
+            ):
+                await runner.run(at=at, execution_fence=fence)
+            marker.assert_not_awaited()
+            assert transactions == ["rollback"]
+        elif revoked:
+            with pytest.raises(GolDenied, match="authorization was revoked"):
+                await runner.run(at=at, execution_fence=fence)
+            marker.assert_not_awaited()
+            assert transactions == ["rollback"]
+        else:
+            result = await runner.run(at=at, execution_fence=fence)
+            assert result == {
+                "status": "skipped",
+                "cache_key": winning_key,
+                "reason": "cache_hit",
+            }
+            marker.assert_awaited_once_with(client.connection, result)
+            assert transactions == ["rollback", "commit"]
+
+    assert lock_acquisitions == 1
+    assert not key_held
+    graph_write.assert_not_awaited()
+    if outside_writer:
+        assert len(write_permits) == 2
+        assert completions == [False]
+        assert poisoned
+        assert read_permits == []
+        return
+    assert not write_permits
+    assert completions == ([True] if revoked else [True, True])
+    assert not poisoned
+    assert len(read_permits) == 2
+    assert all(effect.receipt == "winner-receipt" for effect in read_permits)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ use crate::application::ports::conversation_agent::{
 use crate::application::ports::conversation_store::{
     AttachmentKind, Conversation, ConversationMessage, MessageAttachment,
 };
-use crate::application::ports::email::{EmailAuthority, EmailRejection};
+use crate::application::ports::email::EmailRejection;
 use crate::application::ports::iam_store::{
     IamRole, IamUser, RoleAssignment, UserMutationDenied,
 };
@@ -1771,6 +1771,8 @@ impl Query {
         #[graphql(context)] ctx: &AppContext,
         kind: Option<capabilities::Kind>,
         plugin_id: Option<String>,
+        capability_id: Option<String>,
+        capability_version: Option<String>,
     ) -> FieldResult<capabilities::Catalog> {
         ctx.verify_authentication().map_err(|_| capabilities::discovery_error(crate::application::usecases::capabilities::DiscoveryError::Forbidden))?;
         let catalog = ctx
@@ -1781,8 +1783,12 @@ impl Query {
         capabilities::project(
             &catalog,
             crate::domain::capabilities::CapabilityTarget::Pipeline,
-            kind,
-            plugin_id.as_deref(),
+            capabilities::Filter {
+                kind,
+                plugin_id: plugin_id.as_deref(),
+                capability_id: capability_id.as_deref(),
+                capability_version: capability_version.as_deref(),
+            },
         )
     }
 
@@ -1801,8 +1807,11 @@ impl Query {
         capabilities::project(
             &catalog,
             crate::domain::capabilities::CapabilityTarget::Scribe,
-            kind,
-            plugin_id.as_deref(),
+            capabilities::Filter {
+                kind,
+                plugin_id: plugin_id.as_deref(),
+                ..capabilities::Filter::default()
+            },
         )
     }
 
@@ -3093,6 +3102,44 @@ impl AdministrationMutation {
         Ok(true)
     }
 
+    /// Changes availability of an exact approved executable release for the
+    /// authenticated tenant while preserving its historical bindings.
+    async fn set_executable_capability_activation(
+        #[graphql(context)] ctx: &AppContext,
+        input: capabilities::ActivationInput,
+    ) -> FieldResult<capabilities::Activation> {
+        use crate::application::ports::capability_activation::CapabilityActivationRequest;
+
+        ctx.verify_authentication()?;
+        let request = CapabilityActivationRequest::new(
+            &input.capability_id,
+            &input.capability_version,
+            input.state.into(),
+            input.expected_activation_revision.as_deref(),
+        )
+        .map_err(|error| capabilities::activation_error(&error))?;
+        let receipt = ctx
+            .iam_admin
+            .set_executable_capability_activation(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                &ctx.authz_context,
+                request,
+            )
+            .await
+            .map_err(|error| match error.downcast_ref() {
+                Some(activation) => capabilities::activation_error(activation),
+                None => administration_error(error),
+            })?;
+        Ok(capabilities::Activation {
+            state: input.state,
+            activation_revision: receipt
+                .activation_revision
+                .hyphenated()
+                .to_string(),
+        })
+    }
+
     /// Updates only an administrator-controlled directory display label.
     async fn set_directory_display_name(
         #[graphql(context)] ctx: &AppContext,
@@ -3382,12 +3429,7 @@ impl Mutation {
             .as_ref()
             .ok_or_else(|| FieldError::from("Email service is unavailable"))?;
         service
-            .operation(
-                &ctx.tenant_id,
-                &ctx.user_id,
-                &request.0,
-                EmailAuthority::UserAuthorized,
-            )
+            .operation(&ctx.tenant_id, &ctx.user_id, &request.0)
             .await
             .map(DynamicJson)
             .map_err(|error| {
@@ -4573,7 +4615,7 @@ mod tests {
     fn capabilities_graphql_queries_are_typed_and_filterable()
     -> anyhow::Result<()> {
         let schema = create_schema();
-        let source = "{ pipelineCapabilities(kind: INPUT, pluginId: \"core\") { schemaVersion capabilities { id pluginId pluginVersion kind targets name description parametersSchemaJson stepType modelClass } } scribeCapabilities(kind: MCP) { schemaVersion capabilities { id kind targets } } }";
+        let source = "{ pipelineCapabilities(kind: INPUT, pluginId: \"core\", capabilityId: \"core.input.kafka\", capabilityVersion: \"1.0.0\") { schemaVersion capabilities { id pluginId pluginVersion kind targets name description parametersSchemaJson stepType modelClass } } scribeCapabilities(kind: MCP) { schemaVersion capabilities { id kind targets } } }";
         let document =
             juniper::parser::parse_document_source(source, &schema.schema)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;
@@ -4584,6 +4626,37 @@ mod tests {
         juniper::validation::rules::visit_all_rules(&mut context, &document);
         let errors = context.into_errors();
         anyhow::ensure!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_activation_uses_typed_input_without_tenant_or_actor_override()
+    -> anyhow::Result<()> {
+        let schema = create_schema();
+        for (extra, expected) in [
+            ("", true),
+            (", tenantId: \"other\"", false),
+            (", actorId: \"other\"", false),
+        ] {
+            let source = format!(
+                "mutation {{ administration {{ setExecutableCapabilityActivation(input: {{ capabilityId: \"signalprobe.algorithm.count\", capabilityVersion: \"7.2.1\", state: REVOKED, expectedActivationRevision: \"11111111-1111-4111-8111-111111111111\"{extra} }}) {{ state activationRevision }} }} }}",
+            );
+            let document = juniper::parser::parse_document_source(
+                &source,
+                &schema.schema,
+            )
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut context = juniper::validation::ValidatorContext::new(
+                &schema.schema,
+                &document,
+            );
+            juniper::validation::rules::visit_all_rules(
+                &mut context,
+                &document,
+            );
+            let errors = context.into_errors();
+            assert_eq!(errors.is_empty(), expected, "{errors:?}");
+        }
         Ok(())
     }
 

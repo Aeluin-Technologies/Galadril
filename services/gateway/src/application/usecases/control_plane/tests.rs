@@ -22,6 +22,7 @@ struct MemoryStore {
     installed_draft: Mutex<Option<InstalledDraft>>,
     bindings: Vec<PipelineOntologyBinding>,
     executions: Vec<PipelineExecution>,
+    execution_reads: AtomicUsize,
 }
 
 struct InstalledDraft {
@@ -155,6 +156,7 @@ impl ControlPlaneStore for MemoryStore {
         _pipeline: Option<&str>,
         _limit: usize,
     ) -> Result<Vec<PipelineExecution>> {
+        self.execution_reads.fetch_add(1, Ordering::Relaxed);
         Ok(self.executions.clone())
     }
 }
@@ -214,6 +216,52 @@ async fn pipeline_scope_excludes_unrelated_ontology_bindings() -> Result<()> {
         .await?;
 
     assert_eq!(bindings, [selected]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_execution_listing_denies_before_reading_result_fields()
+-> Result<()> {
+    let store = Arc::new(MemoryStore {
+        executions: vec![execution_for("mail_import")],
+        ..Default::default()
+    });
+    let auth = TestAuthorization::new(AuthorizationDecision::Allow);
+    *auth
+        .denied_pipeline
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization lock poisoned"))? =
+        Some("mail_import".into());
+    let (audit, _) = audit();
+    let service = ControlPlaneService::new(
+        store.clone(),
+        identity(true),
+        auth.clone(),
+        audit,
+        Arc::new(Disclosure(true)),
+    );
+
+    assert!(
+        service
+            .pipeline_executions(
+                "tenant_a",
+                "user_a",
+                &QueryContext::default(),
+                Some("mail_import"),
+                10,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.execution_reads.load(Ordering::Relaxed), 0);
+    let checks = auth
+        .pipeline_checks
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test authorization lock poisoned"))?;
+    assert_eq!(
+        checks.as_slice(),
+        [(Permission::View, "mail_import".into())]
+    );
     Ok(())
 }
 

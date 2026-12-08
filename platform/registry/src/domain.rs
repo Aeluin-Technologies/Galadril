@@ -4,6 +4,11 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde_json::Value;
 
+use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
+use crate::capability_service::{
+    CapabilityActivations, PipelineReleaseRetired,
+};
+use crate::resource_capability::RESOURCE_RESOLVER_FIELD;
 use crate::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
@@ -14,12 +19,32 @@ use crate::storage::{
 };
 
 const MAX_TENANT_VALIDATIONS: usize = 100;
+const MAX_PROJECTED_SOURCE_SCHEMA_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineValidation {
     Draft,
     Release,
     Runtime,
+}
+
+pub(crate) struct CompilationInput<'a> {
+    pub(crate) definition: &'a Value,
+    pub(crate) source_pins: &'a SourcePins,
+    pub(crate) activation_epochs: &'a CapabilityActivations,
+}
+
+impl<'a> CompilationInput<'a> {
+    pub(crate) fn from_record(
+        record: &'a PipelineRecord,
+        state: &'a TenantState,
+    ) -> Self {
+        Self {
+            definition: &record.definition,
+            source_pins: &record.source_pins,
+            activation_epochs: &state.capability_activations,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -65,6 +90,7 @@ pub struct PutPipeline<'a> {
 /// Canonical Registry domain operations over a versioned storage backend.
 pub struct Registry<S> {
     pub(crate) store: S,
+    pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
     pub(crate) gol: Option<crate::gol_service::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
 }
@@ -77,9 +103,20 @@ where
     pub fn new(store: S) -> Self {
         Self {
             store,
+            executable_capabilities: ExecutableCapabilityCatalog::default(),
             gol: None,
             gol_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Installs executable approvals supplied by the deployment host.
+    #[must_use]
+    pub fn with_executable_capability_catalog(
+        mut self,
+        catalog: ExecutableCapabilityCatalog,
+    ) -> Self {
+        self.executable_capabilities = catalog;
+        self
     }
 
     /// Enumerates initialized tenants for authenticated runtime discovery.
@@ -181,7 +218,7 @@ where
     /// composition, or a storage initialization, read, or commit failure.
     pub async fn put_pipeline(
         &self,
-        input: PutPipeline<'_>,
+        mut input: PutPipeline<'_>,
     ) -> Result<PipelineView> {
         validate_identity(input.tenant_id, input.pipeline_id)?;
         ensure!(!input.name.is_empty(), "pipeline name is required");
@@ -213,11 +250,20 @@ where
             "managed pipeline requires explicit authoring commands"
         );
         validate_pipeline_structure(&input.definition)?;
+        self.executable_capabilities
+            .materialize(&mut input.definition)?;
+        let source_pins = self
+            .executable_capabilities
+            .source_pins(&input.definition)?;
         self.compile_composition(
             input.tenant_id,
             input.pipeline_id,
             &snapshot.revision_id,
-            &input.definition,
+            CompilationInput {
+                definition: &input.definition,
+                source_pins: &source_pins,
+                activation_epochs: &state.capability_activations,
+            },
             PipelineValidation::Draft,
         )
         .await?;
@@ -237,6 +283,7 @@ where
             owner_id: input.owner_id.to_owned(),
             published_revision_id,
             definition: input.definition,
+            source_pins,
             author_id: input.author.to_owned(),
             message: input.message.to_owned(),
             created_at_ms,
@@ -365,7 +412,7 @@ where
             tenant_id,
             pipeline_id,
             revision_id,
-            &candidate.definition,
+            CompilationInput::from_record(candidate, &pinned.state),
             PipelineValidation::Release,
         )
         .await?;
@@ -513,7 +560,7 @@ where
                 tenant_id,
                 pipeline_id,
                 revision_id,
-                &record.definition,
+                CompilationInput::from_record(&record, &snapshot.state),
                 validation,
             )
             .await?;
@@ -527,13 +574,37 @@ where
         tenant_id: &str,
         pipeline_id: &str,
         revision_id: &str,
-        definition: &Value,
+        input: CompilationInput<'_>,
         validation: PipelineValidation,
     ) -> Result<Value> {
+        let CompilationInput {
+            definition,
+            source_pins,
+            activation_epochs,
+        } = input;
+        let mut linked_activations = std::collections::BTreeMap::new();
         let mut pending = crate::composition::references(definition)?;
         let mut definitions = std::collections::BTreeMap::new();
+        let mut child_sources: std::collections::BTreeMap<
+            _,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        if validation != PipelineValidation::Draft {
+            ensure!(
+                self.executable_capabilities.source_pins(definition)? ==
+                    *source_pins,
+                "Executable source release differs from the immutable revision"
+            );
+        }
         while let Some(reference) = pending.pop() {
             let key = (reference.pipeline_id, reference.revision_id);
+            let receiving = reference.input_source;
+            if let Some(selected) = child_sources.get(&key) {
+                ensure!(
+                    !selected.contains(&receiving),
+                    "A pipeline transfer cannot replace executable source admission"
+                );
+            }
             if definitions.contains_key(&key) {
                 continue;
             }
@@ -550,7 +621,18 @@ where
                 .remove(child_id)
                 .filter(|record| record.deleted_at_ms.is_none())
                 .context("Referenced pipeline unavailable")?;
+            let current_pins = self
+                .executable_capabilities
+                .source_pins(&child.definition)?;
+            ensure!(
+                !current_pins.contains_key(&receiving),
+                "A pipeline transfer cannot replace executable source admission"
+            );
             if validation != PipelineValidation::Draft {
+                ensure!(
+                    current_pins == child.source_pins,
+                    "Executable source release differs from the immutable revision"
+                );
                 self.validate_pipeline_bindings(
                     tenant_id,
                     &snapshot.state,
@@ -559,24 +641,78 @@ where
                     validation,
                 )
                 .await?;
+                linked_activations
+                    .entry(child_revision.clone())
+                    .or_insert(snapshot.state.capability_activations);
             }
             pending.extend(crate::composition::references(&child.definition)?);
+            child_sources.insert(
+                key.clone(),
+                current_pins
+                    .into_keys()
+                    .collect::<std::collections::BTreeSet<_>>(),
+            );
             definitions.insert(key, child.definition);
         }
-        crate::composition::compile(
+        let mut compiled = crate::composition::compile(
             pipeline_id,
             revision_id,
             definition,
             &definitions,
-        )
+        )?;
+        let has_executable_binding = compiled
+            .get("pipeline")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                steps.iter().any(|step| {
+                    step.get("capability_binding")
+                        .is_some_and(|binding| !binding.is_null()) ||
+                        step.get(RESOURCE_RESOLVER_FIELD).is_some()
+                })
+            });
+        if validation != PipelineValidation::Draft &&
+            (has_executable_binding || !source_pins.is_empty())
+        {
+            let current = self.store.load(tenant_id, None).await?;
+            self.executable_capabilities.verify_activation(
+                &compiled,
+                activation_epochs,
+                &linked_activations,
+                &current.state.capability_activations,
+            )?;
+            let mut projected_bytes = 0usize;
+            for source in compiled
+                .get_mut("sources")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(approved) =
+                    self.executable_capabilities.source_selection(source)?
+                {
+                    let release = approved.source()?;
+                    projected_bytes = projected_bytes
+                        .saturating_add(release.avro_json().len());
+                    ensure!(
+                        projected_bytes <= MAX_PROJECTED_SOURCE_SCHEMA_BYTES,
+                        "Compiled executable source schemas exceed byte limit"
+                    );
+                    release.compile_source(source)?;
+                }
+            }
+        }
+        Ok(compiled)
     }
 
     /// Resolves production pipelines to their immutable published revisions.
     ///
+    /// Releases pinned to retired activation epochs are omitted from runtime
+    /// discovery.
+    ///
     /// # Errors
     ///
     /// Returns an error if the tenant ID is invalid, its head cannot be read,
-    /// or any selected published revision cannot be loaded or compiled.
+    /// or any selected revision fails validation for another reason.
     pub async fn list_published_pipelines(
         &self,
         tenant_id: &str,
@@ -584,19 +720,23 @@ where
     ) -> Result<Vec<PipelineView>> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
         let current = self.store.load(tenant_id, None).await?;
-        let published: Vec<(String, String)> = current
-            .state
-            .pipelines
-            .into_values()
-            .filter_map(|pipeline| {
-                pipeline
-                    .published_revision_id
-                    .map(|revision| (pipeline.pipeline_id, revision))
-            })
-            .take(limit.min(100))
-            .collect();
-        let mut result = Vec::with_capacity(published.len());
+        let limit = limit.min(100);
+        let mut result =
+            Vec::with_capacity(limit.min(current.state.pipelines.len()));
+        let published =
+            current
+                .state
+                .pipelines
+                .into_values()
+                .filter_map(|pipeline| {
+                    pipeline
+                        .published_revision_id
+                        .map(|revision| (pipeline.pipeline_id, revision))
+                });
         for (pipeline_id, revision) in published {
+            if result.len() == limit {
+                break;
+            }
             let record = self
                 .compile_pipeline_revision(
                     tenant_id,
@@ -604,11 +744,15 @@ where
                     &revision,
                     PipelineValidation::Runtime,
                 )
-                .await?;
-            result.push(PipelineView {
-                head_revision_id: revision,
-                record,
-            });
+                .await;
+            match record {
+                Ok(record) => result.push(PipelineView {
+                    head_revision_id: revision,
+                    record,
+                }),
+                Err(error) if error.is::<PipelineReleaseRetired>() => {},
+                Err(error) => return Err(error),
+            }
         }
         Ok(result)
     }
@@ -622,6 +766,7 @@ where
         validation: PipelineValidation,
     ) -> Result<()> {
         validate_pipeline(definition, &bindings_for(state, pipeline_id))?;
+        self.executable_capabilities.validate(definition)?;
         let pins = state
             .bindings
             .values()
@@ -636,6 +781,13 @@ where
         }
         if validation == PipelineValidation::Release {
             self.check_active_gol_bindings(tenant, pins).await?;
+            self.check_published_resource_resolvers(
+                tenant,
+                state,
+                pipeline_id,
+                definition,
+            )
+            .await?;
         }
         Ok(())
     }

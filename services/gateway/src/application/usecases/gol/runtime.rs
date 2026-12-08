@@ -8,7 +8,9 @@ use galadril_ontology::authorization::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::receipts::CommandHandoff;
+use super::receipts::{
+    AttachmentClaim, CommandHandoff, CommandInputDigest, NativeCapability,
+};
 
 /// Payload-free errors prevent disclosure of private dependency metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,9 @@ pub(crate) struct ResumeRequest {
     pub source_object_id: String,
     pub command_id: uuid::Uuid,
     pub lineage: String,
+    #[serde(default)]
+    pub require_exact_handoff: bool,
+    pub(super) input_digest: Option<CommandInputDigest>,
 }
 
 #[derive(Deserialize)]
@@ -74,11 +79,100 @@ pub(crate) struct ResumeRequest {
 pub(crate) enum RuntimeOpenRequest {
     Open(RuntimeRequest),
     Resume(ResumeRequest),
+    Checkpoint(StageCheckpointRequest),
 }
 
 #[derive(Serialize)]
 pub(crate) struct ResumeResponse {
     pub admission: String,
+}
+
+/// Completes a calculation's provenance before a durable result is committed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct IssueCheckpointRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub admission: String,
+    pub context_id: String,
+    pub command_id: uuid::Uuid,
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RestoreCheckpointRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub command_id: uuid::Uuid,
+    pub checkpoint: String,
+    pub command_proof_hash: [u8; 32],
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
+/// Exact business input that the ingress had Gateway attest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct NativeRunning {
+    pub lineage: String,
+    pub input_digest: CommandInputDigest,
+    /// Exact Kafka attempt, starting at zero.
+    pub attempt: u32,
+    pub capability: NativeCapability,
+}
+
+/// Private recovery may seal the recomputed result for broker release only.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SealNativeRecoveryRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub command_id: uuid::Uuid,
+    pub(super) input_digest: CommandInputDigest,
+    pub(super) capability: NativeCapability,
+    /// Exact Kafka attempt, starting at zero.
+    pub attempt: u32,
+    pub command_proof_hash: [u8; 32],
+    pub native_authorization: String,
+    pub result_hash: [u8; 32],
+    pub transfer_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "checkpointAction", rename_all = "snake_case")]
+pub(crate) enum StageCheckpointRequest {
+    AuthorizeLookup(ResumeRequest),
+    Issue(IssueCheckpointRequest),
+    Restore(RestoreCheckpointRequest),
+    SealNativeRecovery(SealNativeRecoveryRequest),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum StageCheckpointResponse {
+    Lookup {
+        allowed: bool,
+        #[serde(
+            rename = "inputVerified",
+            skip_serializing_if = "Option::is_none"
+        )]
+        input_verified: Option<bool>,
+    },
+    Issue {
+        checkpoint: String,
+    },
+    Restore(ResumeResponse),
 }
 
 /// The worker transport represents only intents implemented by the effect
@@ -124,6 +218,78 @@ pub(super) enum EffectSubject<'a> {
     SourceTransfer,
 }
 
+/// Correlates a scoped transfer with a single attachment in the admitted mail.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct MailAttachmentRequest {
+    pub index: usize,
+    pub source_key: String,
+    pub sha256: String,
+    pub receiver: Option<AttachmentCall>,
+}
+
+/// The exact one-use transport correlation supplied at effect admission.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AttachmentCall {
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttachmentReceiverAction {
+    Consume,
+    Finish,
+}
+
+/// Only the dedicated Scribe authentication path may decode this request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AttachmentReceiverRequest {
+    pub action: AttachmentReceiverAction,
+    pub grant: String,
+    pub tenant_id: String,
+    pub source_key: String,
+    pub sha256: String,
+    pub mime: String,
+    pub request_id: String,
+    pub deadline_ms: i64,
+}
+
+impl AttachmentReceiverRequest {
+    pub(super) fn into_claim(
+        self,
+    ) -> (AttachmentReceiverAction, String, AttachmentClaim) {
+        (
+            self.action,
+            self.grant,
+            AttachmentClaim {
+                tenant_id: self.tenant_id,
+                source_key: self.source_key,
+                sha256: self.sha256,
+                mime: self.mime,
+                request_id: self.request_id,
+                deadline_ms: self.deadline_ms,
+            },
+        )
+    }
+}
+
+impl MailAttachmentRequest {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.index < 32 &&
+                (1..=1024).contains(&self.source_key.len()) &&
+                self.sha256.len() == 64 &&
+                self.sha256.bytes().all(|byte| byte.is_ascii_digit() ||
+                    (b'a'..=b'f').contains(&byte)),
+            RuntimeError::Invalid
+        );
+        Ok(())
+    }
+}
+
 /// Every operation in a transaction is checked before any effect begins.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -137,6 +303,7 @@ pub(crate) struct RequestedEffect {
     pub receipt: Option<String>,
     pub(super) handoff: Option<CommandHandoff>,
     pub(super) read_fields: Option<Vec<String>>,
+    pub(super) mail_attachment: Option<MailAttachmentRequest>,
 }
 
 impl RequestedEffect {
@@ -148,6 +315,21 @@ impl RequestedEffect {
             (None, EffectOperation::Transfer) => EffectSubject::SourceTransfer,
             (None, _) => anyhow::bail!("GOL concrete instance is required"),
         };
+
+        if let Some(attachment) = &self.mail_attachment {
+            attachment.validate()?;
+            ensure!(
+                matches!(subject, EffectSubject::SourceTransfer) &&
+                    self.target == "documents.attachments::Attachment" &&
+                    self.destination == "llm" &&
+                    self.purpose == "extraction" &&
+                    self.proposal.is_none() &&
+                    self.receipt.is_none() &&
+                    self.handoff.is_none() &&
+                    self.read_fields.is_none(),
+                RuntimeError::Invalid
+            );
+        }
 
         if let Some(handoff) = &self.handoff {
             ensure!(
@@ -164,6 +346,28 @@ impl RequestedEffect {
         }
 
         Ok(subject)
+    }
+
+    /// Frozen stages may release only the admitted source to the same broker
+    /// target.
+    pub(super) fn is_checkpoint_release(&self, transfer_target: &str) -> bool {
+        self.target == transfer_target && self.is_broker_source_transfer()
+    }
+
+    /// The running notification must not create another command handoff.
+    pub(super) fn is_native_running(&self) -> bool {
+        self.handoff.is_none() && self.is_broker_source_transfer()
+    }
+
+    fn is_broker_source_transfer(&self) -> bool {
+        self.operation == EffectOperation::Transfer &&
+            self.destination == "kafka" &&
+            self.purpose == "pipeline_dispatch" &&
+            self.instance_id.is_none() &&
+            self.proposal.is_none() &&
+            self.receipt.is_none() &&
+            self.read_fields.is_none() &&
+            self.mail_attachment.is_none()
     }
 
     /// Selects fields only after the caller treats the whole proposal as
@@ -216,9 +420,51 @@ pub(crate) struct BeginEffects {
     pub effects: Vec<RequestedEffect>,
     #[serde(default)]
     pub select_readable: bool,
+    pub(super) native_running: Option<NativeRunning>,
+}
+
+/// Authenticated workload role for private effect requests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectAuthority {
+    Worker,
+    BrokerIssuer,
 }
 
 impl BeginEffects {
+    fn input_handoffs(&self) -> impl Iterator<Item = &CommandHandoff> {
+        self.effects
+            .iter()
+            .filter_map(|effect| effect.handoff.as_ref())
+            .filter(|handoff| handoff.input_digest.is_some())
+    }
+
+    pub(super) fn attests_input(&self) -> bool {
+        self.input_handoffs().next().is_some()
+    }
+
+    /// The controller can attest only the active recipient's broker input.
+    pub(super) fn require_handoff_issuer(
+        &self,
+        authority: EffectAuthority,
+    ) -> Result<()> {
+        if authority != EffectAuthority::Worker &&
+            self.effects
+                .iter()
+                .any(|effect| effect.mail_attachment.is_some())
+        {
+            return Err(RuntimeError::Denied.into());
+        }
+        if self.input_handoffs().any(|handoff| {
+            authority != EffectAuthority::BrokerIssuer ||
+                self.effects.len() != 1 ||
+                handoff.block_id != self.block_id
+        }) {
+            return Err(RuntimeError::Denied.into());
+        }
+
+        Ok(())
+    }
+
     /// Bounds effect admission before any lease or authorization work.
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
@@ -236,6 +482,16 @@ impl BeginEffects {
                 }),
             "GOL read selection requires signed values"
         );
+        if self
+            .effects
+            .iter()
+            .any(|effect| effect.mail_attachment.is_some())
+        {
+            let [effect] = self.effects.as_slice() else {
+                anyhow::bail!(RuntimeError::Invalid);
+            };
+            effect.subject()?;
+        }
         Ok(())
     }
 }
@@ -298,6 +554,10 @@ pub(crate) struct EffectResponse {
     pub receipts: Vec<Option<String>>,
     #[serde(rename = "allowedReads", skip_serializing_if = "Option::is_none")]
     pub allowed_reads: Option<Vec<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_authorization: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_grant: Option<String>,
 }
 
 #[cfg(test)]
@@ -305,6 +565,36 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn runtime_resume_preserves_legacy_wire_and_accepts_explicit_exact_scope()
+    -> Result<()> {
+        let mut wire = json!({
+            "tenantId": "tenant",
+            "pipelineId": "causal",
+            "pipelineRevisionId": "immutable",
+            "blockId": "forecast",
+            "sourceObjectId": "raw:tenant/raw/source",
+            "commandId": "71838468-7c41-547a-a8a9-c17e82e77c2c",
+            "lineage": "server-proof"
+        });
+        let RuntimeOpenRequest::Resume(legacy) =
+            serde_json::from_value(wire.clone())?
+        else {
+            anyhow::bail!("Expected a legacy resume request");
+        };
+        assert!(!legacy.require_exact_handoff);
+
+        wire.as_object_mut()
+            .context("Expected a worker resume body")?
+            .insert("requireExactHandoff".to_owned(), json!(true));
+        let RuntimeOpenRequest::Resume(exact) = serde_json::from_value(wire)?
+        else {
+            anyhow::bail!("Expected an exact resume request");
+        };
+        assert!(exact.require_exact_handoff);
+        Ok(())
+    }
 
     #[test]
     fn worker_metadata_projection_cannot_escape_the_declared_binding()
@@ -395,6 +685,303 @@ mod tests {
             assert!(missing.subject().is_err());
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn exact_input_handoffs_require_an_authenticated_broker_issuer()
+    -> Result<()> {
+        let wire = json!({
+            "tenantId":"tenant_a", "pipelineId":"pipeline",
+            "pipelineRevisionId":"revision", "blockId":"stage",
+            "sourceObjectId":"raw:tenant_a/source", "admission":"admission",
+            "contextId":"context", "generationId":"generation",
+            "effects":[{
+                "operation":"transfer", "target":"example::Observation",
+                "destination":"kafka", "purpose":"pipeline_dispatch",
+                "handoff":{
+                    "blockId":"stage", "commandId":uuid::Uuid::from_u128(42),
+                    "inputDigest":{"version":1,"sha256":"a5".repeat(32)}
+                }
+            }]
+        });
+        let mut input: BeginEffects = serde_json::from_value(wire)?;
+        assert!(input.attests_input());
+        assert!(
+            input
+                .require_handoff_issuer(EffectAuthority::Worker)
+                .is_err()
+        );
+        input.require_handoff_issuer(EffectAuthority::BrokerIssuer)?;
+        input.block_id = "another-stage".into();
+        assert!(
+            input
+                .require_handoff_issuer(EffectAuthority::BrokerIssuer)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_running_and_recovery_accept_the_same_zero_based_attempt()
+    -> Result<()> {
+        let digest = json!({"version": 1, "sha256": "a5".repeat(32)});
+        let running = |attempt: i64| {
+            json!({
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "admission":"admission",
+                "contextId":"context", "generationId":"generation",
+                "effects":[{"operation":"transfer", "target":"example::Observation",
+                            "destination":"kafka", "purpose":"pipeline_dispatch"}],
+                "nativeRunning":{"lineage":"proof", "inputDigest":digest,
+                                 "attempt":attempt, "capability":"filter"}
+            })
+        };
+        let recovery = |attempt: i64| {
+            json!({
+                "checkpointAction":"seal_native_recovery",
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "commandId":uuid::Uuid::from_u128(42),
+                "inputDigest":digest, "attempt":attempt, "capability":"filter",
+                "commandProofHash":vec![0; 32], "nativeAuthorization":"baseline",
+                "resultHash":vec![1; 32], "transferTarget":"example::Observation"
+            })
+        };
+
+        for attempt in [0, u32::MAX] {
+            let EffectRequest::Begin(begin) =
+                serde_json::from_value(running(attempt.into()))?
+            else {
+                anyhow::bail!("Expected a Native running effect");
+            };
+            begin.validate()?;
+            assert_eq!(
+                begin
+                    .native_running
+                    .context("Missing Native running input")?
+                    .attempt,
+                attempt
+            );
+            let RuntimeOpenRequest::Checkpoint(
+                StageCheckpointRequest::SealNativeRecovery(seal),
+            ) = serde_json::from_value(recovery(attempt.into()))?
+            else {
+                anyhow::bail!("Expected a Native recovery seal request");
+            };
+            assert_eq!(seal.attempt, attempt);
+        }
+        for invalid in [-1, i64::from(u32::MAX) + 1] {
+            assert!(
+                serde_json::from_value::<EffectRequest>(running(invalid))
+                    .is_err()
+            );
+            assert!(
+                serde_json::from_value::<RuntimeOpenRequest>(recovery(
+                    invalid
+                ))
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_actions_have_distinct_private_wire_shapes() -> Result<()> {
+        let scope = || {
+            json!({
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "commandId":uuid::Uuid::from_u128(42)
+            })
+        };
+        let with_fields = |fields: serde_json::Value| -> Result<_> {
+            let mut value = scope();
+            value.as_object_mut().context("missing scope")?.extend(
+                fields.as_object().context("missing action fields")?.clone(),
+            );
+            Ok(value)
+        };
+        let lookup = with_fields(json!({
+            "checkpointAction":"authorize_lookup", "lineage":"proof"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(lookup)?,
+            RuntimeOpenRequest::Checkpoint(
+                StageCheckpointRequest::AuthorizeLookup(_)
+            )
+        ));
+        let exact_lookup = with_fields(json!({
+            "checkpointAction":"authorize_lookup",
+            "lineage":"proof",
+            "inputDigest":{"version":1,"sha256":"a5".repeat(32)}
+        }))?;
+        let RuntimeOpenRequest::Checkpoint(
+            StageCheckpointRequest::AuthorizeLookup(exact),
+        ) = serde_json::from_value::<RuntimeOpenRequest>(exact_lookup)?
+        else {
+            anyhow::bail!("Expected an exact input lookup");
+        };
+        assert!(exact.input_digest.is_some());
+        let issue = with_fields(json!({
+            "checkpointAction":"issue", "admission":"admission",
+            "contextId":"context", "resultHash": vec![0; 32],
+            "transferTarget":"example::Observation"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(issue)?,
+            RuntimeOpenRequest::Checkpoint(StageCheckpointRequest::Issue(_))
+        ));
+        let restore = with_fields(json!({
+            "checkpointAction":"restore", "checkpoint":"proof",
+            "commandProofHash":vec![1; 32], "resultHash":vec![0; 32],
+            "transferTarget":"example::Observation"
+        }))?;
+        assert!(matches!(
+            serde_json::from_value::<RuntimeOpenRequest>(restore)?,
+            RuntimeOpenRequest::Checkpoint(StageCheckpointRequest::Restore(_))
+        ));
+
+        let invalid = with_fields(json!({
+            "checkpointAction":"authorize_lookup", "lineage":"proof", "admission":"extra"
+        }))?;
+        assert!(
+            serde_json::from_value::<RuntimeOpenRequest>(invalid).is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(StageCheckpointResponse::Lookup {
+                allowed: true,
+                input_verified: None,
+            })?,
+            json!({"allowed":true})
+        );
+        assert_eq!(
+            serde_json::to_value(StageCheckpointResponse::Lookup {
+                allowed: true,
+                input_verified: Some(true),
+            })?,
+            json!({"allowed":true,"inputVerified":true})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sealed_stage_can_only_release_the_original_source_to_its_broker_target()
+    -> Result<()> {
+        let wire = json!({
+            "operation": "transfer",
+            "target": "example::Observation",
+            "destination": "kafka",
+            "purpose": "pipeline_dispatch",
+        });
+        let accepted: RequestedEffect = serde_json::from_value(wire.clone())?;
+        assert!(accepted.is_checkpoint_release("example::Observation"));
+        assert!(!accepted.is_checkpoint_release("example::Other"));
+        for changed in [
+            json!({"operation":"read"}),
+            json!({"operation":"write"}),
+            json!({"destination":"other"}),
+            json!({"instanceId":"document"}),
+            json!({"proposal":{"private":"field"}}),
+            json!({"receipt":"other-proof"}),
+            json!({"readFields":["private"]}),
+        ] {
+            let mut effect = wire.clone();
+            effect
+                .as_object_mut()
+                .context("missing effect object")?
+                .extend(
+                    changed
+                        .as_object()
+                        .context("missing override object")?
+                        .clone(),
+                );
+            let rejected: RequestedEffect = serde_json::from_value(effect)?;
+            assert!(!rejected.is_checkpoint_release("example::Observation"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn mail_attachment_requires_one_exact_transfer_without_discretionary_authority()
+    -> Result<()> {
+        let wire = json!({
+            "tenantId": "tenant", "pipelineId": "pipeline",
+            "pipelineRevisionId": "revision", "blockId": "block",
+            "sourceObjectId": "raw:tenant/raw/email/trigger", "admission": "admission",
+            "contextId": "context", "generationId": "generation",
+            "effects": [{
+                "operation": "transfer", "target": "documents.attachments::Attachment",
+                "destination": "llm", "purpose": "extraction",
+                "mailAttachment": {
+                    "index": 0, "sourceKey": "tenant/raw/email/attachment",
+                    "sha256": "a".repeat(64),
+                }
+            }]
+        });
+        let accepted: BeginEffects = serde_json::from_value(wire.clone())?;
+        accepted.validate()?;
+        accepted.require_handoff_issuer(EffectAuthority::Worker)?;
+        assert!(
+            accepted
+                .require_handoff_issuer(EffectAuthority::BrokerIssuer)
+                .is_err()
+        );
+        let (first, _) =
+            accepted.effects.split_first().context("missing effect")?;
+        assert!(first.subject().is_ok());
+        assert!(
+            !first.is_checkpoint_release("documents.attachments::Attachment")
+        );
+
+        for altered in [
+            json!({"operation":"read"}),
+            json!({"destination":"kafka"}),
+            json!({"purpose":"pipeline_dispatch"}),
+            json!({"target":"communication.mail::Message"}),
+            json!({"instanceId":"caller-resource"}),
+            json!({"proposal":{"private":"field"}}),
+            json!({"receipt":"extraneous-proof"}),
+            json!({"readFields":["name"]}),
+            json!({"mailAttachment":{"index":32,"sourceKey":"invalid","sha256":"a".repeat(64)}}),
+            json!({"mailAttachment":{"index":1,"sourceKey":"invalid","sha256":"z".repeat(64)}}),
+        ] {
+            let mut effect = wire
+                .get("effects")
+                .and_then(Value::as_array)
+                .and_then(|values| values.first())
+                .cloned()
+                .context("missing fixture")?;
+            effect
+                .as_object_mut()
+                .context("invalid effect fixture")?
+                .extend(
+                    altered.as_object().context("invalid change")?.clone(),
+                );
+            let mut request = wire.clone();
+            *request.get_mut("effects").context("missing array")? =
+                json!([effect]);
+            let checked: BeginEffects = serde_json::from_value(request)?;
+            assert!(
+                checked.validate().is_err(),
+                "accepted an unsupported attachment effect"
+            );
+        }
+        let mut duplicate = wire;
+        let effects = duplicate
+            .get_mut("effects")
+            .and_then(Value::as_array_mut)
+            .context("missing mutable fixture effects")?;
+        effects.push(
+            effects
+                .first()
+                .cloned()
+                .context("missing original effect")?,
+        );
+        let invalid: BeginEffects = serde_json::from_value(duplicate)?;
+        assert!(invalid.validate().is_err());
         Ok(())
     }
 

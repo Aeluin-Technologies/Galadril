@@ -51,19 +51,17 @@ request additional consent.
 
 ## Workspace tools
 
-`https://mcp.gravitalia.com/` exposes legal search, mailbox reads, draft preparation,
-email review, authorized data search, template discovery and management, LaTeX
-compilation and job publication. Tool arguments have bounded schemas. Gateway
-derives the actor and tenant from verified identity, then checks current IAM for
-every operation. An OAuth scope is an additional restriction, never an IAM grant.
+`https://mcp.gravitalia.com/` exposes legal search, authorized data search,
+template discovery and management, LaTeX compilation and job publication. Tool
+arguments have bounded schemas. Gateway derives the actor and tenant from
+verified identity, then checks current IAM for every operation. An OAuth scope
+places an additional restriction on the existing IAM grant.
 
 | Scope | Operations |
 | --- | --- |
 | `workspace:use` | Required for this MCP resource |
 | `legal:read` | Search public law and verify citations against Légifrance |
-| `email:read` | Accessible accounts, contacts, messages, threads and attachments |
-| `email:write` | Prepare drafts and request review of an exact revision |
-| `documents:read` | Read permitted templates; attach an authorized stored file |
+| `documents:read` | Read permitted templates and request a document signature review |
 | `documents:write` | Manage templates, compile and publish artifacts |
 | `data:read` | Permission-filtered indexed data search |
 
@@ -78,24 +76,6 @@ Set `MCP_PUBLIC_ORIGIN` to the public HTTPS origin, for example
 `https://mcp.example:8443`. Set each resource path in `MCP_NAMESPACES`.
 Startup rejects a path prefix on the origin so OAuth audiences and the MCP
 router use the same path.
-
-### Sending email
-
-1. Read accessible accounts and, for replies, the original message/thread.
-2. Save the draft. Existing drafts require their current revision. Generated PDF
-   attachments can be supplied by `file_ids`, with `documents:read`: Gateway
-   transfers their checked bytes directly to the encrypted draft store. Results
-   contain attachment metadata, never the PDF bytes or private compiler bindings.
-3. Show the sender, recipients, message and attachments for approval in the
-   connected app. Call `send_email` with the exact approved revision.
-4. If **Require email approval in Galadril** is enabled in Account, the tool
-   returns `approval_required` and a review link. The user confirms that
-   revision in their Galadril session.
-
-Gateway trusts OAuth MCP clients to obtain approval in their own interface
-when the account setting is off. The mail service checks mailbox permissions
-and the exact draft revision before delivery. Editing a draft invalidates the
-prior revision, and repeating a completed send returns its status.
 
 ### Compiling documents
 
@@ -120,7 +100,7 @@ metadata and reports that it cannot provide a download link.
 ## Pengolo transport
 
 The shipped Compose configuration sets `SCRIBE_WORKSPACE_MCP_URL`. Workspace
-operations then go through this MCP, including mail, templates, compilation,
+operations then go through this MCP, including templates, compilation,
 retrieval and public Web search. Local UI adapters retain question cards and
 progress events. Execution checkpoints and conversation memory remain on their
 internal control channel. An MCP error never triggers a second native execution
@@ -200,7 +180,6 @@ installation and MCP resource discovery do not grant access to workspace data.
 | --- | --- |
 | SEP-414 | The native MCP client places W3C trace context in request metadata. Workspace operations continue that trace into Gateway over HTTP. Baggage stays at the incoming boundary. |
 | SEP-986, SEP-1303, SEP-1613 | Keep existing tool names and typed request schemas stable. Invalid arguments must return a tool error before Gateway is invoked. |
-| SEP-1330, SEP-1036 | The authorized Galadril review link remains the out-of-band confirmation path for email accounts with review enabled. Protocol elicitation remains pending. |
 | SEP-1024 | Applies to installing locally executable MCP servers on the client. This plugin connects to a remote HTTPS endpoint. |
 | SEP-1577 | Galadril research uses its own model runtime. |
 | SEP-1686, SEP-2663 | Compilation has durable job handles through `compile_document` and `document_job`. The standard Tasks extension and durable legal research through the external MCP catalogue remain pending. |

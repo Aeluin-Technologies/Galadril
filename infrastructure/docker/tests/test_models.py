@@ -15,6 +15,7 @@ from unittest.mock import patch
 from infrastructure.dev.galadril_dev.bootstrap import Bootstrap
 from infrastructure.docker.tests.configuration import (
     compose_services,
+    load_json,
     mapping,
     records,
     strings,
@@ -265,22 +266,25 @@ class ComposeModelTest(unittest.TestCase):
             self.assertEqual(digest, shipped_digest)
         self.assertEqual(fixture.get("restart"), shipped["restart"])
 
-    def test_production_topology_has_explicit_names_and_one_local_ray(
-        self,
-    ) -> None:
-        shipped = model("infrastructure/docker/docker-compose.yaml")
+    def test_shipped_topology_bootstraps_ingress_and_local_roles(self) -> None:
+        path = "infrastructure/docker/docker-compose.yaml"
+        shipped = model(path)
         for name, service in shipped.items():
             with self.subTest(service=name):
                 self.assertTrue(service.get("container_name"))
-        self.assertNotIn("ray-head", shipped)
-        self.assertNotIn("ray-gpu-worker", shipped)
         self.assertEqual(
             sorted(name for name in shipped if name.startswith("vision")),
-            ["vision"],
+            ["vision", "vision-authz-relay", "vision-postgres-admin"],
         )
+        configured = model(path, profiles=("vision-local-worker",))
         self.assertEqual(
-            strings(shipped["vision"]["command"])[-2:], ["--role", "all"]
+            strings(configured["vision-worker"]["command"]),
+            ["/etc/galadril/vision.json"],
         )
+        self.assertNotIn(
+            "utils-email-tracker", model(path, profiles=("email-tracking",))
+        )
+        self.assertNotIn("ray-head", configured)
 
     def test_e2e_without_email_does_not_inherit_private_worker_keys(
         self,
@@ -320,19 +324,14 @@ class ComposeModelTest(unittest.TestCase):
                 self.assertIn("mcp", mapping(fixture["scribe"]["depends_on"]))
 
     def test_vision_uses_shared_loopback_for_private_gol_requests(self) -> None:
-        """Keeps the GOL worker channel on Envoy's loopback-only listener."""
-        for path in (
-            "infrastructure/docker/docker-compose.yaml",
-            "tests/e2e/environment/compose.yaml",
-        ):
-            with self.subTest(path=path):
-                vision = model(path)["vision"]
-                environment = mapping(vision["environment"])
-                self.assertEqual(vision["network_mode"], "service:api-proxy")
-                self.assertEqual(
-                    environment.get("GOL_GATEWAY_ENDPOINT"),
-                    "http://127.0.0.1:8082",
-                )
+        """Keeps both Vision controller roles on Envoy's loopback-only listener."""
+        path = "infrastructure/docker/docker-compose.yaml"
+        shipped = model(path, profiles=("vision-local-worker",))
+        for role in ("vision", "vision-worker"):
+            self.assertEqual(shipped[role]["network_mode"], "service:api-proxy")
+        config = load_json(ROOT / "infrastructure/docker/vision-ingress.json")
+        self.assertEqual(config["gateway_origin"], "http://127.0.0.1:8082")
+        self.assertEqual(config["registry_endpoint"], "http://127.0.0.1:50054")
 
     def test_proxy_settings_and_application_isolation_are_shared(self) -> None:
         shipped = model("infrastructure/docker/docker-compose.yaml")
@@ -345,7 +344,7 @@ class ComposeModelTest(unittest.TestCase):
                 [name for name in deployment if name.endswith("-proxy")],
                 ["api-proxy"],
             )
-        for name in ("gateway", "registry", "intake", "vision", "scribe"):
+        for name in ("gateway", "registry", "intake", "scribe"):
             with self.subTest(service=name):
                 shipped_dependencies = mapping(
                     shipped[name].get("depends_on", {})

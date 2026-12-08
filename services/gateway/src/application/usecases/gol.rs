@@ -3,12 +3,15 @@
 mod admission;
 mod effect_scope;
 mod host;
+mod native_settlement;
 mod receipts;
 pub(crate) mod runtime;
 mod snapshot;
 mod spicedb;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, metadata};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -30,6 +33,10 @@ use galadril_ontology::{
 use galadril_registry::deployment_file::DeploymentFile;
 use galadril_registry::gol::{GolAuthorityConfig, registered_json_mappings};
 use galadril_registry::grpc::RegistryClient;
+use host::document_delivery::DocumentTransfers;
+pub(crate) use host::document_delivery::{
+    DocumentReceiveOutcome, DocumentReceiverRequest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -40,6 +47,7 @@ use super::relationship_retry;
 use crate::application::ports::control_plane_store::{
     GolDisclosure, GolSummary,
 };
+use crate::application::ports::gol_native_settlements::NativeSettlements;
 use crate::application::ports::iam_store::IamStore;
 
 /// Keeps private worker evidence out of generic graph and search projections.
@@ -114,6 +122,10 @@ struct Backend {
     bucket: String,
     raw_bucket: String,
     worker_key: Option<ring::hmac::Key>,
+    handoff_issuer_key: Option<ring::hmac::Key>,
+    attachment_receiver_key: Option<ring::hmac::Key>,
+    document_receiver_key: Option<ring::hmac::Key>,
+    document_transfers: DocumentTransfers,
     signer: Option<receipts::ReceiptSigner>,
     provider: spicedb::SpiceDb,
     stores: RwLock<BTreeMap<String, BTreeMap<String, RemoteStore>>>,
@@ -128,6 +140,7 @@ pub struct GolService {
     backend: Option<Backend>,
     admissions: admission::AdmissionRegistry,
     workers: host::Workers,
+    native_settlements: Option<Arc<dyn NativeSettlements>>,
 }
 
 impl GolService {
@@ -186,25 +199,43 @@ impl GolService {
                     &authority,
                 )
                 .await?;
+                let worker_key = deployment_key(
+                    "GOL_WORKER_KEY_PATH",
+                    DeploymentFile::WorkerKey,
+                )?;
+                let signing_key = deployment_key(
+                    "GOL_EFFECT_KEY_PATH",
+                    DeploymentFile::EffectKey,
+                )?;
+                let handoff_issuer_key = handoff_issuer_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                )?;
+                let attachment_receiver_key = scribe_attachment_receiver_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                    handoff_issuer_key.as_ref(),
+                )?;
+                let document_receiver_key = scribe_document_receiver_key(
+                    worker_key.as_ref(),
+                    signing_key.as_ref(),
+                    handoff_issuer_key.as_ref(),
+                    attachment_receiver_key.as_ref(),
+                )?;
                 Some(Backend {
                     authority,
                     profile,
                     client,
                     bucket,
                     raw_bucket: storage.bucket.clone(),
-                    worker_key: deployment_key(
-                        "GOL_WORKER_KEY_PATH",
-                        DeploymentFile::WorkerKey,
-                    )?
-                    .map(|key| {
-                        ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key)
-                    }),
-                    signer: deployment_key(
-                        "GOL_EFFECT_KEY_PATH",
-                        DeploymentFile::EffectKey,
-                    )?
-                    .map(|key| receipts::ReceiptSigner::new(&key))
-                    .transpose()?,
+                    worker_key: worker_key.map(to_channel_key),
+                    handoff_issuer_key,
+                    attachment_receiver_key,
+                    document_receiver_key,
+                    document_transfers: DocumentTransfers::new(),
+                    signer: signing_key
+                        .map(|key| receipts::ReceiptSigner::new(&key))
+                        .transpose()?,
                     provider,
                     stores: RwLock::new(BTreeMap::new()),
                 })
@@ -224,7 +255,16 @@ impl GolService {
                 Duration::from_secs(900),
             )?,
             workers: host::Workers::new()?,
+            native_settlements: None,
         })
+    }
+
+    pub(crate) fn with_native_settlements(
+        mut self,
+        store: Arc<dyn NativeSettlements>,
+    ) -> Self {
+        self.native_settlements = Some(store);
+        self
     }
 
     /// Rechecks every metadata candidate even when its index pages are cached.
@@ -769,4 +809,145 @@ fn deployment_key(
         .map(|path| kind.read_key(Path::new(&path)))
         .transpose()
         .context("GOL deployment credential unavailable")
+}
+
+fn to_channel_key(key: [u8; 32]) -> ring::hmac::Key {
+    ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key)
+}
+
+/// The ingress-only key is absent from scientific worker mounts.
+fn handoff_issuer_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(bytes) = optional_channel_key(
+        "GOL_HANDOFF_AUTHORITY_KEY_PATH",
+        Path::new("/run/gol-handoff-secrets/issuer-key"),
+    )?
+    else {
+        return Ok(None);
+    };
+
+    ensure!(
+        worker.is_some_and(|worker| worker != &bytes) &&
+            signer.is_some_and(|signer| signer != &bytes),
+        "GOL handoff issuer requires independent deployment authority"
+    );
+
+    Ok(Some(to_channel_key(bytes)))
+}
+
+/// A key unique to the Scribe attachment receiver; absent means disabled.
+fn scribe_attachment_receiver_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(bytes) = optional_channel_key(
+        "GOL_SCRIBE_ATTACHMENT_KEY_PATH",
+        Path::new("/run/gol-scribe-attachment-secrets/receiver-key"),
+    )?
+    else {
+        return Ok(None);
+    };
+    select_scribe_attachment_key(bytes, worker, signer, issuer).map(Some)
+}
+
+fn select_scribe_attachment_key(
+    bytes: [u8; 32],
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+) -> Result<ring::hmac::Key> {
+    let key = to_channel_key(bytes);
+    let challenge = b"galadril.gol.independent-channel.v1";
+    let tag = ring::hmac::sign(&key, challenge);
+    ensure!(
+        worker.is_some_and(|worker| worker != &bytes) &&
+            signer.is_some_and(|signer| signer != &bytes) &&
+            issuer.is_none_or(|issuer| ring::hmac::verify(
+                issuer,
+                challenge,
+                tag.as_ref()
+            )
+            .is_err()),
+        "GOL Scribe attachment receiver requires independent deployment authority"
+    );
+    Ok(key)
+}
+
+/// The generic receiver is disabled without its own mounted credential.
+fn scribe_document_receiver_key(
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+    attachment: Option<&ring::hmac::Key>,
+) -> Result<Option<ring::hmac::Key>> {
+    let Some(bytes) = optional_channel_key(
+        "GOL_SCRIBE_DOCUMENT_RECEIVER_KEY_PATH",
+        Path::new("/run/gol-scribe-document-receiver-secrets/receiver-key"),
+    )?
+    else {
+        return Ok(None);
+    };
+    select_scribe_document_receiver_key(
+        bytes, worker, signer, issuer, attachment,
+    )
+    .map(Some)
+}
+
+fn select_scribe_document_receiver_key(
+    bytes: [u8; 32],
+    worker: Option<&[u8; 32]>,
+    signer: Option<&[u8; 32]>,
+    issuer: Option<&ring::hmac::Key>,
+    attachment: Option<&ring::hmac::Key>,
+) -> Result<ring::hmac::Key> {
+    let key = select_scribe_attachment_key(bytes, worker, signer, issuer)?;
+    let challenge = b"galadril.gol.independent-channel.v1";
+    let tag = ring::hmac::sign(&key, challenge);
+    ensure!(
+        attachment.is_none_or(|existing| ring::hmac::verify(
+            existing,
+            challenge,
+            tag.as_ref()
+        )
+        .is_err()),
+        "GOL document receiver requires independent deployment authority"
+    );
+    Ok(key)
+}
+
+fn optional_channel_key(
+    name: &str,
+    approved: &Path,
+) -> Result<Option<[u8; 32]>> {
+    let Some(path) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    ensure!(
+        path == approved.as_os_str() &&
+            metadata(approved).is_ok_and(|file| file.is_file()),
+        "GOL channel credential unavailable"
+    );
+    let mut file =
+        File::open(approved).context("GOL channel credential unavailable")?;
+    let metadata = file
+        .metadata()
+        .context("GOL channel credential unavailable")?;
+    ensure!(
+        metadata.is_file() && metadata.len() == 32,
+        "GOL channel credential unavailable"
+    );
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)
+        .context("GOL channel credential unavailable")?;
+    let mut overflow = [0; 1];
+    ensure!(
+        file.read(&mut overflow)
+            .context("GOL channel credential unavailable")? ==
+            0,
+        "GOL channel credential exceeds its byte budget"
+    );
+    Ok(Some(bytes))
 }

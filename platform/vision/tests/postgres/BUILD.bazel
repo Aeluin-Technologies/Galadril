@@ -18,8 +18,13 @@ py_test(
     deps = [
         "//platform/ontology/src/galadril_ontology",
         "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//platform/vision/src/galadril_vision/identity",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//licorne",  # keep: the same native resolver deployed by Vision
+        "@pip//psycopg",
+        "@pip//pydantic",
         "@pip//pytest",
         "@pip//testcontainers",
     ],
@@ -92,5 +97,29 @@ py_test(
     deps = [
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_identity_ownership",
+    size = "large",
+    srcs = ["test_identity_ownership.py"],
+    data = [
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/007_identity_runtime_fence.sql",
+    ],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        "@pip//anyio",  # keep: pytest plugin loaded at runtime
+        "@pip//psycopg",
+        "@pip//pytest",
+        "@pip//testcontainers",
     ],
 )

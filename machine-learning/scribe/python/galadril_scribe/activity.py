@@ -3,7 +3,6 @@
 import re
 from typing import Annotated, Literal
 
-from galadril_plugins.utils.models import ReplySource
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -30,29 +29,6 @@ WarningSource = Literal[
     "run_python",
     "tool",
 ]
-
-
-class EmailDraftActivity(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    type: Literal["email_draft"] = "email_draft"
-    id: Identifier
-    to: tuple[str, ...] = Field(min_length=1, max_length=20)
-    cc: tuple[str, ...] = Field(default=(), max_length=20)
-    bcc: tuple[str, ...] = Field(default=(), max_length=20)
-    subject: str = Field(min_length=1, max_length=998)
-    body: str = Field(min_length=1, max_length=16384)
-    reply_source: ReplySource | None = None
-
-    @model_validator(mode="after")
-    def valid_headers(self) -> "EmailDraftActivity":
-        if any(
-            "@" not in item
-            or len(item) > 320
-            or any(ord(c) < 32 or ord(c) == 127 for c in item)
-            for item in (*self.to, *self.cc, *self.bcc)
-        ) or any(ord(c) < 32 or ord(c) == 127 for c in self.subject):
-            raise ValueError("Invalid email proposal headers")
-        return self
 
 
 class WebSite(BaseModel):
@@ -217,8 +193,7 @@ Activity = Annotated[
     | WebResearchActivity
     | WarningActivity
     | BillingActivity
-    | PythonActivity
-    | EmailDraftActivity,
+    | PythonActivity,
     Field(discriminator="type"),
 ]
 activity_adapter: TypeAdapter[Activity] = TypeAdapter(Activity)

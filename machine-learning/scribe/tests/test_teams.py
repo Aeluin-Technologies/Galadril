@@ -943,80 +943,39 @@ async def test_unknown_team_or_incompatible_skill_rejected_before_admission() ->
 
 
 @pytest.mark.anyio
-async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() -> (
+async def test_normal_chat_keeps_authorized_evidence_without_mail_tools() -> (
     None
 ):
-    account, message = "a" * 32, "b" * 32
     calls: list[str] = []
     turn = 0
 
     def gateway(request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == "Bearer " + "a" * 64
         payload = _JSON_OBJECT.validate_json(request.content)
-        assert payload["operation"] == "email"
-        mail_request = _json_mapping(payload["request"])
-        operation = _json_text(mail_request["operation"])
-        calls.append(operation)
-        if operation == "accounts":
-            return httpx.Response(
-                200,
-                json=[
-                    {
-                        "id": account,
-                        "rights": ["read"],
-                        "config": {"address": "owner@example.org"},
-                    }
-                ],
-            )
-        if operation == "messages":
-            return httpx.Response(
-                200,
-                json={
-                    "items": [{"id": message}],
-                    "next_before": 0,
-                },
-            )
-        assert operation == "message"
-        assert mail_request["message"] == message
-        return httpx.Response(
-            200,
-            json={
-                "sender": "alex@example.org",
-                "subject": "Meeting",
-                "body": "Please confirm the meeting.",
-            },
-        )
+        assert payload["operation"] == "search"
+        calls.append(_json_text(payload["question"]))
+        return httpx.Response(200, json={"result": "Verified evidence."})
 
     async def response(
         messages: list[ModelMessage], info: AgentInfo
     ) -> ModelResponse:
         nonlocal turn
-        assert "Use search_emails for mailbox requests" in (
-            info.instructions or ""
-        )
-        assert {"search_emails", "read_email", "propose_email"}.issubset(
-            {tool.name for tool in info.function_tools}
-        )
-        steps = [
-            ToolCallPart("search_emails", {"query": "alex@example.org"}),
-            ToolCallPart(
-                "read_email", {"account": account, "message": message}
-            ),
-            ToolCallPart(
-                "propose_email",
-                {
-                    "to": [],
-                    "subject": "Re: Meeting",
-                    "body": "The meeting is confirmed.",
-                    "reply_source": {"account": account, "message": message},
-                },
-            ),
-        ]
-        if turn >= len(steps):
-            return ModelResponse(parts=[TextPart("Reply ready for review.")])
-        part = steps[turn]
+        assert "mailbox correspondence" not in (info.instructions or "")
+        assert {
+            "search_contacts",
+            "search_emails",
+            "read_email",
+            "propose_email",
+            "utils_mcp_email_email",
+        }.isdisjoint(tool.name for tool in info.function_tools)
         turn += 1
-        return ModelResponse(parts=[part])
+        if turn == 1:
+            return ModelResponse(
+                parts=[ToolCallPart("search", {"question": "Filing deadline"})]
+            )
+        return ModelResponse(
+            parts=[TextPart("The filing deadline is documented.")]
+        )
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(gateway)
@@ -1028,26 +987,18 @@ async def test_normal_chat_reads_mail_and_proposes_a_reply_without_tool_quota() 
             chunk
             async for chunk in runtime.stream(
                 RunRequest(
-                    prompt="Find Alex's message and prepare a reply.",
+                    prompt="Find the filing deadline evidence in the workspace.",
                     capability=SecretStr("a" * 64),
                 )
             )
         ]
     assert chunks[-1].kind == "completed"
-    assert calls == ["accounts", "messages", "message", "message"]
-    proposals = [
-        _JSON_OBJECT.validate_json(chunk.content)
+    assert calls == ["Filing deadline"]
+    assert all(
+        _JSON_OBJECT.validate_json(chunk.content).get("type") != "email_draft"
         for chunk in chunks
         if chunk.kind == "activity"
-        and _JSON_OBJECT.validate_json(chunk.content).get("type")
-        == "email_draft"
-    ]
-    assert len(proposals) == 1
-    assert proposals[0]["reply_source"] == {
-        "account": account,
-        "message": message,
-    }
-    assert proposals[0]["to"] == ["alex@example.org"]
+    )
 
 
 @pytest.mark.anyio

@@ -3,6 +3,7 @@
 pub mod access_store;
 pub mod attachment_store;
 pub mod audit_store;
+pub mod capability_activation;
 pub mod causal_store;
 pub mod control_plane_store;
 pub mod conversation_agent;
@@ -13,6 +14,7 @@ pub mod email;
 pub mod embedding_generator;
 pub mod entity_state_store;
 pub mod federation;
+pub(crate) mod gol_native_settlements;
 pub mod iam_store;
 pub mod pagination;
 pub mod pengolo_store;

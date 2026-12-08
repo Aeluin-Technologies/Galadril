@@ -1,8 +1,13 @@
 //! Typed public projections contain deployment metadata, never service
 //! configuration.
 
-use juniper::{FieldError, FieldResult, GraphQLEnum, GraphQLObject};
+use juniper::{
+    FieldError, FieldResult, GraphQLEnum, GraphQLInputObject, GraphQLObject,
+};
 
+use crate::application::ports::capability_activation::{
+    CapabilityActivationError, CapabilityActivationState,
+};
 use crate::application::usecases::capabilities::DiscoveryError;
 use crate::domain::capabilities::{
     CapabilityCatalog, CapabilityExecution, CapabilityKind, CapabilityOrigin,
@@ -104,6 +109,58 @@ pub struct Catalog {
     capabilities: Vec<Capability>,
 }
 
+#[derive(Clone, Copy, GraphQLEnum)]
+#[graphql(name = "ExecutableCapabilityActivationState")]
+pub(super) enum ActivationState {
+    Active,
+    Revoked,
+}
+
+impl From<ActivationState> for CapabilityActivationState {
+    fn from(state: ActivationState) -> Self {
+        match state {
+            ActivationState::Active => Self::Active,
+            ActivationState::Revoked => Self::Revoked,
+        }
+    }
+}
+
+#[derive(GraphQLInputObject)]
+#[graphql(name = "ExecutableCapabilityActivationInput")]
+pub(super) struct ActivationInput {
+    pub(super) capability_id: String,
+    pub(super) capability_version: String,
+    pub(super) state: ActivationState,
+    pub(super) expected_activation_revision: Option<String>,
+}
+
+#[derive(GraphQLObject)]
+#[graphql(name = "ExecutableCapabilityActivation")]
+pub(super) struct Activation {
+    pub(super) state: ActivationState,
+    pub(super) activation_revision: String,
+}
+
+pub(super) fn activation_error(
+    error: &CapabilityActivationError,
+) -> FieldError {
+    let (code, message) = match error {
+        CapabilityActivationError::InvalidSelection => (
+            "BAD_USER_INPUT",
+            "The executable capability release or activation revision is invalid.",
+        ),
+        CapabilityActivationError::Conflict => (
+            "CONFLICT",
+            "The executable capability activation has changed.",
+        ),
+        CapabilityActivationError::Unavailable => (
+            "CAPABILITY_ACTIVATION_UNAVAILABLE",
+            "Registry did not confirm the executable capability activation.",
+        ),
+    };
+    FieldError::new(message, juniper::graphql_value!({"code": code}))
+}
+
 pub fn discovery_error(error: DiscoveryError) -> FieldError {
     let code = match error {
         DiscoveryError::Forbidden => "FORBIDDEN",
@@ -112,27 +169,55 @@ pub fn discovery_error(error: DiscoveryError) -> FieldError {
     FieldError::new(error.to_string(), juniper::graphql_value!({"code": code}))
 }
 
-pub fn project(
+#[derive(Default)]
+pub(super) struct Filter<'a> {
+    pub(super) kind: Option<Kind>,
+    pub(super) plugin_id: Option<&'a str>,
+    pub(super) capability_id: Option<&'a str>,
+    pub(super) capability_version: Option<&'a str>,
+}
+
+pub(super) fn project(
     catalog: &CapabilityCatalog,
     target: CapabilityTarget,
-    kind: Option<Kind>,
-    plugin_id: Option<&str>,
+    filter: Filter<'_>,
 ) -> FieldResult<Catalog> {
-    if plugin_id.is_some_and(|value| value.is_empty() || value.len() > 64) {
+    if filter
+        .plugin_id
+        .is_some_and(|value| value.is_empty() || value.len() > 64)
+    {
         return Err(FieldError::new(
             "Invalid plugin filter",
             juniper::graphql_value!({"code": "BAD_USER_INPUT"}),
         ));
     }
-    let selected_kind = kind.map(CapabilityKind::from);
+    if filter
+        .capability_id
+        .is_some_and(|value| value.is_empty() || value.len() > 128) ||
+        filter.capability_version.is_some_and(|value| {
+            value.is_empty() || value.chars().count() > 64
+        })
+    {
+        return Err(FieldError::new(
+            "Invalid capability filter",
+            juniper::graphql_value!({"code": "BAD_USER_INPUT"}),
+        ));
+    }
+
+    let selected_kind = filter.kind.map(CapabilityKind::from);
     let capabilities = catalog
         .capabilities
         .iter()
         .filter(|item| {
             item.targets.contains(&target) &&
                 selected_kind.is_none_or(|kind| item.kind == kind) &&
-                plugin_id
-                    .is_none_or(|id| item.plugin_id.as_deref() == Some(id))
+                filter.plugin_id
+                    .is_none_or(|id| item.plugin_id.as_deref() == Some(id)) &&
+                filter.capability_id.is_none_or(|id| item.id == id) &&
+                filter.capability_version.is_none_or(|version| {
+                    // This catalogue records the executable capability version under plugin_version.
+                    item.plugin_version.as_deref() == Some(version)
+                })
         })
         .map(|item| {
             Ok(Capability {
@@ -204,12 +289,18 @@ mod tests {
         fn catalog(
             kind: Option<Kind>,
             plugin_id: Option<String>,
+            capability_id: Option<String>,
+            capability_version: Option<String>,
         ) -> FieldResult<Catalog> {
             project(
                 crate::domain::capabilities::builtin_catalog()?,
                 CapabilityTarget::Pipeline,
-                kind,
-                plugin_id.as_deref(),
+                Filter {
+                    kind,
+                    plugin_id: plugin_id.as_deref(),
+                    capability_id: capability_id.as_deref(),
+                    capability_version: capability_version.as_deref(),
+                },
             )
         }
 
@@ -220,8 +311,10 @@ mod tests {
             project(
                 &catalog,
                 CapabilityTarget::Scribe,
-                Some(Kind::Skill),
-                None,
+                Filter {
+                    kind: Some(Kind::Skill),
+                    ..Filter::default()
+                },
             )
         }
 
@@ -267,12 +360,40 @@ mod tests {
             project(
                 crate::domain::capabilities::builtin_catalog()?,
                 CapabilityTarget::Pipeline,
-                None,
-                Some("missing")
+                Filter {
+                    plugin_id: Some("missing"),
+                    ..Filter::default()
+                },
             )
             .map_err(|error| anyhow::anyhow!("{error:?}"))?
             .capabilities
             .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_exact_pin_never_falls_back_to_another_version()
+    -> Result<()> {
+        let schema = juniper::RootNode::new(
+            Fixture,
+            juniper::EmptyMutation::<()>::new(),
+            juniper::EmptySubscription::<()>::new(),
+        );
+        let (result, errors) = juniper::execute_sync(
+            "{ current: catalog(capabilityId: \"core.input.kafka\", capabilityVersion: \"1.0.0\") { capabilities { id pluginVersion } } stale: catalog(capabilityId: \"core.input.kafka\", capabilityVersion: \"9.0.0\") { capabilities { id pluginVersion } } }",
+            None,
+            &schema,
+            &juniper::Variables::new(),
+            &(),
+        )?;
+        ensure!(errors.is_empty());
+        assert_eq!(
+            serde_json::to_value(result)?,
+            serde_json::json!({
+                "current": {"capabilities": [{"id": "core.input.kafka", "pluginVersion": "1.0.0"}]},
+                "stale": {"capabilities": []},
+            }),
         );
         Ok(())
     }

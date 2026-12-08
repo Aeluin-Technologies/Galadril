@@ -19,6 +19,9 @@ pub struct TenantState {
     #[serde(default)]
     /// Pipeline block bindings keyed by an internal composite identity.
     pub bindings: BTreeMap<String, GolBindingRecord>,
+    #[serde(default)]
+    pub(crate) capability_activations:
+        crate::capability_service::CapabilityActivations,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +46,8 @@ pub struct PipelineRecord {
     pub published_revision_id: Option<String>,
     /// Validated pipeline configuration document.
     pub definition: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) source_pins: crate::capabilities::SourcePins,
     /// Gateway-authenticated author identity.
     pub author_id: String,
     /// Author-supplied revision message.

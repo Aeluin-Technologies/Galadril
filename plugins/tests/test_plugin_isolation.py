@@ -268,7 +268,8 @@ def test_missing_skill_does_not_remove_another_plugins_skills(
             )
 
     def package_files(package: str) -> Path:
-        return tmp_path / package.rsplit(".", 1)[-1]
+        assert package == "galadril_plugins"
+        return tmp_path
 
     monkeypatch.setattr(module, "files", package_files)
     registry = PluginRegistry(values)

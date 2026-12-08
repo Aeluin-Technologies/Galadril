@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
+apache-avro = "0.21"
 async-trait = "0.1"
 aws-sdk-s3 = { version = "1.144", default-features = false, features = ["sigv4a", "http-1x", "default-https-client", "rt-tokio"] }
 chrono = "0.4"

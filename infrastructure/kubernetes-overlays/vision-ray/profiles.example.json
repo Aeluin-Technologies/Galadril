@@ -1,0 +1,8 @@
+{
+  "example-cpu": {
+    "tenant_id": "example",
+    "pipeline_id": "example",
+    "revision_id": "00000000000000000000000000000000",
+    "step_id": "inference"
+  }
+}

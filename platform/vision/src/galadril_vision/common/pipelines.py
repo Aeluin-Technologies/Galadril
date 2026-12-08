@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
-from collections.abc import Sequence
 from typing import cast
 
 import grpc
 import orjson
-from galadril_pipeline.routing import PipelineRouteTable
 from galadril_registry_api import PipelineArtifact, RegistryClient
 from structlog.stdlib import get_logger
 
-from galadril_vision.common.config import SourceConfig, VisionConfig
+from galadril_vision.common.config import VisionConfig
 
 logger = get_logger(__name__)
 _PIPELINE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _REVISION = re.compile(r"[A-Za-z0-9_-]{20,128}")
-_PUBLICATION_ATTEMPT_TIMEOUT = 10.0
 
 
 class PipelineUnavailable(RuntimeError):
@@ -27,108 +23,6 @@ class PipelineUnavailable(RuntimeError):
 
 class PipelinePending(PipelineUnavailable):
     """The requested publication or Registry is not available yet."""
-
-
-class PipelineRuntimeRegistry:
-    """Precomputed tenant, source, command, and route indexes for all DAGs."""
-
-    __slots__ = ("_by_command", "_by_source", "_configs", "_routes")
-
-    def __init__(self, configs: Sequence[VisionConfig]) -> None:
-        if not configs:
-            raise PipelineUnavailable("No published pipeline is available")
-        by_command: dict[str, VisionConfig] = {}
-        by_source: dict[tuple[str | None, str], list[VisionConfig]] = {}
-        routes: dict[str, PipelineRouteTable] = {}
-        for config in configs:
-            if config.name in by_command:
-                raise PipelineUnavailable(
-                    "Duplicate pipeline execution identity"
-                )
-            by_command[config.name] = config
-            routes[config.name] = PipelineRouteTable(
-                config.to_pipeline_config()
-            )
-            for source in config.sources:
-                key = (config.runtime_tenant_id, source.id)
-                by_source.setdefault(key, []).append(config)
-        self._configs = tuple(configs)
-        self._by_command = by_command
-        self._by_source = {
-            key: tuple(values) for key, values in by_source.items()
-        }
-        self._routes = routes
-
-    @property
-    def configs(self) -> tuple[VisionConfig, ...]:
-        return self._configs
-
-    @property
-    def sources(self) -> tuple[SourceConfig, ...]:
-        """Returns source contracts used to build the shared schema index."""
-        return tuple(
-            source for config in self._configs for source in config.sources
-        )
-
-    @property
-    def topics(self) -> tuple[str, ...]:
-        """Returns the stable union consumed by the shared ingress group."""
-        return tuple(
-            sorted(
-                {
-                    source.topic
-                    for config in self._configs
-                    for source in config.sources
-                }
-            )
-        )
-
-    def for_ingress(
-        self, tenant_id: str, source_id: str
-    ) -> tuple[VisionConfig, ...]:
-        """Returns exact tenant DAGs plus an optional explicit local example."""
-        exact = self._by_source.get((tenant_id, source_id), ())
-        local = self._by_source.get((None, source_id), ())
-        return (*exact, *local)
-
-    def for_ingress_identity(
-        self,
-        tenant_id: str,
-        pipeline_id: str,
-        revision_id: str,
-        source_id: str,
-    ) -> VisionConfig:
-        """Resolves one source only through its trusted immutable publication."""
-        execution_identity = f"{tenant_id}/{pipeline_id}/{revision_id}"
-        config = self._by_command.get(execution_identity)
-        if (
-            config is None
-            or config.runtime_tenant_id != tenant_id
-            or config.runtime_pipeline_id != pipeline_id
-            or config.runtime_revision_id != revision_id
-            or config not in self._by_source.get((tenant_id, source_id), ())
-        ):
-            raise PipelineUnavailable(
-                "Ingress identity does not match a published tenant revision"
-            )
-        return config
-
-    def for_command(self, tenant_id: str, pipeline: str) -> VisionConfig:
-        """Resolves a command only when tenant and immutable revision agree."""
-        config = self._by_command.get(pipeline)
-        if config is None or not config.accepts_command(tenant_id, pipeline):
-            raise PipelineUnavailable(
-                "Command does not match a loaded tenant or revision"
-            )
-        return config
-
-    def routes_for(self, pipeline: str) -> PipelineRouteTable:
-        try:
-            return self._routes[pipeline]
-        except KeyError as error:
-            raise PipelineUnavailable(
-                "Pipeline route table is unavailable"
-            ) from error
 
 
 async def load_published_pipeline(
@@ -198,40 +92,6 @@ async def load_published_pipeline(
     else:
         await client.close()
         return config
-
-
-async def wait_for_published_pipeline(
-    bootstrap: VisionConfig,
-    tenant_id: str,
-    pipeline_id: str,
-    revision_id: str | None = None,
-) -> VisionConfig:
-    """Waits for provisioning without opening consumers or selecting another DAG."""
-    delay = 1.0
-    attempt = 0
-    while True:
-        try:
-            # Startup must keep retrying even when Registry never answers.
-            async with asyncio.timeout(_PUBLICATION_ATTEMPT_TIMEOUT):
-                return await load_published_pipeline(
-                    bootstrap, tenant_id, pipeline_id, revision_id
-                )
-        except PipelinePending as error:
-            reason = str(error)
-        except TimeoutError:
-            reason = "Registry publication lookup timed out"
-        attempt += 1
-        logger.warning(
-            "pipeline_publication_pending",
-            tenant_id=tenant_id,
-            pipeline_id=pipeline_id,
-            revision_id=revision_id,
-            reason=reason,
-            attempt=attempt,
-            retry_seconds=delay,
-        )
-        await asyncio.sleep(delay)
-        delay = min(delay * 2.0, 30.0)
 
 
 def pipeline_from_artifact(

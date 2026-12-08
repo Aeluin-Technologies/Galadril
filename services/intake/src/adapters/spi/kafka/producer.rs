@@ -13,19 +13,31 @@ use schema_registry_converter::async_impl::avro::AvroEncoder;
 use schema_registry_converter::async_impl::schema_registry::{
     SrSettings, post_schema,
 };
+use schema_registry_converter::error::SRCError;
 use schema_registry_converter::schema_registry_common::{
     SchemaType, SubjectNameStrategy, SuppliedSchema,
 };
 use serde::de::DeserializeOwned;
+use serde::ser::Error as _;
+use serde::{Serialize, Serializer};
 
-use crate::domain::ports::{EventProducer, PipelineIdentity};
+use crate::domain::ports::{EventProducer, PipelineIdentity, PublishedAvro};
 use crate::telemetry::current_w3c_carrier;
+
+#[path = "source_writer.rs"]
+mod source_writer;
+use source_writer::SourceWriters;
+
+#[cfg(test)]
+#[path = "producer_source_release_tests.rs"]
+mod source_release_tests;
 
 /// Maps filenames, full names, or paths to schema subject names.
 pub struct KafkaProducerAdapter {
     producer: FutureProducer,
     encoder: AvroEncoder<'static>,
     resolution_cache: HashMap<String, String>,
+    source_writers: SourceWriters,
 }
 
 struct RegisteredInfo {
@@ -69,7 +81,7 @@ impl KafkaProducerAdapter {
         let resolution_cache =
             Self::compile_and_register_schemas(&sr_settings, raw_schemas)
                 .await?;
-        let encoder = AvroEncoder::new(sr_settings);
+        let encoder = AvroEncoder::new(sr_settings.clone());
 
         tracing::info!(
             event.name = "kafka.producer.ready",
@@ -82,6 +94,7 @@ impl KafkaProducerAdapter {
             producer,
             encoder,
             resolution_cache,
+            source_writers: SourceWriters::new(sr_settings),
         })
     }
 
@@ -389,6 +402,71 @@ fn is_record_fullname(value: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
+/// Serializes a JSON record to Avro without serde_json's private number tags.
+/// JSON integers must fit Avro's signed `long`; fractional evidence uses
+/// `double`.
+struct AvroJson<'a>(&'a serde_json::Value);
+
+impl Serialize for AvroJson<'_> {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            serde_json::Value::Null => serializer.serialize_unit(),
+            serde_json::Value::Bool(value) => {
+                serializer.serialize_bool(*value)
+            },
+            serde_json::Value::String(value) => {
+                serializer.serialize_str(value)
+            },
+            serde_json::Value::Number(value) => {
+                if let Some(integer) = value.as_i64() {
+                    return serializer.serialize_i64(integer);
+                }
+                if value.is_f64() &&
+                    let Some(fractional) = value.as_f64()
+                {
+                    return serializer.serialize_f64(fractional);
+                }
+                Err(S::Error::custom(
+                    "JSON number is outside the Avro numeric range",
+                ))
+            },
+            serde_json::Value::Array(values) => {
+                serializer.collect_seq(values.iter().map(Self))
+            },
+            serde_json::Value::Object(values) => serializer.collect_map(
+                values.iter().map(|(key, value)| (key, Self(value))),
+            ),
+        }
+    }
+}
+
+fn avro_publication_error(error: SRCError) -> anyhow::Error {
+    // Registry errors can embed HTTP destinations, schema text or raw values.
+    let reason = match error.error.as_str() {
+        "Could not transform to apache_avro value" => {
+            "intake.avro.record_value"
+        },
+        "Failed to resolve" => "intake.avro.record_resolution",
+        "Could not get Avro bytes" => "intake.avro.record_encoding",
+        "failed to parse Avro schema" => "intake.avro.schema_definition",
+        name if name.starts_with("Supplied raw value ") => {
+            "intake.avro.schema_definition"
+        },
+        name if name.starts_with("problem with reference ") => {
+            "intake.avro.schema_reference"
+        },
+        name if name.starts_with("problem serializing ") => {
+            "intake.avro.schema_reference"
+        },
+        _ if error.retriable => "intake.avro.registry_request",
+        _ => "intake.avro.registry_response",
+    };
+    anyhow!(reason)
+}
+
 #[async_trait]
 impl EventProducer for KafkaProducerAdapter {
     async fn publish(
@@ -409,11 +487,37 @@ impl EventProducer for KafkaProducerAdapter {
             let strategy = SubjectNameStrategy::RecordNameStrategy(
                 target_fullname.to_string(),
             );
-            self.encoder.encode_struct(payload, &strategy).await?
+            self.encoder
+                .encode_struct(AvroJson(payload), &strategy)
+                .await
+                .map_err(avro_publication_error)?
         } else {
             serde_json::to_vec(payload)?
         };
+        self.send_encoded(topic, key, &encoded, identity).await
+    }
 
+    async fn publish_versioned(
+        &self,
+        topic: &str,
+        schema: &PublishedAvro,
+        key: &str,
+        payload: &serde_json::Value,
+        identity: &PipelineIdentity,
+    ) -> Result<()> {
+        let encoded = self.source_writers.encode(schema, payload).await?;
+        self.send_encoded(topic, key, &encoded, identity).await
+    }
+}
+
+impl KafkaProducerAdapter {
+    async fn send_encoded(
+        &self,
+        topic: &str,
+        key: &str,
+        encoded: &[u8],
+        identity: &PipelineIdentity,
+    ) -> Result<()> {
         let trace_carrier = current_w3c_carrier();
         let mut headers = OwnedHeaders::new();
         for (header_key, header_value) in
@@ -432,7 +536,7 @@ impl EventProducer for KafkaProducerAdapter {
         }
         let record = FutureRecord::to(topic)
             .key(key)
-            .payload(&encoded)
+            .payload(encoded)
             .headers(headers);
 
         self.producer
@@ -535,6 +639,149 @@ mod tests {
         assert!(authz < video);
         assert!(observation < sensor);
 
+        Ok(())
+    }
+
+    #[test]
+    fn authored_text_observation_resolves_against_the_registry_schema()
+    -> Result<()> {
+        use crate::application::layers::{enrich_record, observation_ids};
+        use crate::application::parser::{ParseContext, parse_content};
+        use crate::application::router::ResolvedRoute;
+        use crate::domain::models::FileEvent;
+        use crate::telemetry::TraceMetadata;
+
+        let schema_dir = bundled_schema_dir()?;
+        let schemas = ["authz.avsc", "observation_context.avsc", "text.avsc"]
+            .into_iter()
+            .map(|name| -> Result<_> {
+                let path = schema_dir.join(name);
+                let content = fs::read_to_string(&path)?;
+                Ok((path, content))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let plan = schema_registration_plan(schemas)?;
+        let mut registered = HashMap::new();
+        let mut text_schema = None;
+        for descriptor in plan {
+            if descriptor.fullname == "com.galadril.raw.Text" {
+                text_schema = Some(apache_avro::Schema::parse_str(
+                    &inline_registry_dependencies(&descriptor, &registered)?,
+                )?);
+            }
+            registered.insert(
+                descriptor.fullname,
+                RegisteredInfo {
+                    content: descriptor.content,
+                    dependencies: descriptor.dependencies,
+                },
+            );
+        }
+        let schema = text_schema.context("The Text schema is required")?;
+
+        let event = FileEvent {
+            bucket: "lake".to_owned(),
+            key: "debug_tenant/raw/default/nonce/e2e-record.txt".to_owned(),
+            size: 44,
+            e_tag: "fixture-etag".to_owned(),
+            content_type: "text/plain".to_owned(),
+            event_name: "s3:ObjectCreated:Copy".to_owned(),
+            received_at: chrono::Utc::now(),
+        };
+        let route = ResolvedRoute {
+            identity: PipelineIdentity::new(
+                "debug_tenant",
+                "cpu-proof",
+                "revision",
+            )?,
+            source_id: "e2e_text".to_owned(),
+            topic: "e2e.raw".to_owned(),
+            schema_path: Some("schemas/avro/text.avsc".to_owned()),
+            published_schema: None,
+            parser: "text".to_owned(),
+            source_kind: "e2e_fixture".to_owned(),
+            sensor_id: None,
+            sensor_type: None,
+            device_id: None,
+        };
+        let mut records = parse_content(
+            "text",
+            b"public fixture input",
+            &ParseContext {
+                key: &event.key,
+                bucket: &event.bucket,
+                media_type: &event.content_type,
+            },
+        )?;
+        let [record] = records.as_mut_slice() else {
+            bail!("The Text parser must emit a single observation");
+        };
+        enrich_record(
+            record,
+            &event,
+            &route,
+            &observation_ids(&event),
+            &TraceMetadata::default(),
+            0,
+        )?;
+        let raw_resource = format!("raw:{}", event.key);
+        let object = record
+            .as_object_mut()
+            .context("The observation must be an object")?;
+        object.insert("authz".to_owned(), serde_json::json!({
+            "tenant": "debug_tenant",
+            "tuples": [{"resource": raw_resource, "relation": "parent", "subject": "tenant:debug_tenant"}],
+            "source_principal": "service:intake",
+            "execution_identity": "service:intake",
+            "initiating_actor": "fixture-user",
+            "authentication_provenance": "fixture-issuer",
+            "delegation_id": "fixture-delegation",
+            "gol_admission": "fixture-handle",
+            "requested_permission": "materialize",
+            "requested_resource": raw_resource,
+        }));
+        let avro =
+            apache_avro::to_value(AvroJson(record))?.resolve(&schema)?;
+        let body = apache_avro::to_avro_datum(&schema, avro)?;
+        let decoded =
+            apache_avro::from_avro_datum(&schema, &mut body.as_slice(), None)?;
+        let apache_avro::types::Value::Record(fields) = decoded else {
+            bail!("The Text schema must decode a record");
+        };
+        let timestamp = apache_avro::types::Value::TimestampMillis(
+            event.received_at.timestamp_millis(),
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| key == "timestamp" && *value == timestamp)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn avro_json_preserves_nested_integers_and_floating_evidence() -> Result<()>
+    {
+        use apache_avro::types::Value as AvroValue;
+
+        let evidence =
+            serde_json::json!({"values": [7, i64::MIN, i64::MAX, 0.875]});
+        assert_eq!(
+            apache_avro::to_value(AvroJson(&evidence))?,
+            AvroValue::Map(HashMap::from([(
+                "values".to_owned(),
+                AvroValue::Array(vec![
+                    AvroValue::Long(7),
+                    AvroValue::Long(i64::MIN),
+                    AvroValue::Long(i64::MAX),
+                    AvroValue::Double(0.875),
+                ])
+            ),]))
+        );
+        assert!(
+            apache_avro::to_value(AvroJson(&serde_json::json!(u64::MAX)))
+                .is_err()
+        );
         Ok(())
     }
 
@@ -725,6 +972,39 @@ mod tests {
             Some("com.galadril.test.Sample")
         );
         server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn avro_lookup_failure_retains_only_the_publication_reason()
+    -> Result<()> {
+        use rdkafka::mocking::MockCluster;
+
+        let cluster = MockCluster::new(1)?;
+        let producer = KafkaProducerAdapter::new(
+            &cluster.bootstrap_servers(),
+            "http://127.0.0.1:1",
+            Vec::new(),
+        )
+        .await?;
+        let identity =
+            PipelineIdentity::new("tenant", "pipeline", "revision")?;
+        let payload = serde_json::json!({"protected": "synthetic-admission"});
+        let Err(error) = tokio::time::timeout(
+            Duration::from_secs(8),
+            producer.publish(
+                "raw",
+                Some("protected-subject"),
+                "source",
+                &payload,
+                &identity,
+            ),
+        )
+        .await?
+        else {
+            bail!("The unavailable registry must prevent publication");
+        };
+        assert_eq!(error.to_string(), "intake.avro.registry_request");
         Ok(())
     }
 

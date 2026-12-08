@@ -33,7 +33,9 @@
           "type": "record", "name": "EmailAttachmentReference", "fields": [
             {"name": "name", "type": "string"},
             {"name": "content_type", "type": "string"},
-            {"name": "source_name", "type": "string"}
+            {"name": "source_name", "type": "string"},
+            {"name": "source_key", "type": ["null", "string"], "default": null, "doc": "Immutable Gateway-finalized object key."},
+            {"name": "source_sha256", "type": ["null", "string"], "default": null, "doc": "SHA-256 of the finalized attachment bytes."}
           ]
         }}}
       ]

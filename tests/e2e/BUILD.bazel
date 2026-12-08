@@ -5,7 +5,7 @@ load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES", "DOCKER_TEST_EXEC_PROPERTIES")
-load(":pipeline_test.bzl", "pipeline_e2e_test")
+load(":pipeline_test.bzl", "pipeline_e2e_test", "vision_cpu_e2e_tests", "vision_kafka_smoke_tests")
 
 py_test(
     name = "official_memory_test",
@@ -139,18 +139,6 @@ platform_transition_filegroup(
 )
 
 platform_transition_filegroup(
-    name = "vision_image_amd64",
-    srcs = ["//platform/vision/src/galadril_vision:linux"],
-    target_platform = "//:linux_amd64",
-)
-
-platform_transition_filegroup(
-    name = "vision_image_arm64",
-    srcs = ["//platform/vision/src/galadril_vision:linux"],
-    target_platform = "//:linux_arm64",
-)
-
-platform_transition_filegroup(
     name = "scribe_image_amd64",
     srcs = ["//tests/e2e/fixtures:scribe_linux"],
     target_platform = "//:linux_amd64",
@@ -243,16 +231,6 @@ oci_load(
     repo_tags = ["local/galadril-registry:e2e"],
 )
 
-oci_load(
-    name = "load_vision",
-    image = select({
-        "@platforms//cpu:arm64": ":vision_image_arm64",
-        "@platforms//cpu:x86_64": ":vision_image_amd64",
-        "//conditions:default": ":vision_image_amd64",
-    }),
-    repo_tags = ["local/galadril-vision:e2e"],
-)
-
 py_library(
     name = "e2e_assertions",
     testonly = True,
@@ -317,6 +295,7 @@ py_library(
     imports = ["."],
     deps = [
         ":e2e_assertions",
+        ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pydantic",
@@ -458,6 +437,20 @@ py_library(
 )
 
 py_library(
+    name = "pipeline_timing",
+    testonly = True,
+    srcs = ["pipeline_timing.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "pipeline_timing_test",
+    srcs = ["test_pipeline_timing.py"],
+    main = "test_pipeline_timing.py",
+    deps = [":pipeline_timing", "@pip//pytest"],
+)
+
+py_library(
     name = "empirical_lifecycle_support",
     testonly = True,
     srcs = [
@@ -472,6 +465,7 @@ py_library(
         ":e2e_environment",
         ":empirical_data_support",
         ":empirical_scenario_support",
+        ":pipeline_timing",
         "//platform/amarth/src/amarth",
         "@pip//networkx",
         "@pip//pandas",
@@ -514,6 +508,7 @@ py_test(
         ":e2e_clients",
         ":e2e_environment",
         ":pipeline_ingestion",
+        ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//pydantic",
         "@pip//pytest",
@@ -623,6 +618,162 @@ py_library(
     imports = ["."],
 )
 
+py_library(
+    name = "vision_cpu_fixture",
+    testonly = True,
+    srcs = ["vision_cpu_fixture.py"],
+    imports = ["."],
+    deps = [":e2e_assertions", ":pipeline_definition", "@pip//pydantic"],
+)
+
+py_test(
+    name = "vision_cpu_fixture_test",
+    srcs = ["test_vision_cpu_fixture.py"],
+    main = "test_vision_cpu_fixture.py",
+    deps = [":e2e_assertions", ":vision_cpu_fixture", "@pip//pytest"],
+)
+
+py_library(
+    name = "vision_cpu_load",
+    testonly = True,
+    srcs = ["vision_cpu_load.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_assertions",
+        ":empirical_data_support",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//confluent_kafka",
+        "@pip//httpx",
+        "@pip//psycopg",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "vision_cpu_load_test",
+    srcs = ["test_vision_cpu_load.py"],
+    legacy_create_init = False,
+    data = ["//tests/e2e/fixtures:retail_local_load.csv"],
+    main = "test_vision_cpu_load.py",
+    deps = [
+        ":empirical_data_support",
+        ":vision_command_load",
+        ":vision_cpu_load",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "vision_kafka_input",
+    testonly = True,
+    srcs = ["vision_kafka_input.py"],
+    data = ["//schemas:avro_schema"],
+    imports = ["."],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":e2e_environment",
+        ":empirical_data_support",
+        ":gateway_scenario",
+        ":pipeline_definition",
+        ":pipeline_ingestion",
+        "@pip//confluent_kafka",
+        "@pip//fastavro",  # keep
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "vision_kafka_input_test",
+    srcs = ["test_vision_kafka_input.py"],
+    legacy_create_init = False,
+    main = "test_vision_kafka_input.py",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":vision_kafka_input",
+        "@pip//fastavro",  # keep
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "vision_kafka_artifacts",
+    testonly = True,
+    srcs = ["vision_kafka_artifacts.py"],
+    data = [
+        "@vision_bench_siglip2_config//file",
+        "@vision_bench_siglip2_preprocessor//file",
+        "@vision_bench_siglip2_special_tokens//file",
+        "@vision_bench_siglip2_text//file",
+        "@vision_bench_siglip2_tokenizer_config//file",
+        "@vision_bench_siglip2_tokenizer_json//file",
+        "@vision_bench_siglip2_tokenizer_model//file",
+        "@vision_bench_siglip2_vision//file",
+    ],
+    imports = ["."],
+    visibility = ["//tests/e2e/fixtures:__pkg__"],
+    deps = [
+        ":vision_kafka_input",
+        "@pip//aioboto3",  # keep
+        "@rules_python//python/runfiles",  # keep
+    ],
+)
+
+py_library(
+    name = "vision_command_load",
+    testonly = True,
+    srcs = ["vision_command_load.py"],
+    imports = ["."],
+    deps = ["//platform/pipeline/src/galadril_pipeline"],
+)
+
+py_library(
+    name = "vision_kafka_load",
+    testonly = True,
+    srcs = ["vision_kafka_load.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":empirical_data_support",
+        ":gateway_scenario",
+        ":vision_command_load",
+        ":vision_cpu_fixture",
+        ":vision_cpu_load",
+        ":vision_kafka_input",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//psycopg",
+        "@pip//pydantic",
+    ],
+)
+
+vision_kafka_smoke_tests()
+
+vision_cpu_e2e_tests()
+
+pipeline_e2e_test(
+    name = "intake_vision_smoke",
+    src = "test_intake_vision_smoke.py",
+    intake = True,
+    vision_database = True,
+    extra_images = ["vision_native_ingress", "vision_native_local_fixture"],
+    environment = {"GALADRIL_E2E_VISION_CPU_MODE": "rust-local"},
+    tags = ["manual"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":pipeline_ingestion",
+        ":pipeline_publication",
+        ":vision_cpu_fixture",
+    ],
+)
+
 py_test(
     name = "pipeline_fixture_test",
     srcs = ["test_pipeline_fixture.py"],
@@ -664,6 +815,25 @@ py_library(
         ":gateway_scenario",
         ":gol_authoring",
         ":pipeline_definition",
+        ":vision_cpu_fixture",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "streaming_publication_fixture_test",
+    srcs = ["test_streaming_publication.py"],
+    legacy_create_init = False,
+    main = "test_streaming_publication.py",
+    deps = [
+        ":e2e_clients",
+        ":e2e_environment",
+        ":gateway_scenario",
+        ":pipeline_definition",
+        ":pipeline_publication",
+        ":vision_cpu_fixture",
+        "@pip//confluent_kafka",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )
@@ -716,6 +886,7 @@ py_library(
         ":e2e_authentication",
         ":empirical_lifecycle_support",
         ":gateway_scenario",
+        ":pipeline_timing",
         ":retrieval_benchmark",
         ":retrieval_support",
     ],
@@ -837,7 +1008,7 @@ pipeline_e2e_test(
     name = "pengolo_execution_test",
     src = "test_pengolo_execution.py",
     scribe = True,
-    vision = True,
+    vision_database = True,
     deps = [":e2e_assertions", ":e2e_authentication", ":e2e_clients"],
 )
 

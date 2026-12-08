@@ -1,0 +1,19 @@
+{
+  "runtime": {
+    "journal_scope": "vision-external-qualification",
+    "mode": "distributed",
+    "args": [
+      "--profiles", "/etc/galadril/profiles.json",
+      "--connectors", "/etc/galadril/connectors.yaml",
+      "--address", "ray://ray.example.invalid:10001"
+    ],
+    "environment": {
+      "RAY_AUTH_MODE": "token",
+      "RAY_AUTH_TOKEN_PATH": "/run/vision-ray/token",
+      "RAY_USE_TLS": "1",
+      "RAY_TLS_SERVER_CERT": "/run/vision-ray/tls.crt",
+      "RAY_TLS_SERVER_KEY": "/run/vision-ray/tls.key",
+      "RAY_TLS_CA_CERT": "/run/vision-ray/ca.crt"
+    }
+  }
+}

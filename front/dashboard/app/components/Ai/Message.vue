@@ -74,7 +74,6 @@ async function answerQuestion(answer: QuestionResponse) {
 }
 const account = useState<{ subject: string } | null>("account-session");
 const error = ref("");
-const emailReference = ref("");
 const specialistReport = ref("");
 watch(
   () => props.message.id,
@@ -218,17 +217,6 @@ async function action(event: MouseEvent) {
   ) {
     event.preventDefault();
     specialistReport.value = reportLink.dataset.specialistReport ?? "";
-    return;
-  }
-  const reference = target.closest<HTMLAnchorElement>(
-    "a[data-email-reference]",
-  );
-  if (
-    reference &&
-    /^GDR-[A-F0-9]{32}$/.test(reference.dataset.emailReference ?? "")
-  ) {
-    event.preventDefault();
-    emailReference.value = reference.dataset.emailReference ?? "";
     return;
   }
   const button = target.closest<HTMLButtonElement>(
@@ -493,11 +481,6 @@ async function checkTask(event: Event) {
             : $t('pengolo.copyResponse')
       "
       :action="copy"
-    />
-    <LazyEmailReference
-      v-if="emailReference"
-      :reference="emailReference"
-      @close="emailReference = ''"
     />
     <LazyAiReportPanel
       v-if="specialistReport && message.generationId"

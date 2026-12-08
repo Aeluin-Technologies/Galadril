@@ -43,8 +43,13 @@ class Packages(unittest.TestCase):
             if package["id"] == "communication.mail"
         )
         self.assertEqual(
-            json_at(mail["contracts"], "utils.input.email", "targets"),
-            ["communication.mail::Message"],
+            mail["contracts"],
+            {
+                "utils.input.email": {
+                    "mode": "optional",
+                    "targets": ["communication.mail::Message"],
+                }
+            },
         )
         bindings = mail["bindings"]
         assert isinstance(bindings, dict)

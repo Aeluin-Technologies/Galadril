@@ -49,7 +49,7 @@ connectors:
     insecure: true
 
 ray:
-  # Set address to ray://<head-service>:10001 for KubeRay, or leave it unset
+  # Set address to ray://<private-head>:10001 for External Ray, or leave it unset
   # for the embedded single-node runtime used by Docker Compose and tests.
   namespace: "galadril"
   actor_replicas: 1

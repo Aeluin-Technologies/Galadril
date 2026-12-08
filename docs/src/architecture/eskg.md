@@ -118,3 +118,27 @@ v1 and must be recreated explicitly from source evidence. Readers do not guess
 structural kinds from old labels, and no automatic destructive reset is run.
 A deployment with durable legacy evidence would require a separately reviewed
 replay/migration preserving AGE identities, relation direction, and provenance.
+
+## Atomic causal results
+
+The fenced causal worker commits the graph links, cache row, and execution
+journal in one PostgreSQL transaction under one Gateway effect permit. Gateway
+accepts up to 64 exact effects and a 160 KiB encoded request. The cache row uses
+one effect, leaving at most 63 links. Larger results fail before the write
+transaction opens. The legacy runner applied a separate permit and transaction
+to each edge produced by Amarth, with no fixed output edge count. Its
+observation limits and graph discovery determine how many edges it produces.
+
+The live permit retains the calculation's exclusive guard. Nested guards can
+reuse effects already authorized by the permit. A second Gateway request waits
+for that guard, so it cannot authorize another batch while the first is live.
+Gateway collects the flow requirements for all effects before checking their
+destinations and signing receipts.
+
+Internal verification chunks for a larger atomic result would require a
+Gateway contract for one exact causal manifest. The contract would validate
+the complete ordered set under a cumulative byte, effect, and time budget,
+check every destination against the final joined flow, and sign only after
+the entire set succeeds. One permit would cover the database commit, with
+uncertain completion invalidating the calculation. The current effect API
+does not provide this contract.

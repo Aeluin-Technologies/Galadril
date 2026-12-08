@@ -11,6 +11,11 @@ use subtle::ConstantTimeEq;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
+use crate::capabilities::{ExecutableBinding, ReleaseKind};
+use crate::capability_service::{
+    ActivationConflict, CapabilityResolution, CapabilityState,
+    PipelineReleaseRetired, SetCapabilityActivation,
+};
 use crate::domain::{PipelineView, PutPipeline, Registry, TenantView};
 use crate::gol::{GolDiagnostic, GolFile};
 use crate::gol_service::{
@@ -471,6 +476,95 @@ where
         })?))
     }
 
+    async fn list_executable_capabilities(
+        &self,
+        request: Request<proto::ListExecutableCapabilitiesRequest>,
+    ) -> Result<Response<proto::ListExecutableCapabilitiesResponse>, Status>
+    {
+        let request = self.checked_gateway_request(request)?;
+        let page = self
+            .registry
+            .list_executable_capabilities(
+                &request.tenant_id,
+                if request.limit == 0 {
+                    100
+                } else {
+                    request.limit
+                },
+                request.page_token.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(proto::ListExecutableCapabilitiesResponse {
+            capabilities: page
+                .capabilities
+                .into_iter()
+                .map(capability_message)
+                .collect::<Result<Vec<_>, _>>()?,
+            next_page_token: page.next_page_token,
+        }))
+    }
+
+    async fn resolve_executable_capability(
+        &self,
+        request: Request<proto::ResolveExecutableCapabilityRequest>,
+    ) -> Result<Response<proto::ExecutableCapabilityResolution>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let decision = self
+            .registry
+            .resolve_executable_capability(
+                &request.tenant_id,
+                &request.capability_id,
+                request.capability_version.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(capability_message(decision)?))
+    }
+
+    async fn set_executable_capability_activation(
+        &self,
+        request: Request<proto::SetExecutableCapabilityActivationRequest>,
+    ) -> Result<Response<proto::ExecutableCapabilityResolution>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let active = match proto::ExecutableCapabilityState::try_from(
+            request.desired_state,
+        ) {
+            Ok(proto::ExecutableCapabilityState::Active) => true,
+            Ok(proto::ExecutableCapabilityState::Revoked) => false,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "Invalid executable capability transition",
+                ));
+            },
+        };
+        let expected_revision = request
+            .expected_activation_revision
+            .as_deref()
+            .map(|value| {
+                uuid::Uuid::parse_str(value)
+                    .ok()
+                    .filter(|revision| revision.to_string() == value)
+                    .ok_or_else(|| {
+                        Status::invalid_argument("Invalid activation revision")
+                    })
+            })
+            .transpose()?;
+        let decision = self
+            .registry
+            .set_executable_capability_activation(SetCapabilityActivation {
+                tenant: &request.tenant_id,
+                capability_id: &request.capability_id,
+                version: &request.capability_version,
+                active,
+                expected_revision,
+                actor: &request.actor_id,
+            })
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(capability_message(decision)?))
+    }
+
     async fn save_gol_ontology(
         &self,
         request: Request<proto::SaveGolOntologyRequest>,
@@ -658,6 +752,11 @@ where
         let binding = request.binding.ok_or_else(|| {
             Status::invalid_argument("GOL binding is required")
         })?;
+        if binding.resource_resolver.is_some() {
+            return Err(Status::invalid_argument(
+                "Resource resolver approval is a runtime projection",
+            ));
+        }
         let input = GolBindingRecord {
             pipeline_id: binding.pipeline_id,
             block_id: binding.block_id,
@@ -716,9 +815,9 @@ where
         request: Request<proto::GetGolBindingRequest>,
     ) -> Result<Response<proto::GolBinding>, Status> {
         let request = self.checked_gateway_request(request)?;
-        let binding = self
+        let runtime = self
             .registry
-            .gol_binding(
+            .runtime_gol_binding(
                 &request.tenant_id,
                 &request.pipeline_id,
                 &request.pipeline_revision_id,
@@ -726,10 +825,25 @@ where
             )
             .await
             .map_err(domain_status)?;
-        Ok(Response::new(binding_message(
-            binding,
-            &request.pipeline_revision_id,
-        )))
+        let mut response =
+            binding_message(runtime.binding, &request.pipeline_revision_id);
+        if let Some(resolver) = runtime.resource_resolver {
+            response.resource_resolver =
+                Some(proto::PublishedResourceResolver {
+                    tenant_id: request.tenant_id,
+                    pipeline_id: request.pipeline_id,
+                    pipeline_revision_id: request.pipeline_revision_id,
+                    block_id: request.block_id,
+                    capability_id: resolver.selected.capability_id,
+                    capability_version: resolver.selected.capability_version,
+                    activation_revision: resolver
+                        .activation_revision
+                        .to_string(),
+                    publication_sha256: resolver.publication_sha256,
+                    release: Some(resource_resolver_message(resolver.release)),
+                });
+        }
+        Ok(Response::new(response))
     }
 }
 
@@ -805,6 +919,7 @@ fn binding_message(
         symbols: binding.symbols,
         updated_at_ms: binding.updated_at_ms,
         head_revision_id: revision.into(),
+        resource_resolver: None,
     }
 }
 
@@ -834,6 +949,125 @@ fn pipeline_message(view: PipelineView) -> Result<proto::Pipeline, Status> {
     })
 }
 
+fn capability_message(
+    resolution: CapabilityResolution<'_>,
+) -> Result<proto::ExecutableCapabilityResolution, Status> {
+    let state = match resolution.state {
+        CapabilityState::Unmanaged => {
+            proto::ExecutableCapabilityState::Unmanaged
+        },
+        CapabilityState::Inactive => {
+            proto::ExecutableCapabilityState::Inactive
+        },
+        CapabilityState::Active => proto::ExecutableCapabilityState::Active,
+        CapabilityState::Revoked => proto::ExecutableCapabilityState::Revoked,
+        CapabilityState::Unapproved => {
+            proto::ExecutableCapabilityState::Unapproved
+        },
+    };
+    use proto::ExecutableCapabilityKind as Kind;
+    let kind = match resolution.kind {
+        Some(ReleaseKind::Algorithm) => Kind::AlgorithmProposal,
+        Some(ReleaseKind::Source) => Kind::Source,
+        Some(ReleaseKind::McpTool) => Kind::McpTool,
+        Some(ReleaseKind::ResourceResolver) => Kind::ResourceResolver,
+        None => Kind::Unspecified,
+    };
+    let release = resolution
+        .binding
+        .zip(resolution.version.as_ref())
+        .map(|(binding, version)| {
+            use proto::executable_capability_release::Binding;
+            let binding = match binding {
+                ExecutableBinding::Algorithm(binding) => {
+                    Binding::AlgorithmProposal(
+                        proto::AlgorithmProposalBinding {
+                            artifact_sha256: binding.artifact_sha256.clone(),
+                            projection_version: u32::from(
+                                binding.projection_version,
+                            ),
+                            input_path: binding.input_path.clone(),
+                            output_key: binding.output_key.clone(),
+                        },
+                    )
+                },
+                ExecutableBinding::Source(binding) => {
+                    Binding::Source(proto::SourceReleaseBinding {
+                        artifact_sha256: binding.artifact_sha256().to_owned(),
+                        schema_path: binding.schema_path().to_owned(),
+                        parser: binding.parser().to_owned(),
+                        source_kind: binding.source_kind().to_owned(),
+                        schema_fullname: binding
+                            .source_schema()
+                            .fullname()
+                            .to_owned(),
+                        schema_sha256: binding
+                            .source_schema()
+                            .sha256()
+                            .to_owned(),
+                    })
+                },
+                ExecutableBinding::McpTool(binding) => {
+                    let tools = binding
+                        .tools()
+                        .iter()
+                        .map(|tool| {
+                            Ok(proto::McpToolContract {
+                                name: tool.name().to_owned(),
+                                description: tool.description().to_owned(),
+                                input_schema_json: tool
+                                    .input_schema_json()
+                                    .map_err(internal_status)?,
+                                output_schema_json: tool
+                                    .output_schema_json()
+                                    .map_err(internal_status)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Status>>()?;
+                    Binding::McpTool(proto::McpToolBinding {
+                        artifact_sha256: binding.artifact_sha256().to_owned(),
+                        workload_alias: binding.workload_alias().to_owned(),
+                        audience: binding.audience().to_owned(),
+                        required_scopes: binding.scopes().to_vec(),
+                        tools,
+                    })
+                },
+                ExecutableBinding::ResourceResolver(binding) => {
+                    Binding::ResourceResolver(resource_resolver_message(
+                        binding,
+                    ))
+                },
+            };
+            Ok::<_, Status>(proto::ExecutableCapabilityRelease {
+                capability_id: resolution.capability_id.clone(),
+                capability_version: version.clone(),
+                binding: Some(binding),
+            })
+        })
+        .transpose()?;
+    Ok(proto::ExecutableCapabilityResolution {
+        capability_id: resolution.capability_id,
+        capability_version: resolution.version,
+        state: state.into(),
+        kind: kind.into(),
+        release,
+        activation_revision: resolution
+            .revision
+            .map(|revision| revision.to_string()),
+    })
+}
+
+fn resource_resolver_message(
+    binding: &crate::resource_capability::ResourceResolverBinding,
+) -> proto::ResourceResolverBinding {
+    proto::ResourceResolverBinding {
+        artifact_sha256: binding.artifact_sha256.clone(),
+        workload_alias: binding.workload_alias.clone(),
+        transfer_symbol: binding.transfer_symbol.clone(),
+        projection_version: u32::from(binding.projection_version),
+    }
+}
+
 fn json_from_bytes(payload: &[u8]) -> Result<Value, Status> {
     if payload.len() > 16 * 1024 * 1024 {
         return Err(Status::invalid_argument(
@@ -848,6 +1082,12 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, Status> {
 }
 
 fn domain_status(error: anyhow::Error) -> Status {
+    if error.is::<PipelineReleaseRetired>() {
+        return Status::failed_precondition(error.to_string());
+    }
+    if error.is::<ActivationConflict>() {
+        return Status::aborted(error.to_string());
+    }
     if error.is::<crate::gol_service::PublicationCycle>() {
         return Status::failed_precondition(error.to_string());
     }

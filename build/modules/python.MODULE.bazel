@@ -143,6 +143,8 @@ uv.override_package(name = "jinja2", lock = "//third_party/hipporag/cpu:uv.lock"
 uv.override_package(name = "markupsafe", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//markupsafe")
 uv.override_package(name = "mpmath", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//mpmath")
 uv.override_package(name = "networkx", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//networkx")
+uv.override_package(name = "numpy", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//numpy")
+uv.override_package(name = "pillow", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//pillow")
 uv.override_package(name = "setuptools", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//setuptools")
 uv.override_package(name = "sympy", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//sympy")
 uv.override_package(name = "typing-extensions", lock = "//third_party/hipporag/cpu:uv.lock", target = "@pip//typing_extensions")

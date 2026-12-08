@@ -282,6 +282,37 @@ async def test_terminal_failure_is_dead_lettered_and_rescheduled() -> None:
 
 
 @pytest.mark.anyio
+async def test_timed_out_relationship_write_keeps_the_claim_recoverable() -> (
+    None
+):
+    """A slow SpiceDB write is cancelled, then the exact claimed version is retried."""
+    flusher, write, produce = _flusher()
+    cancelled = asyncio.Event()
+
+    async def hold_write(_tenant: str, _tuples: list[AuthzTuple]) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    write.side_effect = hold_write
+    with patch(
+        "galadril_vision.connectors.authz.outbox._SPICEDB_WRITE_SECONDS", 0.01
+    ):
+        execute = await asyncio.wait_for(
+            _flush_batch(
+                flusher, [(20, "t1", "obj", _VALID_TUPLES, 0, _CLAIM_VERSION)]
+            ),
+            timeout=1.0,
+        )
+
+    assert cancelled.is_set()
+    write.assert_awaited_once_with("t1", [_EXPECTED_TUPLE])
+    produce.assert_not_awaited()
+    execute.assert_awaited_with(ANY, (1, ANY, 20, "t1", _CLAIM_VERSION, ANY))
+
+
+@pytest.mark.anyio
 async def test_cancelled_write_leaves_the_row_leased_for_replay() -> None:
     """A cancelled write leaves disposition to the next lease instead of the DLQ."""
     flusher, write, produce = _flusher()

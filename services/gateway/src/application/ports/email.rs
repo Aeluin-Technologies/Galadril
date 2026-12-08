@@ -4,15 +4,6 @@
 use anyhow::Result;
 use serde_json::Value;
 
-/// Identifies the authority under which an email operation runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EmailAuthority {
-    /// Direct user access or an effect independently confirmed by the user.
-    UserAuthorized,
-    /// A model or tool acting with the mail service's restricted allowlist.
-    Delegated,
-}
-
 /// Mail service rejections that GraphQL may communicate to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailRejection {
@@ -49,14 +40,11 @@ pub trait EmailService: Send + Sync {
     /// Checks the credential used by the private mail bridge callback.
     fn authenticates(&self, supplied: &str) -> bool;
 
-    /// Executes a request for the authenticated actor in the given tenant.
-    ///
-    /// Delegated authority is limited to the email tool allowlist.
+    /// Executes a connection operation for the authenticated tenant actor.
     async fn operation(
         &self,
         tenant: &str,
         user: &str,
         request: &Value,
-        authority: EmailAuthority,
     ) -> Result<Value>;
 }

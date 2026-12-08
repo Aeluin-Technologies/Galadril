@@ -51,6 +51,8 @@ filegroup(
         "//platform/ontology/rust/wire:engineering_docs",
         "//platform/registry:engineering_docs",
         "//platform/telemetry:engineering_docs",
+        "//platform/vision/orchestration:engineering_docs",
+        "//platform/vision/rust:engineering_docs",
         "//plugins/utils/tracker:engineering_docs",
         "//services/document-compiler:engineering_docs",
         "//services/gateway:engineering_docs",

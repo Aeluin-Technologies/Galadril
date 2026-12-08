@@ -1,6 +1,11 @@
 //! Retain trusted input and authorization provenance across worker requests.
 
 mod business;
+mod checkpoint;
+pub(super) mod document_delivery;
+mod mail_attachment;
+mod native_authorization;
+mod resource_resolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -22,7 +27,8 @@ use galadril_ontology::export::{
     ExportError, ExportOptions, ExportRequest, IntegerEncoding, SchemaPart,
 };
 use galadril_ontology::{Name, Reference};
-use galadril_registry::proto::GetGolBindingRequest;
+use galadril_registry::proto::{GetGolBindingRequest, GolBinding};
+use resource_resolver::ResourceResolverPin;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -30,15 +36,20 @@ use uuid::Uuid;
 use super::admission::{Actor, Admission, VerifiedInput};
 use super::effect_scope::Permits;
 use super::receipts::{
-    Dependency, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope, ReceiptSigner,
+    Dependency, LabelReceipt, LineageOrigin, MAX_DEPENDENCIES, ReceiptScope,
+    ReceiptSigner,
 };
 use super::runtime::{
-    BeginEffects, EffectRequest, EffectResponse, EffectSubject,
-    RequestedEffect, ResumeRequest, ResumeResponse, RuntimeError,
-    RuntimeLease, RuntimeRequest, RuntimeSymbol, worker_metadata_targets,
+    BeginEffects, CompleteEffects, EffectAuthority, EffectRequest,
+    EffectResponse, EffectSubject, RequestedEffect, ResumeRequest,
+    ResumeResponse, RuntimeError, RuntimeLease, RuntimeRequest, RuntimeSymbol,
+    worker_metadata_targets,
 };
 use super::spicedb::DecisionProvider;
 use super::{GolService, owner, resolve, snapshot, symbol};
+use crate::application::ports::gol_native_settlements::{
+    NATIVE_PENDING_SECONDS, NativeSettlement,
+};
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
 /// Shares an immutable generation pin and its reader with in-flight requests.
@@ -47,16 +58,43 @@ struct Lease {
     revision: String,
     block: String,
     binding_pipeline: String,
+    binding_block: String,
+    resource_resolver: Option<ResourceResolverPin>,
     ontology: String,
     source_revision: String,
     archive: RemoteArchive,
     targets: BTreeSet<String>,
+    execution_metadata_opened: AtomicBool,
+}
+
+impl Lease {
+    fn matches_binding(&self, mut binding: GolBinding) -> bool {
+        binding.symbols.sort_unstable();
+        binding.symbols.dedup();
+        binding.head_revision_id == self.revision &&
+            binding.pipeline_id == self.binding_pipeline &&
+            binding.block_id == self.binding_block &&
+            binding.ontology_id == self.ontology &&
+            binding.generation == self.archive.generation().to_string() &&
+            binding.source_revision == self.source_revision &&
+            binding.symbols.iter().eq(self.targets.iter()) &&
+            ResourceResolverPin::matches(
+                self.resource_resolver.as_ref(),
+                &binding,
+            )
+    }
 }
 
 struct WorkerMetadata {
     symbol: RuntimeSymbol,
     schema: Option<serde_json::Value>,
     fields: BTreeSet<Name>,
+}
+
+struct DependencyAuthority<'a> {
+    actor: &'a Actor,
+    calculation: &'a Arc<ExecutionContext>,
+    facts: &'a QueryContext,
 }
 
 struct EffectBatch<'a> {
@@ -66,11 +104,22 @@ struct EffectBatch<'a> {
     current: RemoteArchive,
     archives: BTreeMap<String, RemoteArchive>,
     rechecked: BTreeSet<Dependency>,
+    source_override: Option<mail_attachment::AttachmentSource>,
 }
 
 enum CheckedArchive {
     Pinned,
     Active,
+}
+
+enum EffectHistory {
+    Pristine,
+    Ordinary,
+    NativeRunning {
+        context_id: String,
+        transfer_target: String,
+        authorization_hash: [u8; 32],
+    },
 }
 
 struct Worker {
@@ -79,17 +128,76 @@ struct Worker {
     gate: Arc<AsyncMutex<()>>,
     // Permits can invalidate their worker even after registry eviction.
     invalid: Arc<AtomicBool>,
+    effects: Mutex<EffectHistory>,
     facts: QueryContext,
     leases: Mutex<BTreeMap<String, Arc<Lease>>>,
     dependencies: Mutex<BTreeSet<Dependency>>,
     pins: Mutex<BTreeMap<String, String>>,
     source_marker: [u8; 32],
     resume: Option<ResumedScope>,
+    sealed: Mutex<Option<SealedStage>>,
     expires: Instant,
+}
+
+impl Worker {
+    fn accepts_effect(&self, native_running: bool) -> Result<bool> {
+        let history = self
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        Ok(matches!(
+            (&*history, native_running),
+            (EffectHistory::Pristine, _) | (EffectHistory::Ordinary, false)
+        ))
+    }
+
+    fn covers_native_pending_window(&self, now: Instant) -> bool {
+        self.expires.saturating_duration_since(now) >=
+            Duration::from_secs(u64::from(NATIVE_PENDING_SECONDS))
+    }
+
+    fn accepts_checkpoint(&self, context: &str, target: &str) -> Result<bool> {
+        let history = self
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        match &*history {
+            EffectHistory::NativeRunning {
+                context_id,
+                transfer_target,
+                ..
+            } => Ok(context_id == context && transfer_target == target),
+            _ => Ok(true),
+        }
+    }
+}
+
+struct SealedStage {
+    result_hash: [u8; 32],
+    transfer_target: String,
+    checkpoint: String,
+}
+
+struct ResumeAuthority {
+    actor: Actor,
+    input: VerifiedInput,
+    facts: QueryContext,
+}
+
+struct ResumedWorker {
+    authority: ResumeAuthority,
+    scope: ResumedScope,
+    dependencies: BTreeSet<Dependency>,
+    pins: BTreeMap<String, String>,
+    source_marker: [u8; 32],
+    sealed: Option<SealedStage>,
 }
 
 struct ResumedScope {
     key: [u8; 32],
+    command_id: Uuid,
+    proof_hash: [u8; 32],
+    exact_handoff: bool,
     pipeline: String,
     revision: String,
     block: String,
@@ -197,6 +305,26 @@ fn record_generation_pins(
     Ok(())
 }
 
+fn verify_resume_command(
+    receipt: &LabelReceipt,
+    block: &str,
+    command_id: Uuid,
+    exact: bool,
+) -> Result<()> {
+    if exact {
+        ensure!(
+            !command_id.is_nil() &&
+                receipt
+                    .lineage
+                    .as_ref()
+                    .is_some_and(|origin| origin.handoff.is_some()),
+            "GOL exact handoff unavailable"
+        );
+    }
+
+    receipt.verify_command(block, command_id)
+}
+
 impl GolService {
     /// Only the authenticated dispatcher can mint an independent input domain.
     /// Deployment floors classify the channel; user clearance is merely a
@@ -242,7 +370,7 @@ impl GolService {
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        entries.retain(|_, value| now < value.expires);
+        entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         entries.insert(
             token.clone(),
@@ -250,6 +378,7 @@ impl GolService {
                 admission: admitted,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
+                effects: Mutex::new(EffectHistory::Pristine),
                 facts,
                 leases: Mutex::new(BTreeMap::new()),
                 dependencies: Mutex::new(BTreeSet::from([Dependency {
@@ -262,6 +391,7 @@ impl GolService {
                 pins: Mutex::new(BTreeMap::new()),
                 source_marker: Sha256::digest(token.as_bytes()).into(),
                 resume: None,
+                sealed: Mutex::new(None),
                 expires: now
                     .checked_add(Duration::from_secs(900))
                     .context("GOL runtime unavailable")?,
@@ -273,23 +403,26 @@ impl GolService {
     /// A dedicated deployment credential authenticates the private worker
     /// channel.
     pub(crate) fn verify_worker_key(&self, encoded: &str) -> bool {
-        let Some(key) = self
-            .backend
+        self.backend
             .as_ref()
             .and_then(|backend| backend.worker_key.as_ref())
-        else {
-            return false;
-        };
-        let Some(candidate) = parse_worker_key(encoded) else {
-            return false;
-        };
-        // Ring performs the comparison in constant time without exposing keys.
-        let proposed = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &candidate),
-            b"galadril.gol.worker.v1",
-        );
-        ring::hmac::verify(key, b"galadril.gol.worker.v1", proposed.as_ref())
-            .is_ok()
+            .is_some_and(|key| {
+                verify_channel_key(key, encoded, b"galadril.gol.worker.v1")
+            })
+    }
+
+    /// The isolated ingress producer alone can attest exact broker input.
+    pub(crate) fn verify_handoff_issuer_key(&self, encoded: &str) -> bool {
+        self.backend
+            .as_ref()
+            .and_then(|backend| backend.handoff_issuer_key.as_ref())
+            .is_some_and(|key| {
+                verify_channel_key(
+                    key,
+                    encoded,
+                    b"galadril.gol.handoff-issuer.v1",
+                )
+            })
     }
 
     pub(crate) async fn runtime_open(
@@ -322,6 +455,10 @@ impl GolService {
         &self,
         request: ResumeRequest,
     ) -> Result<ResumeResponse, RuntimeError> {
+        if request.input_digest.is_some() {
+            return Err(RuntimeError::Invalid);
+        }
+
         let mut phase = "lineage";
         self.resume_worker(request, &mut phase)
             .await
@@ -337,12 +474,49 @@ impl GolService {
         request: ResumeRequest,
         phase: &mut &'static str,
     ) -> Result<String> {
+        let receipt = self.command_lineage(&request)?;
+        let origin = receipt.lineage.context("GOL lineage unavailable")?;
+        *phase = "principal_and_input";
+        let authority = self
+            .resume_authority(&request.tenant_id, &origin, &receipt.flow)
+            .await?;
+
+        *phase = "admission";
+        let mut key = Sha256::new();
+        key.update(request.command_id.as_bytes());
+        let proof_hash: [u8; 32] =
+            Sha256::digest(request.lineage.as_bytes()).into();
+        key.update(proof_hash);
+        key.update(request.block_id.as_bytes());
+        let key = key.finalize().into();
+        self.admit_resumed(ResumedWorker {
+            authority,
+            scope: ResumedScope {
+                key,
+                command_id: request.command_id,
+                proof_hash,
+                exact_handoff: origin.handoff.is_some(),
+                pipeline: request.pipeline_id,
+                revision: request.pipeline_revision_id,
+                block: request.block_id,
+            },
+            dependencies: receipt.dependencies,
+            pins: origin.pins,
+            source_marker: origin.source_marker,
+            sealed: None,
+        })
+    }
+
+    fn command_lineage(
+        &self,
+        request: &ResumeRequest,
+    ) -> Result<LabelReceipt> {
         ensure!(
             !request.block_id.is_empty() && request.block_id.len() <= 128,
             "GOL lineage scope rejected"
         );
-        let backend = self.backend()?;
-        let receipt = backend
+        let receipt = self
+            .backend()?
             .signer
             .as_ref()
             .context("GOL provenance unavailable")?
@@ -353,15 +527,28 @@ impl GolService {
                 &request.pipeline_id,
                 &request.pipeline_revision_id,
             )?;
-        receipt.verify_command(&request.block_id, request.command_id)?;
-        let origin = receipt.lineage.context("GOL lineage unavailable")?;
-        *phase = "principal_and_input";
-        let actor = self.actor(&request.tenant_id, &origin.subject_id).await?;
+        verify_resume_command(
+            &receipt,
+            &request.block_id,
+            request.command_id,
+            request.require_exact_handoff,
+        )?;
+
+        Ok(receipt)
+    }
+
+    async fn resume_authority(
+        &self,
+        tenant: &str,
+        origin: &LineageOrigin,
+        flow: &Flow,
+    ) -> Result<ResumeAuthority> {
+        let actor = self.actor(tenant, &origin.subject_id).await?;
         ensure!(actor.issuer.as_ref() == origin.issuer, "GOL issuer changed");
         let input = VerifiedInput {
-            source_object_id: origin.source_object_id.into(),
-            revision: origin.source_revision.into(),
-            flow: receipt.flow.join(&backend.profile.context_floor),
+            source_object_id: origin.source_object_id.as_str().into(),
+            revision: origin.source_revision.as_str().into(),
+            flow: flow.join(&self.backend()?.profile.context_floor),
         };
         let facts = QueryContext {
             hour_utc: i64::from(chrono::Utc::now().hour()),
@@ -374,65 +561,67 @@ impl GolService {
             &facts,
         )
         .await?;
-        self.verify_actor_execute(&actor, &facts, &request.pipeline_id)
+        self.verify_actor_execute(&actor, &facts, &origin.pipeline_id)
             .await?;
 
-        *phase = "admission";
-        let mut key = Sha256::new();
-        key.update(request.command_id.as_bytes());
-        key.update(Sha256::digest(request.lineage.as_bytes()));
-        key.update(request.block_id.as_bytes());
-        let key: [u8; 32] = key.finalize().into();
+        Ok(ResumeAuthority {
+            actor,
+            input,
+            facts,
+        })
+    }
+
+    fn admit_resumed(&self, pending: ResumedWorker) -> Result<String> {
         let now = Instant::now();
+        self.workers.permits.reap(now)?;
         let mut entries = self
             .workers
             .entries
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        entries.retain(|_, worker| now < worker.expires);
-        if let Some((token, worker)) = entries.iter().find(|(_, worker)| {
-            worker.resume.as_ref().is_some_and(|scope| scope.key == key)
-        }) {
-            ensure!(
-                !worker.invalid.load(Ordering::Acquire),
-                "GOL admission unavailable"
-            );
-            return Ok(token.clone());
+        entries
+            .retain(|_, worker| checkpoint::worker_is_retained(worker, now));
+        if let Some(token) =
+            checkpoint::current_admission(&mut entries, &pending, now)?
+        {
+            return Ok(token);
         }
         ensure!(entries.len() < 1024, "GOL runtime capacity reached");
+
+        let ResumeAuthority {
+            actor,
+            input,
+            facts,
+        } = pending.authority;
+        let tenant = actor.tenant.clone();
+        let source = input.source_object_id.clone();
         let token = self.admissions.admit(actor, input, now)?;
         let admission = self
             .admissions
-            .resolve(
-                &token,
-                &request.tenant_id,
-                &request.source_object_id,
-                now,
-            )?
+            .resolve(&token, &tenant, &source, now)?
             .context("GOL admission unavailable")?;
+        let expires = now
+            .checked_add(Duration::from_secs(900))
+            .context("GOL runtime unavailable")?;
         entries.insert(
             token.clone(),
             Arc::new(Worker {
                 admission,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
+                effects: Mutex::new(EffectHistory::Pristine),
                 facts,
                 leases: Mutex::new(BTreeMap::new()),
-                dependencies: Mutex::new(receipt.dependencies),
-                pins: Mutex::new(origin.pins),
-                source_marker: origin.source_marker,
-                resume: Some(ResumedScope {
-                    key,
-                    pipeline: request.pipeline_id,
-                    revision: request.pipeline_revision_id,
-                    block: request.block_id,
-                }),
-                expires: now
-                    .checked_add(Duration::from_secs(900))
-                    .context("GOL runtime unavailable")?,
+                dependencies: Mutex::new(pending.dependencies),
+                pins: Mutex::new(pending.pins),
+                source_marker: pending.source_marker,
+                resume: Some(pending.scope),
+                sealed: Mutex::new(pending.sealed),
+                expires,
             }),
         );
         tracing::debug!(event.name = "gol.worker.resume.admitted");
+
         Ok(token)
     }
 
@@ -456,6 +645,20 @@ impl GolService {
         }
         *phase = "boundary";
         let _boundary = self.worker_boundary(&worker).await?;
+        ensure!(
+            worker
+                .sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || worker.accepts_effect(false),
+                    |sealed| Ok(request.metadata_target.as_deref() ==
+                        Some(&sealed.transfer_target)),
+                )?,
+            "GOL sealed stage only opens its transfer projection"
+        );
+
         *phase = "principal_and_input";
         self.verify_worker(&worker, &request.pipeline_id).await?;
         *phase = "binding";
@@ -471,6 +674,10 @@ impl GolService {
             .await
             .context("GOL binding unavailable")?
             .into_inner();
+        ensure!(
+            binding.head_revision_id == request.pipeline_revision_id,
+            "GOL binding scope changed"
+        );
         if binding.pipeline_id != request.pipeline_id {
             self.verify_pipeline_execute(&worker, &binding.pipeline_id)
                 .await?;
@@ -490,16 +697,11 @@ impl GolService {
         };
         *phase = "lease";
         let (context_id, lease) = if let Some((id, lease)) = existing {
-            ensure!(
-                lease.ontology == binding.ontology_id &&
-                    lease.binding_pipeline == binding.pipeline_id &&
-                    lease.archive.generation().to_string() ==
-                        binding.generation &&
-                    lease.source_revision == binding.source_revision,
-                "GOL binding changed"
-            );
+            ensure!(lease.matches_binding(binding), "GOL binding changed");
             (id, lease)
         } else {
+            let resource_resolver =
+                ResourceResolverPin::capture(&request, &binding)?;
             let archive = self
                 .backend()?
                 .open(
@@ -548,10 +750,13 @@ impl GolService {
                 revision: request.pipeline_revision_id,
                 block: request.block_id,
                 binding_pipeline: binding.pipeline_id,
+                binding_block: binding.block_id,
+                resource_resolver,
                 ontology: binding.ontology_id,
                 source_revision: binding.source_revision,
                 targets,
                 archive,
+                execution_metadata_opened: AtomicBool::new(false),
             });
             leases.insert(id.clone(), Arc::clone(&lease));
             (id, lease)
@@ -632,6 +837,11 @@ impl GolService {
             .context("GOL module unavailable")?
             .version()
             .to_string();
+        if request.metadata_target.is_none() {
+            reader_lease
+                .execution_metadata_opened
+                .store(true, Ordering::Release);
+        }
         Ok(RuntimeLease {
             tenant_id: request.tenant_id,
             ontology_id: lease.ontology.clone(),
@@ -795,10 +1005,15 @@ impl GolService {
             revision: lease.revision.clone(),
             block: lease.block.clone(),
             binding_pipeline: lease.binding_pipeline.clone(),
+            binding_block: lease.binding_block.clone(),
+            resource_resolver: lease.resource_resolver.clone(),
             ontology: lease.ontology.clone(),
             source_revision: lease.source_revision.clone(),
             archive,
             targets: lease.targets.clone(),
+            execution_metadata_opened: AtomicBool::new(
+                lease.execution_metadata_opened.load(Ordering::Acquire),
+            ),
         });
         worker
             .leases
@@ -968,6 +1183,28 @@ impl GolService {
                 &worker.admission.actor.subject_id,
             )
             .await?;
+        self.recheck_dependency_set(
+            DependencyAuthority {
+                actor: &actor,
+                calculation: &worker.admission.context,
+                facts: &worker.facts,
+            },
+            &dependencies,
+            archives,
+            snapshot,
+        )
+        .await?;
+
+        Ok(dependencies)
+    }
+
+    async fn recheck_dependency_set(
+        &self,
+        context: DependencyAuthority<'_>,
+        dependencies: &BTreeSet<Dependency>,
+        archives: &mut BTreeMap<String, RemoteArchive>,
+        snapshot: Option<&DecisionProvider<'_>>,
+    ) -> Result<()> {
         let local;
         let relationships = if let Some(snapshot) = snapshot {
             snapshot
@@ -975,7 +1212,7 @@ impl GolService {
             let authority = &self.backend()?.provider;
             local = if dependencies.len() > 1 {
                 authority
-                    .read_snapshot(&actor.subject_id)
+                    .read_snapshot(&context.actor.subject_id)
                     .await
                     .ok_or(RuntimeError::Unavailable)?
             } else {
@@ -983,18 +1220,19 @@ impl GolService {
             };
             &local
         };
-        for dependency in &dependencies {
+        for dependency in dependencies {
             self.recheck_dependency(
-                &actor,
-                &worker.admission.context,
-                &worker.facts,
+                context.actor,
+                context.calculation,
+                context.facts,
                 dependency,
                 archives,
                 relationships,
             )
             .await?;
         }
-        Ok(dependencies)
+
+        Ok(())
     }
 
     /// Releases the selected fields only while the result and all its inputs
@@ -1264,53 +1502,25 @@ impl GolService {
     pub(crate) async fn runtime_effect(
         &self,
         request: EffectRequest,
+        authority: EffectAuthority,
     ) -> Result<EffectResponse, RuntimeError> {
         match request {
             EffectRequest::Complete(request) => {
-                let worker = self
-                    .worker(
-                        &request.admission,
-                        &request.tenant_id,
-                        &request.source_object_id,
-                    )
-                    .map_err(|_| RuntimeError::Denied)?;
-                let lease = worker
-                    .leases
-                    .lock()
-                    .map_err(|_| RuntimeError::Unavailable)?
-                    .get(&request.context_id)
-                    .cloned()
-                    .ok_or(RuntimeError::Denied)?;
-                if lease.pipeline != request.pipeline_id ||
-                    lease.revision != request.pipeline_revision_id ||
-                    lease.block != request.block_id ||
-                    lease.archive.generation().to_string() !=
-                        request.generation_id
-                {
-                    return Err(RuntimeError::Denied);
-                }
-                if !self
-                    .workers
-                    .permits
-                    .complete(
-                        &request.completion,
-                        &request.tenant_id,
-                        &request.context_id,
-                        request.succeeded,
-                        Instant::now(),
-                    )
-                    .map_err(|_| RuntimeError::Unavailable)?
-                {
-                    return Err(RuntimeError::Denied);
-                }
+                let native_authorization =
+                    self.complete_effect(&request).await?;
                 Ok(EffectResponse {
                     allowed: true,
                     permit: None,
                     receipts: Vec::new(),
                     allowed_reads: None,
+                    native_authorization,
+                    attachment_grant: None,
                 })
             },
             EffectRequest::Begin(request) => {
+                request
+                    .require_handoff_issuer(authority)
+                    .map_err(|_| RuntimeError::Denied)?;
                 let mut phase = "admission";
                 self.begin_effects(request, &mut phase).await.map_err(|error| {
                     let failure = worker_runtime_failure(&error);
@@ -1327,18 +1537,149 @@ impl GolService {
         }
     }
 
+    async fn complete_effect(
+        &self,
+        request: &CompleteEffects,
+    ) -> Result<Option<String>, RuntimeError> {
+        let has_owner = self
+            .workers
+            .entries
+            .lock()
+            .map_err(|_| RuntimeError::Unavailable)?
+            .contains_key(&request.admission);
+        if has_owner {
+            let worker = self
+                .worker(
+                    &request.admission,
+                    &request.tenant_id,
+                    &request.source_object_id,
+                )
+                .map_err(|_| RuntimeError::Denied)?;
+            let lease = worker
+                .leases
+                .lock()
+                .map_err(|_| RuntimeError::Unavailable)?
+                .get(&request.context_id)
+                .cloned()
+                .ok_or(RuntimeError::Denied)?;
+            if lease.pipeline != request.pipeline_id ||
+                lease.revision != request.pipeline_revision_id ||
+                lease.block != request.block_id ||
+                lease.archive.generation().to_string() !=
+                    request.generation_id
+            {
+                return Err(RuntimeError::Denied);
+            }
+        }
+
+        let permits = &self.workers.permits;
+        if let Some(store) = &self.native_settlements &&
+            !permits
+                .is_ordinary(&request.completion)
+                .map_err(|_| RuntimeError::Unavailable)?
+        {
+            let hash =
+                request.completion_hash().ok_or(RuntimeError::Denied)?;
+            let outcome = store
+                .complete(&request.tenant_id, hash, request.succeeded)
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+            let authorization = match outcome {
+                NativeSettlement::Confirmed(proof) => Some(proof),
+                NativeSettlement::Rejected => None,
+                NativeSettlement::Denied => return Err(RuntimeError::Denied),
+            };
+            // Durable confirmation always precedes releasing a live local
+            // gate.
+            let _released = permits
+                .complete(
+                    &request.completion,
+                    &request.tenant_id,
+                    &request.context_id,
+                    request.succeeded,
+                    Instant::now(),
+                )
+                .map_err(|_| RuntimeError::Unavailable)?;
+            return Ok(authorization);
+        }
+        if !has_owner {
+            return Err(RuntimeError::Denied);
+        }
+        permits
+            .complete(
+                &request.completion,
+                &request.tenant_id,
+                &request.context_id,
+                request.succeeded,
+                Instant::now(),
+            )
+            .map_err(|_| RuntimeError::Unavailable)?
+            .map(|outcome| outcome.native_authorization)
+            .ok_or(RuntimeError::Denied)
+    }
+
+    async fn recheck_effect_binding(
+        &self,
+        tenant: &str,
+        lease: &Lease,
+    ) -> Result<()> {
+        let binding = self
+            .registry
+            .clone()
+            .get_gol_binding(GetGolBindingRequest {
+                tenant_id: tenant.to_owned(),
+                pipeline_id: lease.pipeline.clone(),
+                pipeline_revision_id: lease.revision.clone(),
+                block_id: lease.block.clone(),
+            })
+            .await
+            .map_err(|error| match error.code() {
+                tonic::Code::FailedPrecondition |
+                tonic::Code::NotFound |
+                tonic::Code::PermissionDenied |
+                tonic::Code::Unauthenticated |
+                tonic::Code::InvalidArgument => RuntimeError::Denied,
+                _ => RuntimeError::Unavailable,
+            })?
+            .into_inner();
+        ensure!(lease.matches_binding(binding), RuntimeError::Denied);
+        Ok(())
+    }
+
     async fn begin_effects(
         &self,
         request: BeginEffects,
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
         request.validate()?;
+        self.validate_attachment_receiver(&request)?;
         let worker = self.worker(
             &request.admission,
             &request.tenant_id,
             &request.source_object_id,
         )?;
+        ensure!(
+            !request.attests_input() || worker.resume.is_none(),
+            RuntimeError::Denied
+        );
         let boundary = self.worker_boundary(&worker).await?;
+        ensure!(
+            worker
+                .sealed
+                .lock()
+                .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?
+                .as_ref()
+                .map_or_else(
+                    || worker.accepts_effect(request.native_running.is_some()),
+                    |sealed| Ok(request.native_running.is_none() &&
+                        request.effects.iter().all(|effect| {
+                            effect
+                                .is_checkpoint_release(&sealed.transfer_target)
+                        })),
+                )?,
+            "GOL sealed stage only authorizes its broker transfer"
+        );
+
         self.verify_worker(&worker, &request.pipeline_id).await?;
         let lease = worker
             .leases
@@ -1355,6 +1696,8 @@ impl GolService {
                     request.generation_id,
             "GOL lease unavailable"
         );
+        let native_running =
+            self.check_native_running(&worker, &request, &lease).await?;
         if lease.binding_pipeline != lease.pipeline {
             self.verify_pipeline_execute(&worker, &lease.binding_pipeline)
                 .await?;
@@ -1392,6 +1735,7 @@ impl GolService {
             current,
             archives,
             rechecked,
+            source_override: None,
         };
         let (receipts, allowed_reads) = if request.select_readable {
             let selected = self
@@ -1415,19 +1759,101 @@ impl GolService {
                 None,
             )
         };
+        // A new permit needs the current Registry decision for the original
+        // publication, including every pinned capability activation.
+        *phase = "live_binding";
+        self.recheck_effect_binding(&request.tenant_id, &lease)
+            .await?;
+        let native_authorization = native_running
+            .as_ref()
+            .map(|attestation| {
+                self.sign_native_running(&worker, &lease, attestation)
+            })
+            .transpose()?;
         *phase = "release";
-        let permit = self.workers.permits.begin(
-            &request.tenant_id,
-            &request.context_id,
-            Arc::clone(&worker.invalid),
-            boundary,
-            Instant::now(),
-        )?;
+        let (permit, attachment_grant) = if let Some(attachment) =
+            batch.source_override.as_ref()
+        {
+            let (permit, grant) = self.mint_attachment_effect(
+                &request, &worker, attachment, boundary,
+            )?;
+            (permit, Some(grant))
+        } else if let (Some(store), Some(attestation), Some(authorization)) = (
+            &self.native_settlements,
+            native_running.as_ref(),
+            native_authorization.as_deref(),
+        ) {
+            ensure!(
+                worker.covers_native_pending_window(Instant::now()),
+                RuntimeError::Denied
+            );
+            let id = Uuid::new_v4();
+            let hash = request
+                .completion_hash(&id.simple().to_string())
+                .ok_or(RuntimeError::Invalid)?;
+            let reserved = store
+                .reserve(attestation.reservation(hash, authorization))
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+            ensure!(reserved, RuntimeError::Denied);
+
+            // The durable clock starts before the local hold. Until both
+            // exist the worker gate is held here and no permit leaves Gateway.
+            let issued = if worker.covers_native_pending_window(Instant::now())
+            {
+                self.workers.permits.begin_reserved_native(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    id,
+                )
+            } else {
+                Err(RuntimeError::Denied.into())
+            };
+            if issued.is_err() {
+                let _rejected = store
+                    .complete(&request.tenant_id, hash, false)
+                    .await
+                    .map_err(|_| RuntimeError::Unavailable)?;
+            }
+            (issued?, None)
+        } else {
+            (
+                self.workers.permits.begin(
+                    &request.tenant_id,
+                    &request.context_id,
+                    Arc::clone(&worker.invalid),
+                    boundary,
+                    Instant::now(),
+                    native_authorization.clone(),
+                )?,
+                None,
+            )
+        };
+        let mut history = worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL effect history unavailable"))?;
+        if let Some((attestation, authorization)) =
+            native_running.zip(native_authorization)
+        {
+            *history = EffectHistory::NativeRunning {
+                context_id: request.context_id.clone(),
+                transfer_target: attestation.target.to_owned(),
+                authorization_hash: Sha256::digest(authorization.as_bytes())
+                    .into(),
+            };
+        } else if matches!(*history, EffectHistory::Pristine) {
+            *history = EffectHistory::Ordinary;
+        }
         Ok(EffectResponse {
             allowed: true,
             permit: Some(permit),
             receipts,
             allowed_reads,
+            native_authorization: None,
+            attachment_grant,
         })
     }
 
@@ -1514,11 +1940,33 @@ impl GolService {
         phase: &mut &'static str,
         relationships: &DecisionProvider<'_>,
     ) -> Result<Vec<Option<String>>> {
+        batch.source_override = if effects
+            .iter()
+            .any(|effect| effect.mail_attachment.is_some())
+        {
+            let [effect] = effects else {
+                anyhow::bail!(RuntimeError::Invalid);
+            };
+            effect.subject()?;
+            ensure!(
+                batch.lease.targets.contains(&effect.target),
+                RuntimeError::Denied
+            );
+            let requested = effect
+                .mail_attachment
+                .as_ref()
+                .context(RuntimeError::Invalid)?;
+            *phase = "mail_attachment";
+            Some(self.admit_mail_attachment(requested, batch).await?)
+        } else {
+            None
+        };
         let backend = self.backend()?;
         let EffectBatch {
             worker,
             lease,
             actor,
+            ref source_override,
             ..
         } = *batch;
         let current = &batch.current;
@@ -1540,6 +1988,15 @@ impl GolService {
         };
         let mut checked = Vec::with_capacity(effects.len());
         let mut root_indices = Vec::with_capacity(effects.len());
+        let transfer_source = source_override.as_ref().map_or(
+            worker.admission.input.source_object_id.as_ref(),
+            |dependent| dependent.dependency.instance_id.as_str(),
+        );
+        let transfer_revision = source_override
+            .as_ref()
+            .map_or(worker.admission.input.revision.as_ref(), |dependent| {
+                dependent.dependency.revision.as_str()
+            });
         let mut source_digest = None;
         let mut outcome = worker.admission.context.current_label()?;
         for effect in effects {
@@ -1563,13 +2020,7 @@ impl GolService {
                     ))?;
                     let source_digest =
                         source_digest.get_or_insert_with(|| {
-                            Sha256::digest(
-                                worker
-                                    .admission
-                                    .input
-                                    .source_object_id
-                                    .as_bytes(),
-                            )
+                            Sha256::digest(transfer_source.as_bytes())
                         });
                     format!(
                         "gol:{:x}:{:x}",
@@ -1675,7 +2126,7 @@ impl GolService {
                     .provider
                     .ensure_source_instance(
                         &access.instance,
-                        &worker.admission.input.source_object_id,
+                        transfer_source,
                         &actor.subject_id,
                         &lease.ontology,
                     )
@@ -1715,7 +2166,7 @@ impl GolService {
                     context_flow: &backend.profile.context_floor,
                 },
                 snapshot::DataSnapshotEvidence::new(
-                    &worker.admission.input.revision,
+                    transfer_revision,
                     receipt_flow.as_ref(),
                 )?,
             )
@@ -1984,6 +2435,14 @@ impl GolService {
             )
             .await?;
         }
+        if let [effect] = effects &&
+            let Some(requested) = &effect.mail_attachment &&
+            let Some(source) = source_override.as_ref()
+        {
+            *phase = "mail_attachment_bytes";
+            self.verify_mail_attachment_bytes(requested, actor, source)
+                .await?;
+        }
         *phase = "read_provenance";
         let flow = worker.admission.context.current_label()?;
         // Persist the original prerequisite routes, even if a future contract
@@ -2033,25 +2492,7 @@ impl GolService {
             }
             retained.clone()
         };
-        let lineage = LineageOrigin {
-            issuer: actor.issuer.to_string(),
-            subject_id: actor.subject_id.to_string(),
-            source_object_id: worker
-                .admission
-                .input
-                .source_object_id
-                .to_string(),
-            source_revision: worker.admission.input.revision.to_string(),
-            source_marker: worker.source_marker,
-            pipeline_id: lease.pipeline.clone(),
-            pipeline_revision_id: lease.revision.clone(),
-            pins: worker
-                .pins
-                .lock()
-                .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
-                .clone(),
-            handoff: None,
-        };
+        let lineage = worker_origin(worker, lease, actor)?;
         let generation = pinned.generation().to_string();
         issue_effect_receipts(
             backend.signer.as_ref(),
@@ -2089,6 +2530,11 @@ impl GolService {
         };
         *phase = snapshot_phase;
         let worker = batch.worker;
+        let source_revision =
+            batch.source_override.as_ref().map_or(
+                worker.admission.input.revision.as_ref(),
+                |dependent| dependent.dependency.revision.as_str(),
+            );
         let prepared = snapshot::Snapshot::prepare_data(
             snapshot::SnapshotRequest {
                 archive,
@@ -2099,10 +2545,7 @@ impl GolService {
                 authority: &backend.authority,
                 context_flow: &backend.profile.context_floor,
             },
-            snapshot::DataSnapshotEvidence::new(
-                &worker.admission.input.revision,
-                None,
-            )?,
+            snapshot::DataSnapshotEvidence::new(source_revision, None)?,
         )
         .await?
         .at_consistency(&relationships.consistency);
@@ -2142,6 +2585,28 @@ impl GolService {
             },
         }
     }
+}
+
+fn worker_origin(
+    worker: &Worker,
+    lease: &Lease,
+    actor: &Actor,
+) -> Result<LineageOrigin> {
+    Ok(LineageOrigin {
+        issuer: actor.issuer.to_string(),
+        subject_id: actor.subject_id.to_string(),
+        source_object_id: worker.admission.input.source_object_id.to_string(),
+        source_revision: worker.admission.input.revision.to_string(),
+        source_marker: worker.source_marker,
+        pipeline_id: lease.pipeline.clone(),
+        pipeline_revision_id: lease.revision.clone(),
+        pins: worker
+            .pins
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?
+            .clone(),
+        handoff: None,
+    })
 }
 
 /// Provenance from the completed authorization pass and its retained inputs.
@@ -2229,6 +2694,22 @@ pub(super) fn reference_key(reference: &Reference) -> String {
     }
 }
 
+fn verify_channel_key(
+    key: &ring::hmac::Key,
+    encoded: &str,
+    domain: &[u8],
+) -> bool {
+    let Some(candidate) = parse_worker_key(encoded) else {
+        return false;
+    };
+    // Ring performs the comparison in constant time without exposing keys.
+    let proposed = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &candidate),
+        domain,
+    );
+    ring::hmac::verify(key, domain, proposed.as_ref()).is_ok()
+}
+
 fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
     let bytes: &[u8; 64] = encoded.as_bytes().try_into().ok()?;
     let (pairs, _) = bytes.as_chunks::<2>();
@@ -2309,6 +2790,7 @@ mod tests {
                 Duration::from_secs(30),
             )?,
             workers: Workers::new()?,
+            native_settlements: None,
         };
         let now = Instant::now();
         let token = service.admissions.admit(
@@ -2334,6 +2816,7 @@ mod tests {
                 .context("Fixture admission missing")?,
             gate: Arc::new(AsyncMutex::new(())),
             invalid: Arc::new(AtomicBool::new(false)),
+            effects: Mutex::new(EffectHistory::Pristine),
             facts: QueryContext::default(),
             leases: Mutex::new(BTreeMap::new()),
             dependencies: Mutex::new(BTreeSet::new()),
@@ -2341,10 +2824,14 @@ mod tests {
             source_marker: [0; 32],
             resume: Some(ResumedScope {
                 key: [0; 32],
+                command_id: Uuid::from_u128(42),
+                proof_hash: [1; 32],
+                exact_handoff: true,
                 pipeline: PIPELINE.into(),
                 revision: REVISION.into(),
                 block: BLOCK.into(),
             }),
+            sealed: Mutex::new(None),
             expires: now
                 .checked_add(Duration::from_secs(30))
                 .context("Fixture clock overflow")?,
@@ -2368,6 +2855,452 @@ mod tests {
             admission: token.into(),
             metadata_target: None,
         }
+    }
+
+    fn prepared_checkpoint(
+        worker: &Worker,
+        proof: &str,
+    ) -> Result<ResumedWorker> {
+        let actor = &worker.admission.actor;
+        let input = &worker.admission.input;
+        let original = worker
+            .resume
+            .as_ref()
+            .context("fixture resume unavailable")?;
+        Ok(ResumedWorker {
+            authority: ResumeAuthority {
+                actor: Actor {
+                    issuer: actor.issuer.clone(),
+                    tenant: actor.tenant.clone(),
+                    subject_type: actor.subject_type.clone(),
+                    subject_id: actor.subject_id.clone(),
+                    cedar: actor.cedar.clone(),
+                    clearance: actor.clearance.clone(),
+                },
+                input: VerifiedInput {
+                    source_object_id: input.source_object_id.clone(),
+                    revision: input.revision.clone(),
+                    flow: input.flow.clone(),
+                },
+                facts: worker.facts.clone(),
+            },
+            scope: ResumedScope {
+                key: [2; 32],
+                command_id: original.command_id,
+                proof_hash: original.proof_hash,
+                exact_handoff: true,
+                pipeline: original.pipeline.clone(),
+                revision: original.revision.clone(),
+                block: original.block.clone(),
+            },
+            dependencies: BTreeSet::new(),
+            pins: BTreeMap::new(),
+            source_marker: worker.source_marker,
+            sealed: Some(SealedStage {
+                result_hash: [9; 32],
+                transfer_target: "fixture::Source".into(),
+                checkpoint: proof.into(),
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn native_running_freezes_the_worker_until_its_exact_context_is_sealed()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        assert!(worker.accepts_effect(true)?);
+        assert!(worker.accepts_effect(false)?);
+        let set_history = |state| -> Result<()> {
+            *worker.effects.lock().map_err(|_| {
+                anyhow::anyhow!("Fixture effects unavailable")
+            })? = state;
+            Ok(())
+        };
+        set_history(EffectHistory::Ordinary)?;
+        assert!(!worker.accepts_effect(true)?);
+        assert!(worker.accepts_effect(false)?);
+        set_history(EffectHistory::NativeRunning {
+            context_id: "running-context".into(),
+            transfer_target: "fixture::Source".into(),
+            authorization_hash: [3; 32],
+        })?;
+        assert!(!worker.accepts_effect(true)?);
+        assert!(!worker.accepts_effect(false)?);
+        assert!(
+            worker.accepts_checkpoint("running-context", "fixture::Source")?
+        );
+        assert!(
+            !worker.accepts_checkpoint("other-context", "fixture::Source")?
+        );
+        assert!(
+            !worker.accepts_checkpoint("running-context", "fixture::Other")?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_reservation_requires_the_full_original_worker_window()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let window = Duration::from_secs(u64::from(NATIVE_PENDING_SECONDS));
+        let last_allowed = worker
+            .expires
+            .checked_sub(window)
+            .context("fixture clock underflow")?;
+        assert!(worker.covers_native_pending_window(last_allowed));
+        assert!(!worker.covers_native_pending_window(
+            last_allowed + Duration::from_nanos(1)
+        ));
+        assert!(!worker.covers_native_pending_window(worker.expires));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_completion_recovers_after_gateway_restart() -> Result<()> {
+        use crate::application::ports::gol_native_settlements::NativePermitReservation;
+        use crate::gol_native_settlement_test_fixture::NativeSettlementFixture;
+
+        let fixture = NativeSettlementFixture::start().await?;
+        let store = fixture.connect().await?;
+        let (first, admission, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let first = first.with_native_settlements(store.clone());
+        let id = Uuid::new_v4();
+        let permit = id.simple().to_string();
+        let boundary = Arc::clone(&worker.gate).try_lock_owned()?;
+        let request = |tenant: &str, generation: &str, succeeded: bool| {
+            CompleteEffects {
+                tenant_id: tenant.into(),
+                pipeline_id: PIPELINE.into(),
+                pipeline_revision_id: REVISION.into(),
+                block_id: BLOCK.into(),
+                source_object_id: SOURCE.into(),
+                admission: admission.clone(),
+                context_id: "native_context".into(),
+                generation_id: generation.into(),
+                completion: permit.clone(),
+                succeeded,
+            }
+        };
+        let hash = request(TENANT, "native_generation", true)
+            .completion_hash()
+            .context("missing completion hash")?;
+        let command = Uuid::new_v4();
+        let reservation = |request_hash| NativePermitReservation {
+            tenant: TENANT,
+            command,
+            attempt: 0,
+            command_proof_hash: [42; 32],
+            request_hash,
+            authorization: "confirmed-native-authorization",
+        };
+        assert!(store.reserve(reservation(hash)).await?);
+        assert!(!store.reserve(reservation([1; 32])).await?);
+        assert!(worker.gate.try_lock().is_err());
+        let registered = first.workers.permits.begin_reserved_native(
+            TENANT,
+            "native_context",
+            Arc::clone(&worker.invalid),
+            boundary,
+            id,
+        )?;
+        assert_eq!(registered, permit);
+        assert!(worker.gate.try_lock().is_err());
+        drop(worker);
+        drop(first);
+        drop(store);
+
+        let (restarted, _, _) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let store = fixture.connect().await?;
+        let restarted = restarted.with_native_settlements(store.clone());
+        for (tenant, generation) in [
+            ("foreign", "native_generation"),
+            (TENANT, "foreign_generation"),
+        ] {
+            assert!(matches!(
+                restarted
+                    .runtime_effect(
+                        EffectRequest::Complete(request(
+                            tenant, generation, true
+                        ),),
+                        EffectAuthority::Worker
+                    )
+                    .await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        let complete = || {
+            restarted.runtime_effect(
+                EffectRequest::Complete(request(
+                    TENANT,
+                    "native_generation",
+                    true,
+                )),
+                EffectAuthority::Worker,
+            )
+        };
+        let (confirmed, duplicate) = tokio::join!(complete(), complete());
+        let confirmed = confirmed?;
+        assert_eq!(
+            confirmed.native_authorization.as_deref(),
+            Some("confirmed-native-authorization")
+        );
+        assert_eq!(
+            confirmed.native_authorization,
+            duplicate?.native_authorization
+        );
+        drop(restarted);
+        let (restarted, _, _) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let restarted = restarted.with_native_settlements(store.clone());
+        assert!(matches!(
+            restarted
+                .runtime_effect(
+                    EffectRequest::Complete(request(
+                        TENANT,
+                        "native_generation",
+                        false
+                    ),),
+                    EffectAuthority::Worker
+                )
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        let replayed = restarted
+            .runtime_effect(
+                EffectRequest::Complete(request(
+                    TENANT,
+                    "native_generation",
+                    true,
+                )),
+                EffectAuthority::Worker,
+            )
+            .await?;
+        assert_eq!(
+            replayed.native_authorization,
+            confirmed.native_authorization
+        );
+        assert!(!store.reserve(reservation([1; 32])).await?);
+
+        fixture.expire(TENANT, hash).await?;
+        assert!(matches!(
+            restarted
+                .runtime_effect(
+                    EffectRequest::Complete(request(
+                        TENANT,
+                        "native_generation",
+                        true
+                    )),
+                    EffectAuthority::Worker
+                )
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        assert!(!store.reserve(reservation([1; 32])).await?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_recovery_seals_only_the_matching_settled_live_owner()
+    -> Result<()> {
+        use super::super::receipts::{
+            CommandHandoff, StageCheckpointBinding, StageCheckpointEvidence,
+        };
+        use super::native_authorization::NativeOwnerSeal;
+
+        let (service, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let origin = LineageOrigin {
+            issuer: worker.admission.actor.issuer.to_string(),
+            subject_id: worker.admission.actor.subject_id.to_string(),
+            source_object_id: SOURCE.into(),
+            source_revision: worker.admission.input.revision.to_string(),
+            source_marker: worker.source_marker,
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            pins: BTreeMap::new(),
+            handoff: None,
+        };
+        let command = CommandHandoff {
+            block_id: BLOCK.into(),
+            command_id: Uuid::from_u128(42),
+            input_digest: None,
+        };
+        let evidence = StageCheckpointEvidence {
+            origin: &origin,
+            flow: &Flow::new(Classification::Restricted),
+            dependencies: &BTreeSet::new(),
+        };
+        let seal = NativeOwnerSeal {
+            binding: StageCheckpointBinding {
+                tenant: TENANT,
+                source: SOURCE,
+                pipeline: PIPELINE,
+                revision: REVISION,
+                command: &command,
+                command_proof_hash: [1; 32],
+                result_hash: [6; 32],
+                transfer_target: "fixture::Source",
+            },
+            authorization_hash: [3; 32],
+            evidence,
+        };
+        let issue = |_: &Flow| Ok("signed-checkpoint".to_owned());
+        let now = Instant::now();
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        *worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture effects unavailable"))? =
+            EffectHistory::NativeRunning {
+                context_id: "running-context".into(),
+                transfer_target: "fixture::Source".into(),
+                authorization_hash: [7; 32],
+            };
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        *worker
+            .effects
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Fixture effects unavailable"))? =
+            EffectHistory::NativeRunning {
+                context_id: "running-context".into(),
+                transfer_target: "fixture::Source".into(),
+                authorization_hash: [3; 32],
+            };
+        let (_, other_token, other_owner) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        {
+            let mut entries =
+                service.workers.entries.lock().map_err(|_| {
+                    anyhow::anyhow!("Fixture workers unavailable")
+                })?;
+            entries.insert(other_token.clone(), other_owner);
+        }
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        {
+            let mut entries =
+                service.workers.entries.lock().map_err(|_| {
+                    anyhow::anyhow!("Fixture workers unavailable")
+                })?;
+            assert!(entries.remove(&other_token).is_some());
+        }
+        worker.invalid.store(true, Ordering::Release);
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        worker.invalid.store(false, Ordering::Release);
+        let pending = worker.gate.lock().await;
+        assert!(service.seal_live_native_owner(&seal, now, issue).is_err());
+        assert!(
+            service
+                .seal_live_native_owner(&seal, worker.expires, issue)
+                .is_err()
+        );
+        drop(pending);
+
+        assert_eq!(
+            service.seal_live_native_owner(&seal, now, issue)?,
+            "signed-checkpoint"
+        );
+        assert_eq!(
+            worker.admission.context.current_label()?.classification,
+            Classification::Restricted
+        );
+        assert_eq!(
+            service.seal_live_native_owner(
+                &seal,
+                now,
+                |_| Ok("new".into())
+            )?,
+            "signed-checkpoint"
+        );
+        assert_eq!(
+            service.seal_live_native_owner(&seal, worker.expires, |_| Ok(
+                "without-expired-owner".into()
+            ))?,
+            "without-expired-owner"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_restore_keeps_one_exact_owner_until_its_effect_settles()
+    -> Result<()> {
+        let (_, token, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut entries =
+            BTreeMap::from([(token.clone(), Arc::clone(&worker))]);
+        let restore = prepared_checkpoint(&worker, "signed-exact-checkpoint")?;
+        let different =
+            prepared_checkpoint(&worker, "signed-other-checkpoint")?;
+        let now = Instant::now();
+
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+        *worker.sealed.lock().map_err(|_| {
+            anyhow::anyhow!("fixture checkpoint unavailable")
+        })? = prepared_checkpoint(&worker, "signed-exact-checkpoint")?.sealed;
+        assert!(
+            checkpoint::current_admission(&mut entries, &different, now)
+                .is_err()
+        );
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &restore, now)?,
+            Some(token.clone())
+        );
+
+        let active = worker.gate.lock().await;
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+
+        worker.invalid.store(true, Ordering::Release);
+        let expired = worker.expires + Duration::from_secs(1);
+        assert!(checkpoint::worker_is_retained(&worker, expired));
+        assert!(
+            checkpoint::current_admission(&mut entries, &restore, now)
+                .is_err()
+        );
+        assert!(entries.contains_key(&token));
+
+        drop(active);
+        assert!(!checkpoint::worker_is_retained(&worker, expired));
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &restore, now)?,
+            None
+        );
+        assert!(entries.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_stage_cannot_issue_checkpoint_before_authority_checks()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, admission, worker) =
+            runtime_fixture(Arc::clone(&directory))?;
+        worker.invalid.store(true, Ordering::Release);
+        let request = serde_json::from_value(serde_json::json!({
+            "checkpointAction":"issue",
+            "tenantId":TENANT, "pipelineId":PIPELINE,
+            "pipelineRevisionId":REVISION, "blockId":BLOCK,
+            "sourceObjectId":SOURCE, "commandId":Uuid::from_u128(42),
+            "admission":admission, "contextId":"fixture_context",
+            "resultHash":vec![9;32], "transferTarget":"fixture::Source"
+        }))?;
+
+        assert!(matches!(
+            service.runtime_checkpoint(request).await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        Ok(())
     }
 
     #[tokio::test]
@@ -2434,6 +3367,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_worker_cannot_attest_input_even_with_the_ingress_authority()
+    -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, _) = runtime_fixture(Arc::clone(&directory))?;
+        let effect = serde_json::from_value(serde_json::json!({
+            "tenantId": TENANT, "pipelineId": PIPELINE, "pipelineRevisionId": REVISION,
+            "blockId": BLOCK, "sourceObjectId": SOURCE, "admission": token,
+            "contextId": "fixture_context", "generationId": "fixture_generation",
+            "effects": [{
+                "operation":"transfer", "target":"fixture::Source",
+                "destination":"kafka", "purpose":"pipeline_dispatch",
+                "handoff":{
+                    "blockId":BLOCK, "commandId":Uuid::from_u128(42),
+                    "inputDigest":{"version":1,"sha256":"aa".repeat(32)}
+                }
+            }]
+        }))?;
+        assert!(matches!(
+            service
+                .runtime_effect(effect, EffectAuthority::BrokerIssuer)
+                .await,
+            Err(RuntimeError::Denied)
+        ));
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn runtime_effect_replay_stays_closed_after_calculation_invalidation()
     -> Result<()> {
         let directory = Arc::new(IdentityProbe::default());
@@ -2459,7 +3421,9 @@ mod tests {
             }))?;
 
             assert!(matches!(
-                service.runtime_effect(request).await,
+                service
+                    .runtime_effect(request, EffectAuthority::Worker)
+                    .await,
                 Err(RuntimeError::Denied)
             ));
         }
@@ -2554,10 +3518,58 @@ mod tests {
         };
         let value = signer.verify(write, TENANT, "stored", &proposal)?;
         assert!(value.dependencies == retained);
+        let generic = signer
+            .verify_lineage(write, TENANT, SOURCE, PIPELINE, REVISION)?;
+        assert!(
+            verify_resume_command(&generic, BLOCK, command, false).is_ok()
+        );
+        assert!(
+            verify_resume_command(&generic, BLOCK, command, true).is_err()
+        );
         assert!(value.flow == flow);
         let command_receipt = signer
             .verify_lineage(handoff, TENANT, SOURCE, PIPELINE, REVISION)?;
-        command_receipt.verify_command(BLOCK, command)?;
+        verify_resume_command(&command_receipt, BLOCK, command, true)?;
+        assert!(
+            verify_resume_command(
+                &command_receipt,
+                BLOCK,
+                Uuid::from_u128(43),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            verify_resume_command(
+                &command_receipt,
+                "other-step",
+                command,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    handoff,
+                    TENANT,
+                    "raw:fixture/other",
+                    PIPELINE,
+                    REVISION
+                )
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    handoff,
+                    TENANT,
+                    SOURCE,
+                    PIPELINE,
+                    "other-revision"
+                )
+                .is_err()
+        );
         assert!(command_receipt.dependencies == retained);
         Ok(())
     }
@@ -2600,6 +3612,55 @@ mod tests {
         record_generation_pins(&mut pins, [retained.clone(), added.clone()])?;
 
         assert_eq!(pins, BTreeMap::from([retained, added]));
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_issuer_channel_rejects_the_ordinary_worker_key() {
+        let issuer =
+            ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[0x5b; 32]);
+        let domain = b"galadril.gol.handoff-issuer.v1";
+        assert!(verify_channel_key(&issuer, &"5b".repeat(32), domain));
+        assert!(!verify_channel_key(&issuer, &"17".repeat(32), domain));
+    }
+
+    #[test]
+    fn scribe_attachment_receiver_key_must_be_disjoint_from_other_gol_keys()
+    -> Result<()> {
+        use super::super::{select_scribe_attachment_key, to_channel_key};
+
+        let worker = [1; 32];
+        let signer = [2; 32];
+        let issuer = to_channel_key([3; 32]);
+        for shared in [worker, signer, [3; 32]] {
+            assert!(
+                select_scribe_attachment_key(
+                    shared,
+                    Some(&worker),
+                    Some(&signer),
+                    Some(&issuer)
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            select_scribe_attachment_key(
+                [4; 32],
+                None,
+                Some(&signer),
+                Some(&issuer)
+            )
+            .is_err()
+        );
+        let receiver = select_scribe_attachment_key(
+            [4; 32],
+            Some(&worker),
+            Some(&signer),
+            Some(&issuer),
+        )?;
+        let domain = b"galadril.gol.scribe-attachment-receiver.v1";
+        assert!(verify_channel_key(&receiver, &"04".repeat(32), domain));
+        assert!(!verify_channel_key(&receiver, &"01".repeat(32), domain));
         Ok(())
     }
 

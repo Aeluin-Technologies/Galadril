@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 from assertions import (
@@ -20,6 +23,7 @@ from clients import (
     VISION_RUNTIME_READY_TIMEOUT_SECONDS,
     GatewayClient,
     RegistryFixtures,
+    assert_no_streaming_commands,
     vision_runtime_ready,
 )
 from gateway_scenario import (
@@ -29,6 +33,12 @@ from gateway_scenario import (
 )
 from gol_authoring import gol_access, publish_gol_source
 from pipeline_definition import pipeline_fixture
+from vision_cpu_fixture import (
+    CpuStepProfile,
+    VisionCpuMode,
+    vision_cpu_configuration,
+    vision_streaming_ingress_configuration,
+)
 
 AuthoringReview = Callable[[GatewayClient, str, str], Awaitable[None]]
 
@@ -179,10 +189,34 @@ async def provision_pipeline(
     scenario: GatewayScenario, *, review: AuthoringReview | None = None
 ) -> str:
     """Deploys the same immutable pipeline revision for every streaming scenario."""
+    publication = await publish_fixture_pipeline(
+        scenario, _pipeline(), review=review
+    )
+    return publication.head
+
+
+@dataclass(frozen=True, slots=True)
+class FixturePublication:
+    """Distinguishes the workspace head from the immutable runtime revision."""
+
+    head: str
+    revision: str
+
+
+async def publish_fixture_pipeline(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    *,
+    review: AuthoringReview | None = None,
+) -> FixturePublication:
+    """Author the ontology, then bind, approve and deploy the fixture graph."""
+    await _publish_fixture_ontology(scenario)
+    return await _publish_fixture_graph(scenario, definition, review=review)
+
+
+async def _publish_fixture_ontology(scenario: GatewayScenario) -> None:
     gateway = scenario.gateway
-    spicedb = scenario.spicedb
     uploader_token = scenario.uploader_token
-    outsider_token = scenario.outsider_token
     await eventually(
         lambda: gateway.gol_authoring_ready(uploader_token),
         timeout_seconds=90.0,
@@ -190,6 +224,18 @@ async def provision_pipeline(
     )
     print("E2E stage: publishing ontology", flush=True)
     await publish_gol_source(gateway, uploader_token, ONTOLOGY_ID, _ontology())
+
+
+async def _publish_fixture_graph(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    *,
+    review: AuthoringReview | None,
+) -> FixturePublication:
+    gateway = scenario.gateway
+    spicedb = scenario.spicedb
+    uploader_token = scenario.uploader_token
+    outsider_token = scenario.outsider_token
     if review is not None:
         await review(gateway, uploader_token, outsider_token)
     print("E2E stage: publishing pipeline", flush=True)
@@ -214,7 +260,7 @@ async def provision_pipeline(
             "pipelineId": PIPELINE_ID,
             "name": PIPELINE_ID,
             "definition": json.dumps(
-                _pipeline(), separators=(",", ":"), sort_keys=True
+                definition, separators=(",", ":"), sort_keys=True
             ),
             "message": "Create deterministic E2E pipeline",
         },
@@ -271,7 +317,7 @@ async def provision_pipeline(
                 "pipelineId": PIPELINE_ID,
                 "revisionId": head_revision,
                 "definition": json.dumps(
-                    _pipeline(), separators=(",", ":"), sort_keys=True
+                    definition, separators=(",", ":"), sort_keys=True
                 ),
             },
         )
@@ -297,15 +343,10 @@ async def provision_pipeline(
                     "revisionId": head_revision,
                 },
             )
-    for block_id in (
-        "infer",
-        "resolve",
-        "sink",
-        "causal",
-        "empirical_infer",
-        "empirical_resolve",
-        "empirical_sink",
-    ):
+    for step in require_sequence(definition["pipeline"], "fixture steps"):
+        block_id = require_nonempty_string_field(
+            require_mapping(step, "fixture step"), "step"
+        )
         bound = await gateway.execute(
             uploader_token,
             "mutation($ontology:String!,$pipeline:String!,$block:String!,$head:String!){bindGolOntology(ontologyId:$ontology,pipelineId:$pipeline,blockId:$block,expectedPipelineRevision:$head)}",
@@ -333,7 +374,7 @@ async def provision_pipeline(
             """,
             {
                 "id": PIPELINE_ID,
-                "definition": json.dumps(_pipeline()),
+                "definition": json.dumps(definition),
                 "command": json.dumps({"operation": operation}),
                 "head": head_revision,
             },
@@ -356,33 +397,93 @@ async def provision_pipeline(
         )
     finally:
         await registry.close()
-    expected_runtime = _pipeline()
+    expected_runtime = deepcopy(definition)
     for step in require_sequence(expected_runtime["pipeline"], "steps"):
         require_mapping(step, "bound step")["ontology_required"] = True
     assert json.loads(runtime_definition) == expected_runtime
-    return head_revision
+    return FixturePublication(head_revision, published_revision)
+
+
+_STREAMING_STEP_LANES: dict[str, Literal["cpu", "gpu", "causal"]] = {
+    "inference": "gpu",
+    "resolve": "cpu",
+    "sink": "cpu",
+    "causal": "causal",
+}
+
+
+def streaming_step_profiles(
+    definition: dict[str, object],
+) -> tuple[CpuStepProfile, ...]:
+    """Assign every lifecycle fixture step to its existing command lane."""
+    profiles: list[CpuStepProfile] = []
+    for value in require_sequence(definition.get("pipeline"), "pipeline steps"):
+        step = require_mapping(value, "streaming step")
+        identifier = require_nonempty_string_field(step, "step")
+        kind = require_nonempty_string_field(step, "type")
+        if (lane := _STREAMING_STEP_LANES.get(kind)) is None:
+            raise AssertionError(
+                f"Unconfigured streaming fixture step type: {kind}"
+            )
+        profiles.append(CpuStepProfile(identifier, identifier, lane))
+    return tuple(profiles)
+
+
+async def _require_unpublished_fixture(scenario: GatewayScenario) -> None:
+    definitions = await scenario.gateway.execute(
+        scenario.uploader_token,
+        "query { pipelineDefinitions { pipelineId publishedRevisionId } }",
+    )
+    for value in require_sequence(
+        definitions.get("pipelineDefinitions"), "tenant pipeline definitions"
+    ):
+        definition = require_mapping(value, "tenant pipeline")
+        if definition.get("pipelineId") == PIPELINE_ID:
+            assert definition["publishedRevisionId"] is None, (
+                "The cold-start fixture already has a published revision"
+            )
 
 
 async def start_streaming_pipeline(
     scenario: GatewayScenario, *, review: AuthoringReview | None = None
 ) -> str:
-    """Proves cold-start publication pickup before accepting uploads."""
+    """Prove cold-start discovery, then bind workers to the released revision."""
+    definition = _pipeline()
+    profiles = streaming_step_profiles(definition)
     environment = scenario.environment
-    await environment.start_vision()
+    # Saving the ontology through Gateway provisions the Registry tenant.
+    # Ingress still takes its first trusted snapshot before any pipeline exists.
+    await _publish_fixture_ontology(scenario)
+    await environment.start_streaming_vision_ingress(
+        vision_streaming_ingress_configuration(TENANT_ID)
+    )
     await eventually(
-        environment.vision_waiting_for_publication,
+        environment.streaming_vision_ingress_ready,
         timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
-        description="Vision waiting for its unpublished tenant pipeline",
+        description="native Vision ingress ready before pipeline publication",
         abort_on=(AssertionError,),
     )
-    head_revision = await provision_pipeline(scenario, review=review)
+    await _require_unpublished_fixture(scenario)
+    await assert_no_streaming_commands()
+
+    publication = await _publish_fixture_graph(
+        scenario, definition, review=review
+    )
+    settings = vision_cpu_configuration(
+        VisionCpuMode.LOCAL,
+        TENANT_ID,
+        PIPELINE_ID,
+        publication.revision,
+        compiled_profiles=profiles,
+    )
+    await environment.start_streaming_vision_workers(settings)
     await eventually(
         vision_runtime_ready,
         timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
-        description="Vision database and Kafka consumers",
+        description="Vision database and all native Kafka consumer groups",
     )
-    await environment.assert_vision_did_not_restart()
-    return head_revision
+    await environment.assert_streaming_vision_stable(settings)
+    return publication.head
 
 
 async def retire_pipeline(

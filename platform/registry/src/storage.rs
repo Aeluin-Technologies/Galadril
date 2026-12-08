@@ -199,12 +199,17 @@ struct PipelineState {
     pipelines: BTreeMap<String, PipelineRecord>,
     #[serde(default)]
     bindings: BTreeMap<String, GolBindingRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    capability_activations: crate::capability_service::CapabilityActivations,
 }
 
 #[derive(Serialize)]
 struct PipelineStateRef<'a> {
     pipelines: &'a BTreeMap<String, PipelineRecord>,
     bindings: &'a BTreeMap<String, GolBindingRecord>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    capability_activations:
+        &'a crate::capability_service::CapabilityActivations,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -566,6 +571,7 @@ impl LakeFsStore {
             pipelines: pipeline.pipelines,
             ontologies: ontology.ontologies,
             bindings: pipeline.bindings,
+            capability_activations: pipeline.capability_activations,
         })
     }
 
@@ -697,6 +703,7 @@ impl LakeFsStore {
             &PipelineStateRef {
                 pipelines: &state.pipelines,
                 bindings: &state.bindings,
+                capability_activations: &state.capability_activations,
             },
         )
         .await?;

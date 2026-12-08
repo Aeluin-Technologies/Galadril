@@ -40,15 +40,28 @@ class TextUnit(Contract):
         return self
 
 
+DocumentMime = Literal[
+    "text/plain",
+    "text/csv",
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+]
+
+
+class DocumentParse(Contract):
+    """Ask Scribe to decode one host-authorized immutable document."""
+
+    grant: str = Field(
+        min_length=32, max_length=4096, pattern=r"^[A-Za-z0-9._-]+$", repr=False
+    )
+    mime: DocumentMime
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+
 class ParseDocument(Contract):
-    mime: Literal[
-        "text/plain",
-        "text/csv",
-        "application/pdf",
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-    ]
+    mime: DocumentMime
     content: str = Field(min_length=1, max_length=34952536)
     checksum: str = Field(pattern=r"^[a-f0-9]{64}$")
     pseudonymized: bool = False

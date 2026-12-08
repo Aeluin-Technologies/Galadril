@@ -257,12 +257,15 @@ export function usePipelineCatalog() {
     }>("{ scribeModels { models { alias model } } }", {});
     return data.scribeModels.models;
   }
-  async function capabilities() {
+  async function capabilities(pin?: { id: string; version?: string }) {
     const data = await query<{
       pipelineCapabilities: { capabilities: PluginBlock[] };
     }>(
-      "{ pipelineCapabilities { capabilities { id pluginId pluginVersion origin execution kind targets name description stepType modelClass parametersSchemaJson compatibility { allowedModels requires } } } }",
-      {},
+      "query($capabilityId:String,$capabilityVersion:String) { pipelineCapabilities(capabilityId:$capabilityId,capabilityVersion:$capabilityVersion) { capabilities { id pluginId pluginVersion origin execution kind targets name description stepType modelClass parametersSchemaJson compatibility { allowedModels requires } } } }",
+      {
+        capabilityId: pin?.id ?? null,
+        capabilityVersion: pin?.version ?? null,
+      },
     );
     return data.pipelineCapabilities.capabilities;
   }

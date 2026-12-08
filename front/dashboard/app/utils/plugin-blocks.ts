@@ -116,25 +116,28 @@ export function parameterFields(capability: PluginBlock): ParameterField[] {
             : undefined,
         required: required.includes(key),
         options:
-          Array.isArray(property.enum) &&
-          property.enum.every((item) => typeof item === "string")
-            ? property.enum
-            : undefined,
+          typeof property.const === "string"
+            ? [property.const]
+            : Array.isArray(property.enum) &&
+                property.enum.every((item) => typeof item === "string")
+              ? property.enum
+              : undefined,
       },
     ];
   });
 }
-/** Defaults come from trusted metadata; executable bindings never enter authored data. */
+/** Fixed values and defaults come from trusted metadata. */
 export function pluginConfig(capability: PluginBlock): NodeConfig {
   if (!pluginBlocks([capability]).length) throw new Error("PLUGIN_UNAVAILABLE");
   const schema = parseParameters(capability.parametersSchemaJson);
   const defaults = object(schema.properties)
     ? Object.fromEntries(
-        Object.entries(schema.properties).flatMap(([key, value]) =>
-          object(value) && value.default !== undefined && isJson(value.default)
-            ? [[key, value.default]]
-            : [],
-        ),
+        Object.entries(schema.properties).flatMap(([key, property]) => {
+          if (!object(property)) return [];
+          const value =
+            property.const === undefined ? property.default : property.const;
+          return isJson(value) ? [[key, value]] : [];
+        }),
       )
     : {};
   const config: NodeConfig = {

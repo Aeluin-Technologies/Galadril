@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from galadril_ontology import GolDenied, GolEffect, make_gol_state_effect
@@ -16,14 +17,151 @@ from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.exceptions import VectorSearchError
 from galadril_vision.common.types import EntityEmbedding
 from galadril_vision.connectors.postgres.client import PostgresClient
+from galadril_vision.connectors.postgres.fence import ExecutionFence
 from galadril_vision.connectors.postgres.vector import (
     CandidateSnapshot,
+    IdentityWork,
     VectorStore,
 )
 from galadril_vision.identity.contracts import ResolutionDecision
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("rejection", [None, "permission", "shape", "size"])
+async def test_identity_worker_requires_live_permission_at_commit(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+    rejection: str | None,
+) -> None:
+    """The journal and prototypes share one commit inside the fresh permit."""
+    revision = "a" * 32
+    token = uuid4()
+    fence = ExecutionFence.for_command(
+        tenant_id="tenant-a",
+        pipeline_identity=f"tenant-a/pipeline/{revision}",
+        publication_revision=revision,
+        step="resolve",
+        command_id=uuid4(),
+        attempt=0,
+        lease_token=token,
+        admission="test-admission",
+    )
+    effect = GolEffect(
+        operation="write",
+        target="example::IdentityState",
+        destination="identity_state",
+        purpose="identity_resolution",
+        instanceId="entity-a",
+        proposal={"entity_id": "entity-a"},
+    )
+    events: list[str] = []
+    output: dict[str, JsonValue] = {
+        "record": {"spatial": {"latitude": 0.000000001}},
+        "data": [None] if rejection == "shape" else [{"entity_id": "entity-a"}],
+    }
+    if rejection == "size":
+        output["record"] = {"source": "a" * (1 << 20)}
+
+    async def execute(
+        statement: str, arguments: tuple[object, ...]
+    ) -> SimpleNamespace:
+        assert arguments[1:5] == (token, "tenant-a", revision, 0)
+        if statement.startswith("SELECT public.vision_enter_identity_work"):
+            events.append("enter")
+        else:
+            assert statement.startswith(
+                "SELECT public.vision_finish_identity_work"
+            )
+            assert arguments[-1] == '{"data":[{"entity_id":"entity-a"}]}'
+            events.append("finish")
+        return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
+
+    connection = MagicMock(spec=AsyncConnection, execute=execute)
+
+    @asynccontextmanager
+    async def transaction(
+        tenant: str,
+    ) -> AsyncGenerator[AsyncConnection[TupleRow]]:
+        assert tenant == "tenant-a"
+        events.append("transaction")
+        try:
+            yield connection
+        except (GolDenied, VectorSearchError):
+            events.append("rollback")
+            raise
+        else:
+            events.append("commit")
+
+    async def resolve(work: IdentityWork) -> dict[str, JsonValue]:
+        assert work.connection is connection
+        assert work.tenant_id == "tenant-a"
+        work.prototype_effects.append(effect)
+        events.append("staged")
+        return output
+
+    @asynccontextmanager
+    async def retain(
+        effects: Sequence[GolEffect], *, tenant_id: str
+    ) -> AsyncGenerator[tuple[str]]:
+        assert effects == [effect]
+        assert tenant_id == "tenant-a"
+        events.append("permission")
+        if rejection == "permission":
+            raise GolDenied("Test permission revoked")
+        try:
+            yield ("verified",)
+        finally:
+            events.append("release")
+
+    mock_postgres_client.tenant_connection.side_effect = transaction
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    with (
+        patch(
+            "galadril_vision.connectors.postgres.vector.protected_gol_effects",
+            new=retain,
+        ),
+        patch(
+            "galadril_vision.connectors.postgres.vector.limit_effect_transaction",
+            new=AsyncMock(),
+        ),
+    ):
+        if rejection in {"shape", "size"}:
+            match = (
+                "Invalid identity observations"
+                if rejection == "shape"
+                else "Identity result exceeds the journal limit"
+            )
+            with pytest.raises(VectorSearchError, match=match):
+                await store.run_identity_work(fence, resolve)
+            assert events == ["transaction", "enter", "staged", "rollback"]
+            return
+
+        if rejection == "permission":
+            with pytest.raises(GolDenied, match="Test permission revoked"):
+                await store.run_identity_work(fence, resolve)
+            assert events == [
+                "transaction",
+                "enter",
+                "staged",
+                "permission",
+                "rollback",
+            ]
+            return
+
+        assert await store.run_identity_work(fence, resolve) == output
+
+    assert events == [
+        "transaction",
+        "enter",
+        "staged",
+        "permission",
+        "finish",
+        "commit",
+        "release",
+    ]
 
 
 @pytest.mark.anyio

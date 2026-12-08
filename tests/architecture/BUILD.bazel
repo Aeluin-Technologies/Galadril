@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":vision_plugin_closure.bzl", "vision_plugin_closure_test")
 
 sh_test(
     name = "plugin_boundary_test",
@@ -7,10 +8,34 @@ sh_test(
         "$(rootpaths //platform/registry:plugin_boundary_sources)",
         "$(rootpaths //services/gateway:plugin_boundary_sources)",
         "$(rootpaths //front/dashboard:plugin_boundary_sources)",
+        "$(rootpaths //platform/vision/rust:plugin_boundary_sources)",
+        "$(rootpaths //platform/vision/scientific_worker:plugin_boundary_sources)",
     ],
     data = [
         "//platform/registry:plugin_boundary_sources",
         "//services/gateway:plugin_boundary_sources",
         "//front/dashboard:plugin_boundary_sources",
+        "//platform/vision/rust:plugin_boundary_sources",
+        "//platform/vision/scientific_worker:plugin_boundary_sources",
     ],
+)
+
+vision_plugin_closure_test(
+    name = "vision_local_worker_plugin_closure_test",
+    target_under_test = "//platform/vision/scientific_worker:local_worker",
+)
+
+vision_plugin_closure_test(
+    name = "vision_ray_cpu_worker_plugin_closure_test",
+    target_under_test = "//platform/vision/scientific_worker:ray_cpu_worker",
+)
+
+vision_plugin_closure_test(
+    name = "vision_worker_plugin_closure_test",
+    target_under_test = "//platform/vision/scientific_worker:worker",
+)
+
+vision_plugin_closure_test(
+    name = "vision_ray_onnx_gpu_worker_plugin_closure_test",
+    target_under_test = "//platform/vision/scientific_worker:ray_onnx_gpu_worker",
 )

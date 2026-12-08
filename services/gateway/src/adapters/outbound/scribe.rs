@@ -538,7 +538,7 @@ where
 
                 match chunk {
                     RuntimeChunk::Content { content } => { yield AgentChunk::Content(content); },
-                    RuntimeChunk::Activity { content } => { crate::domain::agent_activity::AgentActivity::parse(&content)?; },
+                    RuntimeChunk::Activity { content } => { crate::domain::agent_activity::AgentActivity::parse_live(&content)?; },
                     RuntimeChunk::Tool { content } => {
                         let progress = crate::domain::pengolo::OutputEvent { sequence: 1, kind: "tool".into(), content };
                         progress.validate_tool_progress()?;

@@ -1,6 +1,7 @@
 # gazelle:ignore
 # gazelle:exclude fixtures
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 py_library(
     name = "json_assertions",
@@ -115,6 +116,33 @@ py_test(
 )
 
 py_test(
+    name = "proposal_image_test",
+    srcs = ["test_proposal_image.py"],
+    main = "test_proposal_image.py",
+    data = ["//plugins:load_proposal_linux", "//plugins:proposal_linux"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    tags = ["exclusive-if-local", "integration", "manual", "no-cache", "no-sandbox", "requires-docker"],
+    timeout = "long",
+    deps = [
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "proposal_worker_test",
+    srcs = ["test_proposal_worker.py"],
+    main = "test_proposal_worker.py",
+    legacy_create_init = False,
+    deps = [
+        "//plugins:proposal_worker_lib",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
     name = "plugin_registry_test",
     srcs = ["test_plugin_registry.py"],
     main = "test_plugin_registry.py",
@@ -136,6 +164,7 @@ py_test(
     deps = [
         "//plugins:galadril_plugins",
         "@pip//httpx",
+        "@pip//pydantic",
         "@pip//pytest",
     ],
 )

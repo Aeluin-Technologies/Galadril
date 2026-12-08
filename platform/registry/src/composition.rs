@@ -56,7 +56,14 @@ pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
         "Pipeline exceeds 256 blocks"
     );
     let mut result = Vec::new();
-    for node in sources.iter().chain(steps) {
+    for (node, is_step) in sources
+        .iter()
+        .map(|node| (node, false))
+        .chain(steps.iter().map(|node| (node, true)))
+    {
+        crate::resource_capability::check_resource_resolver_role(
+            node, is_step,
+        )?;
         let id = node
             .get("step")
             .or_else(|| node.get("id"))
@@ -64,7 +71,8 @@ pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
             .context("Pipeline block identifier missing")?;
         ensure!(
             !id.starts_with("__linked_") &&
-                node.get("origin").is_none_or(Value::is_null),
+                node.get("origin").is_none_or(Value::is_null) &&
+                !crate::source_schema::has_compiled_projection(node),
             "Reserved compiled pipeline field"
         );
         if node.get("type").and_then(Value::as_str) == Some("pipeline") {

@@ -210,6 +210,7 @@ test("email setup shows progress and skips detected servers without unavailable 
 }, testInfo) => {
   const requests: unknown[] = [];
   const creations: unknown[] = [];
+  const validations: unknown[] = [];
   await page.route("**/auth/session", (route) =>
     route.fulfill({
       json: {
@@ -269,10 +270,12 @@ test("email setup shows progress and skips detected servers without unavailable 
           },
         });
       }
-      if (request.operation === "validate_servers")
+      if (request.operation === "validate_servers") {
+        validations.push(request);
         return route.fulfill({
           json: { data: { emailOperation: '{"ok":true}' } },
         });
+      }
       if (request.operation === "create") {
         creations.push(request);
         return route.fulfill({
@@ -342,9 +345,9 @@ test("email setup shows progress and skips detected servers without unavailable 
   await dialog
     .getByRole("textbox", { name: "IMAP server", exact: true })
     .fill("https://imap.example.org");
-  await dialog
-    .getByRole("textbox", { name: "SMTP server", exact: true })
-    .fill("smtp.example.org");
+  await expect(
+    dialog.getByRole("textbox", { name: "SMTP server" }),
+  ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(
     dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
@@ -413,11 +416,17 @@ test("email setup shows progress and skips detected servers without unavailable 
   expect(creations).toEqual([
     expect.objectContaining({
       operation: "create",
-      config: expect.objectContaining({
+      config: {
+        name: "person@gmail.com",
         address: "person@gmail.com",
-        initial_sync: "all",
+        imap_host: "imap.provider.org",
+        imap_port: 993,
+        folders: ["INBOX"],
+        enabled: true,
         ingest: false,
-      }),
+        poll_seconds: 120,
+        initial_sync: "all",
+      },
       credentials: {
         username: "person@gmail.com",
         password: "fixture-app-password",
@@ -436,46 +445,24 @@ test("email setup shows progress and skips detected servers without unavailable 
     name: "IMAP server",
     exact: true,
   });
-  await expect(imap).not.toHaveAttribute("required");
+  await expect(imap).toHaveAttribute("required", "");
   await expect(imap).toHaveValue("");
-  await dialog
-    .getByRole("textbox", { name: "SMTP server", exact: true })
-    .fill("mail-eu.smtp2go.com");
-  await dialog
-    .getByRole("combobox", { name: "SMTP security", exact: true })
-    .click();
-  await page
-    .getByRole("option", { name: "STARTTLS (2525)", exact: true })
-    .click();
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(
-    dialog.getByText(/This connection sends email only/),
-  ).toBeVisible();
-  await dialog.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(imap).toHaveValue("");
+    dialog.getByRole("textbox", { name: "SMTP server" }),
+  ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await dialog
-    .getByRole("textbox", { name: "Username", exact: true })
-    .fill("smtp-user");
-  await dialog
-    .getByLabel(/Password or access token/)
-    .fill("fixture-smtp-password");
-  await dialog
-    .getByRole("button", { name: "Save connection", exact: true })
-    .click();
-  await expect(dialog).not.toBeVisible();
-  expect(creations).toHaveLength(2);
-  expect(creations[1]).toMatchObject({
-    config: {
-      imap_host: "",
-      smtp_host: "mail-eu.smtp2go.com",
-      smtp_port: 2525,
+  await expect(imap).toBeVisible();
+  await expect(dialog.getByLabel(/Password or access token/)).toHaveCount(0);
+  expect(creations).toHaveLength(1);
+  expect(validations).toEqual([
+    {
+      operation: "validate_servers",
+      servers: { imap_host: "imap.example.org" },
     },
-    credentials: { username: "smtp-user", password: "fixture-smtp-password" },
-  });
+  ]);
 });
 
-test("email editors rotate credentials without receiving existing secrets", async ({
+test("email editors rotate credentials and enable ingestion without outgoing actions", async ({
   page,
 }, testInfo) => {
   const account = {
@@ -494,29 +481,12 @@ test("email editors rotate credentials without receiving existing secrets", asyn
       ingest: false,
       poll_seconds: 120,
     },
-    last_sync: 0,
+    last_sync: 1700000000,
     sync_status: "ok",
     sending_status: "authentication_failed",
     has_credentials: true,
   };
   const operations: string[] = [];
-  let savedProfile: unknown;
-  const draft = {
-    id: "d".repeat(32),
-    revision: 1,
-    status: "draft",
-    delivery_id: "<delivery@example.org>",
-    automatic: false,
-    content: {
-      to: ["alice@example.org"],
-      cc: [],
-      subject: "Delivery reply",
-      body: "Original draft",
-      reply_to_message_id: "",
-      references: "",
-      attachments: [],
-    },
-  };
   await page.route("**/auth/session", (route) =>
     route.fulfill({
       json: {
@@ -542,38 +512,19 @@ test("email editors rotate credentials without receiving existing secrets", asyn
         });
       if (request.operation === "providers")
         return route.fulfill({ json: { data: { emailOperation: "[]" } } });
-      if (request.operation === "profile")
-        return route.fulfill({ json: { data: { emailOperation: "null" } } });
-      if (request.operation === "save_profile") {
-        savedProfile = request.profile;
-        return route.fulfill({
-          json: { data: { emailOperation: '{"ok":true}' } },
-        });
-      }
-      if (request.operation === "drafts")
-        return route.fulfill({
-          json: { data: { emailOperation: JSON.stringify([draft]) } },
-        });
-      if (request.operation === "drafts_page")
-        return route.fulfill({
-          json: {
-            data: {
-              emailOperation: JSON.stringify({
-                items: [draft],
-                next_before: 0,
-              }),
-            },
-          },
-        });
-      if (request.operation === "draft")
-        return route.fulfill({
-          json: { data: { emailOperation: JSON.stringify(draft) } },
-        });
       if (request.operation === "update") {
-        expect(request.credentials).toEqual({
-          username: "replacement",
-          password: "new-password",
+        if (request.credentials)
+          expect(request.credentials).toEqual({
+            username: "replacement",
+            password: "new-password",
+          });
+        const config = record(request.config);
+        expect(config).toMatchObject({
+          imap_host: "imap.example.org",
+          smtp_host: "smtp.example.org",
+          smtp_port: 465,
         });
+        account.config.ingest = config.ingest === true;
         account.revision++;
         return route.fulfill({
           json: { data: { emailOperation: JSON.stringify(account) } },
@@ -581,32 +532,6 @@ test("email editors rotate credentials without receiving existing secrets", asyn
       }
       return route.fulfill({ json: { data: { emailOperation: "[]" } } });
     }
-    if (input.query.includes("scribeModels"))
-      return route.fulfill({
-        json: {
-          data: {
-            scribeModels: { models: [{ alias: "local", model: "local" }] },
-          },
-        },
-      });
-    if (input.query.includes("pipelineCapabilities"))
-      return route.fulfill({
-        json: {
-          data: {
-            pipelineCapabilities: {
-              capabilities: [
-                {
-                  id: "utils.skill.email",
-                  kind: "SKILL",
-                  targets: ["SCRIBE"],
-                  name: "Email correspondence",
-                  description: "Prepare grounded replies for review.",
-                },
-              ],
-            },
-          },
-        },
-      });
     return route.fulfill({ json: { data: {} } });
   });
   const shell = await page.request.get("/login");
@@ -633,16 +558,25 @@ test("email editors rotate credentials without receiving existing secrets", asyn
     page.getByText("Incoming mail synchronized (IMAP)", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("Sending blocked: SMTP login rejected", { exact: true }),
+    page.getByText("Pipeline ingestion", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText("Last synchronization update", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Sending blocked: SMTP login rejected", { exact: true }),
+  ).toHaveCount(0);
   await page
     .getByRole("button", { name: "Account actions", exact: true })
     .click();
   await page
-    .getByRole("menuitem", { name: "Sender and credentials", exact: true })
+    .getByRole("menuitem", {
+      name: "Connection name and credentials",
+      exact: true,
+    })
     .click();
   const dialog = page.getByRole("dialog", {
-    name: "Sender and credentials",
+    name: "Connection name and credentials",
     exact: true,
   });
   await expect(dialog.getByLabel("Replacement password")).toHaveValue("");
@@ -656,58 +590,35 @@ test("email editors rotate credentials without receiving existing secrets", asyn
     .click();
   await expect(dialog).not.toBeVisible();
   expect(operations).not.toContain("reveal");
-  await page.getByRole("button", { name: "Edit draft", exact: true }).click();
-  const composer = page.getByRole("dialog", {
-    name: "Compose a draft",
+  await page
+    .getByRole("button", { name: "Edit collection settings", exact: true })
+    .click();
+  const collection = page.getByRole("dialog", {
+    name: "Edit collection settings",
     exact: true,
   });
-  await expect(
-    composer.getByRole("textbox", { name: "Message", exact: true }),
-  ).toHaveValue("Original draft");
-  await composer.getByRole("button", { name: "Cancel", exact: true }).click();
-  account.rights.push("automate");
-  await page
-    .getByRole("link", { name: "All email accounts", exact: true })
+  await collection
+    .getByRole("checkbox", { name: "Send messages to ingestion" })
+    .check();
+  await collection
+    .getByRole("button", { name: "Save connection", exact: true })
     .click();
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await page.getByRole("link", { name: /support@example.org/ }).click();
-  await page
-    .getByRole("navigation", { name: "Account sections", exact: true })
-    .getByRole("link", { name: "Replies", exact: true })
-    .click();
+  await expect(collection).toBeHidden();
+  await expect.poll(() => account.config.ingest).toBe(true);
   await expect(
-    page.getByRole("combobox", { name: "Scribe model", exact: true }),
-  ).toContainText("local");
-  await expect(
-    page.getByRole("combobox", { name: "Reply mode", exact: true }),
+    page.getByRole("link", { name: "Replies", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByText("Pipeline automation", { exact: true }),
+    page.getByRole("button", { name: /Compose|Send email|Edit draft/ }),
   ).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Save response profile", exact: true })
-    .click();
-  await expect
-    .poll(() => savedProfile)
-    .toMatchObject({
-      model: "local",
-      skill_ids: ["utils.skill.email"],
-      sender_daily_limit: null,
-      one_reply_per_thread: false,
-      mode: "draft",
-    });
-  await expect(page.locator("html")).toHaveAttribute("lang", "en");
-  // Sandboxed user HTML has an opaque origin; its host remains explicitly checked.
-  await expect(
-    page.getByTitle("Signature preview", { exact: true }),
-  ).toHaveAttribute("sandbox", "");
   expect(
-    (
-      await new AxeBuilder({ page })
-        .exclude('iframe[title="Signature preview"]')
-        .withTags(["wcag2a", "wcag2aa"])
-        .analyze()
-    ).violations,
+    operations.filter(
+      (operation) => !["accounts", "providers", "update"].includes(operation),
+    ),
+  ).toEqual([]);
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
+      .violations,
   ).toEqual([]);
   await page.screenshot({
     path: testInfo.outputPath("email-desktop.png"),
@@ -718,12 +629,8 @@ test("email editors rotate credentials without receiving existing secrets", asyn
     page.getByRole("heading", { name: "Email accounts", exact: true }),
   ).toBeVisible();
   expect(
-    (
-      await new AxeBuilder({ page })
-        .exclude('iframe[title="Signature preview"]')
-        .withTags(["wcag2a", "wcag2aa"])
-        .analyze()
-    ).violations,
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
+      .violations,
   ).toEqual([]);
   await page.screenshot({
     path: testInfo.outputPath("email-narrow.png"),
@@ -731,25 +638,11 @@ test("email editors rotate credentials without receiving existing secrets", asyn
   });
 });
 
-test("email references open authorized content and its thread without sending", async ({
+test("legacy email reference routes return to account setup without a mailbox lookup", async ({
   page,
 }) => {
   const reference = `GDR-${"B".repeat(32)}`;
-  const accountId = "a".repeat(32),
-    messageId = "b".repeat(32);
   const operations: string[] = [];
-  const message = {
-    reference,
-    message_id: "<meeting@example.org>",
-    sender: "sender@example.org",
-    recipients: ["support@example.org"],
-    subject: "Room K10",
-    date: "2026-11-02",
-    body: "The meeting is in room K10.",
-    references: "",
-    reply_allowed: false,
-    attachments: [],
-  };
   await page.route("**/auth/session", (route) =>
     route.fulfill({
       json: {
@@ -769,53 +662,7 @@ test("email references open authorized content and its thread without sending", 
       return route.fulfill({ json: { data: {} } });
     const request = parseObject(input.variables.request);
     operations.push(text(request.operation));
-    let result: unknown;
-    if (request.operation === "accounts")
-      result = [
-        {
-          id: accountId,
-          revision: 1,
-          rights: ["read"],
-          has_credentials: true,
-          sync_status: "ok",
-          last_sync: 0,
-          config: {
-            name: "Support",
-            address: "support@example.org",
-            imap_port: 993,
-            smtp_host: "smtp.example.org",
-            smtp_port: 465,
-            folders: ["INBOX"],
-            enabled: true,
-            ingest: false,
-            poll_seconds: 120,
-          },
-        },
-      ];
-    else if (request.operation === "messages") {
-      expect(request.account).toBe(accountId);
-      expect(request.query).toBe(reference);
-      result = {
-        items: [
-          { id: messageId, sequence: 1, folder: "INBOX", label: "", message },
-        ],
-        next_before: 0,
-      };
-    } else if (request.operation === "message") {
-      expect(request.account).toBe(accountId);
-      expect(request.message).toBe(messageId);
-      result = message;
-    } else if (request.operation === "thread")
-      result = {
-        thread_id: "meeting",
-        messages: [],
-        truncated: false,
-        indexed_complete: true,
-      };
-    else throw new Error(`Unexpected email operation: ${request.operation}`);
-    return route.fulfill({
-      json: { data: { emailOperation: JSON.stringify(result) } },
-    });
+    return route.fulfill({ json: { data: { emailOperation: "[]" } } });
   });
   await page.addInitScript(() =>
     localStorage.setItem(
@@ -830,16 +677,15 @@ test("email references open authorized content and its thread without sending", 
       : route.continue(),
   );
   await page.goto(`/email/${reference}`);
-  const dialog = page.getByRole("dialog", { name: "Room K10", exact: true });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(message.body, { exact: true })).toBeVisible();
-  await dialog
-    .getByRole("button", { name: "Show conversation", exact: true })
-    .click();
   await expect(
-    dialog.getByText("No collected messages are available.", { exact: true }),
+    page.getByRole("heading", { name: "Email accounts", exact: true }),
   ).toBeVisible();
-  expect(operations).toEqual(["accounts", "messages", "message", "thread"]);
+  await expect(page).toHaveURL(/\/settings\/user#email$/);
+  expect(
+    operations.every(
+      (operation) => operation === "accounts" || operation === "providers",
+    ),
+  ).toBe(true);
 });
 
 test("a handwritten mark can be saved, previewed, and removed", async ({

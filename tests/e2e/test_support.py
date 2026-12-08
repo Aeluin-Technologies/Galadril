@@ -70,6 +70,7 @@ from galadril_pipeline.telemetry_contract import (
     VisionPhase,
 )
 from pydantic import JsonValue, TypeAdapter
+from vision_cpu_fixture import VisionCpuMode, vision_cpu_configuration
 
 E2E_COMPOSE = Path(__file__).parent / "environment" / "compose.yaml"
 E2E_CONNECTORS = Path(__file__).parent / "fixtures" / "connectors.yaml"
@@ -764,12 +765,28 @@ def test_proxy_volume_contains_its_own_server_credentials() -> None:
 def test_application_ports_are_published_only_by_proxies() -> None:
     """Rejects Docker's incompatible port publishing and shared network mode."""
     source = E2E_COMPOSE.read_text()
-    for name in ("gateway", "registry", "intake", "vision", "scribe"):
+    for name in ("gateway", "registry", "intake", "scribe"):
         block = re.split(
             r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
         )[0]
         assert "ports:" not in block
         assert "network_mode: service:api-proxy" in block
+    runtime = source.split("\nx-vision-runtime: &vision-runtime\n", 1)[1].split(
+        "\nservices:\n", 1
+    )[0]
+    assert "ports:" not in runtime
+    assert "network_mode: service:api-proxy" in runtime
+    for name in (
+        "vision-cpu-ingress",
+        "vision-cpu-worker",
+        "vision-cpu-command-worker",
+        "vision-cpu-causal-worker",
+    ):
+        block = re.split(
+            r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
+        )[0]
+        assert "<<: *vision-runtime" in block
+        assert "ports:" not in block
 
 
 def test_e2e_inherits_the_shipped_compose_services() -> None:
@@ -778,7 +795,6 @@ def test_e2e_inherits_the_shipped_compose_services() -> None:
         "gateway",
         "registry",
         "intake",
-        "vision",
         "scribe",
         "mcp",
         "api-proxy",
@@ -788,6 +804,10 @@ def test_e2e_inherits_the_shipped_compose_services() -> None:
             r"\n  [^ ]", source.split(f"\n  {name}:\n", 1)[1], maxsplit=1
         )[0]
         assert "extends:" in block
+    assert "\n  vision:\n" not in source
+    assert "local/galadril-vision:e2e" not in source
+    assert "image: local/galadril-vision-native-ingress:e2e" in source
+    assert "image: local/galadril-vision-native-local-fixture:e2e" in source
 
 
 def test_e2e_runs_workspace_tools_through_the_real_mcp_without_a_native_fallback() -> (
@@ -922,7 +942,7 @@ def test_vision_runtime_reports_the_unready_dependency(
             raise e2e_clients.psycopg.errors.ConnectionTimeout("socket timeout")
         return True if database_state == "ready" else None
 
-    def probe_consumers() -> None:
+    def probe_consumers(_groups: tuple[str, ...]) -> None:
         kafka_probes.append("kafka")
 
     monkeypatch.setattr(e2e_clients, "vision_database_ready", probe_database)
@@ -1646,6 +1666,90 @@ def test_tempo_trace_requires_the_exact_dispatch_for_each_ray_execution() -> (
     require_tempo_ray_spans(trace, expected)
 
 
+def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
+    """Rejects missing, misplaced, and reordered native command relationships."""
+    from assertions import require_tempo_native_spans
+
+    def span(
+        name: str, span_id: str, parent: str, command: str = ""
+    ) -> dict[str, object]:
+        attributes: list[dict[str, object]] = [
+            {"key": "messaging.message.id", "value": {"stringValue": command}}
+        ]
+        if name == "http.server.request":
+            attributes.append(
+                {
+                    "key": "http.response.status_code",
+                    "value": {"intValue": "200"},
+                }
+            )
+        return {
+            "name": name,
+            "spanId": span_id,
+            "parentSpanId": parent,
+            "attributes": attributes,
+        }
+
+    def batch(
+        service: str, spans: list[dict[str, object]]
+    ) -> dict[str, object]:
+        return {
+            "resource": {
+                "attributes": [
+                    {"key": "service.name", "value": {"stringValue": service}}
+                ]
+            },
+            "scopeSpans": [{"spans": spans}],
+        }
+
+    intake = [
+        span("kafka.message.process", "notification", ""),
+        span("intake.process_object", "intake", "notification"),
+    ]
+    vision = [span("vision.ingress.kafka", "ingress", "intake")]
+    proxy: list[dict[str, object]] = []
+    gateway: list[dict[str, object]] = []
+    previous = "ingress"
+    ordered = ("infer", "resolve", "sink")
+    for command in ordered:
+        consume = f"consume-{command}"
+        vision.append(span("vision.command.consume", consume, previous))
+        vision.append(span("vision.command.handle", command, consume, command))
+        rpc = f"rpc-{command}"
+        vision.append(span("vision.gol.rpc", rpc, command))
+        request = f"request-{command}"
+        forwarded = f"proxy-{command}"
+        proxy.append(span("gateway_tools", forwarded, rpc))
+        gateway.append(span("http.server.request", request, forwarded))
+        gateway.append(span("gol.http.effect", f"effect-{command}", request))
+        previous = command
+    trace = {
+        "batches": [
+            batch("galadril-intake", intake),
+            batch("galadril-vision", vision),
+            batch("api-proxy", proxy),
+            batch("galadril-gateway", gateway),
+        ]
+    }
+    require_tempo_native_spans(trace, ordered)
+    with pytest.raises(AssertionError, match="1 of 3 commands"):
+        require_tempo_native_spans(trace, ("infer", "sink", "resolve"))
+    forwarded = proxy.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    proxy.append(forwarded)
+    rpc = vision.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    vision.append(rpc)
+    parent = gateway.pop()
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+    vision.append(parent)
+    with pytest.raises(AssertionError, match="2 of 3 commands"):
+        require_tempo_native_spans(trace, ordered)
+
+
 def test_tempo_failure_reports_only_error_span_names() -> None:
     """Keeps exported error details and trace payloads out of test failures."""
     from assertions import tempo_error_spans
@@ -1776,41 +1880,296 @@ def test_compose_startup_includes_cold_image_pull_budget(
     assert deadlines == [1200.0, 1200.0]
 
 
-@pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
-def test_vision_startup_rejects_restarts(
-    monkeypatch: pytest.MonkeyPatch, state: str
+@pytest.mark.parametrize("mode", tuple(VisionCpuMode))
+def test_cpu_vision_provisions_input_and_result_topics_before_starting(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: VisionCpuMode,
 ) -> None:
+    """Starts the fixture independently of implicit Kafka topic creation."""
+    commands: list[tuple[str, ...]] = []
+
     async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
-        return state if command[:2] == ("docker", "inspect") else "vision-id"
+        commands.append(command)
+        return ""
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
-    with pytest.raises(AssertionError, match="Vision restarted or exited"):
-        asyncio.run(ComposeEnvironment().assert_vision_did_not_restart())
+    monkeypatch.setattr(e2e_environment, "runfile", Path)
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", "vision_postgres_admin")
+    settings = vision_cpu_configuration(mode, "tenant", "pipeline", "a" * 32)
+
+    asyncio.run(ComposeEnvironment().start_cpu_vision(settings))
+
+    provision, create_topics, configuration, startup = commands
+    assert provision[-1] == "vision-postgres-admin"
+    assert configuration[:2] == ("docker", "run")
+    assert "e2e.raw" in create_topics
+    assert "pipeline.commands.gpu.v1" in create_topics
+    assert "pipeline.results.v1" in create_topics
+    assert "pipeline.lineage.v1" in create_topics
+    assert startup[-2:] == ("vision-cpu-ingress", "vision-cpu-worker")
 
 
-def test_vision_pending_reads_the_container_startup_event(
+def test_failure_artifact_keeps_pipeline_progress_without_payloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    logs = "vision-1 | warning that mentions pipeline.publication.pending"
+    """Retain workflow progress when a timeout has no emitted failure event."""
+    progress = {
+        "executions": [{"step": "infer", "status": "completed", "count": 1}],
+        "entity_count": 0,
+        "outbox_count": 0,
+    }
+
+    async def diagnostics(
+        _environment: ComposeEnvironment, name: str
+    ) -> object:
+        return progress if name == "pipeline" else {}
+
+    async def empty_failures(_environment: ComposeEnvironment) -> list[object]:
+        return []
+
+    monkeypatch.setattr(
+        ComposeEnvironment, "_postgres_diagnostics", diagnostics
+    )
+    monkeypatch.setattr(
+        ComposeEnvironment, "pipeline_failure_events", empty_failures
+    )
+    monkeypatch.setattr(e2e_environment, "runfile", Path)
+
+    artifact = asyncio.run(ComposeEnvironment().failure_artifact())
+
+    assert artifact["failure_events"] == []
+    assert artifact["pipeline"] == progress
+
+
+def test_cpu_timeout_reports_scoped_kafka_offsets() -> None:
+    """Keep the other offset observations if one topic is unavailable."""
+
+    class Probe:
+        def get_watermark_offsets(
+            self, partition: e2e_clients.TopicPartition, timeout: float
+        ) -> tuple[int, int]:
+            assert partition.partition == 0
+            assert timeout == 1.0
+            if partition.topic == "pipeline.results.v1":
+                raise e2e_clients.KafkaException("unavailable")
+            return (0, 3) if partition.topic == "e2e.raw" else (0, 2)
+
+    assert e2e_clients.cpu_topic_offsets(Probe()) == {
+        "s3-notification": (0, 2),
+        "e2e.raw": (0, 3),
+        "pipeline.commands.gpu.v1": (0, 2),
+        "pipeline.results.v1": None,
+        "pipeline.lineage.v1": (0, 2),
+    }
+
+
+@pytest.mark.parametrize(
+    ("bucket", "event_name", "key", "matches"),
+    [
+        ("lake", "s3:ObjectCreated:Copy", "tenant%2Fraw%2Fcase.txt", True),
+        (
+            "lake",
+            "s3:ObjectCreated:Copy",
+            "tenant%2F_registry%2Fcase.txt",
+            False,
+        ),
+        ("staging", "s3:ObjectCreated:Copy", "tenant%2Fraw%2Fcase.txt", False),
+        ("lake", "s3:ObjectRemoved:Delete", "tenant%2Fraw%2Fcase.txt", False),
+    ],
+)
+def test_cpu_notification_matches_only_promoted_object(
+    bucket: str, event_name: str, key: str, matches: bool
+) -> None:
+    """Distinguish the benchmark observation from control-plane writes."""
+    payload = json.dumps(
+        {
+            "Records": [
+                {
+                    "eventName": event_name,
+                    "s3": {"bucket": {"name": bucket}, "object": {"key": key}},
+                }
+            ]
+        }
+    ).encode("utf-8")
+    assert (
+        e2e_clients.cpu_notification_matches(payload, "tenant/raw/case.txt")
+        is matches
+    )
+
+
+@pytest.mark.parametrize("live_admission", [False, True])
+def test_cpu_ingress_proof_requires_released_kafka_lineage(
+    live_admission: bool,
+) -> None:
+    """The broker proof retains the handoff and excludes the live admission."""
+    key = "debug_tenant/raw/default/observation.txt"
+    identity = "debug_tenant/e2e_pipeline/revision"
+    command = e2e_clients.PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="debug_tenant",
+        pipeline=identity,
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.GPU,
+        admission="live-admission" if live_admission else None,
+        lineage=None if live_admission else "durable-handoff",
+        payload={"record": {"storage_path": f"s3://lake/{key}"}},
+    )
+    if live_admission:
+        with pytest.raises(
+            e2e_clients.PipelineExecutionError, match="released source"
+        ):
+            e2e_clients.require_cpu_ingress_command(command, identity, key)
+    else:
+        e2e_clients.require_cpu_ingress_command(command, identity, key)
+
+
+def test_cpu_intake_group_progress_limits_fields() -> None:
+    """Keep the exact notification partition and omit broker member identities."""
+    output = json.dumps(
+        [
+            {
+                "group_name": "galadril-e2e",
+                "members": 1,
+                "members_details": [{"host": "private-host"}],
+                "partitions": [
+                    {
+                        "topic": "other",
+                        "partition": 0,
+                        "current_offset": 99,
+                        "log_end_offset": 99,
+                    },
+                    {
+                        "topic": "s3-notification",
+                        "partition": 0,
+                        "current_offset": 4,
+                        "log_end_offset": 17,
+                    },
+                ],
+            }
+        ]
+    )
+    assert e2e_environment.intake_group_progress(output) == {
+        "members": 1,
+        "committed_offset": 4,
+    }
+
+
+def test_cpu_intake_failure_reasons_drop_log_text_and_object_identifiers() -> (
+    None
+):
+    """Keep the known failing phase and nested cause names from scoped logs."""
+    lines = [
+        "Error: Failed to process Kafka notification",
+        "0: Batch processing failures: [Broker publication failure for pipeline internal/pipeline/revision]",
+        "1: kafka transfer failure: opaque broker payload",
+        "0: Failed to retrieve authz hints for s3://lake/private-key",
+        "1: unexpected message with protected metadata",
+    ]
+    assert e2e_environment.intake_error_stages(lines) == {
+        "broker_publication": 1,
+        "broker_transfer": 1,
+        "source_head": 1,
+    }
+
+
+@pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
+def test_vision_ingress_startup_rejects_restarts(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    container = "a" * 12
 
     async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
         if command[:2] == ("docker", "inspect"):
-            return "running 0"
-        if "logs" in command:
-            assert command[-1] == "vision"
-            return logs
-        return "vision-id"
+            assert command[-1] == container
+            return f"{state} 3000000000 4294967296"
+        assert command[-4:] == ("ps", "--all", "--quiet", "vision-cpu-ingress")
+        return container
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    with pytest.raises(
+        AssertionError, match="runtime state for vision-cpu-ingress"
+    ):
+        asyncio.run(ComposeEnvironment().streaming_vision_ingress_ready())
+
+
+def test_vision_ingress_ready_requires_the_structured_startup_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = "a" * 12
+    body = {"stringValue": "Vision source ingress ready"}
+    records = [
+        {"eventName": "unexpected", "body": body},
+        {
+            "eventName": "service.ready",
+            "body": {"stringValue": "Another service ready"},
+        },
+    ]
+
+    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
+        if command[:2] == ("docker", "inspect"):
+            assert command[-1] == container
+            return "running 0 3000000000 4294967296"
+        if command[-3] == "cp":
+            assert command[-2] == "otel-collector:/tmp/galadril-e2e-logs.jsonl"
+            Path(command[-1]).write_text(
+                "service.ready Vision source ingress ready\n"
+                + json.dumps(
+                    {"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}
+                ),
+                encoding="utf-8",
+            )
+            return ""
+        assert command[-4:] == ("ps", "--all", "--quiet", "vision-cpu-ingress")
+        return container
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
 
     async def exercise() -> None:
-        nonlocal logs
         environment = ComposeEnvironment()
-        assert not await environment.vision_waiting_for_publication()
-        logs = 'vision-1 | {"event.name":"pipeline.publication.pending"}'
-        assert await environment.vision_waiting_for_publication()
+        assert await environment.streaming_vision_ingress_ready() is None
+        records.append({"eventName": "service.ready", "body": body})
+        assert await environment.streaming_vision_ingress_ready() is True
 
     asyncio.run(exercise())
+
+
+def test_streaming_vision_workers_preserve_the_started_ingress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[tuple[str, ...]] = []
+    revision = "a" * 32
+
+    async def record_run(command: tuple[str, ...], **kwargs: object) -> str:
+        commands.append(command)
+        if command[:2] == ("docker", "run"):
+            payload = kwargs.get("input_bytes")
+            assert isinstance(payload, bytes)
+            with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+                assert set(archive.getnames()) == {
+                    "vision-cpu-worker.json",
+                    "vision-cpu-profiles.json",
+                }
+                profile_file = archive.extractfile("vision-cpu-profiles.json")
+                assert profile_file is not None
+                profiles = _json_object(
+                    profile_file.read(), "scientific profiles"
+                )
+                profile = require_mapping(
+                    profiles["cpu-inference"], "inference profile"
+                )
+                assert profile["revision_id"] == revision
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    settings = vision_cpu_configuration(
+        VisionCpuMode.LOCAL, "tenant", "pipeline", revision
+    )
+    asyncio.run(ComposeEnvironment().start_streaming_vision_workers(settings))
+
+    install, startup = commands
+    assert install[:2] == ("docker", "run")
+    assert startup[-3:] == ("up", "--detach", "vision-cpu-worker")
 
 
 def test_compose_diagnostics_and_cleanup_have_recovery_budget(
@@ -1915,18 +2274,20 @@ def test_pipeline_diagnostics_retain_only_structured_failure_details(
     ]
 
 
-@pytest.mark.parametrize("case", ("complete", "missing-phase", "unrelated"))
+@pytest.mark.parametrize(
+    "case",
+    ("complete", "missing-phase", "unrelated", "split-trace", "private-trace"),
+)
 def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
 ) -> None:
-    """The ingestion assertion joins all expected OTLP phases to the dead letter."""
+    """The ingestion assertion joins the native origin and confirmed result phases to the dead letter."""
     failure = Failure(code=ErrorCode.INTERNAL, phase=VisionPhase.EXECUTE)
     observed_id = uuid4() if case == "unrelated" else failure.occurrence_id
     entries: list[dict[str, object]] = []
     for phase in (
         VisionPhase.EXECUTE,
-        VisionPhase.DISPATCH,
         VisionPhase.RESULT,
     ):
         if case == "missing-phase" and phase is VisionPhase.RESULT:
@@ -1953,7 +2314,11 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
         entries.append(
             {
                 "eventName": "galadril.vision.step.failed",
-                "traceId": "ab" * 16,
+                "traceId": (
+                    "cd" * 16
+                    if case == "split-trace" and phase is VisionPhase.RESULT
+                    else "ab" * 16
+                ),
                 "attributes": attributes,
             }
         )
@@ -2008,18 +2373,36 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
             },
         )
 
-    async def wait_for_event(
-        operation: Callable[[], Awaitable[bool]],
+    async def wait_for_event[T](
+        operation: Callable[[], Awaitable[T | None]],
         *,
         timeout_seconds: float,
         description: str,
-    ) -> bool:
-        assert timeout_seconds == 45.0
+    ) -> T:
+        assert timeout_seconds in (45.0, 60.0)
         return await eventually(
             operation, timeout_seconds=0.1, description=description
         )
 
     monkeypatch.setattr(e2e_pipeline_ingestion, "eventually", wait_for_event)
+
+    async def failure_trace(
+        trace_id: str, services: frozenset[str], commands: tuple[str, ...]
+    ) -> dict[str, object]:
+        assert trace_id == "ab" * 16
+        assert services == frozenset(
+            {"galadril-intake", "galadril-vision", "galadril-gateway"}
+        )
+        assert commands == (str(terminal.command_id),)
+        return {
+            "fixture": "private diagnostic fixture input"
+            if case == "private-trace"
+            else "safe"
+        }
+
+    monkeypatch.setattr(
+        e2e_pipeline_ingestion, "_tempo_trace_with_services", failure_trace
+    )
 
     async def exercise() -> None:
         async with _gateway_client(monkeypatch, respond) as gateway:
@@ -2032,10 +2415,18 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
             )
             if case == "complete":
                 await e2e_pipeline_ingestion.assert_failed_ingestion(scenario)
+            elif case == "private-trace":
+                with pytest.raises(
+                    AssertionError,
+                    match="Native failure trace exposed private input",
+                ):
+                    await e2e_pipeline_ingestion.assert_failed_ingestion(
+                        scenario
+                    )
             else:
                 with pytest.raises(
                     AssertionError,
-                    match="corresponding Ray and Vision OTLP failure events",
+                    match="corresponding native Vision OTLP failure events",
                 ):
                     await e2e_pipeline_ingestion.assert_failed_ingestion(
                         scenario
@@ -2264,21 +2655,30 @@ def test_environment_uses_tempo_three_configuration() -> None:
         )
 
 
-def test_vision_has_dedicated_shared_memory_for_embedded_ray() -> None:
-    """Prevents Ray workers from exhausting Docker's 64 MiB default shm."""
-    compose = E2E_COMPOSE.read_text(encoding="utf-8")
-    vision = compose.split("\n  vision:\n", 1)[1].split("\nvolumes:\n", 1)[0]
-    assert 'shm_size: "6gb"' in vision
-    assert 'RAY_memory_usage_threshold: "0.99"' in vision
+def test_vision_has_dedicated_shared_memory_for_managed_ray() -> None:
+    """Reserve shared memory for Ray workers while preserving Local defaults."""
+    ray = vision_cpu_configuration(
+        VisionCpuMode.RAY, "tenant", "pipeline", "a" * 32
+    )
+    local = vision_cpu_configuration(
+        VisionCpuMode.LOCAL, "tenant", "pipeline", "a" * 32
+    )
+    assert ray.compose["services"]["vision-cpu-worker"]["shm_size"] == "6gb"
+    assert "shm_size" not in ray.compose["services"]["vision-cpu-ingress"]
+    assert "shm_size" not in local.compose["services"]["vision-cpu-worker"]
 
 
-def test_vision_uses_a_stable_grpc_resolver_for_embedded_ray() -> None:
-    """Prevents c-ares startup races from killing Ray's first node."""
-    compose = E2E_COMPOSE.read_text(encoding="utf-8")
-    vision = compose.split("\n  vision:\n", 1)[1].split("\nvolumes:\n", 1)[0]
-    assert "GRPC_DNS_RESOLVER: native" in vision
-    assert 'RAY_enable_agent_fate_share: "0"' in vision
-    assert 'RAY_raylet_start_wait_time_s: "60"' in vision
+def test_vision_uses_a_stable_grpc_resolver_for_managed_ray() -> None:
+    """Keep the Ray adapter's resolver and startup budget on the worker."""
+    ray = vision_cpu_configuration(
+        VisionCpuMode.RAY, "tenant", "pipeline", "a" * 32
+    )
+    runtime = require_mapping(ray.native.worker["runtime"], "worker runtime")
+    environment = require_mapping(runtime["environment"], "runtime environment")
+    assert environment["GRPC_DNS_RESOLVER"] == "native"
+    assert environment["RAY_enable_agent_fate_share"] == "0"
+    assert environment["RAY_memory_usage_threshold"] == "0.99"
+    assert environment["RAY_raylet_start_wait_time_s"] == "60"
 
 
 @pytest.mark.parametrize("causal_ready", [False, True])
@@ -2431,6 +2831,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "observability/tempo.yaml",
         "application/site-packages/e2e_inference_model.py",
         "application/site-packages/sitecustomize.py",
+        "application/avro/email.avsc",
         "application/spicedb/schema.zed",
         "database/003-install-extensions.sh",
         "database/004-create-galadril-app.sh",

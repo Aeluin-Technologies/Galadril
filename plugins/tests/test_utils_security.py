@@ -7,6 +7,7 @@ from pathlib import Path
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
+    MailIngestionSource,
     Principal,
 )
 from galadril_plugins.utils.store import MailError, MailStore
@@ -216,6 +217,97 @@ class ConnectionSecurity(unittest.TestCase):
         self.assertNotIn("private-login", str(graph))
         with self.assertRaises(MailError):
             self.store.thread(self.outsider, self.account_id, root_id)
+
+    def test_finalized_source_cannot_cross_mailboxes_or_replace_an_occurrence(
+        self,
+    ) -> None:
+        from galadril_plugins.utils.mime import parse_message
+
+        alternate = json_at(
+            self.store.create(
+                self.owner,
+                self.value.model_copy(update={"address": "other@example.org"}),
+                self.secrets,
+            ),
+            "id",
+            expected=str,
+        )
+        message = parse_message(
+            b"From: sender@example.org\r\nTo: addresses@example.org\r\n"
+            b"Message-ID: <same-id@example.org>\r\nSubject: Help\r\n\r\nQuestion"
+        )
+        captured = self.store.record_message(
+            self.owner, self.account_id, "INBOX", 1, 21, message
+        )
+        other = self.store.record_message(
+            self.owner, alternate, "INBOX", 1, 21, message
+        )
+
+        def finalized(nonce: str) -> MailIngestionSource:
+            return MailIngestionSource(
+                tenant_id=self.owner.tenant,
+                account_id=self.account_id,
+                occurrence_id=captured,
+                key=f"opaque-storage-reference:{nonce}",
+                sha256="d" * 64,
+            )
+
+        first = finalized("a" * 32)
+        self.store.mark_ingested(
+            self.owner, self.account_id, captured, finalized_source=first
+        )
+        self.store.mark_ingested(
+            self.owner,
+            self.account_id,
+            captured,
+            finalized_source=finalized("b" * 32),
+        )
+        with self.assertRaisesRegex(MailError, "does not match the occurrence"):
+            self.store.mark_ingested(
+                self.owner, alternate, other, finalized_source=first
+            )
+
+        (primary,) = _entries_at(
+            self.store.thread(self.owner, self.account_id, captured), "messages"
+        )
+        (secondary,) = _entries_at(
+            self.store.thread(self.owner, alternate, other), "messages"
+        )
+        self.assertEqual(json_at(primary, "source_key"), first.key)
+        self.assertEqual(json_at(primary, "received_id"), captured)
+        self.assertEqual(json_at(secondary, "received_id"), other)
+        self.assertEqual(json_at(secondary, "source_key"), "")
+        self.assertFalse(json_at(secondary, "ingested", expected=bool))
+
+    def test_legacy_shared_source_is_hidden_once_its_occurrence_is_ambiguous(
+        self,
+    ) -> None:
+        from galadril_plugins.utils.mime import parse_message
+
+        message = parse_message(
+            b"From: sender@example.org\r\nTo: owner@example.org\r\n"
+            b"Message-ID: <legacy@example.org>\r\nSubject: Legacy\r\n\r\nBody"
+        )
+        first = self.store.record_message(
+            self.owner, self.account_id, "INBOX", 1, 1, message
+        )
+        legacy_key = "tenant-a/raw/email/legacy.json"
+        self.store.mark_ingested(
+            self.owner, self.account_id, first, source_key=legacy_key
+        )
+        (unique,) = _entries_at(
+            self.store.thread(self.owner, self.account_id, first), "messages"
+        )
+        self.assertEqual(json_at(unique, "source_key"), legacy_key)
+
+        self.store.record_message(
+            self.owner, self.account_id, "Archive", 2, 1, message
+        )
+        (shared,) = _entries_at(
+            self.store.thread(self.owner, self.account_id, first), "messages"
+        )
+        self.assertEqual(json_at(shared, "received_id"), first)
+        self.assertEqual(json_at(shared, "source_key"), "")
 
     def test_draft_pages_are_bounded_and_keep_the_account_boundary(
         self,

@@ -8,6 +8,15 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 const WORKER_HEADER: &str = "x-galadril-gol-worker-key";
+const HANDOFF_ISSUER_HEADER: &str = "x-galadril-gol-handoff-key";
+const ATTACHMENT_RECEIVER_HEADER: &str = "x-galadril-scribe-attachment-key";
+pub(super) const ATTACHMENT_RECEIVER_PATH: &str =
+    "/internal/gol/attachment-receiver";
+
+const DOCUMENT_RECEIVER_HEADER: &str =
+    "x-galadril-scribe-document-receiver-key";
+pub(super) const DOCUMENT_RECEIVER_PATH: &str =
+    "/internal/gol/document-receiver";
 
 /// A metadata-safe rejection from the private request decoder.
 pub(crate) enum DecodeFailure {
@@ -31,7 +40,34 @@ pub(crate) async fn decode<T: DeserializeOwned>(
     limit: usize,
     verify: impl FnOnce(&str) -> bool,
 ) -> Result<T, DecodeFailure> {
-    if !authenticates_worker(request.headers(), verify) {
+    decode_with_header(request, limit, WORKER_HEADER, verify).await
+}
+
+/// The receiver uses its own mandatory header before any request data is read.
+pub(crate) async fn decode_attachment_receiver<T: DeserializeOwned>(
+    request: Request<Body>,
+    verify: impl FnOnce(&str) -> bool,
+) -> Result<T, DecodeFailure> {
+    decode_with_header(request, 8 * 1024, ATTACHMENT_RECEIVER_HEADER, verify)
+        .await
+}
+
+/// Requires the dedicated receiver key before reading document claim data.
+pub(crate) async fn decode_document_receiver<T: DeserializeOwned>(
+    request: Request<Body>,
+    verify: impl FnOnce(&str) -> bool,
+) -> Result<T, DecodeFailure> {
+    decode_with_header(request, 8 * 1024, DOCUMENT_RECEIVER_HEADER, verify)
+        .await
+}
+
+async fn decode_with_header<T: DeserializeOwned>(
+    request: Request<Body>,
+    limit: usize,
+    header: &'static str,
+    verify: impl FnOnce(&str) -> bool,
+) -> Result<T, DecodeFailure> {
+    if !authenticates_key(request.headers(), header, verify) {
         return Err(DecodeFailure::Forbidden);
     }
     if !declares_json(request.headers()) {
@@ -44,11 +80,20 @@ pub(crate) async fn decode<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| DecodeFailure::InvalidBody)
 }
 
-fn authenticates_worker(
+/// Independent authentication for the broker input signer.
+pub(crate) fn authenticates_handoff_issuer(
     headers: &HeaderMap,
     verify: impl FnOnce(&str) -> bool,
 ) -> bool {
-    let mut keys = headers.get_all(WORKER_HEADER).iter();
+    authenticates_key(headers, HANDOFF_ISSUER_HEADER, verify)
+}
+
+fn authenticates_key(
+    headers: &HeaderMap,
+    header: &'static str,
+    verify: impl FnOnce(&str) -> bool,
+) -> bool {
+    let mut keys = headers.get_all(header).iter();
     let key =
         keys.next()
             .and_then(|value| value.to_str().ok())
@@ -92,7 +137,10 @@ pub(crate) async fn enforce_content_length(
     if request.method() == Method::POST &&
         matches!(
             request.uri().path(),
-            "/internal/gol/runtime" | "/internal/gol/effect"
+            "/internal/gol/runtime" |
+                "/internal/gol/effect" |
+                ATTACHMENT_RECEIVER_PATH |
+                DOCUMENT_RECEIVER_PATH
         )
     {
         return next.run(request).await;

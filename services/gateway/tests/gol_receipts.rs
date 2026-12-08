@@ -246,6 +246,7 @@ fn durable_lineage_is_bound_to_the_source_and_exact_publication() -> Result<()>
         handoff: Some(CommandHandoff {
             block_id: "causal".into(),
             command_id: Uuid::from_u128(42),
+            input_digest: None,
         }),
     };
     let scope = ReceiptScope {
@@ -459,5 +460,526 @@ fn provenance_is_deterministic_and_bounded() -> Result<()> {
             .is_err()
     );
     assert!(ReceiptSigner::new(&[17; 8]).is_err());
+    Ok(())
+}
+
+#[test]
+fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
+-> Result<()> {
+    use receipts::{StageCheckpointBinding, StageCheckpointEvidence};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let command = CommandHandoff {
+        block_id: "extract".into(),
+        command_id: Uuid::from_u128(42),
+        input_digest: None,
+    };
+    let origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "worker-user".into(),
+        source_object_id: "raw:tenant_a/source".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "rev1".into(),
+        pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
+            .into(),
+        handoff: Some(command.clone()),
+    };
+    let dependencies = [
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document".into(),
+            instance_id: "document_1".into(),
+            operation: Operation::Read,
+            revision: "document_revision".into(),
+        },
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document.content".into(),
+            instance_id: "document_2".into(),
+            operation: Operation::Read,
+            revision: "document_revision_2".into(),
+        },
+    ]
+    .into();
+    let flow = Flow::new(Classification::Restricted);
+    let result_hash = [5; 32];
+    let command_proof_hash = [6; 32];
+    let binding = StageCheckpointBinding {
+        tenant: "tenant_a",
+        source: &origin.source_object_id,
+        pipeline: &origin.pipeline_id,
+        revision: &origin.pipeline_revision_id,
+        command: &command,
+        command_proof_hash,
+        result_hash,
+        transfer_target: "archive::Document",
+    };
+    let token = signer.issue_stage_checkpoint(
+        &binding,
+        &StageCheckpointEvidence {
+            origin: &origin,
+            flow: &flow,
+            dependencies: &dependencies,
+        },
+    )?;
+    let checkpoint = signer.verify_stage_checkpoint(&token, &binding)?;
+    assert!(checkpoint.dependencies == dependencies);
+    assert_eq!(checkpoint.flow, flow);
+    assert_eq!(checkpoint.origin, origin);
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                binding.tenant,
+                binding.source,
+                binding.pipeline,
+                binding.revision
+            )
+            .is_err()
+    );
+    let other_command = CommandHandoff {
+        command_id: Uuid::from_u128(12),
+        ..command.clone()
+    };
+    let other_block = CommandHandoff {
+        block_id: "sink".into(),
+        command_id: command.command_id,
+        input_digest: None,
+    };
+    for changed in [
+        StageCheckpointBinding {
+            tenant: "tenant_b",
+            ..binding
+        },
+        StageCheckpointBinding {
+            source: "raw:tenant_a/other",
+            ..binding
+        },
+        StageCheckpointBinding {
+            pipeline: "another-pipeline",
+            ..binding
+        },
+        StageCheckpointBinding {
+            revision: "rev2",
+            ..binding
+        },
+        StageCheckpointBinding {
+            command: &other_command,
+            ..binding
+        },
+        StageCheckpointBinding {
+            command: &other_block,
+            ..binding
+        },
+        StageCheckpointBinding {
+            command_proof_hash: [2; 32],
+            ..binding
+        },
+        StageCheckpointBinding {
+            result_hash: [3; 32],
+            ..binding
+        },
+        StageCheckpointBinding {
+            transfer_target: "archive::PrivateDocument",
+            ..binding
+        },
+    ] {
+        assert!(signer.verify_stage_checkpoint(&token, &changed).is_err());
+    }
+    assert!(
+        ReceiptSigner::new(&[31; 32])?
+            .verify_stage_checkpoint(&token, &binding)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn broker_input_digest_is_required_for_exact_input_verification() -> Result<()>
+{
+    use receipts::CommandInputDigest;
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let tenant = "tenant_a";
+    let source = "raw:tenant_a/source";
+    let pipeline = "pipeline";
+    let revision = "rev1";
+    let block = "native";
+    let command = Uuid::from_u128(42);
+    let digest: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "a5".repeat(32)}),
+    )?;
+    let different: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "a6".repeat(32)}),
+    )?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("ObservationState".parse()?)
+            .into();
+    let mut origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "reader".into(),
+        source_object_id: source.into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: pipeline.into(),
+        pipeline_revision_id: revision.into(),
+        pins: Default::default(),
+        handoff: None,
+    };
+    for value in [None, Some(digest)] {
+        origin.handoff = Some(CommandHandoff {
+            block_id: block.into(),
+            command_id: command,
+            input_digest: value,
+        });
+        if value.is_none() {
+            let handoff = origin
+                .handoff
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Missing broker handoff"))?;
+            let legacy_wire =
+                format!(r#"{{"blockId":"{block}","commandId":"{command}"}}"#);
+            assert_eq!(serde_json::to_string(handoff)?, legacy_wire);
+        }
+        let token = signer.issue(
+            &ReceiptScope {
+                tenant,
+                target: &target,
+                instance_id: source,
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: &origin.source_revision,
+                dependencies: &Default::default(),
+                lineage: Some(&origin),
+            },
+            &Flow::new(Classification::Restricted),
+            &Value::Null,
+        )?;
+        let (encoded, _) = token
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("Missing signed receipt bytes"))?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded)?;
+        let body: Value = serde_json::from_slice(&bytes)?;
+        let persisted = body.pointer("/lineage/handoff/inputDigest");
+        assert_eq!(persisted.is_some(), value.is_some());
+        if let Some(persisted) = persisted {
+            assert_eq!(
+                persisted,
+                &json!({"version":1,"sha256":"a5".repeat(32)})
+            );
+        }
+
+        let verified = signer
+            .verify_lineage(&token, tenant, source, pipeline, revision)?;
+        verified.verify_command(block, command)?;
+        assert_eq!(
+            verified.verify_lookup_input(block, command, Some(digest))?,
+            value.is_some()
+        );
+        assert_eq!(
+            verified.verify_lookup_input(block, command, None).is_err(),
+            value.is_some()
+        );
+        assert_eq!(
+            verified
+                .verify_lookup_input(block, command, Some(different))
+                .is_err(),
+            value.is_some()
+        );
+        assert!(
+            verified
+                .verify_lookup_input("wrong-step", command, Some(digest))
+                .is_err()
+        );
+        assert!(
+            verified
+                .verify_lookup_input(block, Uuid::from_u128(43), Some(digest))
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(&token, "tenant_b", source, pipeline, revision)
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(
+                    &token,
+                    tenant,
+                    "raw:tenant_a/other",
+                    pipeline,
+                    revision
+                )
+                .is_err()
+        );
+        assert!(
+            signer
+                .verify_lineage(&token, tenant, source, pipeline, "rev2")
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn command_input_digest_accepts_only_the_canonical_versioned_sha256() {
+    use receipts::CommandInputDigest;
+
+    for invalid in [
+        json!({"version":2, "sha256":"a5".repeat(32)}),
+        json!({"version":1, "sha256":"A5".repeat(32)}),
+        json!({"version":1, "sha256":"a5".repeat(31)}),
+        json!({"version":1, "sha256":"ag".repeat(32)}),
+        json!({"version":1, "sha256":"a5".repeat(32), "authority":"false"}),
+        json!({"sha256":"a5".repeat(32)}),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandInputDigest>(invalid).is_err()
+        );
+    }
+}
+
+#[test]
+fn native_baseline_preserves_context_under_an_isolated_exact_binding()
+-> Result<()> {
+    use receipts::{
+        CommandInputDigest, NativeAuthorizationBinding, NativeCapability,
+        StageCheckpointBinding, StageCheckpointEvidence,
+    };
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let input_digest: CommandInputDigest = serde_json::from_value(
+        json!({"version": 1, "sha256": "9f".repeat(32)}),
+    )?;
+    let command = CommandHandoff {
+        block_id: "filter".into(),
+        command_id: Uuid::from_u128(42),
+        input_digest: Some(input_digest),
+    };
+    let origin = LineageOrigin {
+        issuer: "issuer".into(),
+        subject_id: "worker-user".into(),
+        source_object_id: "raw:tenant_a/source".into(),
+        source_revision: "original_etag".into(),
+        source_marker: [1; 32],
+        pipeline_id: "pipeline".into(),
+        pipeline_revision_id: "rev1".into(),
+        pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
+            .into(),
+        handoff: Some(command.clone()),
+    };
+    let dependencies = [
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document.content".into(),
+            instance_id: "__schema".into(),
+            revision: "archive_revision".into(),
+            operation: Operation::Describe,
+        },
+        Dependency {
+            ontology: "archive".into(),
+            target: "archive::Document".into(),
+            instance_id: "document_1".into(),
+            revision: "document_revision".into(),
+            operation: Operation::Read,
+        },
+    ]
+    .into();
+    let flow = Flow::new(Classification::Restricted);
+    let binding = NativeAuthorizationBinding {
+        tenant: "tenant_a",
+        source: &origin.source_object_id,
+        pipeline: &origin.pipeline_id,
+        revision: &origin.pipeline_revision_id,
+        command: &command,
+        command_proof_hash: [6; 32],
+        attempt: 0,
+        capability: NativeCapability::Filter,
+        transfer_target: "archive::Document",
+    };
+    let evidence = StageCheckpointEvidence {
+        origin: &origin,
+        flow: &flow,
+        dependencies: &dependencies,
+    };
+    let token = signer.issue_native_authorization(&binding, &evidence)?;
+    let verified = signer.verify_native_authorization(&token, &binding)?;
+    assert_eq!(verified.origin, origin);
+    assert_eq!(verified.flow, flow);
+    assert!(verified.dependencies == dependencies);
+
+    let other_input = CommandHandoff {
+        input_digest: Some(serde_json::from_value(
+            json!({"version": 1, "sha256": "3f".repeat(32)}),
+        )?),
+        ..command.clone()
+    };
+    let legacy = CommandHandoff {
+        input_digest: None,
+        ..command.clone()
+    };
+    let other_command = CommandHandoff {
+        command_id: Uuid::from_u128(43),
+        ..command.clone()
+    };
+    let other_block = CommandHandoff {
+        block_id: "another-block".into(),
+        ..command.clone()
+    };
+    for changed in [
+        NativeAuthorizationBinding {
+            tenant: "tenant_b",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            source: "raw:tenant_a/other",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            pipeline: "other-pipeline",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            revision: "rev2",
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_input,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &legacy,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_command,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command: &other_block,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            command_proof_hash: [8; 32],
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            attempt: 1,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            capability: NativeCapability::Forward,
+            ..binding
+        },
+        NativeAuthorizationBinding {
+            transfer_target: "archive::Another",
+            ..binding
+        },
+    ] {
+        assert!(
+            signer
+                .verify_native_authorization(&token, &changed)
+                .is_err()
+        );
+    }
+    let stage = StageCheckpointBinding {
+        tenant: binding.tenant,
+        source: binding.source,
+        pipeline: binding.pipeline,
+        revision: binding.revision,
+        command: binding.command,
+        command_proof_hash: binding.command_proof_hash,
+        result_hash: [5; 32],
+        transfer_target: binding.transfer_target,
+    };
+    assert!(signer.verify_stage_checkpoint(&token, &stage).is_err());
+    let sealed = signer.issue_stage_checkpoint(&stage, &evidence)?;
+    assert!(
+        signer
+            .verify_native_authorization(&sealed, &binding)
+            .is_err()
+    );
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                binding.tenant,
+                binding.source,
+                binding.pipeline,
+                binding.revision,
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn attachment_grant_authenticates_the_exact_receiver_input_and_audience()
+-> Result<()> {
+    use receipts::{AttachmentClaim, AttachmentGrant};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let claim = AttachmentClaim {
+        tenant_id: "tenant_a".into(),
+        source_key: "tenant_a/raw/email/immutable-attachment".into(),
+        sha256: "f".repeat(64),
+        mime: "application/pdf".into(),
+        request_id: "1234567890abcdef1234567890abcdef".into(),
+        deadline_ms: 1796653318000,
+    };
+    let permit = Uuid::from_u128(42);
+    let command = Uuid::from_u128(43);
+    let token = signer.issue_attachment_grant(&AttachmentGrant::new(
+        permit,
+        command,
+        claim.clone(),
+    ))?;
+    assert_eq!(signer.verify_attachment_grant(&token, &claim)?, permit);
+    for changed in [
+        AttachmentClaim {
+            tenant_id: "tenant_b".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            source_key: "tenant_a/raw/email/other".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            sha256: "a".repeat(64),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            mime: "image/jpeg".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            request_id: "2234567890abcdef1234567890abcdef".into(),
+            ..claim.clone()
+        },
+        AttachmentClaim {
+            deadline_ms: claim.deadline_ms + 1,
+            ..claim.clone()
+        },
+    ] {
+        assert!(signer.verify_attachment_grant(&token, &changed).is_err());
+    }
+    assert!(
+        ReceiptSigner::new(&[18; 32])?
+            .verify_attachment_grant(&token, &claim)
+            .is_err()
+    );
+    assert!(
+        signer
+            .verify_lineage(
+                &token,
+                &claim.tenant_id,
+                &claim.source_key,
+                "pipeline",
+                "revision"
+            )
+            .is_err()
+    );
     Ok(())
 }

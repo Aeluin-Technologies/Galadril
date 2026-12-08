@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import json
 import time
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +41,7 @@ from galadril_plugins.utils.models import (
     DeployedMailPipeline,
     DraftInput,
     EmailContextOptions,
+    MailIngestionSource,
     MailMessage,
     PasswordReplacement,
     PipelineBinding,
@@ -87,7 +88,7 @@ def _json_object(model: BaseModel) -> dict[str, JsonValue]:
 
 class ServerSettings(Contract):
     imap_host: str = Field(default="", max_length=253)
-    smtp_host: str = Field(min_length=1, max_length=253)
+    smtp_host: str = Field(default="", max_length=253)
     smtp_port: SmtpPort = 465
 
     @field_validator("imap_host", "smtp_host")
@@ -289,11 +290,6 @@ class ParsedAttachment(Contract):
     warnings: tuple[str, ...] = Field(default=(), max_length=8)
 
 
-class OpeningSignal(Contract):
-    token: str = Field(pattern=r"^[a-f0-9]{64}$")
-    ip: str = Field(min_length=1, max_length=45)
-
-
 class PipelineMail(Contract):
     tenant: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     pipeline_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
@@ -371,6 +367,29 @@ def _verify_attachment_source(
         != {"account": request.account_id, "message": request.email_id}
     ):
         raise MailError("Reply source identity conflict")
+
+
+async def _read_context_state[**Args, Result](
+    operation: Callable[Args, Result], *args: Args.args, **kwargs: Args.kwargs
+) -> Result:
+    """Hold the request's capacity until its SQLite transaction really ends."""
+    work = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.wait((work,))
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled() and isinstance(
+            error := work.exception(), Exception
+        ):
+            logger.warning(
+                "utils.email.context_store_failed_after_cancellation",
+                error_type=type(error).__name__,
+            )
+        raise
 
 
 def _context_selection(
@@ -1272,38 +1291,6 @@ class MailService:
         await self.ingest(
             actor, identifier, config, pipeline_active=bool(policies)
         )
-        profile = await asyncio.to_thread(self.store.profile, actor, identifier)
-        if profile and profile.pipeline is None and profile.mode != "draft":
-            for message_id, message in await asyncio.to_thread(
-                self.store.pending, actor, identifier
-            ):
-                source_id = hashlib.sha256(
-                    message.message_id.encode()
-                ).hexdigest()
-                if not await asyncio.to_thread(
-                    self.store.has_response, actor, identifier, source_id
-                ):
-                    draft = await self.generate(
-                        actor, identifier, message_id, automatic=True
-                    )
-                    if profile.mode == "automatic" and isinstance(
-                        draft["id"], str
-                    ):
-                        try:
-                            await asyncio.to_thread(
-                                self.store.approve_automatic,
-                                actor,
-                                identifier,
-                                draft["id"],
-                                message,
-                            )
-                        except MailError:
-                            logger.info("utils.email.human_approval_required")
-                        else:
-                            await self.send(actor, identifier, draft["id"], 1)
-                await asyncio.to_thread(
-                    self.store.processed, actor, identifier, message_id
-                )
         await asyncio.to_thread(self.store.sync_status, actor, identifier, "ok")
         return count
 
@@ -1334,6 +1321,9 @@ class MailService:
         else:
             raise MailError("Tenant ingestion has not been configured")
 
+        if deployment.tenant_id != actor.tenant:
+            raise MailError("Tenant ingestion configuration mismatch")
+
         async def token() -> str:
             if token_file is None:
                 return self.key
@@ -1354,7 +1344,27 @@ class MailService:
                 message = await asyncio.to_thread(
                     self.store.message, actor, identifier, key, "use"
                 )
-                # Stable names make re-delivery overwrite the same authorized source.
+                attachments: list[dict[str, str]] = []
+                for index, attachment in enumerate(message.attachments):
+                    content = base64.b64decode(
+                        attachment.content, validate=True
+                    )
+                    name = f"email-{identifier}-{key}-attachment-{index}"
+                    uploaded = await client.upload(
+                        content, name=name, content_type=attachment.content_type
+                    )
+                    attachments.append(
+                        {
+                            "name": attachment.name,
+                            "content_type": attachment.content_type,
+                            "source_name": name,
+                            "source_key": uploaded.key,
+                            "source_sha256": hashlib.sha256(
+                                content
+                            ).hexdigest(),
+                        }
+                    )
+
                 envelope = {
                     "content": message.body,
                     "metadata": {
@@ -1374,26 +1384,12 @@ class MailService:
                         "date": message.date,
                         "references": message.references,
                         "in_reply_to": message.in_reply_to,
-                        "attachments": [
-                            {
-                                "name": attachment.name,
-                                "content_type": attachment.content_type,
-                                "source_name": f"email-{identifier}-{key}-attachment-{index}",
-                            }
-                            for index, attachment in enumerate(
-                                message.attachments
-                            )
-                        ],
+                        "attachments": attachments,
                     },
                 }
-                for index, attachment in enumerate(message.attachments):
-                    await client.upload(
-                        base64.b64decode(attachment.content, validate=True),
-                        name=f"email-{identifier}-{key}-attachment-{index}",
-                        content_type=attachment.content_type,
-                    )
+                serialized = json.dumps(envelope, ensure_ascii=False).encode()
                 receipt = await client.upload(
-                    json.dumps(envelope, ensure_ascii=False).encode(),
+                    serialized,
                     name=f"email-{identifier}-{key}.json",
                     content_type="application/json",
                 )
@@ -1402,7 +1398,13 @@ class MailService:
                     actor,
                     identifier,
                     key,
-                    source_key=receipt.key,
+                    finalized_source=MailIngestionSource(
+                        tenant_id=deployment.tenant_id,
+                        account_id=identifier,
+                        occurrence_id=key,
+                        key=receipt.key,
+                        sha256=hashlib.sha256(serialized).hexdigest(),
+                    ),
                 )
 
     async def context_snapshot(
@@ -1416,7 +1418,7 @@ class MailService:
         reply_sender: str | None = None,
     ) -> dict[str, JsonValue]:
         """Bounds evidence before it enters a durable pipeline payload or a model prompt."""
-        thread = await asyncio.to_thread(
+        thread = await _read_context_state(
             self.store.thread, actor, account, message_id
         )
         selected, partial = _context_selection(
@@ -1428,7 +1430,7 @@ class MailService:
         if partial:
             warnings.append("partial_thread")
         for key in selected:
-            message = await asyncio.to_thread(
+            message = await _read_context_state(
                 self.store.message, actor, account, key
             )
             # Thread headers are sender-controlled and cannot authorize disclosure.
@@ -1442,8 +1444,13 @@ class MailService:
                     if remaining == 0:
                         warnings.append("context_truncated")
                         break
-                    evidence = await self.attachment_text(
-                        actor, account, key, index
+                    evidence = await self._attachment_excerpt(
+                        actor,
+                        account,
+                        key,
+                        index,
+                        message.attachments[index],
+                        0,
                     )
                     value = evidence.get("text")
                     if isinstance(value, str):
@@ -1468,7 +1475,9 @@ class MailService:
                     and len(attachments) < len(message.attachments),
                 }
             )
-        await asyncio.to_thread(self.store.connection, actor, account, "read")
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         snapshot: dict[str, JsonValue] = {
             "account_id": account,
             "email_id": message_id,
@@ -1510,12 +1519,33 @@ class MailService:
         offset: int = 0,
     ) -> dict[str, JsonValue]:
         """Reads only authorized evidence; parsing never publishes or embeds mailbox content."""
-        message = await asyncio.to_thread(
+        message = await _read_context_state(
             self.store.message, actor, account, message_id
         )
         if not 0 <= index < len(message.attachments):
             raise MailError("Attachment unavailable")
-        attachment = message.attachments[index]
+        return await self._attachment_excerpt(
+            actor,
+            account,
+            message_id,
+            index,
+            message.attachments[index],
+            offset,
+        )
+
+    async def _attachment_excerpt(
+        self,
+        actor: Principal,
+        account: str,
+        message_id: str,
+        index: int,
+        attachment: Attachment,
+        offset: int,
+    ) -> dict[str, JsonValue]:
+        # Use the same authorized message version that supplied the snapshot body.
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         content = base64.b64decode(attachment.content, validate=True)
         warnings: list[JsonValue] = []
         if attachment.content_type in {"text/plain", "text/csv"}:
@@ -1556,7 +1586,9 @@ class MailService:
         else:
             text = ""
             warnings = ["unsupported_format"]
-        await asyncio.to_thread(self.store.connection, actor, account, "read")
+        await _read_context_state(
+            self.store.require_account_right, actor, account, "read"
+        )
         end = min(offset + 16384, len(text))
         return {
             "name": attachment.name,
@@ -1649,10 +1681,8 @@ class MailService:
         if value.operation == "validate_servers" and value.servers:
             async with self._semaphore:
                 await asyncio.to_thread(
-                    self.transport.validate_servers,
+                    self.transport.validate_receiving,
                     value.servers.imap_host,
-                    value.servers.smtp_host,
-                    value.servers.smtp_port,
                 )
             return {"ok": True}
         if value.operation == "oauth_start" and value.provider:
@@ -1673,12 +1703,10 @@ class MailService:
                 imap_host="imap.gmail.com"
                 if provider == "google"
                 else "outlook.office365.com",
-                smtp_host="smtp.gmail.com"
-                if provider == "google"
-                else "smtp.office365.com",
-                smtp_port=465 if provider == "google" else 587,
             )
-            await asyncio.to_thread(self.transport.test, config, credentials)
+            await asyncio.to_thread(
+                self.transport.test_receiving, config, credentials
+            )
             return await asyncio.to_thread(
                 self.store.create, actor, config, credentials
             )
@@ -1865,21 +1893,10 @@ class MailService:
     async def _test_mailbox_connection(
         self, actor: Principal, identifier: str
     ) -> None:
-        """Record SMTP authentication outcomes without disclosing credentials."""
+        """Test inbound credentials without connecting to a delivery server."""
         config, credentials = await self.credentials(actor, identifier, "use")
-        try:
-            await asyncio.to_thread(self.transport.test, config, credentials)
-        except SmtpAuthenticationError:
-            await asyncio.to_thread(
-                self.store.sending_status,
-                actor,
-                identifier,
-                "authentication_failed",
-            )
-            logger.warning("utils.email.smtp_authentication_failed")
-            raise
         await asyncio.to_thread(
-            self.store.sending_status, actor, identifier, "verified"
+            self.transport.test_receiving, config, credentials
         )
 
     async def _mail_workflow(
@@ -1957,140 +1974,34 @@ class MailService:
                 continue
 
 
+# Mailbox setup and collection are the only operations on the deployed service.
+_INGESTION_OPERATIONS: frozenset[OperationName] = frozenset(
+    {
+        "accounts",
+        "create",
+        "update",
+        "delete",
+        "grant",
+        "grants",
+        "reveal",
+        "audit",
+        "providers",
+        "discover",
+        "validate_servers",
+        "oauth_start",
+        "oauth_finish",
+        "sync",
+        "test",
+    }
+)
+
+
 def create_app(service: MailService) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
-
-    @app.post("/pipeline/decide")
-    async def pipeline_decide(request: Request) -> JSONResponse:
-        supplied = request.headers.getlist("x-utils-key")
-        if len(supplied) != 1 or not hmac.compare_digest(
-            service.key, supplied[0]
-        ):
-            raise HTTPException(403, "Email pipeline unavailable")
-        try:
-            async with service.pipeline_budget(150):
-                body = bytearray()
-                async for chunk in request.stream():
-                    if len(body) + len(chunk) > 8192:
-                        raise HTTPException(413, "Request exceeds limit")
-                    body.extend(chunk)
-                result = await service.pipeline_decide(
-                    PipelineDecision.model_validate_json(body)
-                )
-        except (MailError, ValueError, TimeoutError):
-            logger.warning("utils.email.pipeline_decision_refused")
-            raise HTTPException(403, "Email pipeline unavailable") from None
-        _OPERATIONS.add(
-            1,
-            {
-                "operation": "pipeline_decide",
-                "outcome": "not_required"
-                if result.get("status") == "not_required"
-                else "prepared",
-            },
-        )
-        return JSONResponse(result, headers={"cache-control": "no-store"})
-
-    @app.post("/pipeline/context")
-    async def pipeline_context(request: Request) -> JSONResponse:
-        supplied = request.headers.getlist("x-utils-key")
-        if len(supplied) != 1 or not hmac.compare_digest(
-            service.key, supplied[0]
-        ):
-            raise HTTPException(403, "Email pipeline unavailable")
-        try:
-            async with service.pipeline_budget(120):
-                body = bytearray()
-                async for chunk in request.stream():
-                    if len(body) + len(chunk) > 4096:
-                        raise HTTPException(413, "Request exceeds limit")
-                    body.extend(chunk)
-                result = await service.pipeline_snapshot(
-                    PipelineSnapshot.model_validate_json(body)
-                )
-        except (MailError, ValueError, TimeoutError):
-            logger.warning("utils.email.pipeline_context_refused")
-            raise HTTPException(403, "Email pipeline unavailable") from None
-        _OPERATIONS.add(1, {"operation": "pipeline_context", "outcome": "read"})
-        return JSONResponse(result, headers={"cache-control": "no-store"})
-
-    @app.post("/tracking/open")
-    async def opened(request: Request) -> JSONResponse:
-        supplied = request.headers.getlist("x-email-tracking-key")
-        if (
-            not service.tracking_key
-            or len(supplied) != 1
-            or not hmac.compare_digest(service.tracking_key, supplied[0])
-        ):
-            raise HTTPException(403, "Email service access denied")
-        body = bytearray()
-        async with asyncio.timeout(3):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > 1024:
-                    raise HTTPException(413, "Request exceeds limit")
-                body.extend(chunk)
-        try:
-            signal = OpeningSignal.model_validate_json(body)
-        except ValidationError:
-            raise HTTPException(422, "Invalid opening signal") from None
-        await asyncio.to_thread(
-            service.tracking.record, signal.token, signal.ip
-        )
-        _OPERATIONS.add(
-            1, {"operation": "opening_signal", "outcome": "received"}
-        )
-        return JSONResponse({"ok": True}, headers={"cache-control": "no-store"})
-
-    @app.post("/pipeline/compose")
-    async def pipeline_compose(request: Request) -> JSONResponse:
-        supplied = request.headers.getlist("x-utils-key")
-        if len(supplied) != 1 or not hmac.compare_digest(
-            service.key, supplied[0]
-        ):
-            raise HTTPException(403, "Email pipeline unavailable")
-        body = bytearray()
-        async with asyncio.timeout(10):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > 24576:
-                    raise HTTPException(413, "Request exceeds limit")
-                body.extend(chunk)
-        try:
-            result = await service.pipeline_compose(
-                PipelineCompose.model_validate_json(body)
-            )
-        except (MailError, ValueError):
-            logger.warning("utils.email.pipeline_compose_refused")
-            raise HTTPException(403, "Email pipeline unavailable") from None
-        _OPERATIONS.add(
-            1, {"operation": "pipeline_compose", "outcome": "prepared"}
-        )
-        return JSONResponse(result, headers={"cache-control": "no-store"})
-
-    @app.post("/pipeline/reply")
-    async def pipeline_reply(request: Request) -> JSONResponse:
-        supplied = request.headers.getlist("x-utils-key")
-        if len(supplied) != 1 or not hmac.compare_digest(
-            service.key, supplied[0]
-        ):
-            raise HTTPException(403, "Email pipeline unavailable")
-        body = bytearray()
-        async with asyncio.timeout(10):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > 4096:
-                    raise HTTPException(413, "Request exceeds limit")
-                body.extend(chunk)
-        try:
-            result = await service.pipeline_reply(
-                PipelineMail.model_validate_json(body)
-            )
-        except (MailError, ValueError):
-            logger.warning("utils.email.pipeline_refused")
-            raise HTTPException(403, "Email pipeline unavailable") from None
-        return JSONResponse(result, headers={"cache-control": "no-store"})
 
     @app.post("/operation")
     async def operation(request: Request) -> JSONResponse:
@@ -2116,6 +2027,12 @@ def create_app(service: MailService) -> FastAPI:
                         raise HTTPException(413, "Request exceeds limit")
                     body.extend(chunk)
             value = Operation.model_validate_json(body)
+            if (
+                value.operation not in _INGESTION_OPERATIONS
+                or request.headers.getlist("x-utils-delegated")
+                not in ([], ["false"])
+            ):
+                raise MailError("FORBIDDEN")
             with trace.get_tracer(
                 "galadril.plugins.utils"
             ).start_as_current_span(
@@ -2123,12 +2040,7 @@ def create_app(service: MailService) -> FastAPI:
                 record_exception=False,
                 set_status_on_exception=False,
             ):
-                result = await service.operate(
-                    actor,
-                    value,
-                    delegated=request.headers.get("x-utils-delegated")
-                    == "true",
-                )
+                result = await service.operate(actor, value)
             _OPERATIONS.add(
                 1, {"operation": value.operation, "outcome": "success"}
             )
@@ -2159,7 +2071,7 @@ def create_app(service: MailService) -> FastAPI:
                 }
                 else "Email permission denied"
                 if status == 403
-                else "Email operation rejected; review configuration or delivery status",
+                else "Email operation rejected; review mailbox configuration",
             ) from None
         except Exception:
             logger.warning("utils.email.operation_failed")
@@ -2246,12 +2158,6 @@ class Worker:
         service_key = (
             Path(environment["UTILS_SERVICE_KEY_FILE"]).read_text().strip()
         )
-        tracking_key_path = environment.get("UTILS_TRACKING_KEY_FILE")
-        tracking_key = (
-            Path(tracking_key_path).read_text().strip()
-            if tracking_key_path
-            else ""
-        )
         transport = MailTransport(networks)
         host = environment.get("UTILS_HOST", "127.0.0.1")
         port = int(environment.get("UTILS_PORT", "8095"))
@@ -2277,10 +2183,6 @@ class Worker:
                 ingestion,
                 oauth,
                 ingestion_origins=origins,
-                tracking_origin=environment.get(
-                    "UTILS_TRACKING_PUBLIC_URL", ""
-                ),
-                tracking_key=tracking_key,
             )
         except BaseException:
             lock.close()

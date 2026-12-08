@@ -44,6 +44,7 @@ rust_binary(
 rust_test(
     name = "intake_test",
     crate = ":intake_lib",
+    compile_data = ["tests/fixtures/signalprobe_reading.avsc"],
     data = ["//schemas:avro_schema"],
     deps = all_crate_deps(normal_dev = True),
 )
@@ -52,8 +53,12 @@ rust_test(
     name = "pipeline_integration_test",
     srcs = ["tests/pipeline_integration_tests.rs"],
     aliases = aliases(),
+    compile_data = ["tests/fixtures/signalprobe_reading.avsc"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [":intake_lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        ":intake_lib",
+        "//platform/registry",
+    ],
 )
 
 pkg_tar(

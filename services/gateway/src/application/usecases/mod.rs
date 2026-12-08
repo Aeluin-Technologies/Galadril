@@ -10,6 +10,7 @@ pub mod conversations;
 mod document_scheduling;
 pub mod documents;
 pub mod evidence;
+pub(crate) mod executable_capabilities;
 pub mod explore;
 pub mod general_access;
 pub mod gol;

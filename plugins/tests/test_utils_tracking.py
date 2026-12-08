@@ -54,7 +54,7 @@ class TrackingProfileTest(unittest.TestCase):
 
 
 class OpeningTrackingTest(unittest.TestCase):
-    def test_private_capture_and_human_history_have_distinct_authority(
+    def test_ingestion_service_does_not_offer_open_tracking_or_history(
         self,
     ) -> None:
         from galadril_plugins.utils.service import MailService, create_app
@@ -82,7 +82,7 @@ class OpeningTrackingTest(unittest.TestCase):
                     (
                         await client.post("/tracking/open", json=signal)
                     ).status_code,
-                    403,
+                    404,
                 )
                 self.assertEqual(
                     (
@@ -92,7 +92,7 @@ class OpeningTrackingTest(unittest.TestCase):
                             headers={"x-email-tracking-key": "t" * 40},
                         )
                     ).status_code,
-                    200,
+                    404,
                 )
                 self.assertEqual(
                     (
@@ -102,7 +102,7 @@ class OpeningTrackingTest(unittest.TestCase):
                             headers={"x-utils-key": "k" * 40},
                         )
                     ).status_code,
-                    403,
+                    404,
                 )
                 self.assertEqual(
                     (
@@ -127,12 +127,8 @@ class OpeningTrackingTest(unittest.TestCase):
                 result = await client.post(
                     "/operation", json=operation, headers=headers
                 )
-                self.assertEqual(result.status_code, 200)
-                payload = _JSON.validate_json(result.content)
-                self.assertEqual(
-                    json_at(payload, "items", 0, "ip", expected=str),
-                    "203.0.113.7",
-                )
+                self.assertEqual(result.status_code, 403)
+                self.assertNotIn("203.0.113.7", result.text)
                 self.assertEqual(
                     (
                         await client.post(

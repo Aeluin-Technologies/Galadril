@@ -1,10 +1,30 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
+load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+exports_files(
+    [
+        "sql/003_identity_provenance.sql",
+        "sql/004_identity_prototype_revision.sql",
+        "sql/005_execution_lease_fence.sql",
+        "sql/007_identity_runtime_fence.sql",
+    ],
+    visibility = [
+        "//platform/vision/rust:__pkg__",
+        "//platform/vision/tests/postgres:__pkg__",
+        "//services/gateway:__pkg__",
+    ],
+)
 
 py_library(
     name = "postgres",
     srcs = [
         "__init__.py",
+        "admin.py",
         "client.py",
+        "fence.py",
         "graph.py",
         "models.py",
         "schema.py",
@@ -26,7 +46,79 @@ py_library(
         "@pip//psycopg_binary",  # keep
         "@pip//psycopg_pool",
         "@pip//pydantic",
+        "@pip//pyyaml",
         "@pip//sqlalchemy",
         "@pip//structlog",
     ],
+)
+
+py_binary(
+    name = "database_admin",
+    srcs = ["admin.py"],
+    main = "admin.py",
+    deps = [":postgres"],
+)
+
+py_image_layer(
+    name = "database_admin_layers",
+    binary = ":database_admin",
+)
+
+oci_image(
+    name = "database_admin_linux",
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages"},
+    tars = [":database_admin_layers"],
+)
+
+platform_transition_filegroup(
+    name = "database_admin_amd64",
+    srcs = [":database_admin_linux"],
+    target_platform = "//:linux_amd64",
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+platform_transition_filegroup(
+    name = "database_admin_arm64",
+    srcs = [":database_admin_linux"],
+    target_platform = "//:linux_arm64",
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+py_test(
+    name = "database_admin_test",
+    size = "large",
+    srcs = ["admin_test.py"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    main = "admin_test.py",
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":postgres",
+        "@pip//psycopg",
+        "@pip//pytest",
+        "@pip//testcontainers",
+    ],
+)
+
+oci_image_index(
+    name = "database_admin_images",
+    images = [
+        ":database_admin_amd64",
+        ":database_admin_arm64",
+    ],
+)
+
+oci_push(
+    name = "push_database_admin",
+    image = ":database_admin_images",
+    remote_tags = "//:stamped_tags",
+    repository = "ghcr.io/aeluin-technologies/galadril-vision-postgres-admin",
+    visibility = ["//visibility:public"],
 )

@@ -222,6 +222,10 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
     let mut ids = BTreeSet::new();
     for (nodes, key) in [(sources, "id"), (steps, "step")] {
         for node in nodes {
+            crate::resource_capability::check_resource_resolver_role(
+                node,
+                key == "step",
+            )?;
             let id = node
                 .get(key)
                 .and_then(Value::as_str)
@@ -233,7 +237,8 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
                 "pipeline block identity invalid or duplicate"
             );
             ensure!(
-                node.get("origin").is_none(),
+                node.get("origin").is_none() &&
+                    !crate::source_schema::has_compiled_projection(node),
                 "reserved pipeline compiler field"
             );
         }

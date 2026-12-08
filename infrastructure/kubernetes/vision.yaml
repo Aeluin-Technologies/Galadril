@@ -4,12 +4,38 @@ metadata:
   name: vision
 automountServiceAccountToken: false
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vision-authz-relay
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vision-ingress-config
+data:
+  vision.json: |
+    {
+      "role": "ingress",
+      "registry_endpoint": "http://registry.galadril.svc.cluster.local:50053",
+      "gateway_origin": "http://gateway:8081",
+      "gateway_key_file": "/run/gol-worker-secrets/worker-key",
+      "brokers": "redpanda:9092",
+      "consumer_group": "galadril-pipeline-ingress",
+      "schema_registry": "http://redpanda:8081",
+      "schema_directory": "/schemas/avro",
+      "schema_capacity": 64
+    }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: vision
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: vision
@@ -17,48 +43,112 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: vision
+        app.kubernetes.io/component: ingress
     spec:
       serviceAccountName: vision
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
       securityContext:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
         runAsUser: 1000
+        runAsGroup: 1000
       containers:
-      - name: vision
-        image: ghcr.io/aeluin-technologies/galadril-vision:latest
-        imagePullPolicy: IfNotPresent
+      - name: ingress
+        image: ghcr.io/aeluin-technologies/galadril-vision-native-ingress:latest
+        imagePullPolicy: Always
+        args: ["/etc/galadril/vision.json"]
         env:
-        - name: UTILS_SERVICE_URL
-          value: http://utils-email:8095
-        - name: UTILS_SERVICE_KEY_FILE
-          value: /run/utils-service/service-key
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
           value: http://otel-collector.observability.svc.cluster.local:4317
         - name: OTEL_EXPORTER_OTLP_PROTOCOL
           value: grpc
         - name: DEPLOYMENT_ENVIRONMENT
           value: production
-        - name: GOL_WORKER_KEY_PATH
-          value: /run/gol-worker-secrets/worker-key
-        - name: GOL_GATEWAY_ENDPOINT
-          value: http://gateway:8081
-        - name: VISION_BOOTSTRAP_PATH
-          value: /etc/galadril/connectors.yaml
-        - name: GRPC_DNS_RESOLVER
-          value: native
-        - name: RAY_raylet_start_wait_time_s
-          value: '60'
-        - name: PYTHONUNBUFFERED
-          value: '1'
         securityContext:
           runAsNonRoot: true
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
-            drop:
-            - ALL
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 250m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: gol-worker-key
+          mountPath: /run/gol-worker-secrets
+          readOnly: true
+        - name: config
+          mountPath: /etc/galadril
+          readOnly: true
+        - name: schemas
+          mountPath: /schemas/avro
+          readOnly: true
+      volumes:
+      - name: gol-worker-key
+        secret:
+          secretName: gol-worker-key
+          defaultMode: 0440
+      - name: config
+        configMap:
+          name: vision-ingress-config
+      - name: schemas
+        configMap:
+          name: galadril-schemas
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vision-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vision-worker
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: vision
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+      - name: worker
+        image: ghcr.io/aeluin-technologies/galadril-vision-native-local:latest
+        imagePullPolicy: Always
+        args: ["/etc/galadril/vision.json"]
+        env:
+        - name: VISION_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: vision-runtime
+              key: database_url
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector.observability.svc.cluster.local:4317
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: grpc
+        - name: DEPLOYMENT_ENVIRONMENT
+          value: production
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         resources:
           requests:
             cpu: 3000m
@@ -69,48 +159,86 @@ spec:
         - name: gol-worker-key
           mountPath: /run/gol-worker-secrets
           readOnly: true
-        - name: utils-service-key
-          mountPath: /run/utils-service
-          readOnly: true
-        - name: connectors
+        - name: config
           mountPath: /etc/galadril
+          readOnly: true
+        - name: scientific-connectors
+          mountPath: /run/vision-scientific
           readOnly: true
         - name: tmp
           mountPath: /tmp
-        - name: ray-shm
-          mountPath: /dev/shm
-        - name: schemas
-          mountPath: /schemas/avro
-          readOnly: true
-        - name: spicedb-schema
-          mountPath: /schemas/spicedb
-          readOnly: true
-        args:
-        - --bootstrap-config
-        - /etc/galadril/connectors.yaml
-        - --role
-        - all
       volumes:
       - name: gol-worker-key
         secret:
           secretName: gol-worker-key
           defaultMode: 0440
-      - name: utils-service-key
+      - name: config
         secret:
-          secretName: utils-email-service-key
+          secretName: vision-local-worker
           defaultMode: 0440
-      - name: connectors
+      - name: scientific-connectors
         secret:
-          secretName: vision-connectors
+          secretName: vision-local-scientific
+          defaultMode: 0440
       - name: tmp
         emptyDir: {}
-      - name: ray-shm
-        emptyDir:
-          medium: Memory
-          sizeLimit: 6Gi
-      - name: schemas
-        configMap:
-          name: galadril-schemas
-      - name: spicedb-schema
-        configMap:
-          name: galadril-spicedb-schema
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision-authz-relay
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vision-authz-relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vision-authz-relay
+        app.kubernetes.io/component: outbox-relay
+    spec:
+      serviceAccountName: vision-authz-relay
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+      - name: relay
+        image: ghcr.io/aeluin-technologies/galadril-vision-authz-relay:latest
+        imagePullPolicy: Always
+        args: ["--config", "/etc/galadril/relay.yaml"]
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-collector.observability.svc.cluster.local:4317
+        - name: OTEL_EXPORTER_OTLP_PROTOCOL
+          value: grpc
+        - name: DEPLOYMENT_ENVIRONMENT
+          value: production
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/galadril
+          readOnly: true
+      volumes:
+      - name: config
+        secret:
+          secretName: vision-authz-relay
+          defaultMode: 0440

@@ -5,10 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from itertools import repeat
-from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
+from typing import (
+    TYPE_CHECKING,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    TypedDict,
+    cast,
+)
 
 import orjson
 from galadril_ontology import GolDenied, GolEffect
@@ -64,10 +73,16 @@ from galadril_vision.identity.contracts import (
     SpatialEvidence,
 )
 
+if TYPE_CHECKING:
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
+    from galadril_vision.connectors.postgres.vector import IdentityWork
+
 logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
 # The Gateway issues at most 64 effects per retained transaction permit.
 _MAX_SINK_EFFECTS = 64
+# Gateway expires effect permits after 30 seconds. Leave time to finish.
+_FENCED_SINK_EFFECT_SECONDS = 20.0
 
 
 class PostgresStores(NamedTuple):
@@ -158,10 +173,12 @@ async def _resolve_and_confirm_identity(
     top_k: int,
     timeout_seconds: float,
     request_for: Callable[[Sequence[IdentityCandidate]], ResolutionRequest],
+    identity_work: IdentityWork | None,
 ) -> ResolutionDecision:
     """Resolve outside the lock and publish only against a confirmed snapshot.
 
-    The tenant transaction covers confirmation and prototype publication.
+    The owned transaction also includes discovery and scientific execution.
+    The modality lock covers confirmation and prototype publication.
     The resolver can be called again when the catalogue changes before the lock
     was acquired, so inference must have no durable side effects.
 
@@ -177,6 +194,9 @@ async def _resolve_and_confirm_identity(
                     modality=modality,
                     tenant_id=tenant_id,
                     top_k=top_k,
+                    connection=identity_work.connection
+                    if identity_work
+                    else None,
                 ),
                 timeout=timeout_seconds,
             )
@@ -196,9 +216,17 @@ async def _resolve_and_confirm_identity(
         request = request_for(snapshot.candidates)
         decision = await resolver.resolve(request)
 
-        async with vector_store.resolution_transaction(
-            tenant_id, modality
-        ) as connection:
+        confirmation = (
+            vector_store.resolution_transaction(tenant_id, modality)
+            if identity_work is None
+            else nullcontext(identity_work.connection)
+        )
+        async with confirmation as connection:
+            if identity_work is not None:
+                await vector_store.lock_resolution_catalogue(
+                    connection, tenant_id, modality
+                )
+
             if not await vector_store.confirm_resolution_candidates(
                 connection, tenant_id, modality, snapshot
             ):
@@ -212,7 +240,12 @@ async def _resolve_and_confirm_identity(
                     for candidate in snapshot.candidates
                 )
             ):
-                await vector_store.store_identity_prototype_on_connection(
+                publish = vector_store.store_identity_prototype_on_connection
+                if identity_work is not None:
+                    publish = partial(
+                        publish, effects=identity_work.prototype_effects
+                    )
+                await publish(
                     connection,
                     tenant_id=tenant_id,
                     modality=modality,
@@ -247,6 +280,7 @@ async def _resolve_item(
     resolver: IdentityResolver | None,
     threshold: float,
     candidate_top_k: int,
+    identity_work: IdentityWork | None,
 ) -> None:
     """Resolve one worker-owned envelope and attach the decision for the sink."""
     item, tenant_id_val, modality_key, record, ordinal = pending
@@ -297,6 +331,7 @@ async def _resolve_item(
             top_k=candidate_top_k,
             timeout_seconds=vector_search_timeout_seconds(postgres_config),
             request_for=request_for,
+            identity_work=identity_work,
         )
     else:
         try:
@@ -377,6 +412,7 @@ async def resolve_entities_batch(
     resolver: IdentityResolver | None = None,
     records: Sequence[Mapping[str, object]] | None = None,
     candidate_top_k: int = 8,
+    identity_work: IdentityWork | None = None,
 ) -> list[list[dict[str, object]]]:
     """Resolve inference results against their admitted tenant and evidence.
 
@@ -390,6 +426,7 @@ async def resolve_entities_batch(
         resolver: Native identity resolver when enabled for the pipeline.
         records: Optional read-only source evidence aligned with the results.
         candidate_top_k: Maximum candidates retained per model result.
+        identity_work: Transaction exclusively owned by an admitted Rust claim.
 
     Returns:
         Resolved items in input order, including empty results. Resolution
@@ -409,13 +446,25 @@ async def resolve_entities_batch(
     if not 1 <= candidate_top_k <= 256:
         raise ValueError("candidate_top_k must be within [1, 256]")
 
+    if identity_work is not None and (
+        resolver is None
+        or any(tenant_id != identity_work.tenant_id for tenant_id in tenant_ids)
+    ):
+        raise TenantIsolationError(
+            "Identity work requires the native resolver and its transaction tenant"
+        )
+
     resolved_batch, pending_resolutions = _prepare_resolution_inputs(
         inference_results, tenant_ids, records, modality
     )
     if pending_resolutions:
         _, vector_store, _ = await get_pg_stores(postgres_config, state)
-        worker_limit = _vector_concurrency_limit(
-            postgres_config, len(pending_resolutions)
+        worker_limit = (
+            1
+            if identity_work is not None
+            else _vector_concurrency_limit(
+                postgres_config, len(pending_resolutions)
+            )
         )
         logger.info(
             "identity.batch.started",
@@ -435,7 +484,15 @@ async def resolve_entities_batch(
                     resolver=resolver,
                     threshold=threshold,
                     candidate_top_k=candidate_top_k,
+                    identity_work=identity_work,
                 )
+
+        if identity_work is not None:
+            await run_worker()
+            logger.info(
+                "identity.batch.completed", items=len(pending_resolutions)
+            )
+            return resolved_batch
 
         workers: list[asyncio.Task[None]] = []
         try:
@@ -786,6 +843,7 @@ class _SinkObservation:
 async def _write_observation_outbox(
     conn: AsyncConnection[TupleRow], observation: _SinkObservation
 ) -> None:
+    """Replace source grants and preserve pending links admitted for that source."""
     relationships = observation.relationships
     if relationships is None:
         return
@@ -825,7 +883,50 @@ async def _write_observation_outbox(
             next_retry_at, created_at, updated_at
         ) VALUES (%s, %s, %s, 0, NOW(), NOW(), NOW())
         ON CONFLICT (tenant_id, object_id) DO UPDATE
-        SET tuples_json = EXCLUDED.tuples_json, updated_at = NOW()
+        SET tuples_json = (
+            WITH incoming AS MATERIALIZED (
+                SELECT value, position
+                FROM jsonb_array_elements(EXCLUDED.tuples_json) WITH ORDINALITY
+                     AS incoming_tuple(value, position)
+            ), source AS (
+                SELECT DISTINCT value->>'subject' AS subject FROM incoming
+                WHERE value->>'relation' = 'source'
+                  AND starts_with(value->>'resource', 'event:' || EXCLUDED.tenant_id || '/')
+            ), pending_entities AS (
+                SELECT pending.value->>'resource' AS resource, source.subject
+                FROM jsonb_array_elements(authz_outbox.tuples_json) AS pending
+                CROSS JOIN source
+                WHERE pending.value->>'tenant_id' = EXCLUDED.tenant_id
+                  AND starts_with(pending.value->>'resource', 'entity_state:' || EXCLUDED.tenant_id || '/')
+                  AND (
+                    (pending.value->>'relation' = 'source' AND pending.value->>'subject' = source.subject)
+                    OR
+                    (pending.value->>'relation' = 'parent' AND pending.value->>'subject' = 'tenant:' || EXCLUDED.tenant_id)
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM incoming
+                    WHERE incoming.value->>'resource' = pending.value->>'resource'
+                  )
+                GROUP BY pending.value->>'resource', source.subject
+                HAVING count(DISTINCT pending.value->>'relation') = 2
+            )
+            SELECT jsonb_agg(relationship.value ORDER BY relationship.position, relationship.value)
+            FROM (
+                SELECT value, position FROM incoming
+                UNION ALL
+                SELECT jsonb_build_object(
+                    'tenant_id', EXCLUDED.tenant_id,
+                    'resource', pending_entities.resource,
+                    'relation', link.relation,
+                    'subject', link.subject
+                ), NULL::bigint
+                FROM pending_entities
+                CROSS JOIN LATERAL (
+                    VALUES ('source', pending_entities.subject),
+                           ('parent', 'tenant:' || EXCLUDED.tenant_id)
+                ) AS link(relation, subject)
+            ) AS relationship
+        ), updated_at = NOW()
         """,
         (tenant, observation.record_id, orjson.dumps(tuples).decode("utf-8")),
     )
@@ -1004,8 +1105,24 @@ def _prepare_sink_entity(
     if vector is not None:
         if projection.embedding_target is None:
             raise GolDenied("ESKG writes require an embedding GOL target")
+        # Ordinals are local to a single inference result. Distinct fan-out
+        # projections for the same event must not overwrite one another.
+        embedding_id = hashlib.sha256(
+            orjson.dumps(
+                (
+                    event_id,
+                    entity_id,
+                    ordinal,
+                    modality_key,
+                    state_name,
+                    item.get("model_name"),
+                    item.get("model_version"),
+                    projection.embedding_target,
+                )
+            )
+        ).hexdigest()
         embedding = EntityEmbedding(
-            embedding_id=f"{event_id}:{ordinal}",
+            embedding_id=embedding_id,
             modality=modality_key,
             vector=vector,
             tenant_id=tenant,
@@ -1139,6 +1256,8 @@ async def _write_authorized_observations(
     edge_target: str | None,
     state_target: str | None,
     embedding_target: str | None,
+    execution_fence: ExecutionFence | None,
+    effect_deadline: float | None,
 ) -> None:
     """Persist the authorized write plan in one tenant transaction.
 
@@ -1152,10 +1271,16 @@ async def _write_authorized_observations(
     states: list[EntityStateRecord] = []
     business_values: list[tuple[dict[str, JsonValue], str]] = []
     embeddings: list[tuple[EntityEmbedding, str]] = []
-    async with (
-        pg_client.tenant_connection(tenant_id) as conn,
-        conn.transaction(),
-    ):
+    connection = (
+        pg_client.tenant_connection(tenant_id)
+        if execution_fence is None
+        else pg_client.tenant_connection(
+            tenant_id,
+            execution_fence=execution_fence,
+            effect_deadline=effect_deadline,
+        )
+    )
+    async with connection as conn, conn.transaction():
         for observation in observations:
             event = observation.event
             event.properties["gol_receipt"] = receipts[observation.effect_index]
@@ -1221,6 +1346,7 @@ async def sink_to_db_batch(
     gol_entity_state_symbol_key: str | None = None,
     gol_embedding_symbol_key: str | None = None,
     event_values: list[dict[str, JsonValue]] | None = None,
+    execution_fence: ExecutionFence | None = None,
 ) -> list[bool]:
     """Persist a single tenant's resolved observations under GOL write permits.
 
@@ -1249,6 +1375,7 @@ async def sink_to_db_batch(
         gol_entity_state_symbol_key: Selector for the persisted state.
         gol_embedding_symbol_key: Selector for the persisted vector.
         event_values: Business values included in each event proposal.
+        execution_fence: Rust claim verified in the graph and outbox transaction.
 
     Returns:
         Success flags in source record order.
@@ -1258,6 +1385,7 @@ async def sink_to_db_batch(
             or carry an Intake relationship for another source.
         GolDenied: An admission, selector, proposal, or write receipt is missing.
         ValueError: An observation carries an invalid LI-ESKG identity link.
+        TimeoutError: The native sink exceeded its protected effect budget.
     """
     aligned_lengths = {
         len(resolved_items),
@@ -1353,9 +1481,15 @@ async def sink_to_db_batch(
         if lease is None or lease.tenant_id != batch_tenant_id:
             raise GolDenied("ESKG processing requires GOL admission")
         return [True] * len(resolved_items)
-    async with protected_gol_effects(
-        effects, tenant_id=batch_tenant_id
-    ) as issued:
+    effect_deadline = (
+        asyncio.get_running_loop().time() + _FENCED_SINK_EFFECT_SECONDS
+        if execution_fence is not None
+        else None
+    )
+    async with (
+        asyncio.timeout_at(effect_deadline),
+        protected_gol_effects(effects, tenant_id=batch_tenant_id) as issued,
+    ):
         if len(issued) != len(effects) or any(
             not receipt for receipt in issued
         ):
@@ -1369,5 +1503,7 @@ async def sink_to_db_batch(
             edge_target=gol_edge_symbol_key,
             state_target=gol_entity_state_symbol_key,
             embedding_target=gol_embedding_symbol_key,
+            execution_fence=execution_fence,
+            effect_deadline=effect_deadline,
         )
     return [True] * len(resolved_items)

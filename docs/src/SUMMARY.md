@@ -56,5 +56,8 @@
   - [ESKG Graph Contract](architecture/eskg.md)
   - [Intake Service](architecture/intake_service.md)
   - [Vision Service](architecture/vision_service.md)
+    - [Vision Rust service](architecture/vision_rust_worker.md)
+    - [Vision Rust qualification and performance](architecture/vision_benchmark.md)
+    - [Galadril Plugin API](architecture/galadril_plugin_api.md)
   - [Data Sinks](architecture/data_sinks.md)
   - [Eru](architecture/eru.md)

@@ -12,7 +12,7 @@ use aws_sdk_s3::config::Credentials;
 use bytes::Bytes;
 
 use crate::domain::object_key::validate_component;
-use crate::domain::ports::{AuthzHints, BlobStorage};
+use crate::domain::ports::{AuthzHints, BlobStorage, ObjectMetadata};
 
 const META_TENANT: &str = "tenant";
 const META_VIEWER: &str = "viewer";
@@ -118,7 +118,7 @@ impl S3Adapter {
 
 #[async_trait]
 impl BlobStorage for S3Adapter {
-    async fn download_file(&self, key: &str) -> Result<Bytes> {
+    async fn download_file(&self, key: &str, e_tag: &str) -> Result<Bytes> {
         Self::sanitize_key(key)?;
 
         let response = self
@@ -126,6 +126,7 @@ impl BlobStorage for S3Adapter {
             .get_object()
             .bucket(&self.bucket)
             .key(key)
+            .if_match(e_tag)
             .send()
             .await?;
 
@@ -140,11 +141,11 @@ impl BlobStorage for S3Adapter {
         Ok(response.body.collect().await?.into_bytes())
     }
 
-    async fn authz_hints(
+    async fn object_metadata(
         &self,
         bucket: &str,
         key: &str,
-    ) -> Result<AuthzHints> {
+    ) -> Result<ObjectMetadata> {
         if bucket != self.bucket {
             bail!("Access denied: bucket execution context mismatch");
         }
@@ -179,7 +180,7 @@ impl BlobStorage for S3Adapter {
         let tenant = meta.get(META_TENANT).cloned();
         let owner = meta.get(META_OWNER).cloned();
 
-        Ok(AuthzHints {
+        let authorization = AuthzHints {
             tenant,
             viewers: viewers_from_meta,
             owner,
@@ -191,6 +192,14 @@ impl BlobStorage for S3Adapter {
             authentication_provenance: meta.get(META_AUTHZ_ISSUER).cloned(),
             delegation_id: meta.get(META_AUTHZ_DELEGATION_ID).cloned(),
             gol_admission: meta.get(META_GOL_ADMISSION).cloned(),
+        };
+        Ok(ObjectMetadata {
+            authorization,
+            e_tag: head
+                .e_tag()
+                .context("S3 omitted the object ETag")?
+                .to_owned(),
+            content_type: head.content_type().map(str::to_owned),
         })
     }
 }
@@ -201,6 +210,7 @@ mod tests {
 
     async fn respond_once(
         response: &'static [u8],
+        expected_if_match: Option<&'static str>,
     ) -> Result<(S3Adapter, tokio::task::JoinHandle<Result<()>>)> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -234,6 +244,17 @@ mod tests {
                     buffer.get(..count).context("invalid read size")?,
                 );
             }
+            if let Some(expected) = expected_if_match {
+                anyhow::ensure!(
+                    std::str::from_utf8(&request)?.lines().any(|line| {
+                        line.split_once(':').is_some_and(|(header, value)| {
+                            header.eq_ignore_ascii_case("if-match") &&
+                                value.trim() == expected
+                        })
+                    }),
+                    "S3 download did not use the inspected object ETag"
+                );
+            }
             client.write_all(response).await?;
             client.shutdown().await?;
             Ok(())
@@ -246,10 +267,12 @@ mod tests {
     -> Result<()> {
         let (storage, server) = respond_once(
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw",
+            Some("\"admitted-etag\""),
         ).await?;
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            storage.download_file("tenant/raw/object.txt"),
+            storage
+                .download_file("tenant/raw/object.txt", "\"admitted-etag\""),
         )
         .await??;
         assert_eq!(result, Bytes::from_static(b"raw"));
@@ -257,10 +280,12 @@ mod tests {
 
         let (storage, server) = respond_once(
             b"HTTP/1.1 200 OK\r\nContent-Length: 52428801\r\nConnection: close\r\n\r\n",
+            Some("\"admitted-etag\""),
         ).await?;
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            storage.download_file("tenant/raw/object.txt"),
+            storage
+                .download_file("tenant/raw/object.txt", "\"admitted-etag\""),
         )
         .await?;
         assert!(
@@ -276,18 +301,27 @@ mod tests {
     async fn admission_uses_gateway_metadata_from_only_the_configured_bucket()
     -> Result<()> {
         let (storage, server) = respond_once(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nx-amz-meta-tenant: tenant\r\nx-amz-meta-owner: example-owner\r\nx-amz-meta-viewer: user:reader, , user:other\r\nx-amz-meta-authz-origin: gateway\r\nx-amz-meta-authz-permission: ingest\r\nx-amz-meta-authz-resource: raw:tenant/raw/object.txt\r\nx-amz-meta-authz-issuer: https://issuer.example\r\nx-amz-meta-authz-delegation-id: delegation\r\nx-amz-meta-authz-gol-admission: example-handle\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Type: text/plain\r\nETag: \"admitted-etag\"\r\nConnection: close\r\nx-amz-meta-tenant: tenant\r\nx-amz-meta-owner: example-owner\r\nx-amz-meta-viewer: user:reader, , user:other\r\nx-amz-meta-authz-origin: gateway\r\nx-amz-meta-authz-permission: ingest\r\nx-amz-meta-authz-resource: raw:tenant/raw/object.txt\r\nx-amz-meta-authz-issuer: https://issuer.example\r\nx-amz-meta-authz-delegation-id: delegation\r\nx-amz-meta-authz-gol-admission: example-handle\r\n\r\n",
+            None,
         ).await?;
         let key = "tenant/raw/object.txt";
-        assert!(storage.authz_hints("foreign", key).await.is_err());
-        let hints = tokio::time::timeout(
+        assert!(storage.object_metadata("foreign", key).await.is_err());
+        let metadata = tokio::time::timeout(
             Duration::from_secs(5),
-            storage.authz_hints("raw-test", key),
+            storage.object_metadata("raw-test", key),
         )
         .await??;
 
-        assert_eq!(hints.require_trusted_ingestion(key)?, "tenant");
-        assert_eq!(hints.viewers, ["user:reader", "user:other"]);
+        assert_eq!(
+            metadata.authorization.require_trusted_ingestion(key)?,
+            "tenant"
+        );
+        assert_eq!(
+            metadata.authorization.viewers,
+            ["user:reader", "user:other"]
+        );
+        assert_eq!(metadata.e_tag, "\"admitted-etag\"");
+        assert_eq!(metadata.content_type.as_deref(), Some("text/plain"));
         server.await??;
         Ok(())
     }

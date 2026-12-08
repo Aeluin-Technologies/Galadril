@@ -5,16 +5,32 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from galadril_pipeline.config import StepType
-from galadril_pipeline.events import PipelineCommand, ResourceClass, StepResult
-from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
-from galadril_vision.actors.worker import PipelineActor
-from galadril_vision.application.errors import CommandProcessingError
+from galadril_ontology import GolBlockContract, GolRequest
+from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.events import PipelineCommand, ResourceClass
+from galadril_pipeline.telemetry_contract import (
+    SPAN_VISION_STEP_EXECUTE,
+    ErrorCode,
+    VisionPhase,
+    vision_step_execute_attributes,
+)
+from galadril_vision.application.errors import (
+    CommandProcessingError,
+    execution_failure,
+)
+from galadril_vision.application.execution import execute_bound_step
+from galadril_vision.telemetry.context import (
+    bind_pipeline_context,
+    start_span_from_carrier,
+)
+from galadril_vision.telemetry.failures import record_failure
 from galadril_vision.telemetry.metrics import PipelineMetrics
 from opentelemetry import metrics, trace
 from opentelemetry._logs import set_logger_provider
@@ -32,20 +48,37 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, JsonValue
 
 _PRIVATE_VALUE = "private test receipt under no export"
 
 
-class RejectingProcessor:
-    """Exercises actor telemetry using a failure with private context."""
+class FixtureRuntime:
+    """Binds the admitted source without contacting a remote fixture."""
 
-    async def process(self, command: PipelineCommand) -> dict[str, JsonValue]:
-        raise CommandProcessingError(
-            _PRIVATE_VALUE,
-            code=ErrorCode.ACCESS_DENIED,
-            phase=VisionPhase.HANDLER,
-        )
+    @asynccontextmanager
+    async def bind(
+        self,
+        request: GolRequest,
+        contract: GolBlockContract,
+        *,
+        admission: str | None,
+    ) -> AsyncGenerator[None]:
+        assert request.tenant_id == "fixture"
+        assert admission == "fixture-admission"
+        yield
+
+
+async def reject(
+    command: PipelineCommand, step: PipelineStep
+) -> dict[str, JsonValue]:
+    """Fails a bound scientific step with private context."""
+    raise CommandProcessingError(
+        _PRIVATE_VALUE,
+        code=ErrorCode.ACCESS_DENIED,
+        phase=VisionPhase.HANDLER,
+    )
 
 
 class SignalName(BaseModel):
@@ -149,7 +182,7 @@ def assert_contract(report: str, occurrence: str) -> None:
 
 
 def emit(endpoint: str) -> str:
-    """Exports a real actor error and scheduler metrics through OTLP gRPC."""
+    """Exports a bound step error and scheduler metrics through OTLP gRPC."""
     resource = Resource({"service.name": "galadril-vision"})
     logger = LoggerProvider(resource=resource, shutdown_on_exit=False)
     logger.add_log_record_processor(
@@ -178,25 +211,63 @@ def emit(endpoint: str) -> str:
     try:
         command = PipelineCommand(
             correlation_id=uuid4(),
+            tenant_id="fixture",
             pipeline=_PRIVATE_VALUE,
             entity_id=_PRIVATE_VALUE,
             step="infer",
             step_type=StepType.INFERENCE,
             resource_class=ResourceClass.GPU,
+            admission="fixture-admission",
+            payload={
+                "record": {"storage_path": "s3://lake/fixture/raw/object"}
+            },
         )
-        result = StepResult.model_validate_json(
-            asyncio.run(
-                PipelineActor(RejectingProcessor()).execute(
-                    command.model_dump_json().encode(), {}
+        step = PipelineStep.model_validate(
+            {
+                "step": "infer",
+                "type": "inference",
+                "input_from": ["raw"],
+                "model": "fixture",
+            }
+        )
+        with (
+            start_span_from_carrier(
+                SPAN_VISION_STEP_EXECUTE,
+                {},
+                kind=SpanKind.CONSUMER,
+                attributes=vision_step_execute_attributes(
+                    messaging_message_id=str(command.event_id),
+                    pipeline_attempt=command.attempt,
+                    vision_resource_class=command.resource_class,
+                ),
+            ) as span,
+            bind_pipeline_context(
+                pipeline=command.pipeline,
+                step=command.step,
+                entity_id=command.entity_id,
+            ),
+        ):
+            try:
+                asyncio.run(
+                    execute_bound_step(
+                        command,
+                        step=step,
+                        invoke=reject,
+                        ontology=FixtureRuntime(),
+                        pipeline_id="fixture-pipeline",
+                        revision_id="a" * 32,
+                    )
                 )
-            )
-        )
-        assert result.failure is not None
-        assert result.failure.code is ErrorCode.ACCESS_DENIED
+            except CommandProcessingError as error:
+                failure = execution_failure(error, VisionPhase.EXECUTE)
+                record_failure(command, failure, failure.phase, span=span)
+            else:
+                raise AssertionError("Expected the bound step to fail")
+        assert failure.code is ErrorCode.ACCESS_DENIED
         instruments = PipelineMetrics()
         instruments.ray_task_started(ResourceClass.GPU)
         assert meter.force_flush(), "exporting the Vision metrics timed out"
-        return str(result.failure.occurrence_id)
+        return str(failure.occurrence_id)
     finally:
         meter.shutdown()
         tracer.shutdown()
@@ -233,7 +304,7 @@ def wait_for_receiver(
 
 
 def main(weaver: Path, manifest: Path, upstream: Path, config: Path) -> None:
-    """Runs Weaver against OTLP data emitted by the actual Vision actor."""
+    """Runs Weaver against OTLP data from the Vision contract adapters."""
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         shutil.copytree(upstream.parent, root / "semconv")

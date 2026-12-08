@@ -1,0 +1,12 @@
+{
+  "role": "ingress",
+  "registry_endpoint": "http://registry.galadril.svc.cluster.local:50053",
+  "gateway_origin": "http://gateway:8081",
+  "gateway_key_file": "/run/gol-worker-secrets/worker-key",
+  "brokers": "redpanda:9092",
+  "consumer_group": "vision-native-ingress-qualification",
+  "schema_registry": "http://redpanda:8081",
+  "schema_directory": "/schemas/avro",
+  "schema_capacity": 64,
+  "tenants": ["example"]
+}

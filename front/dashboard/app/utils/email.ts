@@ -229,7 +229,7 @@ export function parseAccounts(value: unknown): EmailAccount[] {
       validated.push(known);
     }
     const imap = number(config.imap_port),
-      smtp = parseSmtpPort(config.smtp_port);
+      smtp = parseSmtpPort(config.smtp_port ?? 465);
     if (imap !== 993) throw new Error("EMAIL_RESPONSE_INVALID");
     const initial = config.initial_sync ?? "new";
     if (initial !== "new" && initial !== "all")
@@ -252,7 +252,7 @@ export function parseAccounts(value: unknown): EmailAccount[] {
         address: text(config.address),
         imap_host: text(config.imap_host ?? ""),
         imap_port: imap,
-        smtp_host: text(config.smtp_host),
+        smtp_host: text(config.smtp_host ?? ""),
         smtp_port: smtp,
         folders: texts(config.folders),
         enabled: flag(config.enabled),
@@ -504,9 +504,9 @@ export function parseDiscovery(value: unknown): EmailDiscoveryResult {
     });
   };
   const imap = endpoints(row.imap, true),
-    smtp = endpoints(row.smtp, false),
+    smtp = endpoints(row.smtp ?? [], false),
     imap_status = status(row.imap_status),
-    smtp_status = status(row.smtp_status);
+    smtp_status = status(row.smtp_status ?? "absent");
   if (
     imap.length > 0 !== (imap_status === "found") ||
     smtp.length > 0 !== (smtp_status === "found")

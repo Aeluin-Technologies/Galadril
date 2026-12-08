@@ -12,7 +12,7 @@ description: >-
 2. Write a behavior or gate test and observe it fail for the expected reason.
    Characterize existing behavior before extraction. Use
    `$galadril-property-tests` for parsers, invariants and transitions.
-3. Preserve tenant context, authorization, idempotency, cancellation and error
+3. Design with DDD and hexagonal architecture. Name the aggregate and its invariants, define ports in business terms, and wire implementations in the composition root. Keep frameworks, codecs and concrete adapters outside the application and domain. Test forbidden dependency edges. Preserve tenant context, authorization, idempotency, cancellation and error
    semantics across the change. Keep one phase per logical block and one
    authoritative implementation per invariant.
 4. Run targeted Bazel tests, then the workspace and engineering gates. Introduce

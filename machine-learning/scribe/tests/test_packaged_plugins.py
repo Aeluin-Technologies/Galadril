@@ -27,16 +27,15 @@ import asyncio
 import sys
 from uuid import uuid4
 import httpx
-from galadril_ontology import GolLease, GolRequest, GolRuntimeManager
+from galadril_ontology import GolLease, GolRequest, GolRuntimeManager, active_gol_lease
 from galadril_plugins import PluginRegistry, PluginScope
 from galadril_plugins.worker import serve
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_scribe.contracts import Settings
 from galadril_scribe.runtime import Runtime, create_app
-from galadril_vision.actors.processor import VisionCommandProcessor
 from galadril_vision.application.errors import CommandProcessingError
-from galadril_vision.common.config import VisionConfig
+from galadril_vision.application.execution import execute_bound_step
 
 class FixtureGateway:
     async def open(self, request: GolRequest, admission: str) -> GolLease:
@@ -61,11 +60,7 @@ async def main():
     assert any(asset["path"] == "letter.cls" for asset in templates[0]["template"]["assets"])
     assert len([item for item in registry.catalog.capabilities if item.plugin_id == "fixture"]) == 5
     utils_capabilities = {item.id for item in registry.catalog.capabilities if item.plugin_id == "utils"}
-    assert utils_capabilities == {
-        "utils.input.email", "utils.mcp.email", "utils.skill.email",
-        "utils.algorithm.email", "utils.algorithm.compose_reply", "utils.output.reply",
-        "utils.algorithm.email_context", "utils.algorithm.decide_reply",
-    }, utils_capabilities
+    assert utils_capabilities == {"utils.input.email"}, utils_capabilities
     assert "galadril_plugins.utils.service" not in sys.modules
     assert "galadril_plugins.utils.pipeline" not in sys.modules
     assert "galadril_plugins.fixture.scribe" not in sys.modules
@@ -76,38 +71,43 @@ async def main():
     handler = registry.handler(PluginScope("tenant","pipeline","revision","execution"),step)
     command = PipelineCommand(correlation_id=uuid4(),tenant_id="tenant",pipeline="execution",step="count",step_type="algorithm",resource_class="cpu")
     assert await handler.execute(command,step) == {"count":2,"tenant":"tenant"}
-    config = VisionConfig.model_validate({"name":"execution","runtime_tenant_id":"tenant","runtime_pipeline_id":"pipeline","runtime_revision_id":"r"*32,"connectors":{
-      "kafka":{"brokers":["localhost:9092"],"schema_registry":"http://localhost:8081","consumer_group":"test"},
-      "s3":{"endpoint":"http://localhost:9000","access_key":"test","secret_key":"test","region":"us-east-1","bucket":"raw"},
-      "postgres":{"database":"test","host":"localhost:5432","user":"test","password":"test"},
-      "spicedb":{"endpoint":"localhost:50051","token":"test"}},
-      "sources":[{"id":"input","topic":"raw","schema_path":"text.avsc","match_pattern":".*","capability_id":"fixture.input.text","capability_version":"1.0.0"}],"pipeline":[step.model_dump(mode="json")]})
-    processor = VisionCommandProcessor(config, ontology_runtime=GolRuntimeManager(FixtureGateway()))
+    ontology = GolRuntimeManager(FixtureGateway())
+    async def execute(command):
+        return await execute_bound_step(
+            command, step=step, invoke=handler.execute, ontology=ontology,
+            pipeline_id="pipeline", revision_id="r" * 32,
+        )
     scoped = command.model_copy(update={
         "payload": {"record": {"storage_path": "s3://raw/tenant/source/object"}},
     })
     try:
-        await processor.process(scoped)
+        await execute(scoped)
     except CommandProcessingError:
         pass
     else:
         raise AssertionError("A packaged plugin ran without GOL admission")
+    assert active_gol_lease() is None
     admitted = scoped.model_copy(update={"admission": "bundle-admission"})
-    assert await processor.process(admitted) == {"count":2,"tenant":"tenant"}
+    assert await execute(admitted) == {"count":2,"tenant":"tenant"}
+    assert active_gol_lease() is None
     async with httpx.AsyncClient() as http:
         runtime = Runtime(Settings(gateway_tools_url="http://gateway/internal/chat/tools",default_model="fixture.model.text"),http)
         assert not runtime.plugins.unavailable, runtime.plugins.unavailable
         assert runtime.catalog.default_model == "fixture.model.text"
         assert {item.id for item in runtime.capabilities.capabilities}.issuperset({"fixture.model.text","fixture.skill.count","fixture.mcp.tools"})
+        assert all(item.plugin_id != "utils" for item in runtime.capabilities.capabilities)
         law_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "law"}
         assert law_skills
         assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "law"} == law_skills
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)),base_url="http://scribe") as api:
             catalog = await api.get("/pipeline-capabilities")
-            assert {item["id"] for item in catalog.json()["capabilities"]}.issuperset({
-                "fixture.input.text", "utils.algorithm.compose_reply", "utils.output.reply",
-                "utils.algorithm.email_context", "utils.algorithm.decide_reply",
-            })
+            assert catalog.status_code == 200, catalog.text
+            capabilities = catalog.json()["capabilities"]
+            assert "fixture.input.text" in {item["id"] for item in capabilities}
+            utils_inputs = {item["id"] for item in capabilities if item["plugin_id"] == "utils"}
+            assert utils_inputs == {"utils.input.email"}, utils_inputs
+            retired = await api.post("/utils/draft", json={})
+            assert retired.status_code == 404, retired.text
             response = await api.post("/pipeline/route",json={"model_alias":"fixture.model.text","text":"document","labels":["match","other"],"instructions":"Choose"})
             assert response.status_code == 200, response.text
             assert response.json()["branch"] == "match"

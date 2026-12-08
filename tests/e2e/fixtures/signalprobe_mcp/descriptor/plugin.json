@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "signalprobe",
+  "version": "7.2.1",
+  "capabilities": [
+    {
+      "id": "signalprobe.mcp.find",
+      "plugin_id": "signalprobe",
+      "plugin_version": "7.2.1",
+      "kind": "mcp",
+      "execution": "registered",
+      "targets": ["scribe"],
+      "name": "Count words",
+      "description": "Count words in the submitted text.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "x-galadril-mcp": {
+          "resource": "https://signalprobe-mcp:8443/signalprobe/mcp",
+          "scopes": ["signals:read"]
+        }
+      }
+    },
+    {
+      "id": "signalprobe.skill.count",
+      "plugin_id": "signalprobe",
+      "plugin_version": "7.2.1",
+      "kind": "skill",
+      "targets": ["scribe"],
+      "name": "Signalprobe counter",
+      "description": "Count words in user-supplied plain text.",
+      "parameters_schema": {"type": "object", "additionalProperties": false},
+      "compatibility": {"requires": ["signalprobe.mcp.find"]}
+    }
+  ],
+  "bindings": {
+    "signalprobe.mcp.find": {"mcp": "registry"},
+    "signalprobe.skill.count": {"skill": "inspect.md"}
+  }
+}

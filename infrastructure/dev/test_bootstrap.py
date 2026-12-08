@@ -148,6 +148,28 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse((state / "templates").exists())
 
+    async def test_vision_technical_jobs_receive_only_their_role_settings(
+        self,
+    ) -> None:
+        await self.bootstrap.initialize()
+        env = self.bootstrap.environment()
+        migration = _mapping_at(
+            _yaml_mapping(Path(env["GALADRIL_VISION_POSTGRES_CONFIG_PATH"])),
+            "connectors",
+        )
+        relay = _mapping_at(
+            _yaml_mapping(Path(env["GALADRIL_VISION_RELAY_CONFIG_PATH"])),
+            "connectors",
+        )
+        self.assertEqual(set(migration), {"postgres"})
+        self.assertEqual(
+            set(relay), {"postgres", "spicedb", "kafka", "telemetry"}
+        )
+        self.assertNotIn("maintenance_password", mapping(migration["postgres"]))
+        self.assertNotIn("password", mapping(relay["postgres"]))
+        self.assertNotIn("VISION_DATABASE_URL", env)
+        self.assertNotIn("vision-local-worker", env["COMPOSE_PROFILES"])
+
     async def test_document_secrets_use_compiler_formats_and_survive_reinitialization(
         self,
     ) -> None:

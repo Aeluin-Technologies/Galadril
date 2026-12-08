@@ -457,6 +457,15 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveExecutableCapability
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology
                             - url_path:
                                 path:
@@ -678,6 +687,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveExecutableCapability
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology
@@ -1362,6 +1380,8 @@ static_resources:
     health_checks:
     - timeout: 1s
       interval: 3s
+      no_traffic_interval: 3s
+      no_traffic_healthy_interval: 60s
       unhealthy_threshold: 2
       healthy_threshold: 1
       grpc_health_check: {}

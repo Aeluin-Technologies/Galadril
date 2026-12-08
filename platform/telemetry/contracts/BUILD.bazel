@@ -169,9 +169,9 @@ py_test(
     ],
     tags = ["requires-network"],
     deps = [
+        "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
-        "//platform/vision/src/galadril_vision/actors",
         "//platform/vision/src/galadril_vision/application",
         "//platform/vision/src/galadril_vision/telemetry",
         "@pip//opentelemetry_api",

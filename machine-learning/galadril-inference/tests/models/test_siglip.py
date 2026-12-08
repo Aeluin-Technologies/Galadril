@@ -18,11 +18,12 @@ from numpy.typing import NDArray
 @dataclass(frozen=True, slots=True)
 class _Tensor:
     name: str
+    shape: tuple[str, int] | None = None
 
 
 class _Session:
     def get_inputs(self) -> list[_Tensor]:
-        return [_Tensor("input_ids")]
+        return [_Tensor("input_ids", ("batch", 2))]
 
     def get_outputs(self) -> list[_Tensor]:
         return [_Tensor("text_embeds")]
@@ -47,10 +48,18 @@ class _Processor:
         return cls()
 
     def __call__(
-        self, *, text: list[str], padding: str, return_tensors: str
+        self,
+        *,
+        text: list[str],
+        padding: str,
+        max_length: int,
+        truncation: bool,
+        return_tensors: str,
     ) -> dict[str, NDArray[np.int64]]:
         assert text == ["fixture"]
         assert padding == "max_length"
+        assert max_length == 2
+        assert truncation
         assert return_tensors == "np"
         return {"input_ids": np.array([[1, 2]], dtype=np.int64)}
 

@@ -1,3 +1,24 @@
+x-vision-runtime: &vision-runtime
+  init: true
+  read_only: true
+  user: "${GALADRIL_PROXY_UID:-1000}:${GALADRIL_PROXY_GID:-1000}"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp"]
+  stop_grace_period: 1m
+
+x-vision-telemetry: &vision-telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+  DEPLOYMENT_ENVIRONMENT: development
+
+x-vision-gol-key: &vision-gol-key
+  type: bind
+  source: ${GALADRIL_GOL_WORKER_KEY_PATH:-./secrets/gol-worker-key}
+  target: /run/gol-worker-secrets/worker-key
+  read_only: true
+  bind: {create_host_path: false}
+
 services:
   registry:
     image: ${GALADRIL_REGISTRY_IMAGE:-ghcr.io/aeluin-technologies/galadril-registry:latest}
@@ -79,13 +100,14 @@ services:
       - ../../schemas:/schemas:ro
     stop_grace_period: 30s
 
+
   vision:
-    image: ${GALADRIL_VISION_IMAGE:-ghcr.io/aeluin-technologies/galadril-vision:latest}
+    <<: *vision-runtime
+    image: ${GALADRIL_VISION_INGRESS_IMAGE:-ghcr.io/aeluin-technologies/galadril-vision-native-ingress:latest}
     container_name: vision
     network_mode: service:api-proxy
     restart: unless-stopped
-    init: true
-    shm_size: ${VISION_SHM_SIZE:-6gb}
+    command: ["/etc/galadril/vision.json"]
     depends_on:
       api-proxy:
         condition: service_started
@@ -94,56 +116,101 @@ services:
       redpanda:
         condition: service_healthy
         restart: true
-      rustfs:
+      otel-collector:
+        condition: service_started
+    environment: *vision-telemetry
+    volumes:
+      - *vision-gol-key
+      - type: bind
+        source: ${GALADRIL_VISION_INGRESS_CONFIG_PATH:-./vision-ingress.json}
+        target: /etc/galadril/vision.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../../schemas/avro
+        target: /schemas/avro
+        read_only: true
+        bind: {create_host_path: false}
+
+  vision-worker:
+    <<: *vision-runtime
+    image: ${GALADRIL_VISION_WORKER_IMAGE:-ghcr.io/aeluin-technologies/galadril-vision-native-local:latest}
+    container_name: vision-worker
+    profiles: [vision-local-worker]
+    network_mode: service:api-proxy
+    restart: unless-stopped
+    command: ["/etc/galadril/vision.json"]
+    depends_on:
+      api-proxy:
+        condition: service_started
+      registry:
+        condition: service_started
+      redpanda:
         condition: service_healthy
         restart: true
+      vision-postgres-admin:
+        condition: service_completed_successfully
       rustfs-init:
         condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-        restart: true
-      spicedb:
-        condition: service_healthy
-        restart: true
       otel-collector:
         condition: service_started
     environment:
-      UTILS_SERVICE_URL: http://127.0.0.1:8095
-      GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
-      GOL_GATEWAY_ENDPOINT: http://127.0.0.1:8082
-      UTILS_SERVICE_KEY_FILE: /run/galadril-utils/service-key
-      APP_ENV: development
-      LOG_LEVEL: ${VISION_LOG_LEVEL:-INFO}
-      VISION_BOOTSTRAP_PATH: /connectors.yaml
-      GRPC_DNS_RESOLVER: native
-      RAY_raylet_start_wait_time_s: "60"
-      PYTHONUNBUFFERED: "1"
-      RAY_ADDRESS: ${RAY_ADDRESS:-}
-      RAY_METRICS_EXPORT_PORT: "18089"
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
-      OTEL_TRACES_SAMPLER: always_on
-      OTEL_SERVICE_VERSION: "0.1.0"
-      DEPLOYMENT_ENVIRONMENT: development
+      <<: *vision-telemetry
+      VISION_DATABASE_URL: ${VISION_DATABASE_URL:-}
+    volumes:
+      - *vision-gol-key
+      - type: bind
+        source: ${GALADRIL_VISION_WORKER_CONFIG_PATH:-./secrets/vision-worker.json}
+        target: /etc/galadril/vision.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GALADRIL_VISION_PROFILES_PATH:-./secrets/vision-profiles.json}
+        target: /etc/galadril/profiles.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GALADRIL_VISION_SCIENTIFIC_CONNECTORS_PATH:-./secrets/vision-scientific.yaml}
+        target: /etc/galadril/connectors.yaml
+        read_only: true
+        bind: {create_host_path: false}
+
+  vision-authz-relay:
+    <<: *vision-runtime
+    image: ${GALADRIL_VISION_RELAY_IMAGE:-ghcr.io/aeluin-technologies/galadril-vision-authz-relay:latest}
+    container_name: vision-authz-relay
+    restart: unless-stopped
+    command: ["--config", "/etc/galadril/relay.yaml"]
+    depends_on:
+      vision-postgres-admin:
+        condition: service_completed_successfully
+      redpanda:
+        condition: service_healthy
+        restart: true
+      spicedb-schema:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started
+    environment: *vision-telemetry
     volumes:
       - type: bind
-        source: ${GALADRIL_UTILS_PRIVATE_DIR:-../../.local/utils-email/private}/service-key
-        target: /run/galadril-utils/service-key
+        source: ${GALADRIL_VISION_RELAY_CONFIG_PATH:-./secrets/vision-relay.yaml}
+        target: /etc/galadril/relay.yaml
         read_only: true
-        bind:
-          create_host_path: false
+        bind: {create_host_path: false}
+
+  vision-postgres-admin:
+    <<: *vision-runtime
+    image: ${GALADRIL_VISION_POSTGRES_ADMIN_IMAGE:-ghcr.io/aeluin-technologies/galadril-vision-postgres-admin:latest}
+    container_name: vision-postgres-admin
+    restart: "no"
+    command: ["--config", "/etc/galadril/postgres.yaml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
       - type: bind
-        source: ${GALADRIL_GOL_WORKER_KEY_PATH:-./secrets/gol-worker-key}
-        target: /run/gol-worker-secrets/worker-key
+        source: ${GALADRIL_VISION_POSTGRES_CONFIG_PATH:-./secrets/vision-postgres.yaml}
+        target: /etc/galadril/postgres.yaml
         read_only: true
-        bind:
-          create_host_path: false
-      - ${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro
-      - ../../schemas:/schemas:ro
-    entrypoint: ["/app"]
-    command:
-      - --bootstrap-config
-      - /connectors.yaml
-      - --role
-      - all
-    stop_grace_period: 1m
+        bind: {create_host_path: false}

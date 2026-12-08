@@ -1,0 +1,11 @@
+{
+  "role": "ingress",
+  "registry_endpoint": "http://127.0.0.1:50054",
+  "gateway_origin": "http://127.0.0.1:8082",
+  "gateway_key_file": "/run/gol-worker-secrets/worker-key",
+  "brokers": "redpanda:9092",
+  "consumer_group": "galadril-pipeline-ingress",
+  "schema_registry": "http://redpanda:8081",
+  "schema_directory": "/schemas/avro",
+  "schema_capacity": 64
+}

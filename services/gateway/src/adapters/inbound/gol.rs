@@ -13,10 +13,17 @@ use axum::response::{IntoResponse, Response};
 use galadril_telemetry::contract::{ErrorCode, emit_gol_worker_failed};
 use uuid::Uuid;
 pub(crate) use wire::enforce_content_length;
+pub(crate) const ATTACHMENT_RECEIVER_PATH: &str =
+    wire::ATTACHMENT_RECEIVER_PATH;
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
+use crate::application::usecases::gol::{
+    DocumentReceiveOutcome, DocumentReceiverRequest,
+};
+pub(crate) const DOCUMENT_RECEIVER_PATH: &str = wire::DOCUMENT_RECEIVER_PATH;
 use crate::application::usecases::gol::runtime::{
-    EffectRequest, RuntimeError, RuntimeOpenRequest,
+    AttachmentReceiverRequest, EffectAuthority, EffectRequest, RuntimeError,
+    RuntimeOpenRequest,
 };
 
 /// Authenticates normal opens and explicit re-admission from signed lineage.
@@ -53,6 +60,15 @@ pub async fn open(
                 Err(error) => failure(error),
             }
         },
+        RuntimeOpenRequest::Checkpoint(request) => {
+            match services.gol.runtime_checkpoint(request).await {
+                Ok(checkpoint) => {
+                    ([(header::CACHE_CONTROL, "no-store")], Json(checkpoint))
+                        .into_response()
+                },
+                Err(error) => failure(error),
+            }
+        },
     }
 }
 
@@ -67,6 +83,14 @@ pub async fn effect(
     Extension(services): Extension<Arc<GatewayServices>>,
     request: Request<Body>,
 ) -> Response {
+    let authority =
+        if wire::authenticates_handoff_issuer(request.headers(), |key| {
+            services.gol.verify_handoff_issuer_key(key)
+        }) {
+            EffectAuthority::BrokerIssuer
+        } else {
+            EffectAuthority::Worker
+        };
     let request =
         match wire::decode::<EffectRequest>(request, 160 * 1024, |key| {
             services.gol.verify_worker_key(key)
@@ -81,7 +105,7 @@ pub async fn effect(
                 return failure.into_response();
             },
         };
-    match services.gol.runtime_effect(request).await {
+    match services.gol.runtime_effect(request, authority).await {
         Ok(decision) => {
             ([(header::CACHE_CONTROL, "no-store")], Json(decision))
                 .into_response()
@@ -90,6 +114,67 @@ pub async fn effect(
             tracing::Span::current().record("otel.status_code", "ERROR");
             failure(error)
         },
+    }
+}
+
+/// Scribe claims and settles one signed, still-held attachment transfer.
+#[tracing::instrument(name = "gol.http.attachment_receiver", skip_all)]
+pub async fn attachment_receiver(
+    Extension(services): Extension<Arc<GatewayServices>>,
+    request: Request<Body>,
+) -> Response {
+    let request = match wire::decode_attachment_receiver::<
+        AttachmentReceiverRequest,
+    >(request, |key| {
+        services.gol.verify_attachment_receiver_key(key)
+    })
+    .await
+    {
+        Ok(request) => request,
+        Err(error) => return error.into_response(),
+    };
+    match services.gol.attachment_receiver(request) {
+        Ok(()) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"allowed": true})),
+        )
+            .into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+/// Receives an opaque document grant from the independently authenticated
+/// Scribe host.
+#[tracing::instrument(name = "gol.http.document_receiver", skip_all)]
+pub async fn document_receiver(
+    Extension(services): Extension<Arc<GatewayServices>>,
+    request: Request<Body>,
+) -> Response {
+    let request =
+        match wire::decode_document_receiver::<DocumentReceiverRequest>(
+            request,
+            |key| services.gol.verify_document_receiver_key(key),
+        )
+        .await
+        {
+            Ok(request) => request,
+            Err(error) => return error.into_response(),
+        };
+    match services.gol.document_receiver(request) {
+        Ok(DocumentReceiveOutcome::Body(delivery)) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::CONTENT_TYPE, "application/octet-stream"),
+            ],
+            Body::from_stream(delivery.frames()),
+        )
+            .into_response(),
+        Ok(DocumentReceiveOutcome::Finished) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({"allowed": true})),
+        )
+            .into_response(),
+        Err(error) => failure(error),
     }
 }
 

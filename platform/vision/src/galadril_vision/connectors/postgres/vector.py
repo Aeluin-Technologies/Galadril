@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from json import loads
 from typing import TYPE_CHECKING, cast
@@ -36,10 +37,12 @@ from galadril_vision.common.types import (
     normalize_tenant_id,
     require_same_tenant,
 )
+from galadril_vision.connectors.postgres.client import limit_effect_transaction
 
 if TYPE_CHECKING:
     from galadril_vision.common.config import PostgresConnectorConfig
     from galadril_vision.connectors.postgres.client import PostgresClient
+    from galadril_vision.connectors.postgres.fence import ExecutionFence
     from galadril_vision.identity.contracts import (
         ResolutionDecision,
         SpatialEvidence,
@@ -48,6 +51,9 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 _MAX_PROTOTYPES = 4096
+_MAX_IDENTITY_OUTPUT_BYTES = 1 << 20
+# Reserve ten seconds of Gateway's retained effect TTL for transport and release.
+_IDENTITY_COMMIT_SECONDS = 20.0
 _MAX_READ_BATCH = 32
 _MAX_SIMILARITY_RESULTS = 256
 # Leave room for the trusted runtime scope and permit metadata on the wire.
@@ -192,6 +198,15 @@ class _EmbeddingWrite:
     vector: list[float]
     created_at: datetime
     value: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityWork:
+    """One fenced worker transaction and its exact staged prototype effects."""
+
+    connection: AsyncConnection[TupleRow]
+    tenant_id: str
+    prototype_effects: list[GolEffect] = field(default_factory=list)
 
 
 class VectorStore:
@@ -363,6 +378,77 @@ class VectorStore:
                             "list[tuple[str, float, str]]", await cur.fetchall()
                         )
 
+    async def run_identity_work(
+        self,
+        fence: ExecutionFence,
+        resolve: Callable[[IdentityWork], Awaitable[dict[str, JsonValue]]],
+    ) -> dict[str, JsonValue]:
+        """Run admitted scientific work under one durable catalogue owner.
+
+        Keep the worker's transaction open while computing without locking the
+        execution row. Check the current claim again immediately before commit.
+        Reacquire live permits for every staged prototype to cover commit itself.
+        Journal the computed observations. The controller owns the original record.
+
+        Raises:
+            ExecutionFenceLost: The claim cannot acquire or commit this work.
+            GolDenied: The exact staged proposals no longer have permission.
+            VectorSearchError: The result shape or size exceeds its contract.
+        """
+        tenant_id = fence.tenant_id
+        async with AsyncExitStack() as transaction:
+            connection = await transaction.enter_async_context(
+                self._client.tenant_connection(tenant_id)
+            )
+            await fence.enter_identity_work(connection)
+
+            work = IdentityWork(connection=connection, tenant_id=tenant_id)
+            output = await resolve(work)
+            record = output.get("record")
+            if len(output) != 2 or not isinstance(record, dict):
+                raise VectorSearchError("Invalid identity source record")
+            observations = output.get("data")
+            if not isinstance(observations, list) or not all(
+                isinstance(observation, dict) for observation in observations
+            ):
+                raise VectorSearchError("Invalid identity observations")
+
+            observation_wire = orjson.dumps({"data": observations})
+            # Keep the existing size bound for the complete result, including
+            # the record that Rust restores from the admitted input.
+            if (
+                len(observation_wire)
+                + len(b',"record":')
+                + len(orjson.dumps(record))
+                > _MAX_IDENTITY_OUTPUT_BYTES
+            ):
+                raise VectorSearchError(
+                    "Identity result exceeds the journal limit"
+                )
+
+            output_wire = observation_wire.decode()
+            effects = work.prototype_effects or [
+                make_gol_state_effect(
+                    operation="transfer",
+                    tenant_id=tenant_id,
+                    destination="identity_compute",
+                    purpose="identity_resolution",
+                )
+            ]
+
+            deadline = (
+                asyncio.get_running_loop().time() + _IDENTITY_COMMIT_SECONDS
+            )
+            async with (
+                asyncio.timeout_at(deadline),
+                protected_gol_effects(effects, tenant_id=tenant_id),
+            ):
+                await limit_effect_transaction(connection, deadline)
+                await fence.finish_identity_work(connection, output_wire)
+                await transaction.aclose()
+
+        return output
+
     @asynccontextmanager
     async def resolution_transaction(
         self, tenant_id: str, modality: str
@@ -376,6 +462,17 @@ class VectorStore:
         Yields:
             The tenant-scoped connection holding the transaction advisory lock.
         """
+        async with self._client.tenant_connection(tenant_id) as connection:
+            await self.lock_resolution_catalogue(
+                connection, tenant_id, modality
+            )
+            yield connection
+
+    @staticmethod
+    async def lock_resolution_catalogue(
+        connection: AsyncConnection[TupleRow], tenant_id: str, modality: str
+    ) -> None:
+        """Serialize confirmation with the existing modality catalogue writers."""
         tenant_id = normalize_tenant_id(tenant_id)
         modality = normalize_embedding_modality(modality)
         digest = hashlib.blake2b(digest_size=8, person=b"gala-id")
@@ -383,19 +480,18 @@ class VectorStore:
         digest.update(b"\x00")
         digest.update(modality.encode("utf-8"))
         lock_key = int.from_bytes(digest.digest(), "big", signed=True)
-        async with self._client.tenant_connection(tenant_id) as conn:
-            await conn.execute(
-                "SELECT set_config('lock_timeout', %s, true)", ("30s",)
+
+        await connection.execute(
+            "SELECT set_config('lock_timeout', %s, true)", ("30s",)
+        )
+        with tracer.start_as_current_span(
+            "vision.identity.lock.wait",
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(%s)", (lock_key,)
             )
-            with tracer.start_as_current_span(
-                "vision.identity.lock.wait",
-                record_exception=False,
-                set_status_on_exception=False,
-            ):
-                await conn.execute(
-                    "SELECT pg_advisory_xact_lock(%s)", (lock_key,)
-                )
-            yield conn
 
     async def store_identity_prototype_on_connection(
         self,
@@ -407,6 +503,7 @@ class VectorStore:
         decision: ResolutionDecision,
         observation_key: str,
         spatial: SpatialEvidence | None = None,
+        effects: list[GolEffect] | None = None,
     ) -> None:
         """Publish the prototype on the caller's tenant transaction.
 
@@ -418,6 +515,7 @@ class VectorStore:
             decision: Resolution decision with the durable entity identifiers.
             observation_key: Identifier of the evidence behind the decision.
             spatial: Optional coordinates and uncertainty for this observation.
+            effects: Accumulator for the exact writes to reauthorize at commit.
 
         Raises:
             VectorSearchError: If the prototype is incomplete, lacks a receipt,
@@ -484,6 +582,19 @@ class VectorStore:
                 raise VectorSearchError(
                     "identity prototype conflicts with durable mapping"
                 )
+
+        if effects is not None:
+            effects.append(
+                make_gol_state_effect(
+                    operation="write",
+                    tenant_id=tenant_id,
+                    destination="identity_state",
+                    purpose="identity_resolution",
+                    instance_id=decision.entity_id,
+                    proposal=value,
+                )
+            )
+
             logger.info(
                 "identity_prototype_persisted",
                 tenant_id=tenant_id,

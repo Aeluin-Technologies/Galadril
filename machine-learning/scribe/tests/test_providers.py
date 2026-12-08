@@ -824,11 +824,6 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             "search_evidence",
             "graph",
             "causal",
-            "propose_email",
-            "search_contacts",
-            "search_emails",
-            "read_email",
-            "utils_mcp_email_email",
             "law_mcp_research_search_decisions",
             "law_mcp_research_get_decision",
             "law_mcp_research_search_norms",
@@ -841,44 +836,20 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             "read_plan",
             "update_task_status",
         }
-        parameters = _JSON_OBJECT.validate_python(
-            tools["propose_email"]["parameters"]
+        graph_parameters = _JSON_OBJECT.validate_python(
+            tools["graph"]["parameters"]
         )
-        properties = _JSON_OBJECT.validate_python(parameters["properties"])
-        assert set(properties) == {
-            "to",
-            "cc",
-            "bcc",
-            "subject",
-            "body",
-            "reply_source",
-        }
-        nullable_schema = _JSON_OBJECT.validate_python(
-            properties["reply_source"]
-        )
-        variants = _JSON_OBJECTS.validate_python(
-            nullable_schema.get("anyOf", [nullable_schema])
-        )
-        source_schema = next(
-            item for item in variants if item.get("type") != "null"
-        )
-        reference = source_schema.get("$ref")
-        if reference is not None:
-            assert isinstance(reference, str)
-            definitions = _JSON_OBJECT.validate_python(parameters["$defs"])
-            source_schema = _JSON_OBJECT.validate_python(
-                definitions[reference.rsplit("/", 1)[-1]]
-            )
         assert set(
-            _JSON_OBJECT.validate_python(source_schema["properties"])
-        ) == {"account", "message"}
-        assert source_schema["additionalProperties"] is False
-        contacts = _JSON_OBJECT.validate_python(
-            tools["search_contacts"]["parameters"]
-        )
-        assert set(_JSON_OBJECT.validate_python(contacts["properties"])) == {
-            "query"
+            _JSON_OBJECT.validate_python(graph_parameters["properties"])
+        ) == {
+            "entity_id",
+            "depth",
         }
+        assert graph_parameters["required"] == ["entity_id"]
+        evidence_parameters = _JSON_OBJECT.validate_python(
+            tools["search_evidence"]["parameters"]
+        )
+        assert evidence_parameters["required"] == ["from_ms", "until_ms"]
         assert "a" * 64 not in incoming.content.decode()
         if provider == "openai":
             assert payload["model"] == model_name

@@ -1,0 +1,131 @@
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+load("//tests/architecture:vision_plugin_closure.bzl", "vision_plugin_closure_test")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load(":images.bzl", "vision_images")
+
+_WORKER_SOURCES = ["src/main.rs", "src/worker_config.rs"]
+
+_WORKER_UNIT_TESTS = ["tests/unit/worker/config.rs"]
+
+rust_library(
+    name = "vision",
+    srcs = glob(
+        ["src/**/*.rs", "tests/unit/**/*.rs"],
+        exclude = _WORKER_SOURCES + _WORKER_UNIT_TESTS,
+    ),
+    aliases = aliases(),
+    compile_data = [
+        "sql/ray_runtime_journal.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/005_execution_lease_fence.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/007_identity_runtime_fence.sql",
+    ],
+    crate_name = "galadril_vision",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//platform/vision:__subpackages__"],
+    deps = [
+        "//platform/registry",
+        "//platform/telemetry",
+        "//platform/vision/orchestration",
+    ] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "vision_test",
+    crate = ":vision",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_binary(
+    name = "worker",
+    srcs = _WORKER_SOURCES + _WORKER_UNIT_TESTS,
+    aliases = aliases(),
+    crate_name = "galadril_vision_worker",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [
+        ":vision",
+        "//platform/registry",
+        "//platform/telemetry",
+        "//platform/vision/orchestration",
+    ] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "worker_config_test",
+    crate = ":worker",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "ledger_postgres_test",
+    size = "large",
+    srcs = ["tests/ledger_postgres.rs"],
+    compile_data = [
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/003_identity_provenance.sql",
+        "//platform/vision/src/galadril_vision/connectors/postgres:sql/004_identity_prototype_revision.sql",
+    ],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":vision",
+        "//platform/telemetry",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "ray_runtime_journal_test",
+    size = "large",
+    srcs = ["tests/ray_runtime_journal.rs"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    tags = [
+        "integration",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":vision",
+        "//platform/vision/orchestration",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+exports_files(
+    ["sql/ray_runtime_journal.sql"],
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
+engineering_rust_docs(["vision", "worker"])
+
+vision_images()
+
+filegroup(
+    name = "plugin_boundary_sources",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//tests/architecture:__pkg__"],
+)
+
+vision_plugin_closure_test(
+    name = "vision_native_worker_plugin_closure_test",
+    scientific = False,
+    target_under_test = ":worker",
+)
+
+rust_test(
+    name = "hexagonal_boundaries_test",
+    srcs = ["tests/hexagonal_boundaries.rs"],
+    data = glob(["src/application/**/*.rs", "src/domain/**/*.rs"]) + [
+        "//platform/vision/orchestration:inner_layer_sources",
+    ],
+)

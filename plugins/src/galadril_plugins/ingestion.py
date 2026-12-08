@@ -100,7 +100,7 @@ class IngestionClient:
         self._token = token
 
     async def _mutation(
-        self, query: str, variables: dict[str, str]
+        self, query: str, variables: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
         token = await self._token()
         if not token or any(char in token for char in "\r\n"):
@@ -223,7 +223,7 @@ class IngestionClient:
                     if (
                         not isinstance(key, str)
                         or key
-                        != f"{settings.tenant_id}/raw/{settings.group_id}/{name}"
+                        != f"{settings.tenant_id}/raw/{settings.group_id}/{nonce}/{name}"
                     ):
                         raise IngestionError("Invalid ingestion receipt")
                     return IngestionReceipt(key)
