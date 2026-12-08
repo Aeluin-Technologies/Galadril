@@ -17,6 +17,20 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Reuse CSS/Tailwind semantic classes and responsive layouts; keep per-frame updates outside Vue reactive graph when possible. No blanket transition-all or speculative dependencies. Compare actual bundle/build and browser traces for hot paths.
 6. Write behavior tests first. In browser specs prefer roles, accessible names, form state, keyboard behavior and relative layout constraints over fixed CSS literals. Keep meaningful visual contracts and use the shared color checks in `front/ui/src/testing.ts` with the active theme and layer. Run owning Bazel lint, Vue TSC, browser and workspace checks. Keep pnpm lock and Bazel metadata synchronized if approved dependencies change. Deliver component API, lifecycle/cleanup, tests and unresolved browser/SSR risks.
 
+## Browser coverage
+
+Use the canonical production browser target `//front/dashboard:ui_browser_test`
+for dashboard workflows. Filter by spec or test name for iteration. Use
+`GALADRIL_UI_TEST_DEV=1` for dev-server-specific diagnostics. Keep fixture
+state isolated per test and reuse the staged application build. Add a separate
+browser target only when it verifies a distinct runtime contract. Test pure
+transformations in the owning Node suite and leave browser coverage of their
+rendered or interactive integration in place.
+
+Read [Playwright best practices](https://playwright.dev/docs/best-practices)
+and [Nuxt testing environments](https://nuxt.com/docs/4.x/getting-started/testing)
+when deciding which layer owns a check.
+
 ## Load on demand
 
 - [CARBON_VUE_INTEROP.md](../../references/design/CARBON_VUE_INTEROP.md)

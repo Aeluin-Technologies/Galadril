@@ -17,6 +17,6 @@ Reviewed against Galadril main `75c12e1efaa0346146b4b1599bd18f92df558e54`. This 
 
 Resolve abbreviated filenames in the same architecture directory. Some are historical documents; verify existence, active code and contradictions before relying on them. Never use a planned architecture to assert current behavior. No source path is a storage credential or permission.
 
-Verified baseline targets: `//front/dashboard:ontology_contract_test`, `//front/dashboard:ontology_browser_test`, `//tests/e2e:gol_lifecycle_test` (real services and Docker required); confirm existence before use. `//front/dashboard:ui_policy_test` and `//build/quality:check_test` exercise negative controls. Follow the actual gate docs; do not infer coverage from names.
+Verified baseline targets: `//front/dashboard:ontology_contract_test`, the `ontology-ui.spec.ts` cases in `//front/dashboard:ui_browser_test`, and `//tests/e2e:gol_lifecycle_test` (real services and Docker required); confirm existence before use. `//front/dashboard:ui_policy_test` and `//build/quality:check_test` exercise negative controls. Follow the actual gate docs; do not infer coverage from names.
 
 Future decisions are recorded in [Carbon target](design/CARBON.md), [Dashboards](analytics/DASHBOARDS.md) and [Query execution](analytics/QUERY_EXECUTION.md); they are not current contracts.

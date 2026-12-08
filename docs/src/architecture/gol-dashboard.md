@@ -53,7 +53,7 @@ A workspace contains `summary`, source `files`, `diagnostics` and resolved
 
 `//front/dashboard:ontology_contract_test` checks transport validation, source
 preservation, generation pins and Unicode diagnostic positions.
-`//front/dashboard:ontology_browser_test` uses explicit API fixtures to check UI
+`ontology-ui.spec.ts` in `//front/dashboard:ui_browser_test` uses explicit API fixtures to check UI
 behavior, access cleanup, accessibility and desktop/mobile layouts. Those fixtures
 are UI contract coverage, not interservice evidence.
 
