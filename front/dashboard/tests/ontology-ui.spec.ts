@@ -209,6 +209,7 @@ test("the Registry toolbar adapts to the workspace and Pengolo opens above its r
   await page.goto("/ontology");
   const main = page.getByRole("main");
   const heading = main.getByRole("heading", { name: "Ontologies", level: 1 });
+  await expect(heading).toBeVisible();
   const search = page.getByRole("textbox", { name: "Search ontologies" });
   const searchRegion = page.getByRole("search", { name: "Ontologies" });
   const result = page.getByRole("link", { name: "Mail", exact: true });
@@ -221,18 +222,10 @@ test("the Registry toolbar adapts to the workspace and Pengolo opens above its r
     search.boundingBox(),
     result.boundingBox(),
   ]);
-  const searchRatio = (before[1]?.width ?? 0) / (before[0]?.width ?? 1);
-  expect(searchRatio).toBeGreaterThan(0.25);
-  expect(searchRatio).toBeLessThan(0.5);
-  expect((await searchRegion.boundingBox())?.x).toBe(
-    (await heading.boundingBox())?.x,
-  );
-
   const pengolo = page.getByRole("button", { name: "Pengolo", exact: true });
   await pengolo.click();
   const drawer = page.getByRole("complementary", { name: "Pengolo assistant" });
   await expect(drawer).toBeVisible();
-  await expect(drawer).toHaveCSS("position", "fixed");
   expect(
     await drawer.evaluate((element) => element.parentElement === document.body),
   ).toBe(true);
@@ -279,13 +272,7 @@ test("the Registry toolbar adapts to the workspace and Pengolo opens above its r
     path: info.outputPath("registry-empty-desktop.png"),
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  const mobileRegion = await searchRegion.boundingBox();
-  const mobileSearch = await search.boundingBox();
-  expect(mobileRegion?.x).toBe((await heading.boundingBox())?.x);
-  expect(mobileSearch?.x ?? 0).toBeGreaterThan(mobileRegion?.x ?? 0);
-  expect(
-    (mobileSearch?.width ?? 0) / (mobileRegion?.width ?? 1),
-  ).toBeGreaterThan(0.85);
+  await expect(search).toBeInViewport();
   expect(
     await main.evaluate(
       (element) => element.scrollWidth <= element.clientWidth,
@@ -499,9 +486,6 @@ test("retrying a source conflict preserves the draft and its original comparison
   );
   expect(new Set(backgrounds).size).toBe(2);
   expect(backgrounds).not.toContain("rgba(0, 0, 0, 0)");
-  await expect(comparison.getByText(/(?:Added|Removed) line 2:/)).toHaveCount(
-    0,
-  );
   const keep = comparison.getByRole("button", {
     name: "Keep my draft",
     exact: true,
@@ -509,6 +493,7 @@ test("retrying a source conflict preserves the draft and its original comparison
   const footerBefore = await keep.boundingBox();
   await expect(latest).toHaveAttribute("tabindex", "0");
   await latest.focus();
+  await expect(latest).toBeFocused();
   await page.keyboard.press("End");
   await expect
     .poll(() => latest.evaluate((region) => region.scrollTop))

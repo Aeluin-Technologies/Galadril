@@ -31,36 +31,6 @@ js_test(
 )
 
 js_test(
-    name = "library_realtime_browser_test",
-    size = "large",
-    timeout = "long",
-    args = [
-        "library-ui.spec.ts",
-        "email-ui.spec.ts",
-        "--grep",
-        "library.*selection|email.*editors.*rotate",
-    ],
-    chdir = "front/dashboard",
-    copy_data_to_bin = False,
-    data = [
-        ":graphql_fixture",
-        "tests/email-ui.spec.ts",
-        "tests/library-ui.spec.ts",
-        ":signing_fixture",
-        "tests/playwright-pipeline.config.ts",
-        ":ui_sources",
-        "//front:testing_support",
-    ],
-    entry_point = "tests/run-pipeline-ui.ts",
-    env = {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
-    exec_properties = {
-        "test.EstimatedComputeUnits": "4",
-        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-    },
-    include_types = True,
-)
-
-js_test(
     name = "email_test",
     copy_data_to_bin = False,
     data = ["app/utils/email.ts", "app/utils/email-thread.ts", "shared/text.ts", "package.json"],
@@ -79,132 +49,6 @@ js_test(
         "app/utils/plugin-blocks.ts",
     ],
     entry_point = "tests/pipeline.test.ts",
-)
-
-js_test(
-    name = "ontology_browser_test",
-    size = "large",
-    timeout = "long",
-    args = ["ontology-ui.spec.ts"],
-    chdir = "front/dashboard",
-    copy_data_to_bin = False,
-    patch_node_fs = False,
-    data = [":graphql_fixture", "tests/ontology-ui.spec.ts", "tests/playwright-pipeline.config.ts", ":ui_sources", "//front:testing_support"],
-    entry_point = "tests/run-pipeline-ui.ts",
-    env = select({
-        "@platforms//os:linux": {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
-        "//conditions:default": {},
-    }),
-    exec_properties = {
-        "test.EstimatedComputeUnits": "4",
-        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-    },
-    include_types = True,
-)
-
-js_test(
-    name = "pipeline_authoring_browser_test",
-    size = "large",
-    timeout = "long",
-    args = ["pipeline-ui.spec.ts"],
-    chdir = "front/dashboard",
-    copy_data_to_bin = False,
-    data = [":graphql_fixture", "tests/pipeline-ui.spec.ts", "tests/playwright-pipeline.config.ts", ":ui_sources", "//front:testing_support"],
-    entry_point = "tests/run-pipeline-ui.ts",
-    env = {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
-    exec_properties = {
-        "test.EstimatedComputeUnits": "4",
-        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-    },
-    include_types = True,
-)
-
-js_test(
-    name = "pipeline_browser_test",
-    size = "large",
-    timeout = "long",
-    chdir = "front/dashboard",
-    data = [
-        ":graphql_fixture",
-        "tests/command-bar.spec.ts",
-        "tests/email-ui.spec.ts",
-        "tests/email-profile.spec.ts",
-        "tests/library-ui.spec.ts",
-        ":signing_fixture",
-        "tests/pipeline-ui.spec.ts",
-        "tests/playwright-pipeline.config.ts",
-        ":ui_sources",
-        "//front:testing_support",
-    ],
-    entry_point = "tests/run-pipeline-ui.ts",
-    include_types = True,
-    # The remote workspace target includes these specs in its pinned browser image.
-    tags = [
-        "local",
-        "manual",
-        "no-sandbox",
-    ],
-)
-
-
-js_test(
-    name = "pipeline_dev_browser_test",
-    size = "large",
-    timeout = "long",
-    chdir = "front/dashboard",
-    copy_data_to_bin = False,
-    data = [
-        ":graphql_fixture",
-        "tests/command-bar.spec.ts",
-        "tests/ontology-ui.spec.ts",
-        "tests/email-ui.spec.ts",
-        "tests/email-profile.spec.ts",
-        "tests/library-ui.spec.ts",
-        ":signing_fixture",
-        "tests/pipeline-ui.spec.ts",
-        "tests/playwright-pipeline.config.ts",
-        ":ui_sources",
-        "//front:testing_support",
-    ],
-    entry_point = "tests/run-pipeline-ui.ts",
-    include_types = True,
-    env = {
-        "GALADRIL_UI_TEST_DEV": "1",
-        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
-    },
-    exec_properties = {
-        "test.EstimatedComputeUnits": "4",
-        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-    },
-)
-
-js_test(
-    name = "pipeline_workspace_browser_test",
-    size = "large",
-    timeout = "long",
-    args = ["pipeline-ui.spec.ts", "ontology-ui.spec.ts", "email-profile.spec.ts", "email-ui.spec.ts", "library-ui.spec.ts", "command-bar.spec.ts"],
-    chdir = "front/dashboard",
-    copy_data_to_bin = False,
-    data = [
-        ":graphql_fixture",
-        "tests/command-bar.spec.ts",
-        "tests/pipeline-ui.spec.ts",
-        "tests/ontology-ui.spec.ts",
-        "tests/email-profile.spec.ts",
-        "tests/email-ui.spec.ts",
-        "tests/library-ui.spec.ts",
-        ":signing_fixture",
-        "tests/playwright-pipeline.config.ts",
-        ":ui_sources",
-        "//front:testing_support",
-    ],
-    entry_point = "tests/run-pipeline-ui.ts",
-    include_types = True,
-    env = {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
-    exec_properties = {
-        "test.EstimatedComputeUnits": "4",
-        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
-    },
 )
 
 filegroup(
@@ -443,6 +287,13 @@ js_test(
     patch_node_fs = False,
     data = [
         "tests/dashboard-ui.spec.ts",
+        "tests/command-bar.spec.ts",
+        "tests/email-profile.spec.ts",
+        "tests/email-ui.spec.ts",
+        "tests/library-ui.spec.ts",
+        "tests/ontology-ui.spec.ts",
+        "tests/pipeline-ui.spec.ts",
+        ":signing_fixture",
         ":graphql_fixture",
         "tests/playwright-ui.config.ts",
         ":ui_sources",
@@ -450,7 +301,7 @@ js_test(
     ],
     entry_point = "tests/run-ui.ts",
     include_types = True,
-    env = {"GALADRIL_UI_TEST_DEV": "1"} | select({
+    env = select({
         "@platforms//os:linux": {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
         "//conditions:default": {},
     }),
@@ -512,7 +363,7 @@ exports_files([
 js_test(
     name = "ontology_contract_test",
     entry_point = "tests/ontology.test.ts",
-    data = ["app/utils/ontology.ts", "app/utils/ontology-graph.ts", "app/types/ontology.ts", "tests/support.ts", "package.json"],
+    data = ["app/utils/ontology.ts", "app/utils/ontology-graph.ts", "app/utils/ontology-source-comparison.ts", "app/types/ontology.ts", "tests/support.ts", "package.json", ":node_modules/diff"],
 )
 
 js_test(

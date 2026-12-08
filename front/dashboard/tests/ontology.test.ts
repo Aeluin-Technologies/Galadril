@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GolSummary } from "../app/types/ontology.ts";
+import { compareSources } from "../app/utils/ontology-source-comparison.ts";
 import {
   parseGolWorkspace,
   parseGolSymbols,
@@ -22,6 +23,28 @@ const summary: GolSummary = {
 };
 const text =
   'ontology communication.mail version "1.0.0" {\n  entity Message { field title: String; }\n}';
+
+test("source comparison leaves the unchanged suffix unmarked", () => {
+  const [file] = compareSources(
+    [{ path: "mail.gol", text: "saved revision\ncommon line\n" }],
+    [{ path: "mail.gol", text: "local draft\ncommon line\n" }],
+  );
+  assert.deepEqual(file?.lines, {
+    latest: [
+      {
+        number: 1,
+        text: "saved revision",
+        change: "removed",
+        hasNewline: true,
+      },
+      { number: 2, text: "common line", change: "unchanged", hasNewline: true },
+    ],
+    draft: [
+      { number: 1, text: "local draft", change: "added", hasNewline: true },
+      { number: 2, text: "common line", change: "unchanged", hasNewline: true },
+    ],
+  });
+});
 
 test("GOL workspaces retain source text and immutable publication identity", () => {
   const value = parseGolWorkspace({
