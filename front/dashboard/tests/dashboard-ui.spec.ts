@@ -2026,7 +2026,7 @@ test("Dashboard Builder keeps its widgets editable on mobile and preserves their
   for (const [option, widget, message] of [
     ["Alerts List", "New Alerts", "No alerts to display."],
     ["Objects List", "New Objects", "No objects to display."],
-  ]) {
+  ] as const) {
     await addWidget.click();
     await page.getByRole("menuitem", { name: option, exact: true }).click();
     await expect(
@@ -2264,7 +2264,7 @@ test("Measure the production CSS loaded by Studio pages", async ({
     ["Registry", "/ontology", "Ontologies"],
     ["Pipelines", "/pipeline", "Pipelines"],
     ["Builder", "/builder", "Dashboard builder"],
-  ]) {
+  ] as const) {
     await page.goto(url);
     await expect(
       page.getByRole("heading", { name: title, level: 1 }),
