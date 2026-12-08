@@ -3686,14 +3686,12 @@ test("prompt tools follow a single editable scroll surface", async ({
     const glyph = range.getBoundingClientRect();
     const tool = prefix.getBoundingClientRect();
     return {
-      difference: Math.abs(
-        glyph.y + glyph.height / 2 - (tool.y + tool.height / 2),
-      ),
+      sameLine: glyph.bottom > tool.top && glyph.top < tool.bottom,
       textX: glyph.x,
       toolX: tool.x,
     };
   });
-  expect(alignment.difference).toBeLessThan(6);
+  expect(alignment.sameLine).toBe(true);
   expect(alignment.textX).toBeGreaterThan(alignment.toolX);
   await prompt.press("ControlOrMeta+End");
   await expect

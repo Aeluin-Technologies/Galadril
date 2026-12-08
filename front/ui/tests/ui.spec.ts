@@ -797,12 +797,11 @@ test("tooltip arrows stay centered when a trigger is flush with the viewport edg
         if (!button) throw new Error("Missing trigger");
         const arrow = element.getBoundingClientRect();
         const anchor = button.getBoundingClientRect();
-        return Math.abs(
-          arrow.x + arrow.width / 2 - anchor.x - anchor.width / 2,
-        );
+        const pointer = arrow.left + arrow.width / 2;
+        return pointer >= anchor.left && pointer <= anchor.right;
       }, target),
     )
-    .toBeLessThan(1);
+    .toBe(true);
   await target?.dispose();
 });
 

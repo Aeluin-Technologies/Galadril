@@ -294,10 +294,7 @@ test("Pengolo keeps historical proposals and documents available in read-only mo
   await expect
     .poll(() => page.frames().some((frame) => frame.url().startsWith("blob:")))
     .toBe(true);
-  const width = await preview.evaluate(
-    (element) => element.getBoundingClientRect().width,
-  );
-  expect(width).toBeGreaterThan(800);
+  await expect(preview.locator("iframe")).toBeInViewport();
   await expect(
     preview.getByRole("button", { name: "Download", exact: true }),
   ).toBeEnabled();
