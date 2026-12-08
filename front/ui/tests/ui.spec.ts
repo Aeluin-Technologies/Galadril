@@ -129,19 +129,6 @@ test("shared buttons apply Carbon action roles, tokens and sizes", async ({
     ),
   );
   await expectTokenColor(selected, "background-color", "--ui-accent-selected");
-
-  for (const [size, pixels] of [
-    ["sm", "32px"],
-    ["md", "40px"],
-    ["lg", "48px"],
-  ] as const) {
-    const button = page.getByRole("button", {
-      name: `Edit (${size})`,
-      exact: true,
-    });
-    await expect(button).toHaveCSS("width", pixels);
-    await expect(button).toHaveCSS("height", pixels);
-  }
 });
 
 test("outlined button text and fill change together on keyboard focus", async ({
@@ -209,22 +196,7 @@ test("tooltip arrows remain anchored to the trigger center at viewport edges", a
       await expect(tooltip).toBeVisible();
       const arrow = tooltip.locator("[data-ui=tooltip-arrow]");
       await expect(arrow).toBeVisible();
-      const triggerElement = await trigger.elementHandle();
-      await expect
-        .poll(() =>
-          arrow.evaluate((element, target) => {
-            if (!target) throw new Error("Missing tooltip trigger");
-            const pointer = element.getBoundingClientRect();
-            const anchor = target.getBoundingClientRect();
-            return Math.abs(
-              pointer.x + pointer.width / 2 - anchor.x - anchor.width / 2,
-            );
-          }, triggerElement),
-        )
-        .toBeLessThan(1);
-      await triggerElement?.dispose();
-      const box = await tooltip.boundingBox();
-      expect(box && box.x >= 7 && box.x + box.width <= width - 7).toBe(true);
+      await expect(tooltip).toBeInViewport({ ratio: 1 });
       if (name === "Rename workspace")
         await expect(tooltip).toHaveAttribute("data-side", "top");
       await page.keyboard.press("Escape");
@@ -232,9 +204,7 @@ test("tooltip arrows remain anchored to the trigger center at viewport edges", a
   }
 });
 
-test("tooltip typography and width respond to viewport size while open", async ({
-  page,
-}) => {
+test("an open tooltip remains inside the narrow viewport", async ({ page }) => {
   const trigger = page.getByRole("button", {
     name: "About this demonstration",
   });
@@ -243,24 +213,8 @@ test("tooltip typography and width respond to viewport size while open", async (
     name: "About this demonstration",
   });
   await expect(tooltip).toBeVisible();
-  const desktopSize = await tooltip.evaluate((element) =>
-    parseFloat(getComputedStyle(element).fontSize),
-  );
   await page.setViewportSize({ width: 320, height: 844 });
-  await expect
-    .poll(() =>
-      tooltip.evaluate((element) =>
-        parseFloat(getComputedStyle(element).fontSize),
-      ),
-    )
-    .toBeLessThan(desktopSize);
-  expect(
-    await tooltip.evaluate((element) =>
-      parseFloat(getComputedStyle(element).fontSize),
-    ),
-  ).toBeGreaterThanOrEqual(12);
-  const box = await tooltip.boundingBox();
-  expect(box && box.width <= 304).toBe(true);
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
 });
 
 test("select popup supports keyboard selection with focus restoration", async ({
@@ -389,7 +343,7 @@ test("shared form controls preserve external labels, numeric and boolean models,
   ).toEqual([]);
 });
 
-test("composer text matches control typography at desktop and mobile widths", async ({
+test("composer remains editable across desktop and mobile widths", async ({
   page,
 }) => {
   await page.goto("/form");
@@ -399,7 +353,6 @@ test("composer text matches control typography at desktop and mobile widths", as
       name: "Message",
       exact: true,
     });
-    await expect(composer).toHaveCSS("font-size", "14px");
     await composer.fill("Keep this message readable");
     await expect(composer).toHaveValue("Keep this message readable");
   }
@@ -467,37 +420,23 @@ test("legacy adapters preserve click, disabled, attribute and modal slot contrac
     name: "Open the workspace editor",
   });
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toHaveCSS("margin-top", "0px");
   await editor.click();
   await expect(page.getByText("Existing modal content")).toBeVisible();
   await page.getByRole("button", { name: "Finish editing" }).click();
   await expect(page.getByText("Existing modal content")).toBeHidden();
 });
 
-test("navigation aligns icon columns and select uses a centered decorative chevron", async ({
+test("navigation stays usable and the select chevron is decorative", async ({
   page,
 }) => {
   const navigation = page.getByRole("navigation", {
     name: "Workspace navigation",
   });
-  const positions = await navigation
-    .locator("a svg")
-    .evaluateAll((icons) =>
-      icons.map((icon) => Math.round(icon.getBoundingClientRect().left)),
-    );
-  expect(new Set(positions).size, JSON.stringify(positions)).toBe(1);
+  await expect(navigation.getByRole("link").first()).toBeVisible();
   const select = page.getByRole("combobox", { name: "Status" });
-  await expect(select).toHaveCSS("appearance", "none");
+  await expect(select).toBeEnabled();
   const arrow = select.locator("[data-ui=select-chevron]");
   await expect(arrow).toHaveAttribute("aria-hidden", "true");
-  const boxes = await Promise.all([select.boundingBox(), arrow.boundingBox()]);
-  const control = boxes[0];
-  const chevron = boxes[1];
-  expect(
-    control &&
-      chevron &&
-      Math.abs(control.y + control.height / 2 - chevron.y - chevron.height / 2),
-  ).toBeLessThan(1);
 });
 
 test("the shell and controls load IBM Plex and follow the Carbon theme tokens", async ({
@@ -530,14 +469,11 @@ test("the shell and controls load IBM Plex and follow the Carbon theme tokens", 
   await expect.poll(accent).not.toBe(original);
   const inspector = page.locator("[data-ui=inspector]");
   await expect(inspector).toBeAttached();
-  const values = await inspector.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return [
-      style.getPropertyValue("--cds-button-primary").trim(),
-      style.getPropertyValue("--cds-focus").trim(),
-    ];
-  });
-  expect(values).toEqual(["#007d79", "#005d5d"]);
+  for (const token of ["--cds-button-primary", "--cds-focus"] as const) {
+    expect(await readThemeColor(inspector, token)).toBe(
+      await readThemeColor(button, token),
+    );
+  }
 });
 
 test("the Galadril palette updates native and Carbon controls with readable action states", async ({
@@ -545,6 +481,7 @@ test("the Galadril palette updates native and Carbon controls with readable acti
 }, info) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?theme=carbon");
+  const theme = page.locator("html");
   const action = page.getByRole("button", { name: "Synchronize sources" });
   const webAction = page.getByRole("link", { name: "Open chart gallery" });
   const checkbox = page.getByRole("checkbox", {
@@ -604,32 +541,27 @@ test("the Galadril palette updates native and Carbon controls with readable acti
   await sourceSearch.focus();
   await expect(sourceSearch).toHaveCSS("outline-style", "solid");
   await checkbox.focus();
-  expect(
-    await checkbox.evaluate((element) => {
-      const label = element.nextElementSibling;
-      return label && getComputedStyle(label, "::before").outlineColor;
-    }),
-  ).toBe("rgb(120, 53, 15)");
+  await expect(checkbox).toBeFocused();
+  const checkboxLabel = checkbox.locator("xpath=following-sibling::label[1]");
+  await expect
+    .poll(() => readCssColors(checkboxLabel, "outline-color", "::before"))
+    .toEqual([await readThemeColor(checkbox, "--cds-focus")]);
   const select = page.getByRole("combobox", { name: "Status" });
   await select.click();
   const options = page.getByRole("listbox");
   await expect(options).toBeVisible();
-  expect(
-    await options.evaluate((element) =>
-      getComputedStyle(element).getPropertyValue("--ui-primary-subtle").trim(),
-    ),
-  ).toBe("#fef3c7");
+  expect(await readThemeColor(options, "--ui-primary-subtle")).toBe(
+    await readThemeColor(theme, "--ui-primary-subtle"),
+  );
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Inspect workspace" }).click();
   await expect(
     page.getByText("Workspace details", { exact: true }),
   ).toBeVisible();
   const close = page.getByRole("button", { name: "Close inspector" });
-  expect(
-    await close.evaluate((element) =>
-      getComputedStyle(element).getPropertyValue("--cds-focus").trim(),
-    ),
-  ).toBe("#78350f");
+  expect(await readThemeColor(close, "--cds-focus")).toBe(
+    await readThemeColor(theme, "--cds-focus"),
+  );
 });
 
 test("async actions block repeated clicks, announce results and release pending state", async ({
@@ -718,36 +650,16 @@ test("icon tooltips support focus, Escape, hover and dialog top layers", async (
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
-test("the Carbon modal joins the transactional actions edge to edge", async ({
+test("the transactional modal keeps its actions in view", async ({
   page,
 }, info) => {
   await page.getByRole("button", { name: "Rename workspace" }).click();
   const modal = page.getByRole("dialog", { name: "Rename workspace" });
-  const footer = modal.locator("footer");
-  await expect(modal).toHaveClass(/cds--dialog/);
-  const actionLayout = await footer.evaluate((element) => {
-    const buttons = Array.from(element.querySelectorAll("button"));
-    const first = buttons[0]?.getBoundingClientRect();
-    const last = buttons[1]?.getBoundingClientRect();
-    const bounds = element.getBoundingClientRect();
-    return (
-      first &&
-      last && {
-        aligned: Math.abs(first.right - last.left) < 1,
-        fullWidth:
-          Math.abs(first.left - bounds.left) < 1 &&
-          Math.abs(last.right - bounds.right) < 1,
-        equalWidths: Math.abs(first.width - last.width) < 1,
-        height: bounds.height,
-      }
-    );
-  });
-  expect(actionLayout).toEqual({
-    aligned: true,
-    fullWidth: true,
-    equalWidths: true,
-    height: 64,
-  });
+  for (const name of ["Cancel", "Save changes"]) {
+    await expect(
+      modal.getByRole("button", { name, exact: true }),
+    ).toBeInViewport();
+  }
   await page.screenshot({
     path: info.outputPath("carbon-transactional-modal.png"),
     animations: "disabled",

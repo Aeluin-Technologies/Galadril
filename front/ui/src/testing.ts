@@ -5,12 +5,14 @@ type ColorProperty =
   | "border-bottom-color"
   | "border-top-color"
   | "color"
+  | "outline-color"
   | "fill";
 
 /** Read CSS colors as sRGB pixels so equivalent CSS serializations compare equally. */
 const readColors = (
   elements: Element[],
-  source: { property: ColorProperty } | { token: `--${string}` },
+  source:
+    { property: ColorProperty; pseudo?: "::before" } | { token: `--${string}` },
 ) => {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
@@ -19,7 +21,10 @@ const readColors = (
     throw new Error("Cannot normalize CSS colors without a canvas.");
 
   return elements.map((element) => {
-    const styles = getComputedStyle(element);
+    const styles = getComputedStyle(
+      element,
+      "property" in source ? source.pseudo : undefined,
+    );
     const property = "token" in source ? source.token : source.property;
     const value = styles.getPropertyValue(property).trim();
     if (property === "fill" && value === "none") return value;
@@ -35,8 +40,11 @@ const readColors = (
 };
 
 /** Match rendered colors, including paint on SVG elements. */
-export const readCssColors = (locator: Locator, property: ColorProperty) =>
-  locator.evaluateAll(readColors, { property });
+export const readCssColors = (
+  locator: Locator,
+  property: ColorProperty,
+  pseudo?: "::before",
+) => locator.evaluateAll(readColors, { property, pseudo });
 
 /** Resolve a semantic token in the element's active theme and layer. */
 export const readThemeColor = async (
