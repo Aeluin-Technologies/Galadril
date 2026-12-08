@@ -1,41 +1,22 @@
-# Galadril contract map (reviewed 2026-10-31)
+# Contract routing map
+Reviewed against Galadril main `75c12e1efaa0346146b4b1599bd18f92df558e54`. This is a locator, not a second specification. Read current source and scoped AGENTS before acting.
 
-This is a **routing index**, not a substitute for reading current source.
-Verify paths and active implementation whenever applying a skill. Some docs
-specify proposed or not-yet-deployed behavior.
+| Concern | Start here | Verify |
+|---|---|---|
+| Engineering | `AGENTS.md`, `build/quality/README.md` | Bazel, ownership, strict typing, tests and gates |
+| UI | `front/AGENTS.md`, `front/DESIGN_SYSTEM.md`, `front/ui/README.md`, `front/dashboard/AGENTS.md` | Shared exports, charter, Nuxt, browser behavior |
+| GOL | `docs/src/architecture/gol.md`, `gol_grammar.md`, `gol_semantics.md`, `gol-validation.md`, `gol-registry.md`, `gol-dashboard.md` (all under architecture) | Shared compiler, source and generation, projections |
+| GOL authority | `docs/src/architecture/gol_security.md`, `gol_ifc.md`, `gol_ifc_validation.md`, `gol-runtime-effects.md` | Approved config, runtime admission, receipts and IFC |
+| ESKG | `docs/src/architecture/eskg.md`, `platform/vision/` | Structural kinds, authorized graph references and evidence |
+| Auth | `docs/src/architecture/authorization.md`, `zero_trust.md` | SpiceDB, Cedar, RLS, workload identity |
+| Pipeline | `platform/pipeline/README.md`, `platform/vision/README.md`, `docs/src/architecture/pipeline_routing.md`, `vision_service.md` | Delivery, deployed pins, execution, handoffs |
+| Retrieval | `docs/src/architecture/library_retrieval.md`, `retrieval_audit.md` | Evidence admission and invalidation |
+| Extensions | `docs/src/architecture/capabilities.md`, `official_plugins.md` | Host ports and capability admission |
+| ML | `machine-learning/README.md`, `machine-learning/galadril-inference/`, `machine-learning/scribe/`, `machine-learning/eru/` | Model and evidence contracts |
+| Data | `database/README.md`, `database/tests/` | RLS, graph/vector persistence |
 
-| Concern | Authoritative starting point | Key constraints to verify |
-| --- | --- | --- |
-| Repository-wide coding | `AGENTS.md` | TDD, Bazel, OTLP, Rust/Python rules, side effects |
-| Dashboard | `front/AGENTS.md`, `front/dashboard/AGENTS.md` | Nuxt/Vue, UI package boundaries, accessibility, Bazel |
-| Ontology | `docs/src/architecture/ontology.md`, `platform/registry/` | Registry sole semantic authority; immutable revision; tenant binding |
-| ESKG | `docs/src/architecture/eskg.md`, `platform/vision/` | Structural labels, permitted relations, graph tenancy, ontology_ref |
-| Security | `docs/src/architecture/authorization.md` | SpiceDB, Cedar, PostgreSQL RLS, transaction-local tenant scope, outbox |
-| Proxy trust | `docs/src/architecture/zero_trust.md`, `infrastructure/auth/` | Workload identity != tenant authorization; verified boundary |
-| Durable pipeline | `platform/pipeline/README.md`, `docs/src/architecture/pipeline_routing.md` | Kafka/FastStream/Ray roles, pinned route, no implicit multi-input joins |
-| Vision worker | `platform/vision/README.md`, `platform/vision/` | FastStream context, Ray actors, OTLP, identity-resolution writer ownership |
-| Search and retrieval | `docs/src/architecture/library_retrieval.md`, `docs/src/architecture/retrieval_audit.md` | Current authorized evidence, immutable source revision, access invalidation |
-| Tool capabilities | `docs/src/architecture/capabilities.md`, `docs/src/architecture/official_plugins.md` | Discovery != permission; approvals; built-in Scribe workflow skills != Codex skills |
-| ML | `machine-learning/README.md`, `machine-learning/galadril-inference/`, `machine-learning/scribe/`, `machine-learning/eru/` | Reproducibility, authorization, model evaluation |
-| Database | `database/README.md`, `database/tests/` | PostgreSQL + AGE + TimescaleDB + pgvector; RLS roles |
+Resolve abbreviated filenames in the same architecture directory. Some are historical documents; verify existence, active code and contradictions before relying on them. Never use a planned architecture to assert current behavior. No source path is a storage credential or permission.
 
-## Verification convention
+Verified baseline targets: `//front/dashboard:ontology_contract_test`, `//front/dashboard:ontology_browser_test`, `//tests/e2e:gol_lifecycle_test` (real services and Docker required); confirm existence before use. `//front/dashboard:ui_policy_test` and `//build/quality:check_test` exercise negative controls. Follow the actual gate docs; do not infer coverage from names.
 
-- `AGENTS.md`: workspace gate `bazel test //...` plus language-specific
-  checks, when applicable. During iteration use the narrow affected Bazel
-  targets, then report whole-workspace results honestly.
-- Existing security regression target documented in
-  `docs/src/architecture/authorization.md`:
-  `bazel test //platform/vision/tests/security:authorization_defense_in_depth`.
-  Verify target still exists before running; do not mistake one suite for a
-  proof of all isolation properties.
-- Do not invent status for unimplemented or planned services. Distinguish
-  documented intended architecture from tests and runtime evidence.
-
-## External baselines
-
-- Codex skills: https://developers.openai.com/blog/skills-agents-sdk
-- Agent Skill authoring: https://developers.openai.com/plugins/build/skills
-- OWASP multi-tenant security: https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html
-- OTel messaging: https://opentelemetry.io/docs/specs/semconv/messaging/
-- OTel context and sensitive baggage: https://opentelemetry.io/docs/concepts/context-propagation/
+Future decisions are recorded in [Carbon target](design/CARBON.md), [Dashboards](analytics/DASHBOARDS.md) and [Query execution](analytics/QUERY_EXECUTION.md); they are not current contracts.

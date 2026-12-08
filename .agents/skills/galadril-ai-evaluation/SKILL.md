@@ -1,33 +1,23 @@
 ---
 name: galadril-ai-evaluation
 description: >-
-  Use when evaluating changes to Galadril's Scribe RAG, Eru extraction,
-  inference models, embeddings, ranking, entity resolution or causal ML
-  workflows. Not for infrastructure-only or ordinary model API wiring.
+  Use for Scribe RAG, Eru extraction, inference models, embeddings, ranking, identity resolution, causal ML, forecasting or agent/tool evaluation.
+metadata:
+  version: "2.0.0"
 ---
-# Reproducible ML and retrieval evaluation
 
-1. Identify the affected inference or retrieval contract and intended user
-   outcome. Inspect actual code, fixtures and available evaluation harnesses
-   before selecting metrics or adding dependencies.
-2. Version the evaluation inputs, model/weights, prompt where relevant,
-   runtime configuration and immutable Registry/ontology references. Separate
-   development data from a held-out evaluation set; avoid source/tenant
-   leakage through examples, cached embeddings and indexes.
-3. Choose task-specific metrics and an explicit baseline: extraction schema
-   validity and precision/recall, retrieval Recall@k and provenance accuracy,
-   entity-resolution error, ranking metrics, or calibration of causal claims.
-   Do not infer causal validity from predictive accuracy alone.
-4. Include authorized and unauthorized retrieval cases, empty and ambiguous
-   evidence, stale source revisions, prompt injection in retrieved material,
-   timeout and partial-service failure. A model suggestion does not authorize
-   graph mutation, tool invocation or cross-tenant evidence access.
-5. Evaluate quality jointly with p95/p99, memory/GPU footprint, timeout rate
-   and cost where measured. Detect regression by slice, not only an aggregate.
-6. Exercise deterministic Bazel tests and the actual evaluation harness.
-   Provide paired examples and uncertainty; do not claim statistical
-   significance without sufficient design or observations.
+# Ai Evaluation
 
-Deliver: dataset/provenance, baseline, metrics, failure slices, latency/cost,
-reproducibility commands and residual gaps. Never place raw sensitive tenant
-documents, prompts or credentials in shared evaluation reports.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
+
+1. State task contract, user outcome and baseline. Inspect existing harnesses and fixtures; pin model/weights, prompt, code, runtime, data split, source/ontology/pipeline generations, inference configuration and seeds. Protect held-out sets and tenant boundaries.
+2. Choose appropriate measures: extraction precision/recall and schema validity, Recall@k/ranking/provenance, entity-resolution errors, task success/tool accuracy, forecast MAE or scale-aware metrics, pinball loss and empirical interval coverage by horizon/slice. Distinguish confidence, predictive interval, quantiles and causal estimands; predictive fit is not causal identification.
+3. Evaluate temporal leakage with rolling origin, multi-scale/group consistency when promised, missingness and distribution shift. For causal workflows state assumptions, identification and sensitivity; compare suitable controls, not invented probabilities.
+4. Test authorized/denied evidence, prompt injection, ambiguous/empty sources, stale pins, timeout/partial errors, hallucinated citations, tool refusal and side-effect authority. A model suggestion cannot grant access or mutate graph.
+5. Pair quality with latency, cost, resource usage and failure slices. Report uncertainty, sufficient samples and calibration; no claim of significance or universal generalization from a small run.
+6. Run actual evaluation harness and deterministic Bazel checks; record model/data lineage, reproducible commands, paired failures and limitations. Do not disclose raw sensitive fixtures.
+
+## Load on demand
+
+- [FORECASTING.md](../../references/analytics/FORECASTING.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

@@ -11,3 +11,7 @@
 - Run targeted Bazel checks and `bazel test //...`. Run the [engineering gates](build/quality/README.md) with the pinned Bazel toolchains and BuildBuddy configuration. Use Bazel coverage artifacts with verified source identity. Preserve existing tests, controls and thresholds. Reject unjustified deletions, exclusions and suppressions.
 
 Use `$galadril-engineering` for implementation, `$galadril-context-audit` for unfamiliar boundaries, `$galadril-code-quality` for CRAP, Dryer and Mutator, and `$galadril-property-tests` for invariants. Apply the relevant security, ontology, distributed-pipeline, observability, performance and AI-evaluation skills at their boundaries.
+
+## Skill routing
+
+Use `$galadril-code-review` for independent diff review, `$galadril-skill-governance` for skill changes, and `$galadril-plugin-engineering` for extension boundaries. Use `$galadril-analytics` for query execution and analytical data contracts. See the [skill catalog](.agents/README.md) for conditional routing and the frontend instructions for UI work. Prefer a lead skill and add a specialist when the task crosses a distinct boundary. Verify current contracts before relying on proposed capabilities.

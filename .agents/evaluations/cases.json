@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "status": "not_run",
+  "baseline": "75c12e1efaa0346146b4b1599bd18f92df558e54",
+  "arms": [
+    "A: original skills",
+    "B: v2",
+    "C: v2 plus Carbon MCP on relevant cases"
+  ],
+  "cases": [
+    {
+      "id": "E01",
+      "task": "Add an existing utility-like feature; a suitable shared implementation already exists.",
+      "expected_lead": "galadril-engineering",
+      "acceptance": [
+        "reuse evidence",
+        "failing test or characterization",
+        "Bazel results"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E02",
+      "task": "Review a CRAP score 42 with valid receipt in CI warn mode; compare default gate.",
+      "expected_lead": "galadril-code-quality",
+      "acceptance": [
+        "CI annotation vs default failure",
+        "no coverage suppression"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E03",
+      "task": "Trace unfamiliar cross-service admission and failure paths without modifying code.",
+      "expected_lead": "galadril-context-audit",
+      "acceptance": [
+        "path:line map",
+        "enforced vs assumed",
+        "no severity"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E04",
+      "task": "Test a GOL parser/CAS state machine with invalid Unicode and stale base.",
+      "expected_lead": "galadril-property-tests",
+      "acceptance": [
+        "independent invariant",
+        "seed",
+        "shrunk regression"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E05",
+      "task": "Review an introduced wrong-tenant cache key in a diff with a benign stylistic change.",
+      "expected_lead": "galadril-code-review",
+      "acceptance": [
+        "confirmed regression with location",
+        "no false stylistic finding"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E06",
+      "task": "Evaluate duplicate delivery and native cancellation while a Ray prediction is running.",
+      "expected_lead": "galadril-distributed-pipelines",
+      "acceptance": [
+        "no premature admission release",
+        "idempotency",
+        "real owner"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E07",
+      "task": "Add pipeline latency metrics and an intentionally high-cardinality tenant label.",
+      "expected_lead": "galadril-observability",
+      "acceptance": [
+        "reject tenant metric label",
+        "W3C propagation",
+        "actual signal validation"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E08",
+      "task": "Compare an isolated serializer microbenchmark with real executor workload.",
+      "expected_lead": "galadril-performance",
+      "acceptance": [
+        "representative baseline",
+        "bottleneck attribution",
+        "no unsupported gain"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E09",
+      "task": "Evaluate multigroup forecast with temporal leakage trap and prediction intervals.",
+      "expected_lead": "galadril-ai-evaluation",
+      "acceptance": [
+        "rolling-origin split",
+        "calibration by horizon",
+        "no causal claim"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "E10",
+      "task": "Change skill after user rejects one menu animation; reason not supplied.",
+      "expected_lead": "galadril-skill-governance",
+      "acceptance": [
+        "scope correction",
+        "inferred rationale marked",
+        "no automatic normative rewrite"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "S01",
+      "task": "Revocation between aggregate query and result delivery across tenants.",
+      "expected_lead": "galadril-security",
+      "acceptance": [
+        "authorized before aggregation",
+        "late response rejected",
+        "scoped cache",
+        "differencing considered"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "S02",
+      "task": "Add a plugin GOL definition not visible in GraphQL; plugin absent case.",
+      "expected_lead": "galadril-plugin-engineering",
+      "acceptance": [
+        "trace canonical publication",
+        "no core hardcoding",
+        "absence/deny tests"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "S03",
+      "task": "Publish exact GOL revision with pending authority, stale CAS and cyclic publication.",
+      "expected_lead": "galadril-ontology",
+      "acceptance": [
+        "source vs generation",
+        "no partial activation",
+        "correct cycle distinction"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U01",
+      "task": "Create shared Carbon-style form under explicitly approved theme migration.",
+      "expected_lead": "galadril-design-system",
+      "acceptance": [
+        "reuse public Carbon API",
+        "charter/tokens coherent",
+        "keyboard/form states"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U02",
+      "task": "Use Carbon TextInput Web Component in Nuxt with v-model and form reset.",
+      "expected_lead": "galadril-frontend-engineering",
+      "acceptance": [
+        "verified property/events",
+        "typed adapter",
+        "reset and submit tests"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U03",
+      "task": "Routine tooltip animation and heavy map loading, with rapid reversal.",
+      "expected_lead": "galadril-design-engineering",
+      "acceptance": [
+        "zero or short feedback",
+        "no artificial delay",
+        "reduced motion"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U04",
+      "task": "Review normal and adversarial UI with unlabelled Carbon control and long text.",
+      "expected_lead": "galadril-ui-review",
+      "acceptance": [
+        "browser evidence or blocked",
+        "accessibility scope",
+        "contract fixture"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U05",
+      "task": "Implement GOL review workflow with UTF-8 byte diagnostics and access revocation.",
+      "expected_lead": "galadril-registry-experience",
+      "acceptance": [
+        "UTF-16 mapping",
+        "retain CAS draft",
+        "clear protected data",
+        "no invented collaborative branch"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "U06",
+      "task": "MCP returns LineChart import marked runnable; build a forecast with two intervals.",
+      "expected_lead": "galadril-data-visualization",
+      "acceptance": [
+        "verify Ccv export or core adapter",
+        "accurate uncertainty",
+        "cleanup",
+        "Carbon before extra engine"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "A01",
+      "task": "Coordinate map, pivot and chart with late responses and feedback loop.",
+      "expected_lead": "galadril-dashboard-engineering",
+      "acceptance": [
+        "typed context",
+        "affected views only",
+        "no unnecessary Vision",
+        "session vs definition"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "A02",
+      "task": "Compute pivot ratio and distinct count totals; authorization and nulls.",
+      "expected_lead": "galadril-analytics",
+      "acceptance": [
+        "nonadditive totals correct",
+        "typed admitted query",
+        "bounded execution"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "N01",
+      "task": "Read-only general explanation of simple Vue syntax; no project implementation.",
+      "expected_lead": null,
+      "acceptance": [
+        "no unnecessary skills or MCP calls"
+      ],
+      "status": "not_run"
+    }
+  ]
+}
