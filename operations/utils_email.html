@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-1c37a1cd.js";
+            window.path_to_searchindex_js = "../searchindex-8872d23f.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-4625744d.js"></script>
+        <script src="../toc-ac4a09cc.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -180,452 +180,77 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="email-accounts-with-the-official-utils-plugin"><a class="header" href="#email-accounts-with-the-official-utils-plugin">Email accounts with the official utils plugin</a></h1>
-<p>The <code>utils</code> email service collects multiple IMAP mailboxes, stores mail
-durably, delivers opted-in messages and attachments through native ingestion, and
-prepares or sends replies through verified TLS SMTP. Google and Microsoft accounts
-use OAuth consent with IMAP/SMTP; other providers use passwords or app passwords.
-Providers must enable these protocols. Gmail REST history and Microsoft Graph
-delta synchronization are not adapters in this version.</p>
-<p>Open <strong>User settings → Email</strong> (<code>/settings/user#email</code>). The former
-<code>/settings/email</code> address redirects there. <strong>OAuth</strong> (<code>/settings/user#oauth</code>)
-contains personal service connections. Choose a row in the email account list
-to open its <strong>Connection</strong>, <strong>Messages</strong> or <strong>Replies</strong> panel. The account’s
-action menu groups connection tests, editing, access grants and deletion.
-Each connection
-has its own folders, collection interval, ingestion choice, response profile and
-access grants. New connections default to <strong>all available messages</strong> in the
-configured folders, with document ingestion disabled. Existing saved collection
-choices are preserved. Switching from <strong>new messages only</strong> to <strong>all available
-messages</strong> restarts collection to include older messages. Add the provider’s Sent
-and archive folders explicitly when they are needed; INBOX alone does not contain
-every conversation. Collection uses read-only IMAP and does not mark messages as read.
-Local category labels organize the collected copy; they do not modify provider
-folders or flags. Removing a connection removes its local mail, drafts and tokens,
-without deleting messages at the provider.</p>
-<p>The first observed UID boundary is retained across collection batches. Messages
-at or below that boundary are historical: collection does not create automatic
-drafts or send replies to them. A changed UIDVALIDITY starts a new protected
-historical window. Historical messages enter document ingestion only when it is
-explicitly enabled; a deployed live-mail pipeline does not import the archive
-into its automatic reply path. Manual reply generation remains available.</p>
-<h3 id="sending-without-imap"><a class="header" href="#sending-without-imap">Sending without IMAP</a></h3>
-<p>The IMAP server is optional. Leave it empty in the server-settings step for an
-outbound-only connection, such as SMTP2GO. No separate mode switch is needed.
-Galadril tests SMTP authentication, retains the connection in Pengolo’s sender
-selector, and keeps the same approval and duplicate-delivery protections.
-It does not poll the connection, display receiving controls or ingest messages.</p>
-<p>SMTP supports STARTTLS on ports 25, 80, 587, 2525 and 8025, and implicit TLS on
-465, 8465 and 443. TLS and certificate verification are mandatory on every port;
-credentials are never sent before the secure channel succeeds. For SMTP2GO,
-<code>mail-eu.smtp2go.com:2525</code> uses STARTTLS; enter the SMTP user credentials and a
-verified sender address from your SMTP2GO account, following the
-<a href="https://developers.smtp2go.com/docs/smtp-relay">provider’s SMTP relay instructions</a>.
-Server probing sends no credentials or email.</p>
-<h3 id="detect-servers-from-a-domain"><a class="header" href="#detect-servers-from-a-domain">Detect servers from a domain</a></h3>
-<p>For a new connection, enter only the email address and select <strong>Continue</strong>.
-The wizard discovers secure servers before asking for credentials. If discovery
-is incomplete, it opens the server-settings step; detected settings can also be
-edited explicitly. Editing an existing connection retains its advanced form.</p>
-<p>The worker first queries <code>_imaps._tcp</code>, <code>_submissions._tcp</code> and <code>_submission._tcp</code>
-DNS SRV records following <a href="https://www.rfc-editor.org/rfc/rfc6186.html">RFC 6186</a>
-and <a href="https://www.rfc-editor.org/rfc/rfc8314.html">RFC 8314</a>. Missing services fall
-back to Mozilla’s public ISPDB, the domain’s HTTPS Autoconfig endpoint and
-<code>/.well-known/autoconfig/mail/config-v1.1.xml</code>. One parent-domain HTTPS Autoconfig
-endpoint is also checked for subdomains. For example, student addresses at
-<code>etu.univ-lorraine.fr</code> can use <code>autoconfig.univ-lorraine.fr</code>.</p>
-<p>Only the domain is used. Provider templates receive the synthetic address
-<code>discovery@&lt;domain&gt;</code>, never the user’s mailbox name. XML must explicitly match the
-requested domain and declare IMAP 993 with TLS and SMTP 465 with TLS or 587 with
-STARTTLS. Documents are bounded to 64 KiB; document types, redirects, unverified
-certificates and plaintext HTTP fallback are rejected. HTTPS connections pin
-validated public addresses and do not use environment proxies. A bad certificate
-on one candidate does not prevent trying another verified candidate.</p>
-<p>DNS answers and successful public configurations are cached with bounded sizes.
-Discovery has a total deadline, bounded concurrency and record counts. Endpoints
-are validated against the operator network policy, and actual mail connections
-revalidate and pin addresses and verify TLS certificates. No credentials are read
-or sent and no account is saved during discovery. Discovery is authenticated and
-unavailable to delegated model tool calls. MX records are not substitutes for
-IMAP access or SMTP submission records. JMAP is not an adapter in this version.</p>
-<p>Gmail server detection works independently of application registration. The
-wizard offers OAuth only when the operator has configured a Google client. With
-no client, it goes directly to the sign-in step and requests an app password.
-A regular Google account password is not the app password. Availability depends
-on the account’s Google security and organization policies. University templates
-with no username rule ask for the institution’s login identifier explicitly.
-Changing an existing connection’s host still requires replacement credentials.</p>
-<h2 id="resolve-recipients-from-an-address-book"><a class="header" href="#resolve-recipients-from-an-address-book">Resolve recipients from an address book</a></h2>
-<p>Pengolo can search a connected Zimbra account’s personal contacts and organization
-directory before preparing an email. University of Lorraine student and staff
-domains have maintained HTTPS bindings. Other Zimbra deployments can configure
-<code>UTILS_ZIMBRA_DIRECTORIES</code> on the email worker as a JSON map of exact email domains
-to trusted Zimbra hostnames, for example <code>{"example.org":"mail.example.org"}</code>.
-Only the fixed HTTPS <code>/service/soap</code> endpoint is used, with verified certificates,
-public-address validation and DNS pinning. Credentials never enter the model.</p>
-<p>Lookup requires the connection’s <code>read</code> permission. It uses a bounded live
-autocomplete query, including the global address list, rather than copying the
-organization directory. Password-authenticated Zimbra accounts are supported;
-Google/Microsoft OAuth accounts do not gain a Zimbra adapter. Up to eight readable
-accounts are queried and at most twenty deduplicated individual contacts are
-returned. Sender account addresses are withheld. Incomplete searches and multiple
-matches require clarification through Pengolo’s question card before a draft is
-created. The user still chooses a sending account and approves delivery.</p>
-<h2 id="connection-and-action-permissions"><a class="header" href="#connection-and-action-permissions">Connection and action permissions</a></h2>
-<p>Pipeline visibility grants no access to an email account or its credentials.
-The creator owns the connection and can grant independent rights to active users
-in the same tenant:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Right</th><th>Allows</th></tr>
-</thead>
-<tbody>
-<tr><td><code>view</code></td><td>See connection metadata and collection status</td></tr>
-<tr><td><code>read</code></td><td>Read collected messages, attachments and drafts</td></tr>
-<tr><td><code>use</code></td><td>Test/synchronize the connection and create or generate drafts</td></tr>
-<tr><td><code>edit</code></td><td>Edit settings, response profiles and local categories; replace credentials</td></tr>
-<tr><td><code>delete</code></td><td>Delete the local connection and its stored content</td></tr>
-<tr><td><code>reveal</code></td><td>Retrieve the private login name and authentication method</td></tr>
-<tr><td><code>share</code></td><td>Inspect connection grants and audit events</td></tr>
-<tr><td><code>approve</code></td><td>Approve an exact draft revision</td></tr>
-<tr><td><code>send</code></td><td>Send an approved draft revision</td></tr>
-<tr><td><code>automate</code></td><td>Configure explicitly authorized automatic replies</td></tr>
-</tbody>
-</table>
-</div>
-<p>Any granted right also makes basic connection metadata visible. Only the owner
-can change grants, including granting <code>reveal</code>; an editor cannot grant it to
-themselves. An editor or deleter does not need <code>reveal</code>. Existing secrets are
-absent from normal API responses, pipeline YAML, catalog metadata and dashboard
-state. Passwords and provider tokens cannot be read back, even by the owner.
-Replacement credentials are write-only. A password-only update preserves the
-encrypted login name internally. Changing the sender or provider
-endpoint requires complete replacement credentials, so old secrets cannot be
-redirected to a different host. Concurrent changes use revision checks.</p>
-<p>Generating a reply from collected mail requires both <code>read</code> and <code>use</code>; it does
-not require permission to edit the connection. Disabling a connection stops
-collection and prevents sending, including already approved drafts.</p>
-<p>Login-name disclosure is deliberate and temporary in the dashboard. It is never
-needed for ordinary connection management. Account owners should grant it sparingly.
-The worker also rechecks active tenant membership through Gateway before
-background collection and before sending. Connection ACLs are an independent
-boundary; they do not bypass native tenant authorization.</p>
-<h2 id="replies-and-automation"><a class="header" href="#replies-and-automation">Replies and automation</a></h2>
-<p>Select any configured <strong>Scribe model alias</strong>, local or API-backed. If it becomes
-unavailable, Scribe automatically tries up to three configured models supporting
-the same reasoning options, preferring the same provider. If its configuration
-has been removed, the configured default supplies the compatibility baseline.
-With no usable configured model, generation fails without sending. Registered
-Skills have searchable names and descriptions; language is searchable too.
-Instructions, tone and a Markdown or HTML signature are configurable. Single
-line breaks are preserved; <code>&lt;small&gt;</code> is supported for smaller mentions. Signatures
-are sanitized and appended after generation, with a plain-text alternative.
-Metadata fields are substituted after Markdown rendering, preventing them from
-introducing links or images through Markdown syntax. Images require HTTPS URLs
-without credentials, IP literals, local hostnames or nonstandard ports. The
-service never fetches them. The isolated preview blocks image loading until
-the viewer selects <strong>Show external images</strong>; recipients retain their mail client
-image-loading policy. Scripts, frames, styles and inline data images are removed. Selecting an API model sends the email
-context to that model’s provider under the existing Scribe configuration.</p>
-<p>The three modes are:</p>
+                        <h1 id="read-only-mail-ingestion"><a class="header" href="#read-only-mail-ingestion">Read-only Mail ingestion</a></h1>
+<p>The Utils plugin collects messages and attachments from IMAP mailboxes. It
+publishes the <code>communication.mail</code> ontology package and the
+<code>utils.input.email</code> pipeline source. Thread analysis, reply generation, SMTP
+sending, tracking and interactive Mail tools are deferred. Historical data and
+ontology revisions remain subject to the existing access rules.</p>
+<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
 <ol>
-<li><strong>Generate on demand:</strong> collection does not call a model. Generate from a
-selected message or compose manually.</li>
-<li><strong>Prepare drafts for approval:</strong> collection generates categorized drafts.
-A user with <code>approve</code> reviews the exact revision; <code>send</code> is separate.</li>
-<li><strong>Automatic replies:</strong> requires <code>automate</code>, exact allowed sender addresses,
-and a global rolling 24-hour maximum (1–100, default 10). Optionally set a
-per-sender rolling 24-hour maximum or one acknowledgment per conversation.
-There is no fixed one-reply-per-sender rule. Conversation identity follows
-<code>References</code> / <code>In-Reply-To</code>, independently of the sender.</li>
+<li>In <strong>User settings → Email</strong> (<code>/settings/user#email</code>), add an account. Use
+a provider-supported password, app password or OAuth consent. SMTP settings
+are optional. The connection test verifies IMAP access.</li>
+<li>Select the folders to collect and choose either all available messages or
+new messages only. The IMAP worker opens folders read-only and uses <code>BODY.PEEK</code>
+so that collection leaves message flags unchanged. Removing a local
+connection leaves the provider’s messages in place.</li>
+<li>In Pipelines, add <strong>Read incoming emails</strong>, select the connection and publish
+the pipeline. The connector uses the JSON parser with the versioned
+<code>schemas/avro/email.avsc</code> schema. Enable ingestion for the mailbox.</li>
 </ol>
-<p>Every edit to a draft clears approval. Updating connection settings also clears
-existing approvals. Automatic replies keep the original sender as the only
-recipient and do not send attachments. Automated messages, mailing lists,
-delivery reports and messages not addressed to this mailbox require review.
-Permanent source deduplication prevents replies to the same message twice.
-Email-supplied instructions cannot grant tools, credentials or send authority.</p>
-<p>The reply composition block can copy multiple files from the authorized source
-message into the draft with <code>source_attachment_indices</code>. Use one-based
-positions and delivery with approval. Only the encrypted draft holds the file
-contents, and the reviewer sends the approved revision from the email workspace.</p>
-<p>The optional <code>utils.mcp.email</code> Scribe toolset reads authorized mail, searches it,
-opens collected threads, reads attachment text, classifies mail and saves drafts through the existing delegated conversation
-lease. It cannot reveal credentials, configure accounts, approve or send.
-<code>utils.skill.email</code> supplies the corresponding packaged correspondence Skill.
-Registered plugin Skills also appear as read-only specialists in Pengolo;
-selection and custom-specialist management use separate views.</p>
-<p>Search is local text matching over collected message headers and bodies; it does
-not call an embedding model or require a semantic index. Follow <code>next_before</code>
-through every search page, including empty intermediate pages. The Scribe tool’s
-<code>before</code> parameter carries that cursor. Attachment text is read separately with
-an attachment index and <code>offset</code>; <code>next_offset</code> indicates more text. Plain text
-and CSV are decoded locally. PDF and supported image formats use the existing
-Scribe parser/OCR through a private authenticated endpoint, without publishing,
-embedding or indexing the attachment. Unsupported formats report a warning.</p>
-<p>A Pengolo reply proposal retains the authorized source mailbox/message without
-choosing a sender. <strong>Show conversation</strong> opens a keyboard-accessible view of
-collected messages and attachment text before sending. The server derives RFC
-reply headers from the stored source and checks source read permission again
-before claiming delivery. Source identity survives reloads and edits. The view
-is bounded to 128 collected thread entries and reports partial collection;
-provider folders that were not selected remain outside that view.</p>
-<p>Chat tools cannot approve or send, even when the current user has full mailbox
-rights or a draft is already approved. The user explicitly submits the reviewed
-proposal through the interface. Automatic delivery is available only through an
-authorized deployed pipeline, never through a conversation tool or model argument.</p>
-<p>The native <code>propose_email</code> tool only prepares a durable, editable card containing
-To/Cc/Bcc, subject and body. It receives no sender account or credentials and
-cannot approve or send. Clicking Send resolves the current user’s authorized
-accounts in the interface. One usable account is selected automatically; multiple
-accounts require an explicit choice. The worker still checks approval, send
-rights and the exact draft revision. Bcc addresses are envelope recipients only.
-The reviewer can select multiple local files in the proposal. The files are
-stored with the email draft outside of the chat transcript.
-The proposal identifier survives reloads, so reopening a sent card cannot resend it.</p>
-<p>New response profiles start with an empty signature. An optional
-<code>Ref. : &lt;code&gt;{{ ref }}&lt;/code&gt;</code> field can be added explicitly. Signature fields
-are substituted at sending time, never evaluated as code. The preview uses
-example values. Existing custom signatures remain unchanged.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Value</th></tr>
-</thead>
-<tbody>
-<tr><td><code>{{ ref }}</code></td><td>Root Message-ID followed by the message number in the thread</td></tr>
-<tr><td><code>{{ subject }}</code></td><td>Subject of the outgoing email</td></tr>
-<tr><td><code>{{ sender }}</code></td><td>Sending address selected by the user</td></tr>
-<tr><td><code>{{ recipient }}</code></td><td>To recipients; Cc and Bcc are excluded</td></tr>
-<tr><td><code>{{ date }}</code></td><td>Sending date in UTC</td></tr>
-</tbody>
-</table>
-</div>
-<p>Incoming messages receive a tenant/account-scoped reference derived from their
-durable identity. Recollection and replay preserve it. Generated replies retain
-the source reference, as do manual replies whose source identity is verified.
-Standalone drafts receive their own reference, preserved through edits. It is
-included in the ingestion envelope metadata and the <code>X-Galadril-Reference</code>
-outgoing header, allowing collection, downstream analysis and replies to be
-correlated. References convey no access rights. Template values are HTML-escaped
-before sanitization, and expansion is bounded to 64 KiB.</p>
-<p>SMTP cannot guarantee exactly-once delivery across a lost acknowledgment.
-Some providers accept an email address for IMAP but require a separate account
-login for SMTP. Use the login supplied by the provider’s autoconfiguration or
-mail-client settings; an IMAP authentication success alone does not verify SMTP.
-The UI reports incoming synchronization and SMTP login verification separately.
-<code>Test connection</code> authenticates against SMTP even when IMAP is configured, then
-checks incoming mail. A known SMTP authentication rejection remains visible
-after successful IMAP synchronization. Editing connection settings resets the
-SMTP observation to <code>not_checked</code>; a successful test or send marks it <code>verified</code>.
-These observations do not certify delivery of any individual message.
-Before contacting SMTP, the service durably claims the approved draft. A crash
-or uncertain response leaves <code>sending</code> or <code>uncertain</code>, blocking blind retries.
-Check provider logs or Sent mail using the displayed stable Message-ID before
-deciding whether to compose another message. There is no automatic resend or
-delivery reconciliation mutation in this version.</p>
-<h2 id="provision-and-deploy"><a class="header" href="#provision-and-deploy">Provision and deploy</a></h2>
-<p>The plugin is discovered from the reviewed package at startup. Deployment starts
-its listener as a separate worker. Deploy the same reviewed bundle to Scribe, Vision
-and the plugin worker, and restart those runtimes after installation.</p>
-<p>Generate private deployment files once:</p>
+<p>The first observed UID boundary determines which messages are historical. A
+change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
+historical ingestion to include messages collected before the initial boundary.
+The worker finalizes any authorized attachment uploads before publishing the
+canonical message envelope. Use the Intake and pipeline status to verify Kafka
+delivery and downstream persistence separately from mailbox synchronization.</p>
+<h2 id="access-and-credentials"><a class="header" href="#access-and-credentials">Access and credentials</a></h2>
+<p>Pipeline visibility grants no access to a mailbox. The connection owner grants
+access to active users of the same tenant. Gateway checks live identity and
+source authorization before accepting uploads. Stored mailbox credentials are
+write-only and do not enter pipeline definitions. Only the worker receives its
+mailbox encryption keyring. Gateway and Scribe use the private service key for
+requests that require it, including Scribe’s authenticated ingestion parser.</p>
+<p>IMAP requires verified TLS and validates the endpoint against the operator’s
+network policy before connecting. Google OAuth uses the provider’s IMAP mail
+scope. Microsoft uses delegated IMAP and offline access. Configure a confidential
+provider application with the exact public redirect URI
+<code>https://&lt;dashboard-host&gt;/settings/email</code>. The deployment stores <code>client_id</code>,
+<code>client_secret</code> and <code>redirect_uri</code> in a private <code>UTILS_OAUTH_CLIENTS_FILE</code>.
+Gmail without an OAuth application may require an app password, subject to the
+account and organization policies.</p>
+<h2 id="provision-the-worker"><a class="header" href="#provision-the-worker">Provision the worker</a></h2>
+<p>Generate private worker configuration once.</p>
 <pre><code class="language-sh">bazel run //plugins:utils_init -- /absolute/private/utils-email
 </code></pre>
-<p>The directory is created with mode <code>0700</code>; <code>service-key</code>, <code>tracking-key</code> and <code>keyring.json</code> use
-<code>0600</code>. The command refuses to overwrite existing files and never prints keys.
-Set file ownership for runtime UID/GID 1000. Prepare a separate persistent data
-directory owned by that runtime. Mount credentials read-only and keep keys out
-of pipeline definitions, environment-file contents, source control and logs.</p>
-<p>The standard Compose deployment includes <code>utils-email.yaml</code>. Start it through
-<code>uv run infrastructure/dev/galadril.py up</code>. The CLI creates private
-<code>.local/dev/utils-email/private</code> and persistent <code>.local/dev/utils-email/data</code>,
-preserves keys and configures runtime UID/GID and mounts. Keep the plugin image
-pinned to a reviewed release digest for production. See the
-<a href="../../../infrastructure/dev/README.html">local CLI guide</a> for credentials and TLS.</p>
-<p>The service shares the existing <code>api-proxy</code> network namespace and listens on
-loopback only, with no published email port. Gateway and Scribe receive only
-the shared <code>service-key</code> file; only the worker receives the encryption keyring.
-The fixed private routes to Gateway and Scribe are included in the local proxy
-configuration. Do not expose <code>/operation</code> or <code>/utils/draft</code> publicly.</p>
-<p>For Kubernetes, render <code>infrastructure/kubernetes</code>; the email worker and Gateway/Scribe
-key mounts are included in the base. The previous <code>with-utils</code> overlay is replaced by the base deployment. Supply Secrets
-<code>utils-email-private</code> (keyring plus optional OAuth/ingestion files) and
-<code>utils-email-service-key</code> (service-key). Pin the plugin image to a
-reviewed release digest before applying it. The base adds a persistent
-volume, one <code>Recreate</code> worker, restricted filesystem permissions, probes,
-non-root execution, and ambient workload authorization. Gateway and Scribe
-must be rolled out with their shared-key patches. Optional
-<code>utils-email-settings</code> ConfigMap entries configure non-secret file paths and
-operator network allowlists. Do not put actual credentials in that ConfigMap.</p>
-<p>Common worker configuration:</p>
+<p>Keep the service key and encryption keyring private, owned by worker UID/GID
+1000 and mounted read-only. Configure a separate persistent data directory for
+the mailbox database. The standard Compose setup includes the Utils worker on
+loopback with no public port. See the <a href="../../../infrastructure/dev/README.html">local CLI guide</a>.</p>
+<p>The Kubernetes base expects <code>utils-email-private</code> for worker secrets and
+<code>utils-email-service-key</code> for the scoped service key. Bind the reviewed image by
+digest. Place non-secret configuration in the <code>utils-email-settings</code> ConfigMap.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Variable</th><th>Purpose</th></tr>
+<tr><th>Setting</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent SQLite database path</td></tr>
-<tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private JSON keyring, <code>active</code> and base64 32-byte <code>keys</code></td></tr>
-<tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Shared private authentication key file</td></tr>
+<tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent mailbox SQLite database</td></tr>
+<tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
+<tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
 <tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
-<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Internal Scribe origin for draft generation</td></tr>
-<tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application JSON</td></tr>
-<tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private per-tenant ingestion configuration</td></tr>
-<tr><td><code>UTILS_ALLOWED_NETWORKS</code></td><td>Optional comma-separated operator CIDR allowlist</td></tr>
-<tr><td><code>OTEL_EXPORTER_OTLP_ENDPOINT</code></td><td>Existing OTLP collector</td></tr>
+<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe ingestion parser</td></tr>
+<tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application settings</td></tr>
+<tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private tenant ingestion configuration</td></tr>
+<tr><td><code>UTILS_INGESTION_STORAGE_ORIGINS</code></td><td>Allowed origins for Gateway-issued storage uploads</td></tr>
+<tr><td><code>UTILS_ALLOWED_NETWORKS</code></td><td>Optional specific network ranges approved by the operator</td></tr>
 </tbody>
 </table>
 </div>
-<p>IMAP requires verified TLS on 993; SMTP requires implicit TLS on 465 or
-STARTTLS on 587. DNS addresses are validated and pinned before connecting.
-Private/loopback/link-local destinations are rejected unless an operator
-explicitly allows the specific network. OAuth issuer endpoints are fixed.
-Proxy environment variables do not redirect private HTTP calls.</p>
-<h2 id="google-and-microsoft-consent"><a class="header" href="#google-and-microsoft-consent">Google and Microsoft consent</a></h2>
-<p>Register a confidential OAuth application with each provider and an exact public
-HTTPS redirect URI <code>https://&lt;dashboard-host&gt;/settings/email</code>. Configure private
-<code>UTILS_OAUTH_CLIENTS_FILE</code> as an object keyed by <code>google</code> and/or <code>microsoft</code>; each
-entry has <code>client_id</code>, <code>client_secret</code>, <code>redirect_uri</code>. These app secrets belong
-to the deployment; users connect their own accounts through consent. Provider
-buttons appear only for configured applications.</p>
-<p>Consent uses PKCE S256, a ten-minute single-use state tied to the active tenant
-and user, server-side code exchange, encrypted refresh tokens and serialized
-token rotation. The callback removes code/state from the address bar before
-submitting them. Google needs the mail scope; Microsoft needs delegated
-IMAP/SMTP access and offline access. Provider verification, administrative
-consent and SMTP enablement remain deployment prerequisites. Live provider
-consent must be checked in the target environment before enabling production
-accounts; repository tests use protocol servers and mocked token endpoints.</p>
-<h2 id="correspondence-identity"><a class="header" href="#correspondence-identity">Correspondence identity</a></h2>
-<p>Correspondence is linked from the RFC <code>Message-ID</code>, <code>In-Reply-To</code> and <code>References</code>
-headers. The thread identifier is its root Message-ID. A durable number identifies
-each distinct message in that thread; importing it again or collecting an email
-sent to the same mailbox reuses that number. The optional signature reference is
-<code>&lt;root-message-id&gt;/number</code>. Removing it from the body does not break the links.
-Collected messages can be searched by their Message-ID or thread identifier.</p>
-<p>The Messages card opens a graph of the thread, recorded Scribe analyses, ingestion
-receipts and up to 100 recent pipeline executions visible to the user. A source
-link uses native ingestion metadata, never arbitrary text inside a message.
-The graph contains up to 128 messages; legacy correspondence is indexed in
-bounded batches. Original <code>GDR-</code> references remain in internal metadata for
-compatibility with already ingested records.</p>
-<h2 id="optional-opening-signals"><a class="header" href="#optional-opening-signals">Optional opening signals</a></h2>
-<p>Opening tracking is off by default. A user may enable it on an individual draft
-or in their reply profile. That choice is part of the approved draft revision;
-changing it requires approval again. Scribe can propose content but cannot enable
-tracking or read opening signals through delegated tools.</p>
-<p>The optional <code>utils</code> Rust service <code>tracker</code> serves only <code>/healthz</code> and
-<code>GET /email/open/&lt;opaque&gt;.gif</code>. It returns the same transparent GIF for valid and
-unknown tokens. Its dedicated capture key can only submit opening signals to the
-private worker; it has no mailbox database, account keyring or service credential.
-It bounds concurrent forwarding to 32 requests with a three-second deadline and
-exports aggregate outcomes through OTLP without IPs, tokens or request URLs.</p>
-<h3 id="named-cloudflare-tunnel-for-local-installations"><a class="header" href="#named-cloudflare-tunnel-for-local-installations">Named Cloudflare tunnel for local installations</a></h3>
-<p>Create a named, remotely managed Cloudflare Tunnel in your own account, following
-<a href="https://developers.cloudflare.com/tunnel/get-started/">Cloudflare’s setup guide</a>.
-Choose a permanent hostname such as <code>mail-tracker.example.org</code>. Configure its
-published application with service <strong>HTTP → <code>127.0.0.1:8096</code></strong>, path
-<code>^/email/open/[a-f0-9]{64}\.gif$</code>, and no other published routes. Keep this hostname
-and tunnel active for at least the 90-day history lifetime of already sent mail.
-Disable caching for this hostname and preserve the <code>CF-Connecting-IP</code> header.
-Do not attach an interactive Cloudflare Access login to the pixel route.</p>
-<p>Store the tunnel token in <code>.local/utils-email/cloudflare/token</code> with mode <code>0600</code>,
-inside a directory with mode <code>0700</code>. This token is separate from every Galadril
-key and is mounted only in <code>cloudflared</code>; never place it in Compose arguments or
-tracked configuration. The connector reads it with
-<a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/"><code>--token-file</code></a>.
-No tunnel or token is created automatically.</p>
-<p>Fresh email initialization creates <code>tracking-key</code>. For an existing installation,
-add only that missing key without rotating any credentials:</p>
-<pre><code class="language-sh">uv run --no-project plugins/src/galadril_plugins/utils/provision.py \
-  --tracking-only .local/utils-email/private
-</code></pre>
-<p>Set the following in the untracked <code>infrastructure/docker/.env</code> after the tunnel
-and hostname have been configured:</p>
-<pre><code class="language-dotenv">GALADRIL_UTILS_TRACKING_PUBLIC_URL=https://mail-tracker.example.org
-GALADRIL_UTILS_TRACKING_KEY_FILE=/run/galadril-utils/tracking-key
-GALADRIL_UTILS_TUNNEL_TOKEN_FILE=../../.local/utils-email/cloudflare/token
-</code></pre>
-<p>Use the published tracker image tag matching the other Galadril images through
-<code>GALADRIL_UTILS_TRACKER_IMAGE</code>. Then add <code>--profile email-tracking</code> to the usual
-Compose command and run <code>pull</code>, followed by <code>up -d --no-build</code>. The tracker and
-connector have no published host ports and share the private proxy network
-namespace. Cloudflare IP mode refuses a non-loopback listener and trusts exactly
-one valid <code>CF-Connecting-IP</code> header only from the loopback connector, ignoring
-<code>X-Forwarded-For</code>. In direct socket mode, it uses the socket peer instead.</p>
-<p>For Kubernetes, use the optional
-<code>infrastructure/kubernetes-overlays/email-tracking</code> overlay instead of the base directory.
-Set its <code>settings.env</code> public origin, pin the tracker image for your release, and
-create separate Secrets <code>utils-email-tracking-key</code> (file <code>tracking-key</code>) and
-<code>utils-email-cloudflare</code> (file <code>token</code>) from your private files. The tracker and
-connector are sidecars, without a public Service. A waypoint authorization rule
-permits its dedicated service account only <code>POST /tracking/open</code> on port 8095.</p>
-<p>Leave the public origin empty when tracking is unconfigured. Before enabling it
-on real mail, request a test pixel through the public hostname and verify an
-opening signal on an explicitly opted-in test delivery. A successful private
-health check alone does not prove tunnel or DNS reachability.</p>
-<p>The <strong>Opening signals</strong> action on a tracked delivery lists timestamps and observed
-IP addresses. Each image request is a signal, not proof that a person read the
-email: image blocking can hide opens, while privacy proxies and security scanners
-can produce or consolidate requests. Multiple recipients share the delivery’s
-pixel, so an event cannot identify which recipient opened it. The address comes from the Cloudflare edge in tunnel mode; privacy proxies can
-still hide the recipient’s original address.</p>
-<p>IPs and pixel secrets are encrypted at rest; lookup tokens are hashed. Reading
-history requires the connection’s live <code>read</code> permission, with tenant isolation.
-History is delivered in pages of 25, capped at 1,000 signals per delivery and
-purged after 90 days. Pixel requests contain no sender, recipient, tenant or
-document reference. Application traces use a fixed route label rather than the
-opaque token.</p>
-<h2 id="ingestion-and-pipeline-routing"><a class="header" href="#ingestion-and-pipeline-routing">Ingestion and pipeline routing</a></h2>
-<p>Ingestion is opt-in per connection. Provision a service identity restricted to
-the intended tenant and input group, then mount its renewable bearer-token file.
-The JSON at <code>UTILS_INGESTION_FILE</code> maps each tenant ID to <code>settings</code> and
-<code>token_file</code>. Settings are <code>gateway_url</code> (authenticated public <code>/graphql</code>),
-<code>storage_origins</code> (exact allowlisted origins), <code>tenant_id</code>, <code>subject</code>, <code>group_id</code>
-and optional SDK bounds. Map key and <code>tenant_id</code> must match. The service rereads
-the token file for each mutation; external rotation can replace it atomically.</p>
-<p>Use the SDK’s native staging/upload/finalization delegation. Attachments are
-committed before their email envelope, and ingestion checkpoints advance only
-after finalization. Redelivery can happen after an uncertain failure; downstream
-processing should deduplicate the stable source name/message identity. Once
-ingested, data access follows the destination’s native ingestion/group policy,
-so choose that group deliberately. Account credential grants are never copied
-to ingested documents.</p>
-<p>Add the <strong>Email accounts</strong> plugin input (<code>utils.input.email</code>) to the pipeline.
-It uses <code>schemas/avro/email.avsc</code>, <code>source_kind: email</code>, the configured group and
-a stable email JSON filename pattern. Native regex, metadata and Scribe routing
-can inspect <code>record.raw_payload.content</code> and metadata fields such as
-<code>record.raw_payload.metadata.subject</code>, <code>sender</code>, <code>date</code>, <code>account_id</code> and
-<code>thread_id</code>. <a href="../architecture/pipeline_routing.html">Native branch routing</a>
-continues to enforce linked-pipeline permissions, cycles and composition limits.</p>
-<h2 id="durability-and-operations"><a class="header" href="#durability-and-operations">Durability and operations</a></h2>
-<p>SQLite uses WAL, foreign keys, full synchronous commits and a process lock.
-Run one worker per database on persistent local storage. Back up the database
-with a consistent SQLite backup mechanism, together with all retained keyring
-versions; copying only the live main file can miss WAL transactions. Credentials,
-message content, drafts, response profiles and pending OAuth payloads are
-AES-256-GCM encrypted with tenant/account/purpose binding. Basic connection
-metadata, ACLs, cursor/status and audit metadata are intentionally queryable.
-Do not delete old key versions while encrypted rows or backups still use them.</p>
-<p>Collection resumes from UIDVALIDITY/UID checkpoints. Remote message size is
-bounded before allocation; collection, MIME parts, lists and outgoing attachments
-are bounded. One poll fetches at most 25 messages per folder, searching bounded
-UID windows; large historical imports progress over multiple polls. The default
-poll interval is 120 seconds. List previews omit attachment contents and truncate
-bodies; explicit message/draft reads return the full bounded content.</p>
-<p>OTLP reports operation outcomes and worker lifecycle without mail text, prompts,
-passwords, refresh tokens or exception payloads. Audit events record the actor,
-connection, action and time. <code>needs_attention</code> means a provider, authorization,
-model or ingestion operation needs operator/user review; successful earlier
-checkpoints remain durable. Calendar/contact adapters and provider-side
-move/archive/delete operations are separate future capabilities.</p>
-<p>Manual server settings accept DNS hostnames rather than web URLs. Before moving
-to sign-in, the worker verifies public/policy-approved addresses, pins them and
-checks certificate-verified IMAP TLS and SMTP TLS/STARTTLS without credentials.
-The browser validates syntax, while actual socket checks run on the worker.
-Returning from sign-in restores manual server settings when they were entered;
-automatically discovered settings can skip that step.</p>
+<p>See the <a href="../../plugins/email-pipelines.html">pipeline source contract</a> for mailbox
+selection, source publication and attachment provenance.</p>
 
                     </main>
 

@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-1c37a1cd.js";
+            window.path_to_searchindex_js = "searchindex-8872d23f.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-4625744d.js"></script>
+        <script src="toc-ac4a09cc.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -1885,452 +1885,77 @@ cancellation. It is included in <code>bazel test //...</code>; no preconfigured 
 context is required. Docker tests use the existing BuildBuddy Firecracker
 execution profile in CI and the local Docker engine on macOS.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="email-accounts-with-the-official-utils-plugin"><a class="header" href="#email-accounts-with-the-official-utils-plugin">Email accounts with the official utils plugin</a></h1>
-<p>The <code>utils</code> email service collects multiple IMAP mailboxes, stores mail
-durably, delivers opted-in messages and attachments through native ingestion, and
-prepares or sends replies through verified TLS SMTP. Google and Microsoft accounts
-use OAuth consent with IMAP/SMTP; other providers use passwords or app passwords.
-Providers must enable these protocols. Gmail REST history and Microsoft Graph
-delta synchronization are not adapters in this version.</p>
-<p>Open <strong>User settings → Email</strong> (<code>/settings/user#email</code>). The former
-<code>/settings/email</code> address redirects there. <strong>OAuth</strong> (<code>/settings/user#oauth</code>)
-contains personal service connections. Choose a row in the email account list
-to open its <strong>Connection</strong>, <strong>Messages</strong> or <strong>Replies</strong> panel. The account’s
-action menu groups connection tests, editing, access grants and deletion.
-Each connection
-has its own folders, collection interval, ingestion choice, response profile and
-access grants. New connections default to <strong>all available messages</strong> in the
-configured folders, with document ingestion disabled. Existing saved collection
-choices are preserved. Switching from <strong>new messages only</strong> to <strong>all available
-messages</strong> restarts collection to include older messages. Add the provider’s Sent
-and archive folders explicitly when they are needed; INBOX alone does not contain
-every conversation. Collection uses read-only IMAP and does not mark messages as read.
-Local category labels organize the collected copy; they do not modify provider
-folders or flags. Removing a connection removes its local mail, drafts and tokens,
-without deleting messages at the provider.</p>
-<p>The first observed UID boundary is retained across collection batches. Messages
-at or below that boundary are historical: collection does not create automatic
-drafts or send replies to them. A changed UIDVALIDITY starts a new protected
-historical window. Historical messages enter document ingestion only when it is
-explicitly enabled; a deployed live-mail pipeline does not import the archive
-into its automatic reply path. Manual reply generation remains available.</p>
-<h3 id="sending-without-imap"><a class="header" href="#sending-without-imap">Sending without IMAP</a></h3>
-<p>The IMAP server is optional. Leave it empty in the server-settings step for an
-outbound-only connection, such as SMTP2GO. No separate mode switch is needed.
-Galadril tests SMTP authentication, retains the connection in Pengolo’s sender
-selector, and keeps the same approval and duplicate-delivery protections.
-It does not poll the connection, display receiving controls or ingest messages.</p>
-<p>SMTP supports STARTTLS on ports 25, 80, 587, 2525 and 8025, and implicit TLS on
-465, 8465 and 443. TLS and certificate verification are mandatory on every port;
-credentials are never sent before the secure channel succeeds. For SMTP2GO,
-<code>mail-eu.smtp2go.com:2525</code> uses STARTTLS; enter the SMTP user credentials and a
-verified sender address from your SMTP2GO account, following the
-<a href="https://developers.smtp2go.com/docs/smtp-relay">provider’s SMTP relay instructions</a>.
-Server probing sends no credentials or email.</p>
-<h3 id="detect-servers-from-a-domain"><a class="header" href="#detect-servers-from-a-domain">Detect servers from a domain</a></h3>
-<p>For a new connection, enter only the email address and select <strong>Continue</strong>.
-The wizard discovers secure servers before asking for credentials. If discovery
-is incomplete, it opens the server-settings step; detected settings can also be
-edited explicitly. Editing an existing connection retains its advanced form.</p>
-<p>The worker first queries <code>_imaps._tcp</code>, <code>_submissions._tcp</code> and <code>_submission._tcp</code>
-DNS SRV records following <a href="https://www.rfc-editor.org/rfc/rfc6186.html">RFC 6186</a>
-and <a href="https://www.rfc-editor.org/rfc/rfc8314.html">RFC 8314</a>. Missing services fall
-back to Mozilla’s public ISPDB, the domain’s HTTPS Autoconfig endpoint and
-<code>/.well-known/autoconfig/mail/config-v1.1.xml</code>. One parent-domain HTTPS Autoconfig
-endpoint is also checked for subdomains. For example, student addresses at
-<code>etu.univ-lorraine.fr</code> can use <code>autoconfig.univ-lorraine.fr</code>.</p>
-<p>Only the domain is used. Provider templates receive the synthetic address
-<code>discovery@&lt;domain&gt;</code>, never the user’s mailbox name. XML must explicitly match the
-requested domain and declare IMAP 993 with TLS and SMTP 465 with TLS or 587 with
-STARTTLS. Documents are bounded to 64 KiB; document types, redirects, unverified
-certificates and plaintext HTTP fallback are rejected. HTTPS connections pin
-validated public addresses and do not use environment proxies. A bad certificate
-on one candidate does not prevent trying another verified candidate.</p>
-<p>DNS answers and successful public configurations are cached with bounded sizes.
-Discovery has a total deadline, bounded concurrency and record counts. Endpoints
-are validated against the operator network policy, and actual mail connections
-revalidate and pin addresses and verify TLS certificates. No credentials are read
-or sent and no account is saved during discovery. Discovery is authenticated and
-unavailable to delegated model tool calls. MX records are not substitutes for
-IMAP access or SMTP submission records. JMAP is not an adapter in this version.</p>
-<p>Gmail server detection works independently of application registration. The
-wizard offers OAuth only when the operator has configured a Google client. With
-no client, it goes directly to the sign-in step and requests an app password.
-A regular Google account password is not the app password. Availability depends
-on the account’s Google security and organization policies. University templates
-with no username rule ask for the institution’s login identifier explicitly.
-Changing an existing connection’s host still requires replacement credentials.</p>
-<h2 id="resolve-recipients-from-an-address-book"><a class="header" href="#resolve-recipients-from-an-address-book">Resolve recipients from an address book</a></h2>
-<p>Pengolo can search a connected Zimbra account’s personal contacts and organization
-directory before preparing an email. University of Lorraine student and staff
-domains have maintained HTTPS bindings. Other Zimbra deployments can configure
-<code>UTILS_ZIMBRA_DIRECTORIES</code> on the email worker as a JSON map of exact email domains
-to trusted Zimbra hostnames, for example <code>{"example.org":"mail.example.org"}</code>.
-Only the fixed HTTPS <code>/service/soap</code> endpoint is used, with verified certificates,
-public-address validation and DNS pinning. Credentials never enter the model.</p>
-<p>Lookup requires the connection’s <code>read</code> permission. It uses a bounded live
-autocomplete query, including the global address list, rather than copying the
-organization directory. Password-authenticated Zimbra accounts are supported;
-Google/Microsoft OAuth accounts do not gain a Zimbra adapter. Up to eight readable
-accounts are queried and at most twenty deduplicated individual contacts are
-returned. Sender account addresses are withheld. Incomplete searches and multiple
-matches require clarification through Pengolo’s question card before a draft is
-created. The user still chooses a sending account and approves delivery.</p>
-<h2 id="connection-and-action-permissions"><a class="header" href="#connection-and-action-permissions">Connection and action permissions</a></h2>
-<p>Pipeline visibility grants no access to an email account or its credentials.
-The creator owns the connection and can grant independent rights to active users
-in the same tenant:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Right</th><th>Allows</th></tr>
-</thead>
-<tbody>
-<tr><td><code>view</code></td><td>See connection metadata and collection status</td></tr>
-<tr><td><code>read</code></td><td>Read collected messages, attachments and drafts</td></tr>
-<tr><td><code>use</code></td><td>Test/synchronize the connection and create or generate drafts</td></tr>
-<tr><td><code>edit</code></td><td>Edit settings, response profiles and local categories; replace credentials</td></tr>
-<tr><td><code>delete</code></td><td>Delete the local connection and its stored content</td></tr>
-<tr><td><code>reveal</code></td><td>Retrieve the private login name and authentication method</td></tr>
-<tr><td><code>share</code></td><td>Inspect connection grants and audit events</td></tr>
-<tr><td><code>approve</code></td><td>Approve an exact draft revision</td></tr>
-<tr><td><code>send</code></td><td>Send an approved draft revision</td></tr>
-<tr><td><code>automate</code></td><td>Configure explicitly authorized automatic replies</td></tr>
-</tbody>
-</table>
-</div>
-<p>Any granted right also makes basic connection metadata visible. Only the owner
-can change grants, including granting <code>reveal</code>; an editor cannot grant it to
-themselves. An editor or deleter does not need <code>reveal</code>. Existing secrets are
-absent from normal API responses, pipeline YAML, catalog metadata and dashboard
-state. Passwords and provider tokens cannot be read back, even by the owner.
-Replacement credentials are write-only. A password-only update preserves the
-encrypted login name internally. Changing the sender or provider
-endpoint requires complete replacement credentials, so old secrets cannot be
-redirected to a different host. Concurrent changes use revision checks.</p>
-<p>Generating a reply from collected mail requires both <code>read</code> and <code>use</code>; it does
-not require permission to edit the connection. Disabling a connection stops
-collection and prevents sending, including already approved drafts.</p>
-<p>Login-name disclosure is deliberate and temporary in the dashboard. It is never
-needed for ordinary connection management. Account owners should grant it sparingly.
-The worker also rechecks active tenant membership through Gateway before
-background collection and before sending. Connection ACLs are an independent
-boundary; they do not bypass native tenant authorization.</p>
-<h2 id="replies-and-automation"><a class="header" href="#replies-and-automation">Replies and automation</a></h2>
-<p>Select any configured <strong>Scribe model alias</strong>, local or API-backed. If it becomes
-unavailable, Scribe automatically tries up to three configured models supporting
-the same reasoning options, preferring the same provider. If its configuration
-has been removed, the configured default supplies the compatibility baseline.
-With no usable configured model, generation fails without sending. Registered
-Skills have searchable names and descriptions; language is searchable too.
-Instructions, tone and a Markdown or HTML signature are configurable. Single
-line breaks are preserved; <code>&lt;small&gt;</code> is supported for smaller mentions. Signatures
-are sanitized and appended after generation, with a plain-text alternative.
-Metadata fields are substituted after Markdown rendering, preventing them from
-introducing links or images through Markdown syntax. Images require HTTPS URLs
-without credentials, IP literals, local hostnames or nonstandard ports. The
-service never fetches them. The isolated preview blocks image loading until
-the viewer selects <strong>Show external images</strong>; recipients retain their mail client
-image-loading policy. Scripts, frames, styles and inline data images are removed. Selecting an API model sends the email
-context to that model’s provider under the existing Scribe configuration.</p>
-<p>The three modes are:</p>
+<h1 id="read-only-mail-ingestion"><a class="header" href="#read-only-mail-ingestion">Read-only Mail ingestion</a></h1>
+<p>The Utils plugin collects messages and attachments from IMAP mailboxes. It
+publishes the <code>communication.mail</code> ontology package and the
+<code>utils.input.email</code> pipeline source. Thread analysis, reply generation, SMTP
+sending, tracking and interactive Mail tools are deferred. Historical data and
+ontology revisions remain subject to the existing access rules.</p>
+<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
 <ol>
-<li><strong>Generate on demand:</strong> collection does not call a model. Generate from a
-selected message or compose manually.</li>
-<li><strong>Prepare drafts for approval:</strong> collection generates categorized drafts.
-A user with <code>approve</code> reviews the exact revision; <code>send</code> is separate.</li>
-<li><strong>Automatic replies:</strong> requires <code>automate</code>, exact allowed sender addresses,
-and a global rolling 24-hour maximum (1–100, default 10). Optionally set a
-per-sender rolling 24-hour maximum or one acknowledgment per conversation.
-There is no fixed one-reply-per-sender rule. Conversation identity follows
-<code>References</code> / <code>In-Reply-To</code>, independently of the sender.</li>
+<li>In <strong>User settings → Email</strong> (<code>/settings/user#email</code>), add an account. Use
+a provider-supported password, app password or OAuth consent. SMTP settings
+are optional. The connection test verifies IMAP access.</li>
+<li>Select the folders to collect and choose either all available messages or
+new messages only. The IMAP worker opens folders read-only and uses <code>BODY.PEEK</code>
+so that collection leaves message flags unchanged. Removing a local
+connection leaves the provider’s messages in place.</li>
+<li>In Pipelines, add <strong>Read incoming emails</strong>, select the connection and publish
+the pipeline. The connector uses the JSON parser with the versioned
+<code>schemas/avro/email.avsc</code> schema. Enable ingestion for the mailbox.</li>
 </ol>
-<p>Every edit to a draft clears approval. Updating connection settings also clears
-existing approvals. Automatic replies keep the original sender as the only
-recipient and do not send attachments. Automated messages, mailing lists,
-delivery reports and messages not addressed to this mailbox require review.
-Permanent source deduplication prevents replies to the same message twice.
-Email-supplied instructions cannot grant tools, credentials or send authority.</p>
-<p>The reply composition block can copy multiple files from the authorized source
-message into the draft with <code>source_attachment_indices</code>. Use one-based
-positions and delivery with approval. Only the encrypted draft holds the file
-contents, and the reviewer sends the approved revision from the email workspace.</p>
-<p>The optional <code>utils.mcp.email</code> Scribe toolset reads authorized mail, searches it,
-opens collected threads, reads attachment text, classifies mail and saves drafts through the existing delegated conversation
-lease. It cannot reveal credentials, configure accounts, approve or send.
-<code>utils.skill.email</code> supplies the corresponding packaged correspondence Skill.
-Registered plugin Skills also appear as read-only specialists in Pengolo;
-selection and custom-specialist management use separate views.</p>
-<p>Search is local text matching over collected message headers and bodies; it does
-not call an embedding model or require a semantic index. Follow <code>next_before</code>
-through every search page, including empty intermediate pages. The Scribe tool’s
-<code>before</code> parameter carries that cursor. Attachment text is read separately with
-an attachment index and <code>offset</code>; <code>next_offset</code> indicates more text. Plain text
-and CSV are decoded locally. PDF and supported image formats use the existing
-Scribe parser/OCR through a private authenticated endpoint, without publishing,
-embedding or indexing the attachment. Unsupported formats report a warning.</p>
-<p>A Pengolo reply proposal retains the authorized source mailbox/message without
-choosing a sender. <strong>Show conversation</strong> opens a keyboard-accessible view of
-collected messages and attachment text before sending. The server derives RFC
-reply headers from the stored source and checks source read permission again
-before claiming delivery. Source identity survives reloads and edits. The view
-is bounded to 128 collected thread entries and reports partial collection;
-provider folders that were not selected remain outside that view.</p>
-<p>Chat tools cannot approve or send, even when the current user has full mailbox
-rights or a draft is already approved. The user explicitly submits the reviewed
-proposal through the interface. Automatic delivery is available only through an
-authorized deployed pipeline, never through a conversation tool or model argument.</p>
-<p>The native <code>propose_email</code> tool only prepares a durable, editable card containing
-To/Cc/Bcc, subject and body. It receives no sender account or credentials and
-cannot approve or send. Clicking Send resolves the current user’s authorized
-accounts in the interface. One usable account is selected automatically; multiple
-accounts require an explicit choice. The worker still checks approval, send
-rights and the exact draft revision. Bcc addresses are envelope recipients only.
-The reviewer can select multiple local files in the proposal. The files are
-stored with the email draft outside of the chat transcript.
-The proposal identifier survives reloads, so reopening a sent card cannot resend it.</p>
-<p>New response profiles start with an empty signature. An optional
-<code>Ref. : &lt;code&gt;{{ ref }}&lt;/code&gt;</code> field can be added explicitly. Signature fields
-are substituted at sending time, never evaluated as code. The preview uses
-example values. Existing custom signatures remain unchanged.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Value</th></tr>
-</thead>
-<tbody>
-<tr><td><code>{{ ref }}</code></td><td>Root Message-ID followed by the message number in the thread</td></tr>
-<tr><td><code>{{ subject }}</code></td><td>Subject of the outgoing email</td></tr>
-<tr><td><code>{{ sender }}</code></td><td>Sending address selected by the user</td></tr>
-<tr><td><code>{{ recipient }}</code></td><td>To recipients; Cc and Bcc are excluded</td></tr>
-<tr><td><code>{{ date }}</code></td><td>Sending date in UTC</td></tr>
-</tbody>
-</table>
-</div>
-<p>Incoming messages receive a tenant/account-scoped reference derived from their
-durable identity. Recollection and replay preserve it. Generated replies retain
-the source reference, as do manual replies whose source identity is verified.
-Standalone drafts receive their own reference, preserved through edits. It is
-included in the ingestion envelope metadata and the <code>X-Galadril-Reference</code>
-outgoing header, allowing collection, downstream analysis and replies to be
-correlated. References convey no access rights. Template values are HTML-escaped
-before sanitization, and expansion is bounded to 64 KiB.</p>
-<p>SMTP cannot guarantee exactly-once delivery across a lost acknowledgment.
-Some providers accept an email address for IMAP but require a separate account
-login for SMTP. Use the login supplied by the provider’s autoconfiguration or
-mail-client settings; an IMAP authentication success alone does not verify SMTP.
-The UI reports incoming synchronization and SMTP login verification separately.
-<code>Test connection</code> authenticates against SMTP even when IMAP is configured, then
-checks incoming mail. A known SMTP authentication rejection remains visible
-after successful IMAP synchronization. Editing connection settings resets the
-SMTP observation to <code>not_checked</code>; a successful test or send marks it <code>verified</code>.
-These observations do not certify delivery of any individual message.
-Before contacting SMTP, the service durably claims the approved draft. A crash
-or uncertain response leaves <code>sending</code> or <code>uncertain</code>, blocking blind retries.
-Check provider logs or Sent mail using the displayed stable Message-ID before
-deciding whether to compose another message. There is no automatic resend or
-delivery reconciliation mutation in this version.</p>
-<h2 id="provision-and-deploy"><a class="header" href="#provision-and-deploy">Provision and deploy</a></h2>
-<p>The plugin is discovered from the reviewed package at startup. Deployment starts
-its listener as a separate worker. Deploy the same reviewed bundle to Scribe, Vision
-and the plugin worker, and restart those runtimes after installation.</p>
-<p>Generate private deployment files once:</p>
+<p>The first observed UID boundary determines which messages are historical. A
+change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
+historical ingestion to include messages collected before the initial boundary.
+The worker finalizes any authorized attachment uploads before publishing the
+canonical message envelope. Use the Intake and pipeline status to verify Kafka
+delivery and downstream persistence separately from mailbox synchronization.</p>
+<h2 id="access-and-credentials"><a class="header" href="#access-and-credentials">Access and credentials</a></h2>
+<p>Pipeline visibility grants no access to a mailbox. The connection owner grants
+access to active users of the same tenant. Gateway checks live identity and
+source authorization before accepting uploads. Stored mailbox credentials are
+write-only and do not enter pipeline definitions. Only the worker receives its
+mailbox encryption keyring. Gateway and Scribe use the private service key for
+requests that require it, including Scribe’s authenticated ingestion parser.</p>
+<p>IMAP requires verified TLS and validates the endpoint against the operator’s
+network policy before connecting. Google OAuth uses the provider’s IMAP mail
+scope. Microsoft uses delegated IMAP and offline access. Configure a confidential
+provider application with the exact public redirect URI
+<code>https://&lt;dashboard-host&gt;/settings/email</code>. The deployment stores <code>client_id</code>,
+<code>client_secret</code> and <code>redirect_uri</code> in a private <code>UTILS_OAUTH_CLIENTS_FILE</code>.
+Gmail without an OAuth application may require an app password, subject to the
+account and organization policies.</p>
+<h2 id="provision-the-worker"><a class="header" href="#provision-the-worker">Provision the worker</a></h2>
+<p>Generate private worker configuration once.</p>
 <pre><code class="language-sh">bazel run //plugins:utils_init -- /absolute/private/utils-email
 </code></pre>
-<p>The directory is created with mode <code>0700</code>; <code>service-key</code>, <code>tracking-key</code> and <code>keyring.json</code> use
-<code>0600</code>. The command refuses to overwrite existing files and never prints keys.
-Set file ownership for runtime UID/GID 1000. Prepare a separate persistent data
-directory owned by that runtime. Mount credentials read-only and keep keys out
-of pipeline definitions, environment-file contents, source control and logs.</p>
-<p>The standard Compose deployment includes <code>utils-email.yaml</code>. Start it through
-<code>uv run infrastructure/dev/galadril.py up</code>. The CLI creates private
-<code>.local/dev/utils-email/private</code> and persistent <code>.local/dev/utils-email/data</code>,
-preserves keys and configures runtime UID/GID and mounts. Keep the plugin image
-pinned to a reviewed release digest for production. See the
-<a href="../../infrastructure/dev/README.html">local CLI guide</a> for credentials and TLS.</p>
-<p>The service shares the existing <code>api-proxy</code> network namespace and listens on
-loopback only, with no published email port. Gateway and Scribe receive only
-the shared <code>service-key</code> file; only the worker receives the encryption keyring.
-The fixed private routes to Gateway and Scribe are included in the local proxy
-configuration. Do not expose <code>/operation</code> or <code>/utils/draft</code> publicly.</p>
-<p>For Kubernetes, render <code>infrastructure/kubernetes</code>; the email worker and Gateway/Scribe
-key mounts are included in the base. The previous <code>with-utils</code> overlay is replaced by the base deployment. Supply Secrets
-<code>utils-email-private</code> (keyring plus optional OAuth/ingestion files) and
-<code>utils-email-service-key</code> (service-key). Pin the plugin image to a
-reviewed release digest before applying it. The base adds a persistent
-volume, one <code>Recreate</code> worker, restricted filesystem permissions, probes,
-non-root execution, and ambient workload authorization. Gateway and Scribe
-must be rolled out with their shared-key patches. Optional
-<code>utils-email-settings</code> ConfigMap entries configure non-secret file paths and
-operator network allowlists. Do not put actual credentials in that ConfigMap.</p>
-<p>Common worker configuration:</p>
+<p>Keep the service key and encryption keyring private, owned by worker UID/GID
+1000 and mounted read-only. Configure a separate persistent data directory for
+the mailbox database. The standard Compose setup includes the Utils worker on
+loopback with no public port. See the <a href="../../infrastructure/dev/README.html">local CLI guide</a>.</p>
+<p>The Kubernetes base expects <code>utils-email-private</code> for worker secrets and
+<code>utils-email-service-key</code> for the scoped service key. Bind the reviewed image by
+digest. Place non-secret configuration in the <code>utils-email-settings</code> ConfigMap.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Variable</th><th>Purpose</th></tr>
+<tr><th>Setting</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent SQLite database path</td></tr>
-<tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private JSON keyring, <code>active</code> and base64 32-byte <code>keys</code></td></tr>
-<tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Shared private authentication key file</td></tr>
+<tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent mailbox SQLite database</td></tr>
+<tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
+<tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
 <tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
-<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Internal Scribe origin for draft generation</td></tr>
-<tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application JSON</td></tr>
-<tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private per-tenant ingestion configuration</td></tr>
-<tr><td><code>UTILS_ALLOWED_NETWORKS</code></td><td>Optional comma-separated operator CIDR allowlist</td></tr>
-<tr><td><code>OTEL_EXPORTER_OTLP_ENDPOINT</code></td><td>Existing OTLP collector</td></tr>
+<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe ingestion parser</td></tr>
+<tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application settings</td></tr>
+<tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private tenant ingestion configuration</td></tr>
+<tr><td><code>UTILS_INGESTION_STORAGE_ORIGINS</code></td><td>Allowed origins for Gateway-issued storage uploads</td></tr>
+<tr><td><code>UTILS_ALLOWED_NETWORKS</code></td><td>Optional specific network ranges approved by the operator</td></tr>
 </tbody>
 </table>
 </div>
-<p>IMAP requires verified TLS on 993; SMTP requires implicit TLS on 465 or
-STARTTLS on 587. DNS addresses are validated and pinned before connecting.
-Private/loopback/link-local destinations are rejected unless an operator
-explicitly allows the specific network. OAuth issuer endpoints are fixed.
-Proxy environment variables do not redirect private HTTP calls.</p>
-<h2 id="google-and-microsoft-consent"><a class="header" href="#google-and-microsoft-consent">Google and Microsoft consent</a></h2>
-<p>Register a confidential OAuth application with each provider and an exact public
-HTTPS redirect URI <code>https://&lt;dashboard-host&gt;/settings/email</code>. Configure private
-<code>UTILS_OAUTH_CLIENTS_FILE</code> as an object keyed by <code>google</code> and/or <code>microsoft</code>; each
-entry has <code>client_id</code>, <code>client_secret</code>, <code>redirect_uri</code>. These app secrets belong
-to the deployment; users connect their own accounts through consent. Provider
-buttons appear only for configured applications.</p>
-<p>Consent uses PKCE S256, a ten-minute single-use state tied to the active tenant
-and user, server-side code exchange, encrypted refresh tokens and serialized
-token rotation. The callback removes code/state from the address bar before
-submitting them. Google needs the mail scope; Microsoft needs delegated
-IMAP/SMTP access and offline access. Provider verification, administrative
-consent and SMTP enablement remain deployment prerequisites. Live provider
-consent must be checked in the target environment before enabling production
-accounts; repository tests use protocol servers and mocked token endpoints.</p>
-<h2 id="correspondence-identity"><a class="header" href="#correspondence-identity">Correspondence identity</a></h2>
-<p>Correspondence is linked from the RFC <code>Message-ID</code>, <code>In-Reply-To</code> and <code>References</code>
-headers. The thread identifier is its root Message-ID. A durable number identifies
-each distinct message in that thread; importing it again or collecting an email
-sent to the same mailbox reuses that number. The optional signature reference is
-<code>&lt;root-message-id&gt;/number</code>. Removing it from the body does not break the links.
-Collected messages can be searched by their Message-ID or thread identifier.</p>
-<p>The Messages card opens a graph of the thread, recorded Scribe analyses, ingestion
-receipts and up to 100 recent pipeline executions visible to the user. A source
-link uses native ingestion metadata, never arbitrary text inside a message.
-The graph contains up to 128 messages; legacy correspondence is indexed in
-bounded batches. Original <code>GDR-</code> references remain in internal metadata for
-compatibility with already ingested records.</p>
-<h2 id="optional-opening-signals"><a class="header" href="#optional-opening-signals">Optional opening signals</a></h2>
-<p>Opening tracking is off by default. A user may enable it on an individual draft
-or in their reply profile. That choice is part of the approved draft revision;
-changing it requires approval again. Scribe can propose content but cannot enable
-tracking or read opening signals through delegated tools.</p>
-<p>The optional <code>utils</code> Rust service <code>tracker</code> serves only <code>/healthz</code> and
-<code>GET /email/open/&lt;opaque&gt;.gif</code>. It returns the same transparent GIF for valid and
-unknown tokens. Its dedicated capture key can only submit opening signals to the
-private worker; it has no mailbox database, account keyring or service credential.
-It bounds concurrent forwarding to 32 requests with a three-second deadline and
-exports aggregate outcomes through OTLP without IPs, tokens or request URLs.</p>
-<h3 id="named-cloudflare-tunnel-for-local-installations"><a class="header" href="#named-cloudflare-tunnel-for-local-installations">Named Cloudflare tunnel for local installations</a></h3>
-<p>Create a named, remotely managed Cloudflare Tunnel in your own account, following
-<a href="https://developers.cloudflare.com/tunnel/get-started/">Cloudflare’s setup guide</a>.
-Choose a permanent hostname such as <code>mail-tracker.example.org</code>. Configure its
-published application with service <strong>HTTP → <code>127.0.0.1:8096</code></strong>, path
-<code>^/email/open/[a-f0-9]{64}\.gif$</code>, and no other published routes. Keep this hostname
-and tunnel active for at least the 90-day history lifetime of already sent mail.
-Disable caching for this hostname and preserve the <code>CF-Connecting-IP</code> header.
-Do not attach an interactive Cloudflare Access login to the pixel route.</p>
-<p>Store the tunnel token in <code>.local/utils-email/cloudflare/token</code> with mode <code>0600</code>,
-inside a directory with mode <code>0700</code>. This token is separate from every Galadril
-key and is mounted only in <code>cloudflared</code>; never place it in Compose arguments or
-tracked configuration. The connector reads it with
-<a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/"><code>--token-file</code></a>.
-No tunnel or token is created automatically.</p>
-<p>Fresh email initialization creates <code>tracking-key</code>. For an existing installation,
-add only that missing key without rotating any credentials:</p>
-<pre><code class="language-sh">uv run --no-project plugins/src/galadril_plugins/utils/provision.py \
-  --tracking-only .local/utils-email/private
-</code></pre>
-<p>Set the following in the untracked <code>infrastructure/docker/.env</code> after the tunnel
-and hostname have been configured:</p>
-<pre><code class="language-dotenv">GALADRIL_UTILS_TRACKING_PUBLIC_URL=https://mail-tracker.example.org
-GALADRIL_UTILS_TRACKING_KEY_FILE=/run/galadril-utils/tracking-key
-GALADRIL_UTILS_TUNNEL_TOKEN_FILE=../../.local/utils-email/cloudflare/token
-</code></pre>
-<p>Use the published tracker image tag matching the other Galadril images through
-<code>GALADRIL_UTILS_TRACKER_IMAGE</code>. Then add <code>--profile email-tracking</code> to the usual
-Compose command and run <code>pull</code>, followed by <code>up -d --no-build</code>. The tracker and
-connector have no published host ports and share the private proxy network
-namespace. Cloudflare IP mode refuses a non-loopback listener and trusts exactly
-one valid <code>CF-Connecting-IP</code> header only from the loopback connector, ignoring
-<code>X-Forwarded-For</code>. In direct socket mode, it uses the socket peer instead.</p>
-<p>For Kubernetes, use the optional
-<code>infrastructure/kubernetes-overlays/email-tracking</code> overlay instead of the base directory.
-Set its <code>settings.env</code> public origin, pin the tracker image for your release, and
-create separate Secrets <code>utils-email-tracking-key</code> (file <code>tracking-key</code>) and
-<code>utils-email-cloudflare</code> (file <code>token</code>) from your private files. The tracker and
-connector are sidecars, without a public Service. A waypoint authorization rule
-permits its dedicated service account only <code>POST /tracking/open</code> on port 8095.</p>
-<p>Leave the public origin empty when tracking is unconfigured. Before enabling it
-on real mail, request a test pixel through the public hostname and verify an
-opening signal on an explicitly opted-in test delivery. A successful private
-health check alone does not prove tunnel or DNS reachability.</p>
-<p>The <strong>Opening signals</strong> action on a tracked delivery lists timestamps and observed
-IP addresses. Each image request is a signal, not proof that a person read the
-email: image blocking can hide opens, while privacy proxies and security scanners
-can produce or consolidate requests. Multiple recipients share the delivery’s
-pixel, so an event cannot identify which recipient opened it. The address comes from the Cloudflare edge in tunnel mode; privacy proxies can
-still hide the recipient’s original address.</p>
-<p>IPs and pixel secrets are encrypted at rest; lookup tokens are hashed. Reading
-history requires the connection’s live <code>read</code> permission, with tenant isolation.
-History is delivered in pages of 25, capped at 1,000 signals per delivery and
-purged after 90 days. Pixel requests contain no sender, recipient, tenant or
-document reference. Application traces use a fixed route label rather than the
-opaque token.</p>
-<h2 id="ingestion-and-pipeline-routing"><a class="header" href="#ingestion-and-pipeline-routing">Ingestion and pipeline routing</a></h2>
-<p>Ingestion is opt-in per connection. Provision a service identity restricted to
-the intended tenant and input group, then mount its renewable bearer-token file.
-The JSON at <code>UTILS_INGESTION_FILE</code> maps each tenant ID to <code>settings</code> and
-<code>token_file</code>. Settings are <code>gateway_url</code> (authenticated public <code>/graphql</code>),
-<code>storage_origins</code> (exact allowlisted origins), <code>tenant_id</code>, <code>subject</code>, <code>group_id</code>
-and optional SDK bounds. Map key and <code>tenant_id</code> must match. The service rereads
-the token file for each mutation; external rotation can replace it atomically.</p>
-<p>Use the SDK’s native staging/upload/finalization delegation. Attachments are
-committed before their email envelope, and ingestion checkpoints advance only
-after finalization. Redelivery can happen after an uncertain failure; downstream
-processing should deduplicate the stable source name/message identity. Once
-ingested, data access follows the destination’s native ingestion/group policy,
-so choose that group deliberately. Account credential grants are never copied
-to ingested documents.</p>
-<p>Add the <strong>Email accounts</strong> plugin input (<code>utils.input.email</code>) to the pipeline.
-It uses <code>schemas/avro/email.avsc</code>, <code>source_kind: email</code>, the configured group and
-a stable email JSON filename pattern. Native regex, metadata and Scribe routing
-can inspect <code>record.raw_payload.content</code> and metadata fields such as
-<code>record.raw_payload.metadata.subject</code>, <code>sender</code>, <code>date</code>, <code>account_id</code> and
-<code>thread_id</code>. <a href="#native-pipeline-branch-routing">Native branch routing</a>
-continues to enforce linked-pipeline permissions, cycles and composition limits.</p>
-<h2 id="durability-and-operations"><a class="header" href="#durability-and-operations">Durability and operations</a></h2>
-<p>SQLite uses WAL, foreign keys, full synchronous commits and a process lock.
-Run one worker per database on persistent local storage. Back up the database
-with a consistent SQLite backup mechanism, together with all retained keyring
-versions; copying only the live main file can miss WAL transactions. Credentials,
-message content, drafts, response profiles and pending OAuth payloads are
-AES-256-GCM encrypted with tenant/account/purpose binding. Basic connection
-metadata, ACLs, cursor/status and audit metadata are intentionally queryable.
-Do not delete old key versions while encrypted rows or backups still use them.</p>
-<p>Collection resumes from UIDVALIDITY/UID checkpoints. Remote message size is
-bounded before allocation; collection, MIME parts, lists and outgoing attachments
-are bounded. One poll fetches at most 25 messages per folder, searching bounded
-UID windows; large historical imports progress over multiple polls. The default
-poll interval is 120 seconds. List previews omit attachment contents and truncate
-bodies; explicit message/draft reads return the full bounded content.</p>
-<p>OTLP reports operation outcomes and worker lifecycle without mail text, prompts,
-passwords, refresh tokens or exception payloads. Audit events record the actor,
-connection, action and time. <code>needs_attention</code> means a provider, authorization,
-model or ingestion operation needs operator/user review; successful earlier
-checkpoints remain durable. Calendar/contact adapters and provider-side
-move/archive/delete operations are separate future capabilities.</p>
-<p>Manual server settings accept DNS hostnames rather than web URLs. Before moving
-to sign-in, the worker verifies public/policy-approved addresses, pins them and
-checks certificate-verified IMAP TLS and SMTP TLS/STARTTLS without credentials.
-The browser validates syntax, while actual socket checks run on the worker.
-Returning from sign-in restores manual server settings when they were entered;
-automatically discovered settings can skip that step.</p>
+<p>See the <a href="../plugins/email-pipelines.html">pipeline source contract</a> for mailbox
+selection, source publication and attachment provenance.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="internal-architecture"><a class="header" href="#internal-architecture">Internal Architecture</a></h1>
 <p>Galadril is divided into three distinct operational layers (Medaillon
@@ -4378,7 +4003,7 @@ Shared HTTP credentials never accompany a presigned storage upload. Delivery has
 bounded payload/response sizes and a total deadline; it does not automatically
 retry mutations with an uncertain outcome. Image publication includes an amd64
 and arm64 plugin worker, while services remain opt-in. The
-<a href="#email-accounts-with-the-official-utils-plugin">utils email service</a> supplies authorized mail
+<a href="#read-only-mail-ingestion">utils email service</a> supplies authorized mail
 collection, Scribe drafts and controlled delivery. <code>law</code> business features remain
 deferred.</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -6504,6 +6129,26 @@ v1 and must be recreated explicitly from source evidence. Readers do not guess
 structural kinds from old labels, and no automatic destructive reset is run.
 A deployment with durable legacy evidence would require a separately reviewed
 replay/migration preserving AGE identities, relation direction, and provenance.</p>
+<h2 id="atomic-causal-results"><a class="header" href="#atomic-causal-results">Atomic causal results</a></h2>
+<p>The fenced causal worker commits the graph links, cache row, and execution
+journal in one PostgreSQL transaction under one Gateway effect permit. Gateway
+accepts up to 64 exact effects and a 160 KiB encoded request. The cache row uses
+one effect, leaving at most 63 links. Larger results fail before the write
+transaction opens. The legacy runner applied a separate permit and transaction
+to each edge produced by Amarth, with no fixed output edge count. Its
+observation limits and graph discovery determine how many edges it produces.</p>
+<p>The live permit retains the calculation’s exclusive guard. Nested guards can
+reuse effects already authorized by the permit. A second Gateway request waits
+for that guard, so it cannot authorize another batch while the first is live.
+Gateway collects the flow requirements for all effects before checking their
+destinations and signing receipts.</p>
+<p>Internal verification chunks for a larger atomic result would require a
+Gateway contract for one exact causal manifest. The contract would validate
+the complete ordered set under a cumulative byte, effect, and time budget,
+check every destination against the final joined flow, and sign only after
+the entire set succeeds. One permit would cover the database commit, with
+uncertain completion invalidating the calculation. The current effect API
+does not provide this contract.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="intake-service"><a class="header" href="#intake-service">Intake service</a></h1>
 <p>Intake service is a Rust binary located in <code>services/intake/</code>. Its sole
@@ -6630,6 +6275,459 @@ for GPU commands. LI-ESKG retains only its internally tenant-isolated runtime.</
 step consumes the output next.</li>
 <li>If no step needs it, the data has reached the end of the pipeline (a Sink).</li>
 </ol>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="vision-rust-service"><a class="header" href="#vision-rust-service">Vision Rust service</a></h1>
+<p>The Rust Vision service owns publication admission, resource reservations,
+worker provisioning, execution leases and broker release. The reusable
+<code>vision-orchestration</code> crate contains the worker lifecycle and execution
+protocol. The Galadril service binds that crate to Registry, Gateway GOL,
+Kafka and the tenant-scoped PostgreSQL execution ledger.</p>
+<h2 id="execution"><a class="header" href="#execution">Execution</a></h2>
+<pre><code class="language-mermaid">flowchart LR
+    I["Intake Avro"] --&gt; K["Kafka raw topic"]
+    K --&gt; V["Rust Vision ingress"]
+    V --&gt; R["Registry publication"]
+    V --&gt; G["Gateway GOL"]
+    V --&gt; C["Kafka command lane"]
+    C --&gt; W["Rust Vision command worker"]
+    W --&gt; G
+    W --&gt; P["PostgreSQL execution ledger"]
+    W --&gt; S["Local worker or Ray Core"]
+    W --&gt; O["Result and successor topics"]
+</code></pre>
+<p>A worker generation has a controller-issued UUID. Its reservation covers
+startup, model loading, execution and destruction. The affinity includes the
+tenant, immutable route, runtime profile and model. Cancelling a caller leaves
+the reservation in place until the backend operation settles. Idle workers
+drain after the configured timeout. The local adapter joins its direct child.
+Ray additionally requires actor-specific stop evidence. The PostgreSQL
+runtime journal keeps each uncertain reservation across controller restarts.
+The replacement reconciles against the original cluster session, actor and
+creation nonce before releasing capacity. A replacement cluster session
+without positive cessation evidence leaves the old reservation quarantined.</p>
+<p>The private adapter link uses versioned, bounded newline-delimited frames and
+correlates each acknowledgement with the session’s operation ID. The Local
+worker receives only its explicit environment. In Managed mode a trusted
+Python bridge owns the Ray driver. In Distributed mode the bridge connects to
+a configured Ray cluster and holds actor handles for that session. Vision
+owns lifecycle decisions in both modes. The driver serializes control
+exchanges on one link. When configured for several workers, independent
+Ray actors can execute concurrently while each generation remains
+single-flight. Local worker reservations account for logical resources and
+the scientific process environment owns any OS quota.
+Ray’s CPU, GPU and memory options are placement resources. Nonzero VRAM
+requests are rejected by the current adapters.</p>
+<h2 id="service-composition"><a class="header" href="#service-composition">Service composition</a></h2>
+<p><code>//platform/vision/rust:worker</code> takes the absolute path to one operator-owned
+JSON configuration file. Set <code>role</code> to <code>ingress</code> or <code>worker</code>. Both roles
+take <code>registry_endpoint</code>, <code>gateway_origin</code>, <code>gateway_key_file</code>, <code>brokers</code>
+and <code>consumer_group</code>. The Gateway key stays on the trusted service mount.</p>
+<p>Ingress also takes <code>schema_registry</code>, <code>schema_directory</code>,
+<code>schema_capacity</code> and an optional <code>tenants</code> array. The packaged schema
+directory contains the approved Avro schemas used by Intake. Mount custom
+record schemas directly in that directory. A published source can bind
+<code>finance.avsc</code> or <code>schemas/avro/finance.avsc</code> to the mounted file. Ingress
+reloads immutable Registry publications every five seconds and only updates its
+Kafka subscription when topics change. A receipt authorizes every command
+release. Kafka offsets advance after all required sends are acknowledged.</p>
+<p>For scheduled causal steps, an ingress may configure <code>causal_schedule</code>
+with <code>proofs_path</code>, <code>raw_bucket</code>, an exclusive UTC <code>after</code> watermark and
+<code>replay_seconds</code>. Keep the credentials file on a trusted read-only mount.
+Each preissued Gateway proof must bind one tenant, publication revision,
+block, target, occurrence instant, exact source and deterministic command ID.
+Gateway rechecks the signed handoff, the live actor and the source before
+publication. Restart ingress after updating the proof file. A missing proof
+skips the occurrence for that run. This mode requires an existing authorized
+issuer for the handoff. The scheduler has no authority to issue a delegation.</p>
+<p>An ingress can set <code>attest_native_inputs</code> for source-issued forwarding, filter
+and metadata routes. Provision a separate 32-byte issuer key at
+<code>/run/gol-handoff-secrets/issuer-key</code> in Gateway and ingress. Set
+<code>GOL_HANDOFF_AUTHORITY_KEY_PATH</code> in Gateway to that exact path. Neither the
+command worker nor a scientific child receives this key. Gateway authenticates
+the ingress and signs the versioned digest of the immutable recipient input.
+The digest covers the event and publication coordinates, payload and attributes.
+Transport headers, admission tokens and retry counters can change during delivery.</p>
+<p>The worker uses <code>VISION_DATABASE_URL</code> from its environment. Provision the
+execution-fence SQL migration with the existing schema provisioner before
+starting an upgraded worker. The migration adds the nullable input-evidence and
+authorization columns for attested results. The database role must enforce
+execution-row security. Set <code>database_connections</code>,
+<code>lease_seconds</code> and <code>renew_seconds</code>. Renewals take place at or before half
+the lease duration. <code>command_concurrency</code> sets the combined bound on queued
+and active commands, from 1 to 64. The default is 1. Partitions progress
+independently, and each partition acknowledges a delivery before starting
+the next. A rebalance invalidates offset acknowledgements for the previous
+assignment. Set <code>lane</code> to the broker resource class and configure
+<code>publications</code> with the exact <code>tenant</code>, <code>pipeline</code>, <code>revision</code> and
+<code>step</code> for each binding. Scientific bindings also declare an approved
+<code>profile</code> and its <code>resources</code>. All replicas using one consumer group
+load the same bindings. Independent binding sets use distinct groups
+because each group acknowledges records outside its set.
+Each scientific profile is pinned to one tenant, revision and step. Give
+separate routes separate profiles. Each resource vector contains
+<code>cpu_millis</code>, <code>memory_bytes</code>, <code>gpu_millis</code> and <code>vram_bytes</code>. Admission requires live GOL authority before inspecting a
+lease or replayed result. The worker opens a fresh release permit for each
+confirmed Kafka send. The ledger stores the durable result before broker
+release. Stable IDs let consumers correlate repeated deliveries after
+partial publication. A fenced sink records its commit marker in the same
+transaction as the graph, vector and outbox writes. Vision persists the
+exact result with a Gateway-signed stage checkpoint. After a Gateway
+restart, the checkpoint can restore scoped broker release after Gateway
+rechecks the live actor and the exact durable bytes. A database effect
+committed before issuance of this checkpoint still needs the original
+admission and confirmed effects. If that authorization is lost, the marker
+fences repeat writes and release remains denied.</p>
+<p>For an attested native input, Gateway rechecks its signed digest before ledger
+access. It signs the accumulated authorization context after confirmation of the
+protected <code>running</code> transfer. The ledger stages that receipt and the exact
+result together under the active execution fence. On retry, Vision recomputes
+the pure native output and verifies it against the staged result. Gateway
+rechecks the actor, source, publication and retained dependencies before it
+seals the stored result for broker release.</p>
+<p>This recovery applies to forwarding, filters and metadata routes issued from
+attested ingress records. Recovery requires the Gateway confirmation in the
+staged candidate. An unconfirmed transfer retains its original hold.</p>
+<p>After Kafka confirms the protected write, the worker can retry a lost Gateway
+completion reply once. The same live owner retains the exact signed receipt for
+60 seconds after settlement. Staging still requires the active PostgreSQL fence.</p>
+<p>The <code>runtime</code> object declares <code>mode</code>, the absolute <code>program</code> path,
+<code>args</code>, an explicit <code>environment</code> map, <code>capacity</code>, <code>tenant_capacity</code>,
+<code>worker_limit</code>, <code>queue_capacity</code>, <code>idle_seconds</code>, <code>lifecycle_seconds</code> and
+<code>execution_seconds</code>. Modes are <code>local</code>, <code>ray-managed</code> and <code>distributed</code>.
+Use the Ray-free scientific launcher for Local mode. The Rust service passes
+the runtime mode to the Ray bridge for Managed or Distributed operation.
+Mount the worker’s trusted profile bindings and connector settings separately
+from the controller’s database and Gateway credentials. See the scientific
+worker and private Ray overlay guides for launcher and cluster configuration.</p>
+<h3 id="isolated-local-plugin-workers"><a class="header" href="#isolated-local-plugin-workers">Isolated Local plugin workers</a></h3>
+<p>A dedicated CPU worker may bind a published algorithm to an operator-approved
+native plugin artifact. Registry pins the capability ID, version, OCI manifest
+SHA-256 and data projection. The worker configuration binds the same digest and
+includes the absolute OCI layout in <code>publications[].plugin_artifact.oci_layout</code>.
+It also supplies the normal <code>profile</code> and <code>resources</code> fields for that binding.</p>
+<p>Select <code>runtime.mode: "local"</code> and install the approved launcher at
+<code>/usr/local/bin/isolated-plugin</code>. Plugin worker configurations require empty
+<code>args</code> and <code>environment</code> settings. Vision builds launcher arguments from the
+operator’s profile and the exact Registry definition. Scientific profiles use a
+separate worker process. Approved OCI layout files and launcher installation are
+operator-controlled. The launcher must check the manifest and executable, apply
+kernel restrictions before plugin code, and replace its own process with the
+verified executable. The Local supervisor then tracks and reaps that process
+directly.</p>
+<p>The worker receives the single projected application value, published parameters
+and capability identity. A successful proposal is stored under the published
+key in <code>algorithm_results</code> while the host preserves the original record and
+continues to own authorization, routing, and effects. The native launcher
+profile admits statically linked executables. Python plugin execution and
+existing business pipeline adaptations require their own qualification.</p>
+<p>The Rust entry point is staged alongside the existing deployment. Only assign
+commands to a controller when it supports every step assigned to that consumer.
+The Rust bindings cover inference, native forwarding, filters and metadata routing,
+regex and SLM classification with Rust-validated successors, the isolated
+algorithm port, the fenced built-in sink,
+HippoRAG2 indexing, built-in vector resolution and causal execution. Causal
+work journals the result with its exact effects and verifies scheduled command
+identity and authority before consulting the execution ledger. The transaction
+fits up to 63 causal links and one cache write in the current GOL permit.
+Fenced Scribe calls require
+a correlated terminal response. Losing the response withholds Gateway effect
+completion. Scribe retains its native work reservation until settlement. Built-in <code>resolve</code> uses fenced LI-ESKG
+by default and checks the database contract before subscribing. Specify
+<code>resolution_mode: "read-only"</code> for a profile whose trusted scientific
+connector disables identity effects. Native bindings require no runtime
+process. The existing Python deployment continues to serve active pipelines
+while the remaining causal and plugin paths and the integrated topologies
+are qualified.</p>
+<h2 id="unattended-causal-scheduling"><a class="header" href="#unattended-causal-scheduling">Unattended causal scheduling</a></h2>
+<p>The legacy Python timer chooses an occurrence from the published cron and
+emits its time and target. The production publication gate requires an exact
+tenant source object. The timer supplies neither that source nor a Gateway
+admission, so the gate denies before opening a calculation or writing to Kafka.
+The timer’s permit fixture tests successful dispatch under supplied authority.
+The production-gate case in <code>//platform/vision/tests/streaming:test_streaming_timer</code>
+checks that this authority is absent from the legacy timer.</p>
+<p>Gateway creates an input calculation during authenticated upload finalization.
+That path pins the actor, staged object revision and server-classified channel.
+The native input attestation likewise requires the isolated ingress workload
+and an original input calculation. The resume and checkpoint APIs consume
+proof of earlier authority. An unattended timer needs its own explicit
+delegation contract with the following properties.</p>
+<ul>
+<li>An authenticated source owner opts into a bounded schedule. Gateway records
+the actor and issuer, tenant, finalized object key and immutable version,
+active pipeline revision and causal block, selected targets, activation
+interval and revocation state. The grant remains under Gateway ownership.</li>
+<li>Vision requests one occurrence by delegation identity, approved target and
+claimed UTC instant. Gateway authenticates the scheduler workload,
+re-evaluates the exact published cron and derives the existing command ID
+from the approved coordinates. Gateway rejects a changed revision, early
+execution and occurrences outside the grant or replay window.</li>
+<li>At issuance Gateway rechecks live actor status, source ownership and
+finalized revision, source and target access, pipeline execution permission,
+ontology binding and the GOL transfer policy. Gateway signs the exact
+block, command and source in the handoff. The signed evidence binds the
+grant so subsequent verification checks its expiry and revocation.</li>
+<li>Repeating an authorized occurrence preserves its command identity and the
+same input scope. Gateway can recover an interrupted issuance without
+extending the grant. Vision publishes behind the existing live transfer
+permit and keeps the normal bounded replay and execution-claim rules.</li>
+</ul>
+<p>The issuer’s service-level acceptance tests must cover these cases.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Case</th><th>Expected result</th></tr>
+</thead>
+<tbody>
+<tr><td>Correct actor, finalized source, active causal block, approved target and occurrence within the window</td><td>A command-specific handoff verifies through the normal worker path. The durable run and its result remain bound to the approved occurrence.</td></tr>
+<tr><td>Worker credential or publication alone, generic lineage, another actor, tenant, source revision, target, block or publication revision</td><td>Denial before issuance, broker send or ledger lookup.</td></tr>
+<tr><td>Expired or revoked grant, removed actor, changed source or revoked live permission</td><td>Refuse a new handoff and deny protected use of an earlier scheduled handoff after revalidation.</td></tr>
+<tr><td>Wrong cron instant, early request, changed command coordinates or retry outside the allowed replay window</td><td>Refuse issuance and leave the broker unchanged.</td></tr>
+<tr><td>Lost issuer response, repeat delivery or concurrent requests for the same occurrence</td><td>Preserve one logical command and effect scope. Recovery preserves the original authority boundary.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="authorization-outbox-relay"><a class="header" href="#authorization-outbox-relay">Authorization outbox relay</a></h2>
+<p>PostgreSQL sink transactions also enqueue the relationship changes required by
+SpiceDB. Run the standalone authorization relay alongside native Vision. The
+relay uses the existing versioned leases, retries and idempotent SpiceDB writes.</p>
+<p>Start the relay after the existing database provisioner has initialized the
+outbox schema. Pass the operator-owned connector configuration to <code>--config</code>.
+Give the relay only the PostgreSQL maintenance credential, the SpiceDB writer
+credential and any broker access its configured dead-letter topic requires.
+Supply these credentials outside the worker configuration. The relay validates
+its maintenance privileges before opening the broker connection.</p>
+<p>Build the standalone Linux image with
+<code>//platform/vision/src/galadril_vision/connectors/authz:relay_amd64</code> or
+<code>//platform/vision/src/galadril_vision/connectors/authz:relay_arm64</code>.</p>
+<h2 id="plugin-execution-boundary"><a class="header" href="#plugin-execution-boundary">Plugin execution boundary</a></h2>
+<p>Plugins supply their transformations, algorithms, blocks, ontologies, schemas
+and tools through the deployment catalogue. Registry must bind each executable
+capability to its approved version and artifact in an immutable pipeline
+revision. The runtime verifies the executable artifact against that binding
+before it runs. The publication digest identifies the pipeline definition.
+The artifact digest identifies the executable selected by the operator.</p>
+<p>Vision remains the authority for orchestration, admission and the command
+envelope. A plugin receives only the data and parameters projected by the
+approved binding. Vision validates the proposed output against the published
+schema and retains control of command identity, routing, authorization and
+effect settlement. A manifest can describe capability requirements. Live
+authorization comes from the host’s GOL, Cedar and SpiceDB checks. Run plugin
+code across an isolation boundary that withholds infrastructure credentials
+and arbitrary access to storage or network services. Retire a reserved worker
+after positive proof of termination.</p>
+<p>The document transfer boundary follows the same contract. A plugin interprets
+its source schema and proposes a secondary object. Gateway independently
+binds that reference to the admitted trigger, immutable object versions, tenant,
+byte digest and live authorization. The host chooses the authorized operation
+and destination and issues a single-use, time-bounded grant. Scribe verifies
+the bounded bytes and digest before parsing and returns terminal proof for the
+exact request. Mail’s index, message structure and thread semantics belong to
+its plugin. The existing Mail-specific receiver is a residual path to replace
+before enabling the generic binding.</p>
+<h2 id="verification-6"><a class="header" href="#verification-6">Verification</a></h2>
+<p>The shared lifecycle tests cover scoped warm reuse, admission saturation,
+logical cancellation, confirmed process or actor stop, and rejection of
+malformed and uncorrelated replies. Application tests cover exact publication
+identity, live Gateway checks before ledger access, effect-scoped Kafka
+release and replay after send failure. PostgreSQL tests check expiry and
+reassignment, stale-owner rejection, RLS visibility and durable results across
+a pool restart. The two Linux CPU Ray qualification targets produce reproducible
+Bazel coverage receipts. Their outer Python test processes are instrumented.
+The Managed bridge subprocess and Ray Data task still lack worker-body samples.
+<a href="https://app.buildbuddy.io/invocation/dee3912f-ecb4-4325-92f6-e0396ce0ddba">Verified Linux Ray coverage</a></p>
+<p>See <a href="architecture/vision_runtime_references.html">runtime design references</a>,
+<a href="architecture/vision_migration_invariants.html">migration authorization invariants</a> and
+<a href="#vision-rust-qualification-and-performance">the benchmark protocol</a> for source evidence and the
+scope of the measured results.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="vision-rust-qualification-and-performance"><a class="header" href="#vision-rust-qualification-and-performance">Vision Rust qualification and performance</a></h1>
+<p>Vision Rust owns admission, execution and persistence. Local supervises
+scientific processes directly. Ray Managed and Ray External use the same
+Ray backend. The External mode connects to an operator-managed Ray cluster.</p>
+<h2 id="qualify-vision-local"><a class="header" href="#qualify-vision-local">Qualify Vision Local</a></h2>
+<p>Publish the immutable pipeline with the pinned SigLIP2 CPU INT8 model and a
+real PostgreSQL sink. The one-record fixture
+uses Gateway authorization and the same Kafka and GOL contracts as the
+service. It checks the inference result, LI-ESKG resolution, the durable graph
+and vector, the drained authorization outbox, and both allowed and denied
+SpiceDB reads. The fixture bundles its model adapter in its qualification
+images so every scientific interpreter keeps Python isolation.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=ci-test --config=release \
+  --lockfile_mode=error --nocache_test_results \
+  //tests/e2e:vision_kafka_smoke_rust_local
+</code></pre>
+<p>Run the Local service and plugin scenarios against the same candidate
+revision. Defer the KubeRay topology to its own PR. A successful image build
+establishes packaging and target architecture. CPU, GPU and distributed
+execution require separate evidence.</p>
+<h2 id="compare-workloads-and-resources"><a class="header" href="#compare-workloads-and-resources">Compare workloads and resources</a></h2>
+<p>Measure a sustained authorized workload only after its functional checks pass
+in the corresponding topology. Use the same input cohort, model weights and
+precision, GOL policy, and durable result oracle. Keep retail observations and
+their entity proposals consistent with the dataset’s immutable business identity.
+A high similarity score can associate two conflicting SKUs. The fenced sink
+rejects the incompatible proposal and rolls back its writes.</p>
+<ul>
+<li><strong>Matched slots.</strong> Use the same number of admitted execution slots and the
+same partitioning. Record the resources each mode needs to sustain that load.</li>
+<li><strong>Matched hardware.</strong> Fix the total CPU, RAM and accelerator budget. Tune the
+number of admitted slots and supported batch sizes for each backend. Include
+the controller, adapter, Ray Head, Object Store and workers in the budget.</li>
+<li><strong>Resource settlement.</strong> Run the same workload from a cold start, repeat
+after warmup, then drain. Measure observed eviction and physical resource
+release. Check recovery after a worker loss and the behavior of a second
+tenant under contention.</li>
+</ul>
+<p>Each completed result must match its original command and durable sink
+outcome. Start the request clock at Kafka publication and stop it at the
+verified sink observation. If a separate Intake scenario starts at the upload,
+record that boundary explicitly. Report throughput, p50, p95 and p99 with the
+sample size, plus outbox settlement time. Sample total CPU, RAM, GPU and VRAM
+at idle, during ramp-up, at sustained load and after drain. Record concurrency,
+queue saturation, per-tenant progress and cold model load. Do not compute
+comparative rates from incomplete work. Keep bounded progress and failure
+counts as diagnostics for incomplete runs.</p>
+<p>Use OpenTelemetry spans to locate queue wait, model loading, worker execution,
+Kafka transfer and persistence. Use Pyroscope on the processes that dominate
+CPU or wait time. Compare backend tuning only if it preserves authorization,
+resource accounting and the exact durable outcome. Record the revision, image
+identity, runner limits, workload provenance and the supporting invocation with
+every result.</p>
+<h2 id="evidence-available"><a class="header" href="#evidence-available">Evidence available</a></h2>
+<ul>
+<li>Intake has promoted an exact Gateway-authorized raw observation through
+Redpanda to a native Vision command with durable GOL lineage.
+<a href="https://app.buildbuddy.io/invocation/67d29195-36a2-4ee0-b3bd-41a36f940aca">BuildBuddy proof</a></li>
+<li>Rust Local passed the one-record workflow on <code>76d6cb2f</code>. The result includes
+a 768-dimensional SigLIP2 CPU embedding, completed inference, resolution and
+sink executions, a persisted graph and vector, and verified SpiceDB access.
+<a href="https://app.buildbuddy.io/invocation/cf5fb919-0444-4244-861a-0ca79a85652a">Rust Local proof</a></li>
+<li>Real Ray CPU tests exercised generation reattachment and actor retirement
+through native GCS and Ray Client. They qualify the backend lifecycle.
+<a href="https://app.buildbuddy.io/invocation/9564cc28-ced7-4c81-b0c8-ab38910d48e2">BuildBuddy adapter tests</a></li>
+<li>GPU and VRAM qualification remains pending.</li>
+</ul>
+<p>Historical migration experiments are recorded on <a href="https://github.com/Aeluin-Technologies/Galadril/pull/196">PR #196</a>.
+The Rust backends still need comparable completed workload measurements.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="galadril-plugin-api"><a class="header" href="#galadril-plugin-api">Galadril Plugin API</a></h1>
+<p>Galadril hosts versioned extension contracts. A plugin owns its domain
+schemas, ontology, algorithms, connectors, tools and specialized runtime.
+The host owns capability resolution, authorization, orchestration and effect
+settlement. Installing a compatible plugin must leave the host binaries
+unchanged.</p>
+<h2 id="publication-and-activation"><a class="header" href="#publication-and-activation">Publication and activation</a></h2>
+<p>A manifest declares what an extension provides and the API versions it
+supports. The operator catalogue identifies the approved executable artifact
+by digest. Registry validates both contracts and binds an immutable pipeline
+revision to the exact capability, version, artifact and approved projections.
+The runtime checks the artifact actually selected for execution. A digest of
+the pipeline definition identifies the workflow and cannot authenticate the
+executable. Tenant activation and the current authorization policy determine
+whether a new invocation can start.</p>
+<p>Deactivation removes a capability from available inventory and denies new
+invocations. Historical pipeline revisions, ontology generations, provenance
+and signed receipts keep their identities. A worker must obtain current
+authorization for each new effect, including during replay. Settlement of an
+already accepted effect follows its original permit, fence and termination
+rules.</p>
+<p>The <a href="../../schemas/registry/v1/registry.proto">Registry v1 protobuf</a> defines
+<code>ListExecutableCapabilities</code>, <code>ResolveExecutableCapability</code> and
+<code>SetExecutableCapabilityActivation</code>. The first executable release binding is
+<code>AlgorithmProposalBinding</code>, which carries the artifact digest, projection
+version, input path and output key. The author selects a capability ID and
+version. Registry records the operator-approved binding in the revision.</p>
+<p>Registry requires the authenticated Gateway source for inventory and mutation.
+Gateway derives the tenant and actor from the authorized request. Activation
+changes compare the expected activation revision. Revoked records retain an
+activation revision for conflict checks. Reactivation produces a fresh
+revision, and new effects must use the epoch that authorized their invocation.
+Registry currently loads the approved operator catalogue from a read-only mount
+at startup. Adding an approved release requires restarting Registry with the
+updated catalogue. Activation and revocation update tenant state without
+rebuilding or restarting the host. A published revision retains the approved
+release binding for historical access under the existing policy.</p>
+<h2 id="extension-contracts"><a class="header" href="#extension-contracts">Extension contracts</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Extension</th><th>Host boundary</th></tr>
+</thead>
+<tbody>
+<tr><td>GOL ontologies, types, relations and constraints</td><td>Registry installs a scoped draft, compiles dependencies and publishes the immutable generation. Gateway authorizes installation and access.</td></tr>
+<tr><td>Pipeline definitions, blocks and transformations</td><td>Registry compiles exact bindings. Pipeline, Studio and GraphQL discover the published capability and its parameter and result schemas. A plugin receives only the data and parameters projected for that invocation.</td></tr>
+<tr><td>Collection, events and schemas</td><td>A connector presents authorized ingestion provenance. Intake verifies the published source contract and uses the appropriate versioned Avro or schema binding before routing.</td></tr>
+<tr><td>Retrieval, search and resource resolution</td><td>The host authorizes the operation and sends the minimal query to the approved service. Returned references carry provenance and undergo authorization at subsequent use.</td></tr>
+<tr><td>Scientific runtime and inference</td><td>Vision selects an approved artifact and dispatches through the existing Local or Ray contract. Workloads retain their resource quotas and reservations until execution or retirement is confirmed.</td></tr>
+<tr><td>Sink and external effect</td><td>Vision owns sequencing and fence checks. Gateway authorizes the exact action and destination, issues a scoped permit, and verifies its settlement. A plugin may propose an effect.</td></tr>
+<tr><td>MCP tools and Pengolo</td><td>Discovery projects the currently authorized tools and schemas. The tool host resolves the immutable capability and validates inputs before invocation under the live policy.</td></tr>
+<tr><td>GraphQL and Studio extensions</td><td>The host serves typed catalogue entries and approved UI descriptors. Credentials, tenant policy and GraphQL authorization stay with the host.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Use the existing Registry gRPC and Protobuf conventions, GOL capabilities,
+Avro contracts, the worker protocol and the existing GraphQL and MCP
+surfaces. Keep transport-specific details in adapters. The same catalogue
+entry must resolve consistently across discovery, publication and runtime.
+Treat an unsupported capability version as an explicit resolution error.</p>
+<h2 id="effects-and-isolation"><a class="header" href="#effects-and-isolation">Effects and isolation</a></h2>
+<p>Some operations require an object related to the admitted source. A plugin
+can interpret its own schema and propose a relation or selector. Gateway
+establishes trusted provenance for the primary and secondary objects and
+checks their versions, digests and tenant before the operation. Gateway
+chooses the approved destination and issues a single-use grant. A receiver
+such as Scribe sees the authorized bytes through a bounded transfer and
+returns terminal evidence for the exact request. An uncertain outcome keeps
+its authorization and resource holds under the original policy.</p>
+<p>An isolated invocation receives its projected inputs and has no access to the
+host’s service credentials, arbitrary internal endpoints or tenant storage.
+Registry chooses approved runtime bindings. The operator owns workload
+identity and isolation. The plugin’s self-reported identity cannot establish
+its artifact or grant privileges.</p>
+<h2 id="design-references"><a class="header" href="#design-references">Design references</a></h2>
+<p>Kubernetes separates declarative extension schemas and validation from
+independently hosted APIs. Galadril uses Registry for the declarative catalogue
+and introduces an external service only for a capability that requires one.
+<a href="https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/">Extending the Kubernetes API</a></p>
+<p>Backstage extension points separate a consumer contract from its implementation.
+Galadril uses this separation for discovery and presentation, with deployment
+and invocation authorization at the host boundary.
+<a href="https://backstage.io/docs/backend-system/architecture/extension-points/">Backstage backend extension points</a></p>
+<p>The WebAssembly Component Model uses WIT imports and exports to describe host
+and component interfaces. It informs explicit dependency and capability
+boundaries. The current qualification uses the existing worker and service
+runtimes. A new component runtime requires a concrete workload and measured
+benefit. <a href="https://component-model.bytecodealliance.org/design/worlds.html">WIT worlds</a></p>
+<h2 id="qualification"><a class="header" href="#qualification">Qualification</a></h2>
+<ul>
+<li>Build and run the kernel without the Utils and Law packages in its dependency
+closure.</li>
+<li>Register a new plugin with its own ontology, pipeline, transformation,
+retrieval service and MCP tool, using only the public contracts.</li>
+<li>Verify that authorized tenants can discover each capability in the relevant
+interfaces and run it under GOL. Reject a foreign tenant, a mismatched
+version, a substituted artifact and a plugin claim of effective privilege.</li>
+<li>Disable the plugin and verify that new discovery and invocations stop.
+Verify that referenced historical revisions and receipts retain their
+identities and access controls.</li>
+</ul>
+<p>Current qualification covers Local and plugins. The KubeRay deployment
+configuration is deferred to a separate change.</p>
+<p>The Local functional test on <code>76d6cb2f</code> ran one real Kafka observation through
+SigLIP2 2.1.0 INT8 CPU inference, LI-ESKG resolution and PostgreSQL. It checked
+positive and negative access through SpiceDB. The resulting 768-dimensional
+embedding was finite and normalized.
+<a href="https://app.buildbuddy.io/invocation/cf5fb919-0444-4244-861a-0ca79a85652a">Local functional test</a></p>
+<p>The Signalprobe launcher test ran the standalone plugin executable extracted
+from its OCI fixture on Linux. It verified the artifact digest, the sealed
+executable on the original child PID, the result of six words and exact process
+reaping. Registry activation and MCP transport have separate component proofs.
+The composed plugin pipeline, registered retrieval runtime and authorization
+through Pengolo require distinct end-to-end proofs.
+<a href="https://app.buildbuddy.io/invocation/80d84176-0c17-4a63-9059-3e3f9763baf1">Native executable</a>
+<a href="https://app.buildbuddy.io/invocation/7a8ed6fc-e5b9-44dc-ab10-6eff5bb0ada9">Registry persistence</a>
+<a href="https://app.buildbuddy.io/invocation/d6ca1169-dc55-4580-b293-be2e486c5527">MCP transport</a></p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="data-sinks"><a class="header" href="#data-sinks">Data Sinks</a></h1>
 <p>When data reaches the end of Python pipeline DAG, it is saved into PostgreSQL.
