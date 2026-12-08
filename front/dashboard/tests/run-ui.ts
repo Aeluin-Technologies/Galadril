@@ -8,6 +8,7 @@ const stage = stageFrontend(resolve(process.cwd(), ".."), "dashboard");
 process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
 const requireUi = createRequire(resolve(stage.path, "../ui/package.json"));
+const studioDemo = process.env.GALADRIL_STUDIO_DEMO_TEST === "1";
 const fontRoots = ["@ibm/plex-sans", "@ibm/plex-mono"].map((name) =>
   dirname(requireUi.resolve(`${name}/package.json`)),
 );
@@ -47,7 +48,12 @@ const runner = spawn(
     require.resolve("@playwright/test/cli"),
     "test",
     "--config",
-    join(stage.path, "tests/playwright-ui.config.ts"),
+    join(
+      stage.path,
+      studioDemo
+        ? "tests/playwright-demo.config.ts"
+        : "tests/playwright-ui.config.ts",
+    ),
     ...process.argv.slice(2),
   ],
   { stdio: "inherit", env: environment, cwd: stage.path },

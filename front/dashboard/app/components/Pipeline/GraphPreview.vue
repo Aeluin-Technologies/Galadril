@@ -102,7 +102,11 @@ const graph = computed(() => {
               readonly
               :selected="selected === node.id"
               @configure="selected = node.id"
-            />
+            >
+              <template #linked-preview="{ reference }">
+                <PipelineLinkedPreview :reference="reference" />
+              </template>
+            </PipelineEditorNode>
           </div>
         </template>
       </VueFlow>

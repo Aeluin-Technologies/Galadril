@@ -350,6 +350,7 @@ filegroup(
             ".pnpm-store/**",
             "BUILD.bazel",
             "Dockerfile",
+            "demo/**",
             "node_modules/**",
             "tests/**",
         ],
@@ -449,6 +450,33 @@ js_test(
     entry_point = "tests/run-ui.ts",
     include_types = True,
     env = {"GALADRIL_UI_TEST_DEV": "1"} | select({
+        "@platforms//os:linux": {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
+        "//conditions:default": {},
+    }),
+    exec_properties = {
+        "test.EstimatedComputeUnits": "4",
+        "test.container-image": "docker://mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+    },
+)
+
+js_test(
+    name = "studio_demo_browser_test",
+    size = "large",
+    timeout = "long",
+    chdir = "front/dashboard",
+    copy_data_to_bin = False,
+    patch_node_fs = False,
+    data = glob(
+        ["demo/**"],
+        exclude = ["demo/.nuxt/**", "demo/.output/**", "demo/node_modules/**"],
+    ) + [
+        "tests/playwright-demo.config.ts",
+        ":ui_sources",
+        "//front:testing_support",
+    ],
+    entry_point = "tests/run-ui.ts",
+    include_types = True,
+    env = {"GALADRIL_STUDIO_DEMO_TEST": "1"} | select({
         "@platforms//os:linux": {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
         "//conditions:default": {},
     }),

@@ -45,19 +45,19 @@ const {
   addFile,
   locate,
 } = useOntologyWorkspace(props.ontologyId);
-const sourcePanel = ref<HTMLElement | null>(null);
+const sourcePanel = useTemplateRef<{
+  focus(range?: { start: number; end: number }): void;
+}>("sourcePanel");
 async function inspectDiagnostic(diagnostic: GolDiagnostic) {
   const position = locate(diagnostic);
   if (!position) return;
   await nextTick();
-  const input = sourcePanel.value?.querySelector("textarea");
-  input?.focus();
-  input?.setSelectionRange(position.start, position.end);
+  sourcePanel.value?.focus(position);
 }
 watch(comparing, async (open) => {
   if (open) return;
   await nextTick();
-  sourcePanel.value?.querySelector("textarea")?.focus();
+  sourcePanel.value?.focus();
 });
 function selectField(name: string, checked: boolean) {
   fields.value = checked
@@ -252,15 +252,12 @@ function selectField(name: string, checked: boolean) {
                 :label="$t('gol.path')"
                 :disabled="busy"
               />
-              <div ref="sourcePanel">
-                <UiTextarea
-                  v-model="source"
-                  :label="$t('gol.source')"
-                  :disabled="busy"
-                  class="min-h-[55vh] font-mono text-ui"
-                  spellcheck="false"
-                />
-              </div>
+              <OntologyGolSourceEditor
+                ref="sourcePanel"
+                v-model="source"
+                :label="$t('gol.source')"
+                :disabled="busy"
+              />
               <p class="text-ui text-muted">{{ $t("gol.sourceHelp") }}</p>
               <UiButton
                 v-if="canDelete && summary"

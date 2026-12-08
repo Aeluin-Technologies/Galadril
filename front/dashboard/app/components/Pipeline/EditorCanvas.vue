@@ -11,13 +11,15 @@ import type { Connection, Edge, NodeProps } from "@vue-flow/core";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/controls/dist/style.css";
+import type { EditorNode, EditorNodeData } from "../../types/pipeline-editor";
 import type {
-  EditorNode,
-  EditorNodeData,
-} from "~/composables/usePipelineEditor";
-import type { PipelineDiagnostic } from "~/utils/pipeline";
-import { pipelinePalette } from "~/utils/pipeline-visuals";
+  PipelineDiagnostic,
+  PipelineReference,
+} from "../../utils/pipeline";
+import { pipelinePalette } from "../../utils/pipeline-visuals";
 import type { EditorCanvasHandle } from "./EditorCanvas";
+import EditorNodeView from "./EditorNode.vue";
+import { usePipelineViewport } from "../../composables/usePipelineViewport";
 
 /** The editor owns the authored graph; VueFlow publishes view changes through these models. */
 const nodes = defineModel<EditorNode[]>("nodes", { required: true });
@@ -67,6 +69,9 @@ defineExpose({
   selectAll,
   selection,
 } satisfies EditorCanvasHandle);
+defineSlots<{
+  "linked-preview"(props: { reference: PipelineReference }): unknown;
+}>();
 </script>
 <template>
   <div
@@ -122,14 +127,18 @@ defineExpose({
         />
       </Controls>
       <template #node-custom="node: NodeProps<EditorNodeData>">
-        <PipelineEditorNode
+        <EditorNodeView
           :id="node.id"
           :selected="node.selected"
           :data="node.data"
           :issues="issues.filter((issue) => issue.nodeId === node.id)"
           @configure="emit('configure', node.id)"
           @remove="emit('remove', node.id)"
-        />
+        >
+          <template #linked-preview="{ reference }">
+            <slot name="linked-preview" :reference="reference" />
+          </template>
+        </EditorNodeView>
       </template>
     </VueFlow>
     <details

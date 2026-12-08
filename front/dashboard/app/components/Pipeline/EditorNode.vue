@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { isScheduled, branchLabels } from "~/utils/pipeline";
+import { isScheduled, branchLabels } from "../../utils/pipeline";
+import type { PipelineReference } from "../../utils/pipeline";
 import { Handle, Position } from "@vue-flow/core";
 import {
   PencilSquareIcon,
@@ -12,15 +13,15 @@ import {
   AdjustmentsHorizontalIcon,
   ExclamationCircleIcon,
 } from "@heroicons/vue/24/outline";
-import { readConditions } from "~/utils/pipeline-conditions";
-import { nodeCategory, pipelinePalette } from "~/utils/pipeline-visuals";
-import type { EditorNodeData } from "~/composables/usePipelineEditor";
+import { readConditions } from "../../utils/pipeline-conditions";
+import { nodeCategory, pipelinePalette } from "../../utils/pipeline-visuals";
+import type { EditorNodeData } from "../../types/pipeline-editor";
 const props = defineProps<{
   id: string;
   data: EditorNodeData;
   selected?: boolean;
   readonly?: boolean;
-  issues?: readonly import("~/utils/pipeline").PipelineDiagnostic[];
+  issues?: readonly import("../../utils/pipeline").PipelineDiagnostic[];
 }>();
 const { t } = useI18n();
 const label = computed(() =>
@@ -68,6 +69,9 @@ const summary = computed(() => {
   return t(label.value);
 });
 defineEmits<{ configure: []; remove: [] }>();
+defineSlots<{
+  "linked-preview"(props: { reference: PipelineReference }): unknown;
+}>();
 </script>
 <template>
   <div
@@ -102,8 +106,9 @@ defineEmits<{ configure: []; remove: [] }>();
         {{ summary }}
       </p>
       <div class="nodrag flex shrink-0">
-        <PipelineLinkedPreview
+        <slot
           v-if="data.config.pipeline_ref"
+          name="linked-preview"
           :reference="data.config.pipeline_ref"
         />
         <UiIconButton

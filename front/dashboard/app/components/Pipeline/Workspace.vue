@@ -553,7 +553,11 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
           @remove="editor.remove"
           @drag-stop="editor.remember"
           @edges-change="validated = false"
-        />
+        >
+          <template #linked-preview="{ reference }">
+            <PipelineLinkedPreview :reference="reference" />
+          </template>
+        </PipelineEditorCanvas>
         <PipelineBlockSettings
           v-if="configuring && current"
           :key="`${current.id}:${configurationVersion}`"

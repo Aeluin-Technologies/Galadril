@@ -1,5 +1,5 @@
 import { diffArrays } from "diff";
-import type { GolSourceFile } from "~/types/ontology";
+import type { GolSourceFile } from "../types/ontology";
 
 interface SourceLine {
   number: number;
