@@ -162,10 +162,28 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
   const packages =
     "{golOntologyPackages{ontologyId displayName pluginId pluginVersion packageVersion requiredPlugins{pluginId pluginVersion}}}";
   await expect
-    .poll(async () => {
-      const data = await graphql(context, packages);
-      return data.golOntologyPackages;
-    })
+    .poll(
+      async () => {
+        const result = await graphqlEnvelope(context, packages);
+        const errors = result.errors;
+        if (Array.isArray(errors) && errors.length === 1) {
+          const error = object(errors[0]);
+          const extensions = error.extensions;
+          if (
+            isObject(extensions) &&
+            extensions.code === "GOL_UNAVAILABLE" &&
+            Array.isArray(error.path) &&
+            error.path.length === 1 &&
+            error.path[0] === "golOntologyPackages"
+          ) {
+            return undefined;
+          }
+        }
+        expect(errors).toBeUndefined();
+        return object(result.data).golOntologyPackages;
+      },
+      { timeout: 60_000, message: "Wait for the deployed GOL package catalog" },
+    )
     .toEqual(
       expect.arrayContaining([
         expect.objectContaining({ ontologyId: "law.socle", pluginId: "law" }),
