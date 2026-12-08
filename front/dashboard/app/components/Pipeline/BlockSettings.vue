@@ -2,7 +2,7 @@
 import { XMarkIcon } from "@heroicons/vue/24/outline";
 import { branchLabels, copyConfig, isScheduled } from "~/utils/pipeline";
 import type { NodeConfig } from "~/utils/pipeline";
-import type { EditorNode } from "~/composables/usePipelineEditor";
+import type { EditorNode } from "~/types/pipeline-editor";
 const props = defineProps<{
   node: EditorNode;
   nodes: EditorNode[];

@@ -3,7 +3,7 @@ import { VueFlow } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
 import { stringify } from "yaml";
 import type { NodeProps } from "@vue-flow/core";
-import type { EditorNodeData } from "~/composables/usePipelineEditor";
+import type { EditorNodeData } from "~/types/pipeline-editor";
 import { reviewChanges } from "~/utils/pipeline-review";
 import { graphFromDefinition } from "~/utils/pipeline";
 import type { Definition } from "~/utils/pipeline";

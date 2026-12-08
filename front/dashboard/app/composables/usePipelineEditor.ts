@@ -23,8 +23,6 @@ import type {
 
 import type { EditorNode } from "../types/pipeline-editor";
 
-export type { EditorNode, EditorNodeData } from "../types/pipeline-editor";
-
 /** Editor history contains authored data only; expanded children remain read-only. */
 export function usePipelineEditor() {
   const catalog = usePipelineCatalog();

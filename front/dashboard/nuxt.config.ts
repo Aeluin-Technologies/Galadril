@@ -73,6 +73,24 @@ export default defineNuxtConfig({
   compatibilityDate: "2025-07-15",
   builder: "vite",
   vite: {
+    plugins: [
+      {
+        name: "galadril:oxc-options",
+        enforce: "post",
+        config(config: unknown) {
+          // Nuxt's legacy drop options are ignored whenever Oxc is configured.
+          if (
+            config &&
+            typeof config === "object" &&
+            "oxc" in config &&
+            config.oxc &&
+            "esbuild" in config &&
+            config.esbuild
+          )
+            delete config.esbuild;
+        },
+      },
+    ],
     environments: {
       ssr: {
         build: {
