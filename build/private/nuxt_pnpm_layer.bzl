@@ -124,7 +124,7 @@ docker run \
 
         pnpm --version
 
-        pnpm install --frozen-lockfile || {
+        pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store --package-import-method hardlink || {
             install_status="$?"
             df -h . || true
             df -i . || true
@@ -140,9 +140,12 @@ docker run \
 
         mkdir -p "/workspace/rootfs/${PACKAGE_DIR}"
 
-        cp -a \
+        mv \
             .output \
             "/workspace/rootfs/${PACKAGE_DIR}/.output"
+
+        cd /workspace
+        rm -rf /workspace/project /workspace/.pnpm-store
 
         tar \
             --sort=name \
