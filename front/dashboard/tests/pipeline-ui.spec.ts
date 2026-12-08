@@ -1368,10 +1368,18 @@ test("Studio switches from guided setup to its authorized workspace after export
     .getByRole("button", { name: "Edit", exact: true })
     .click();
   const config = page.getByRole("dialog", { name: "Configure: LineChart" });
-  await config
-    .getByRole("textbox", { name: "Component Title" })
-    .fill("Message volume");
-  await config.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(config).toBeVisible();
+  await expect(config).toHaveAttribute("aria-modal", "true");
+  const modal = page.locator("cds-modal[open]");
+  await expect(modal).toHaveCount(1);
+  const title = modal.getByRole("textbox", {
+    name: "Component Title",
+    exact: true,
+  });
+  await expect(title).toBeFocused();
+  await title.fill("Message volume");
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(config).toBeHidden();
   await expect(
     page.getByRole("region", { name: "Message volume", exact: true }),
   ).toBeVisible();
