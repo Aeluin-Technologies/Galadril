@@ -136,7 +136,9 @@ test("password and passkey transitions keep the document, session survives reloa
       exact: true,
     }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Skip tour", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Set up your workspace", exact: true }),
+  ).toBeVisible();
   expect(
     await page.evaluate(() => document.cookie.includes("galadril-token")),
   ).toBe(false);
@@ -516,7 +518,9 @@ test("permissions guide administrators through choices, filtered access maps and
       commandSearch.getByText("Create a role", { exact: true }),
     ).toBeVisible();
     await expect(
-      commandSearch.getByRole("status", { name: "Searching Galadril" }),
+      commandSearch
+        .getByRole("status")
+        .filter({ hasText: "Searching Galadril…" }),
     ).toBeVisible();
     await commandSearch.screenshot({
       path: testInfo.outputPath("navigation-search.png"),

@@ -287,6 +287,9 @@ test("command palette aborts a dismissed search and starts the next query afresh
   await input.fill("interrupted");
   try {
     await started.promise;
+    await expect(
+      palette.getByRole("status").filter({ hasText: "Searching Galadril…" }),
+    ).toBeVisible();
     const aborted = page.waitForEvent("requestfailed", {
       predicate: (request) =>
         request.postData()?.includes("interrupted") === true,
