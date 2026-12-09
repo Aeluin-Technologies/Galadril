@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-8872d23f.js";
+            window.path_to_searchindex_js = "searchindex-411b7699.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ac4a09cc.js"></script>
@@ -699,9 +699,9 @@ providing fixed dashboards, Galadriel offers a suite of premade components,
 allowing you to assemble a dashboard that fits your exact needs.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="dashboard-builder"><a class="header" href="#dashboard-builder">Dashboard Builder</a></h1>
-<p>The <strong>Dashboard Builder</strong> is Galadril’s visual interface for creating
-monitoring views. It allows you to transform raw model outputs and pipeline
-metrics into actionable insights through customizable widgets.</p>
+<p>The <strong>Dashboard Builder</strong> is Galadril’s visual editor for composing monitoring
+views. You can arrange widget previews, configure their presentation and export
+the layout with its access settings as JSON.</p>
 <div align="center">
     <img src="https://raw.githubusercontent.com/RealHinome/Galadril/refs/heads/gh-pages/images/dashboard-builder.gif" alt="Galadril Dashboard Builder Interface" width="600" />
 </div>
@@ -710,12 +710,11 @@ metrics into actionable insights through customizable widgets.</p>
 <p>The builder interface is divided into three primary functional areas:</p>
 <h3 id="1-header--identity"><a class="header" href="#1-header--identity">1. Header &amp; Identity</a></h3>
 <ul>
-<li><strong>Dashboard Name</strong>: The top-left field allows you to give your dashboard a
-unique identifier.</li>
+<li><strong>Dashboard Name</strong> is available in <strong>Dashboard settings</strong>.</li>
 <li><strong>Action Bar</strong>:
 <ul>
-<li><strong>Save Dashboard</strong>: Persists your layout and configuration to the
-Galadril database.</li>
+<li><strong>Save Dashboard</strong>: Downloads the layout and access configuration as
+a JSON file.</li>
 <li><strong>Add a widget</strong>: Opens the widget library to insert new data
 visualizations.</li>
 </ul>
@@ -729,9 +728,14 @@ interact with the dashboard. You can configure this in two ways:</p>
 <li><strong>Quick Select</strong>: Use the preset tags to instantly assign standard permission
 levels.</li>
 </ul>
+<h3 id="3-dashboard-canvas"><a class="header" href="#3-dashboard-canvas">3. Dashboard Canvas</a></h3>
+<p>Each widget toolbar contains <strong>Edit</strong> and <strong>Delete</strong>. On a wide screen, drag
+the toolbar to move a widget or drag its bottom corner to resize it. On a narrow
+screen, the widgets stack in their desktop reading order. You can still edit,
+delete and export them. The export preserves the desktop positions and sizes.</p>
 <h2 id="widget-library"><a class="header" href="#widget-library">Widget Library</a></h2>
-<p>The following widgets can be added via the <strong>+ Add a widget</strong> button to monitor
-your pipeline:</p>
+<p>Use <strong>Add a widget</strong> to choose a preview. Alerts, objects and charts display an
+empty state until data is available.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3267,7 +3271,7 @@ class and checks both generated variants with <code>pdfsig</code>. It mocks Gate
 transport and uses Chromium’s virtual WebAuthn authenticator for PRF. Run it
 from <code>front/dashboard</code>:</p>
 <pre><code class="language-sh">GALADRIL_SIGNING_E2E=1 GALADRIL_UI_TEST_DEV=1 GALADRIL_UI_TEST_PORT=3157 \
-  pnpm exec playwright test -c tests/playwright-pipeline.config.ts \
+  pnpm exec playwright test -c tests/playwright-ui.config.ts \
   library-ui.spec.ts -g 'sign Tectonic PDFs'
 </code></pre>
 <p>Both paths use the same certificate after unlocking with different factors.
@@ -5451,7 +5455,7 @@ with generation and source provenance.</p>
 <h2 id="verification-5"><a class="header" href="#verification-5">Verification</a></h2>
 <p><code>//front/dashboard:ontology_contract_test</code> checks transport validation, source
 preservation, generation pins and Unicode diagnostic positions.
-<code>//front/dashboard:ontology_browser_test</code> uses explicit API fixtures to check UI
+<code>ontology-ui.spec.ts</code> in <code>//front/dashboard:ui_browser_test</code> uses explicit API fixtures to check UI
 behavior, access cleanup, accessibility and desktop/mobile layouts. Those fixtures
 are UI contract coverage, not interservice evidence.</p>
 <p><code>//tests/e2e:gol_lifecycle_test</code> uses the shipped dashboard, real Gateway, Registry,
@@ -5664,7 +5668,7 @@ Current GOL test targets and evidence boundaries are documented separately in
 <a href="#gol-dashboard-and-public-api">the GOL dashboard contract</a>.</p>
 <p>BuildBuddy remote execution passed the affected Registry domain/unit tests,
 Compose and Envoy contracts, and the real Envoy proxy integration test. The
-production frontend target <code>//front/dashboard:pipeline_workspace_browser_test</code>
+production frontend target <code>//front/dashboard:ui_browser_test</code>
 passed 13 Playwright scenarios covering review, branching, publication/deployment
 separation, incomplete blocks, ontology isolation, read-only access, search,
 revocation, mobile layouts and viewport containment. Frontend type checks, tools,

@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-8872d23f.js";
+            window.path_to_searchindex_js = "../searchindex-411b7699.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac4a09cc.js"></script>
@@ -222,7 +222,7 @@ with generation and source provenance.</p>
 <h2 id="verification"><a class="header" href="#verification">Verification</a></h2>
 <p><code>//front/dashboard:ontology_contract_test</code> checks transport validation, source
 preservation, generation pins and Unicode diagnostic positions.
-<code>//front/dashboard:ontology_browser_test</code> uses explicit API fixtures to check UI
+<code>ontology-ui.spec.ts</code> in <code>//front/dashboard:ui_browser_test</code> uses explicit API fixtures to check UI
 behavior, access cleanup, accessibility and desktop/mobile layouts. Those fixtures
 are UI contract coverage, not interservice evidence.</p>
 <p><code>//tests/e2e:gol_lifecycle_test</code> uses the shipped dashboard, real Gateway, Registry,

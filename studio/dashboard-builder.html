@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-8872d23f.js";
+            window.path_to_searchindex_js = "../searchindex-411b7699.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac4a09cc.js"></script>
@@ -181,9 +181,9 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="dashboard-builder"><a class="header" href="#dashboard-builder">Dashboard Builder</a></h1>
-<p>The <strong>Dashboard Builder</strong> is Galadril’s visual interface for creating
-monitoring views. It allows you to transform raw model outputs and pipeline
-metrics into actionable insights through customizable widgets.</p>
+<p>The <strong>Dashboard Builder</strong> is Galadril’s visual editor for composing monitoring
+views. You can arrange widget previews, configure their presentation and export
+the layout with its access settings as JSON.</p>
 <div align="center">
     <img src="https://raw.githubusercontent.com/RealHinome/Galadril/refs/heads/gh-pages/images/dashboard-builder.gif" alt="Galadril Dashboard Builder Interface" width="600" />
 </div>
@@ -192,12 +192,11 @@ metrics into actionable insights through customizable widgets.</p>
 <p>The builder interface is divided into three primary functional areas:</p>
 <h3 id="1-header--identity"><a class="header" href="#1-header--identity">1. Header &amp; Identity</a></h3>
 <ul>
-<li><strong>Dashboard Name</strong>: The top-left field allows you to give your dashboard a
-unique identifier.</li>
+<li><strong>Dashboard Name</strong> is available in <strong>Dashboard settings</strong>.</li>
 <li><strong>Action Bar</strong>:
 <ul>
-<li><strong>Save Dashboard</strong>: Persists your layout and configuration to the
-Galadril database.</li>
+<li><strong>Save Dashboard</strong>: Downloads the layout and access configuration as
+a JSON file.</li>
 <li><strong>Add a widget</strong>: Opens the widget library to insert new data
 visualizations.</li>
 </ul>
@@ -211,9 +210,14 @@ interact with the dashboard. You can configure this in two ways:</p>
 <li><strong>Quick Select</strong>: Use the preset tags to instantly assign standard permission
 levels.</li>
 </ul>
+<h3 id="3-dashboard-canvas"><a class="header" href="#3-dashboard-canvas">3. Dashboard Canvas</a></h3>
+<p>Each widget toolbar contains <strong>Edit</strong> and <strong>Delete</strong>. On a wide screen, drag
+the toolbar to move a widget or drag its bottom corner to resize it. On a narrow
+screen, the widgets stack in their desktop reading order. You can still edit,
+delete and export them. The export preserves the desktop positions and sizes.</p>
 <h2 id="widget-library"><a class="header" href="#widget-library">Widget Library</a></h2>
-<p>The following widgets can be added via the <strong>+ Add a widget</strong> button to monitor
-your pipeline:</p>
+<p>Use <strong>Add a widget</strong> to choose a preview. Alerts, objects and charts display an
+empty state until data is available.</p>
 <div class="table-wrapper">
 <table>
 <thead>

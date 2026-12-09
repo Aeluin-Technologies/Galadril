@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-8872d23f.js";
+            window.path_to_searchindex_js = "../searchindex-411b7699.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac4a09cc.js"></script>
@@ -302,7 +302,7 @@ class and checks both generated variants with <code>pdfsig</code>. It mocks Gate
 transport and uses Chromium’s virtual WebAuthn authenticator for PRF. Run it
 from <code>front/dashboard</code>:</p>
 <pre><code class="language-sh">GALADRIL_SIGNING_E2E=1 GALADRIL_UI_TEST_DEV=1 GALADRIL_UI_TEST_PORT=3157 \
-  pnpm exec playwright test -c tests/playwright-pipeline.config.ts \
+  pnpm exec playwright test -c tests/playwright-ui.config.ts \
   library-ui.spec.ts -g 'sign Tectonic PDFs'
 </code></pre>
 <p>Both paths use the same certificate after unlocking with different factors.
