@@ -981,7 +981,9 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await expect(page).toHaveURL(/#p-m29-resume$/);
   await page.locator('[data-tour="search"]').click();
   const cachedSearch = page.getByRole("dialog", { name: "Search Galadril" });
-  await cachedSearch.getByRole("textbox").fill("vérifer");
+  await cachedSearch
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
+    .fill("vérifer");
   await expect(
     cachedSearch.getByText("History", { exact: true }),
   ).toBeVisible();
@@ -1130,7 +1132,9 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   const storedChatSearch = page.getByRole("dialog", {
     name: "Search Galadril",
   });
-  await storedChatSearch.getByRole("textbox").fill("History");
+  await storedChatSearch
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
+    .fill("History");
   await storedChatSearch.getByText("History", { exact: true }).click();
   await expect(page.getByRole("article")).toHaveCount(10);
   expect(storedChatScopes).toEqual([false]);
@@ -1151,7 +1155,7 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await page.locator('[data-tour="search"]').click();
   await page
     .getByRole("dialog", { name: "Search Galadril" })
-    .getByRole("textbox")
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
     .fill("vérifer");
   await expect(
     page
