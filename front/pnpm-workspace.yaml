@@ -8,6 +8,34 @@ allowBuilds:
   unrs-resolver: true
   vue-demi: true
 
+  # These releases ship their assets and only use postinstall for telemetry.
+  "@carbon-labs/wc-empty-state@0.22.0": false
+  "@carbon/charts@1.27.27": false
+  "@carbon/colors@11.63.0": false
+  "@carbon/feature-flags@1.12.0": false
+  "@carbon/grid@11.67.0": false
+  "@carbon/ibm-products-styles@2.100.0": false
+  "@carbon/ibm-products-web-components@0.53.0": false
+  "@carbon/icon-helpers@10.47.0": false
+  "@carbon/icons@11.93.0": false
+  "@carbon/layout@11.64.0": false
+  "@carbon/motion@11.58.0": false
+  "@carbon/styles@1.121.0": false
+  "@carbon/themes@11.87.0": false
+  "@carbon/type@11.72.0": false
+  "@carbon/utilities@0.28.0": false
+  "@carbon/utils-position@1.3.0": false
+  "@carbon/web-components@2.66.0": false
+  "@ibm/plex@6.4.1": false
+  "@ibm/plex-mono@2.5.0": false
+  "@ibm/plex-sans@2.0.0": false
+  "@ibm/plex-sans-arabic@1.1.0": false
+  "@ibm/plex-sans-devanagari@1.1.0": false
+  "@ibm/plex-sans-hebrew@1.1.0": false
+  "@ibm/plex-sans-thai@1.1.0": false
+  "@ibm/plex-sans-thai-looped@1.1.0": false
+  "@ibm/plex-serif@2.0.0": false
+
 packages:
   - "dashboard"
   - "ui"
@@ -15,6 +43,15 @@ packages:
 nodeLinker: hoisted
 
 packageExtensions:
+  # Resizer's generated JavaScript imports tslib.
+  "@carbon-labs/wc-resizer@0.5.0":
+    dependencies:
+      tslib: 2.8.1
+  # The published SidePanel imports both packages directly.
+  "@carbon/ibm-products-web-components@0.53.0":
+    dependencies:
+      "@carbon/icons": 11.93.0
+      "@carbon/motion": 11.58.0
   "@nuxtjs/i18n@10.6.0":
     dependencies:
       "@intlify/core-base": "^11.4.16"

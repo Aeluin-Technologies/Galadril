@@ -64,7 +64,7 @@ onDeactivated(() => {
           :text-value="item.label"
           :data-tone="item.tone"
           :class="[
-            'flex min-h-9 cursor-default select-none items-center gap-3 rounded-control px-3 py-2 outline-none data-[disabled]:text-muted data-[disabled]:opacity-60',
+            'flex min-h-10 cursor-default select-none items-center gap-3 rounded-control px-3 py-2 outline-none data-[disabled]:text-muted data-[disabled]:opacity-60',
             item.tone === 'danger'
               ? 'text-danger data-[highlighted]:bg-danger data-[highlighted]:text-surface'
               : 'data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground',

@@ -26,68 +26,52 @@ const handleSave = () => {
 </script>
 
 <template>
-  <UiDialog
+  <UiCarbonModal
     :open="isOpen"
     :title="
       $t('builder.config_modal.title', { type: widget?.type || 'Widget' })
     "
-    @close="emit('close')"
+    :confirm-label="$t('builder.config_modal.buttons.save')"
+    :cancel-label="$t('builder.config_modal.buttons.cancel')"
+    @update:open="emit('close')"
+    @submit="handleSave"
   >
     <div v-if="widget?.type === 'Card'" class="space-y-4">
-      <div>
-        <label class="block text-sm font-medium text-foreground mb-1">{{
-          $t("builder.config_modal.card.title")
-        }}</label>
-        <UiInput v-model="formData.title" type="text" class="w-full" />
-      </div>
-      <div>
-        <label class="block text-sm font-medium text-foreground mb-1">{{
-          $t("builder.config_modal.card.value")
-        }}</label>
-        <UiInput v-model="formData.value" type="text" class="w-full" />
-      </div>
-      <div>
-        <label class="block text-sm font-medium text-foreground mb-1">{{
-          $t("builder.config_modal.card.trend")
-        }}</label>
-        <UiInput v-model="formData.trend" type="text" class="w-full" />
-      </div>
+      <UiInput
+        v-model="formData.title"
+        :label="$t('builder.config_modal.card.title')"
+        data-modal-primary-focus
+        autofocus
+      />
+      <UiInput
+        v-model="formData.value"
+        :label="$t('builder.config_modal.card.value')"
+      />
+      <UiInput
+        v-model="formData.trend"
+        :label="$t('builder.config_modal.card.trend')"
+      />
     </div>
 
-    <div
+    <UiInput
       v-else-if="
         widget?.type === 'LineChart' ||
         widget?.type === 'Alerts' ||
         widget?.type === 'Objects'
       "
-      class="space-y-4"
-    >
-      <div>
-        <label class="block text-sm font-medium text-foreground mb-1">{{
-          $t("builder.config_modal.generic.title")
-        }}</label>
-        <UiInput v-model="formData.title" type="text" class="w-full" />
-      </div>
-      <div v-if="widget?.type === 'LineChart'">
-        <p class="text-xs text-muted mt-2">
-          {{ $t("builder.config_modal.line_chart.info") }}
-        </p>
-      </div>
-    </div>
+      v-model="formData.title"
+      :label="$t('builder.config_modal.generic.title')"
+      :help="
+        widget.type === 'LineChart'
+          ? $t('builder.config_modal.line_chart.info')
+          : undefined
+      "
+      data-modal-primary-focus
+      autofocus
+    />
 
-    <div v-else-if="widget?.type === 'Map'" class="space-y-4">
-      <p class="text-sm text-muted">
-        {{ $t("builder.config_modal.map.info") }}
-      </p>
-    </div>
-
-    <template #footer>
-      <UiButton variant="ghost" @click="emit('close')">
-        {{ $t("builder.config_modal.buttons.cancel") }}
-      </UiButton>
-      <UiButton variant="primary" @click="handleSave">
-        {{ $t("builder.config_modal.buttons.save") }}
-      </UiButton>
-    </template>
-  </UiDialog>
+    <p v-else-if="widget?.type === 'Map'" class="text-ui text-muted">
+      {{ $t("builder.config_modal.map.info") }}
+    </p>
+  </UiCarbonModal>
 </template>

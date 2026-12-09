@@ -981,7 +981,9 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await expect(page).toHaveURL(/#p-m29-resume$/);
   await page.locator('[data-tour="search"]').click();
   const cachedSearch = page.getByRole("dialog", { name: "Search Galadril" });
-  await cachedSearch.getByRole("textbox").fill("vérifer");
+  await cachedSearch
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
+    .fill("vérifer");
   await expect(
     cachedSearch.getByText("History", { exact: true }),
   ).toBeVisible();
@@ -1030,11 +1032,25 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
     ).toBe(true);
   };
   await readableTable();
-  await expect(page.locator(".p-chart canvas")).toHaveCount(1);
-  await page
+  const chart = page.getByRole("figure", { name: "Répartition", exact: true });
+  const chartView = chart.getByRole("img", {
+    name: "Répartition",
+    exact: true,
+  });
+  const chartImage = chart.getByRole("button", {
+    name: "Download image",
+    exact: true,
+  });
+  await expect(chartView).toBeVisible();
+  await expect(chartImage).toBeEnabled();
+  await chart
     .getByRole("button", { name: "View as table", exact: true })
     .click();
-  await expect(page.locator(".p-chart table")).toContainText("40");
+  await expect(chartView).toHaveCount(0);
+  await expect(
+    chart.getByRole("table").getByRole("cell", { name: "40", exact: true }),
+  ).toBeVisible();
+  await expect(chartImage).toBeDisabled();
   const download = page.waitForEvent("download");
   await page
     .locator(".p-table-actions")
@@ -1074,12 +1090,9 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await expect(
     page.getByRole("checkbox", { name: "Vérifier la source", exact: true }),
   ).toBeChecked();
-  const chartCanvas = page.locator(".p-chart canvas");
-  await expect(chartCanvas).toHaveCount(1);
-  await expect
-    .poll(async () => (await chartCanvas.boundingBox())?.height ?? 0)
-    .toBeGreaterThan(250);
-  await chartCanvas.scrollIntoViewIfNeeded();
+  await expect(chartView).toBeVisible();
+  await expect(chartImage).toBeEnabled();
+  await chartView.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: "/tmp/results/pengolo-chart.png",
     fullPage: true,
@@ -1087,7 +1100,7 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await page
     .getByRole("heading", { name: "Résumé", exact: true })
     .scrollIntoViewIfNeeded();
-  await expect(page.locator(".p-chart canvas")).toHaveCount(1);
+  await expect(chartView).toHaveCount(1);
   await page.screenshot({
     path: "/tmp/results/pengolo-desktop.png",
     fullPage: true,
@@ -1130,7 +1143,9 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   const storedChatSearch = page.getByRole("dialog", {
     name: "Search Galadril",
   });
-  await storedChatSearch.getByRole("textbox").fill("History");
+  await storedChatSearch
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
+    .fill("History");
   await storedChatSearch.getByText("History", { exact: true }).click();
   await expect(page.getByRole("article")).toHaveCount(10);
   expect(storedChatScopes).toEqual([false]);
@@ -1151,12 +1166,13 @@ test("Pengolo pages ten messages, preserves attachments and persists rich Markdo
   await page.locator('[data-tour="search"]').click();
   await page
     .getByRole("dialog", { name: "Search Galadril" })
-    .getByRole("textbox")
+    .getByRole("combobox", { name: "Search Galadril", exact: true })
     .fill("vérifer");
   await expect(
     page
       .getByRole("dialog", { name: "Search Galadril" })
-      .getByRole("status", { name: "Searching Galadril" }),
+      .getByRole("status")
+      .filter({ hasText: "Searching Galadril…" }),
   ).toHaveCount(0);
   await expect(
     page

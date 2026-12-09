@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import {
-  HomeIcon,
-  ChevronRightIcon,
-  SparklesIcon,
-} from "@heroicons/vue/24/outline";
+import { ChevronRightIcon, SparklesIcon } from "@heroicons/vue/24/outline";
 import { useAiChatStore } from "~/stores/useAiChat";
 
-const emit = defineEmits(["open-command"]);
+defineProps<{ commandOpen: boolean }>();
+const emit = defineEmits<{ "open-command": [] }>();
 
 const route = useRoute();
 const { t, te } = useI18n();
@@ -43,60 +40,114 @@ const breadcrumbs = computed<Breadcrumb[]>(() => {
 </script>
 
 <template>
-  <nav
-    class="flex h-14 items-center justify-between gap-2 border-b border-border bg-surface px-4 text-foreground relative z-[60]"
-  >
-    <div class="flex items-center space-x-1 text-sm font-medium">
+  <UiShellHeader class="relative z-[60]">
+    <nav
+      class="flex min-w-0 items-center gap-1"
+      :aria-label="$t('navbar.location')"
+    >
       <NuxtLink
         :aria-label="$t('navbar.brand')"
         to="/"
-        class="flex items-center hover:bg-surface-muted px-2 py-1.5 rounded-lg cursor-pointer transition group"
+        class="flex h-full shrink-0 items-center gap-2 px-4 hover:bg-shell-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-focus"
       >
-        <HomeIcon
-          class="w-4 h-4 mr-2 text-muted group-hover:text-primary-foreground"
-        />
-        <span class="hidden whitespace-nowrap text-foreground sm:inline">{{
+        <span class="studio-navbar__app-icon" aria-hidden="true" />
+        <span class="hidden whitespace-nowrap font-semibold sm:inline">{{
           $t("navbar.brand")
         }}</span>
       </NuxtLink>
 
       <template v-for="crumb in breadcrumbs" :key="crumb.path">
-        <ChevronRightIcon class="hidden md:block w-3.5 h-3.5 text-muted" />
+        <ChevronRightIcon
+          class="hidden size-3.5 shrink-0 text-shell-text/60 md:block"
+        />
         <NuxtLink
           v-if="!crumb.isLast || crumb.path === '/pipeline'"
           :to="crumb.path"
-          class="hidden md:inline rounded-control px-2 py-1.5 text-primary-foreground hover:bg-primary-subtle"
+          class="hidden truncate px-2 py-1.5 text-shell-text/90 hover:bg-shell-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-shell-focus md:inline"
           >{{ crumb.label }}</NuxtLink
         >
         <span
           v-else
-          class="hidden md:inline px-2 py-1.5 text-muted font-normal"
+          class="hidden truncate px-2 py-1.5 text-shell-text/80 md:inline"
           >{{ crumb.label }}</span
         >
       </template>
-    </div>
+    </nav>
 
-    <div class="flex items-center gap-1.5 sm:gap-3">
+    <template #actions>
+      <div class="studio-navbar__actions">
+        <UiButton
+          data-tour="copilot"
+          variant="ghost"
+          selection-tone="neutral"
+          :aria-pressed="chatStore.isChatOpen"
+          :aria-controls="chatStore.isChatOpen ? 'pengolo-drawer' : undefined"
+          :aria-label="$t('navbar.pengolo')"
+          class="studio-navbar__pengolo"
+          @click="chatStore.toggleChat"
+        >
+          <SparklesIcon aria-hidden="true" />
+          <span class="hidden sm:inline">{{ $t("navbar.pengolo") }}</span>
+        </UiButton>
+        <NavbarAccount />
+      </div>
+    </template>
+    <template #center>
       <UiSearchTrigger
         data-tour="search"
         :label="$t('navbar.search.placeholder')"
+        :prompt="$t('navbar.search.prompt')"
         :shortcut="$t('navbar.search.shortcut')"
+        :open="commandOpen"
         aria-keyshortcuts="Control+K Meta+K"
-        class="w-9 sm:w-64 lg:w-72"
         @click="emit('open-command')"
       />
-
-      <UiButton
-        data-tour="copilot"
-        variant="ghost"
-        :aria-pressed="chatStore.isChatOpen"
-        aria-label="Pengolo"
-        @click="chatStore.toggleChat"
-      >
-        <SparklesIcon class="w-4 h-4 text-primary-foreground" />
-        <span class="hidden sm:inline">Pengolo</span>
-      </UiButton>
-      <NavbarAccount />
-    </div>
-  </nav>
+    </template>
+  </UiShellHeader>
 </template>
+
+<style scoped>
+.studio-navbar__app-icon {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  mask: var(--ui-apps-icon) center / contain no-repeat;
+  background: currentColor;
+}
+
+.studio-navbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-05);
+  padding-inline-end: var(--ui-space-05);
+}
+
+.studio-navbar__actions :deep(.studio-navbar__pengolo) {
+  min-block-size: var(--ui-shell-height);
+  color: var(--cds-text-primary);
+}
+
+.studio-navbar__actions
+  :deep(.studio-navbar__pengolo:focus:not(:focus-visible)) {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.studio-navbar__actions :deep(.studio-navbar__pengolo:hover) {
+  color: var(--cds-text-primary);
+}
+
+.studio-navbar__actions
+  :deep(.studio-navbar__pengolo[aria-pressed="true"]::after) {
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 2px;
+  background: var(--cds-border-interactive);
+  content: "";
+}
+
+.studio-navbar__actions
+  :deep(.studio-navbar__pengolo[aria-pressed="true"] > svg) {
+  color: var(--cds-link-primary);
+}
+</style>

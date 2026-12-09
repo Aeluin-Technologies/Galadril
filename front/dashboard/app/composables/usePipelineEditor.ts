@@ -1,7 +1,7 @@
 import { blockKind, pluginConfig } from "~/utils/plugin-blocks";
 import type { PluginBlock } from "~/utils/plugin-blocks";
 import { stringify } from "yaml";
-import type { Node, Edge, Connection } from "@vue-flow/core";
+import type { Edge, Connection } from "@vue-flow/core";
 import {
   branchLabels,
   arrangeGraph,
@@ -21,12 +21,7 @@ import type {
   Definition,
 } from "~/utils/pipeline";
 
-export interface EditorNodeData extends Record<string, unknown> {
-  stepType: StepKind;
-  config: NodeConfig;
-  title?: string;
-}
-export type EditorNode = Node<EditorNodeData> & { data: EditorNodeData };
+import type { EditorNode } from "../types/pipeline-editor";
 
 /** Editor history contains authored data only; expanded children remain read-only. */
 export function usePipelineEditor() {

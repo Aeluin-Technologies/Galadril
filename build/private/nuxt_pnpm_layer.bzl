@@ -94,7 +94,8 @@ docker run \
     --rm \
     --platform "${container_platform}" \
     --volume "${temporary_absolute}:/workspace" \
-    --workdir /workspace/project \
+    --tmpfs /build:rw,exec,nosuid,nodev,size=6g,nr_inodes=524288 \
+    --workdir /build \
     --env "PNPM_VERSION=${pnpm_version}" \
     --env "BUILD_SCRIPT=${build_script}" \
     --env "PACKAGE_DIR=${package_dir}" \
@@ -105,6 +106,16 @@ docker run \
     /bin/bash \
     -ceu '
         set -o pipefail
+
+        report_build_failure() {
+            df -h /build /workspace || true
+            df -i /build /workspace || true
+        }
+        trap report_build_failure ERR
+
+        mkdir -p /build/project
+        cp -a /workspace/project/. /build/project/
+        cd /build/project
 
         apt-get update
 
@@ -124,8 +135,7 @@ docker run \
 
         pnpm --version
 
-        pnpm install \
-            --frozen-lockfile
+        pnpm install --frozen-lockfile --store-dir /build/.pnpm-store
 
         cd "${BUILD_SUBDIR}"
 
@@ -134,11 +144,11 @@ docker run \
 
         test -f .output/server/index.mjs
 
-        mkdir -p "/workspace/rootfs/${PACKAGE_DIR}"
+        mkdir -p "/build/rootfs/${PACKAGE_DIR}"
 
-        cp -a \
+        mv \
             .output \
-            "/workspace/rootfs/${PACKAGE_DIR}/.output"
+            "/build/rootfs/${PACKAGE_DIR}/.output"
 
         tar \
             --sort=name \
@@ -148,12 +158,12 @@ docker run \
             --numeric-owner \
             --format=gnu \
             -cf /workspace/layer.tar \
-            -C /workspace/rootfs \
+            -C /build/rootfs \
             .
 
         test -s /workspace/layer.tar
 
-        chmod -R a+rwX /workspace
+        chmod a+r /workspace/layer.tar
     '
 
 cp \

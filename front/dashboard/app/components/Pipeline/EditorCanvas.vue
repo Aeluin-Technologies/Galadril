@@ -11,13 +11,15 @@ import type { Connection, Edge, NodeProps } from "@vue-flow/core";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/controls/dist/style.css";
+import type { EditorNode, EditorNodeData } from "../../types/pipeline-editor";
 import type {
-  EditorNode,
-  EditorNodeData,
-} from "~/composables/usePipelineEditor";
-import type { PipelineDiagnostic } from "~/utils/pipeline";
-import { pipelinePalette } from "~/utils/pipeline-visuals";
+  PipelineDiagnostic,
+  PipelineReference,
+} from "../../utils/pipeline";
+import { pipelinePalette } from "../../utils/pipeline-visuals";
 import type { EditorCanvasHandle } from "./EditorCanvas";
+import EditorNodeView from "./EditorNode.vue";
+import { usePipelineViewport } from "../../composables/usePipelineViewport";
 
 /** The editor owns the authored graph; VueFlow publishes view changes through these models. */
 const nodes = defineModel<EditorNode[]>("nodes", { required: true });
@@ -38,12 +40,13 @@ const fitGraph = () => {
   void flow.fitView({ padding: 0.2, maxZoom: 1 });
 };
 
-const revealNode = (nodeId: string) => {
+const revealNode = (nodeId: string, fit = true) => {
   const node = flow.findNode(nodeId);
   if (node) flow.addSelectedNodes([node]);
-  void nextTick(() =>
-    flow.fitView({ nodes: [nodeId], padding: 0.7, maxZoom: 1 }),
-  );
+  if (fit)
+    void nextTick(() =>
+      flow.fitView({ nodes: [nodeId], padding: 0.7, maxZoom: 1 }),
+    );
 };
 
 const selectAll = () => {
@@ -66,6 +69,9 @@ defineExpose({
   selectAll,
   selection,
 } satisfies EditorCanvasHandle);
+defineSlots<{
+  "linked-preview"(props: { reference: PipelineReference }): unknown;
+}>();
 </script>
 <template>
   <div
@@ -82,7 +88,7 @@ defineExpose({
       :default-edge-options="{
         type: 'smoothstep',
         style: {
-          stroke: 'rgb(var(--ui-border-control))',
+          stroke: 'var(--ui-border-control)',
           strokeWidth: 1.5,
         },
       }"
@@ -121,18 +127,22 @@ defineExpose({
         />
       </Controls>
       <template #node-custom="node: NodeProps<EditorNodeData>">
-        <PipelineEditorNode
+        <EditorNodeView
           :id="node.id"
           :selected="node.selected"
           :data="node.data"
           :issues="issues.filter((issue) => issue.nodeId === node.id)"
           @configure="emit('configure', node.id)"
           @remove="emit('remove', node.id)"
-        />
+        >
+          <template #linked-preview="{ reference }">
+            <slot name="linked-preview" :reference="reference" />
+          </template>
+        </EditorNodeView>
       </template>
     </VueFlow>
     <details
-      class="absolute start-3 top-3 max-w-[calc(100%-24px)] border border-border bg-surface/95 p-2 text-xs text-muted"
+      class="absolute start-3 top-3 max-w-[calc(100%-24px)] border border-layer-border bg-layer p-2 text-ui-meta text-muted"
     >
       <summary class="cursor-pointer">
         {{ $t("pipeline.chrome.legend") }}

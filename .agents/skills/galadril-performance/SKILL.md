@@ -1,37 +1,25 @@
 ---
 name: galadril-performance
 description: >-
-  Use when measuring or optimizing Galadril latency, throughput, memory,
-  allocations, high-concurrency behavior, Ray resource usage or hot paths.
-  Not for unmeasured routine refactoring or observability design.
+  Use for measured latency, throughput, memory, allocations, concurrency, frontend responsiveness, analytics and Ray resource optimization.
+metadata:
+  version: "2.0.0"
 ---
-# Evidence-led performance work
 
-Read [ownership and concurrency](../../references/CONCURRENCY.md) when evaluating
-synchronization, contention, queueing or an allocation-sensitive path.
+# Performance
 
-1. Define a representative workload, scope, target metric and known resource
-   limits. Record hardware, software versions, input size, tenant mix and
-   relevant concurrency; avoid arbitrary success thresholds.
-2. Establish a baseline: throughput, p50/p95/p99, peak/steady RSS, allocation
-   or GC pressure, relevant CPU/GPU utilization and queue latency. Use only
-   measurements the environment can actually produce.
-3. Attribute the bottleneck with traces/profilers and code inspection:
-   I/O vs CPU, serialization, copies, lock contention, queueing, cache
-   miss, context switch, GPU transfer or model startup. Distinguish wall
-   time from service time.
-4. Propose the smallest structural remedy. Respect Galadril's zero-copy,
-   bounded memory and Rust error-handling rules, but verify that a proposed
-   copy removal or cache really improves the workload.
-5. For shared workers, measure tenant fairness, backpressure and noisy-neighbor
-   effects. Never trade away tenant isolation, version pinning, correctness
-   or safe cancellation for aggregate throughput.
-6. Re-run the same benchmark and applicable Bazel correctness gates. Account
-   for warmup, variance, test data, and nonrepresentative local hardware.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
 
-## Output
+1. Define workload, baseline, success metric and correctness oracle. Record hardware, versions, revision, inputs, tenant mix, concurrency, warm/cold cache, repetitions and workload representativeness.
+2. Measure p50/p95/p99, throughput, queue latency, peak/steady RSS, CPU/GPU, allocation/copy or GC as relevant. For browser work measure interaction-to-paint, long tasks, rendering, frame distribution, layout shifts, memory and remount/KeepAlive cycles. Do not treat theoretical frame budget as measured time.
+3. Attribute bottlenecks using traces/profilers and source inspection. Separate I/O, compute, admission, serialization, data conversion (Arrow→rows), layout/paint, contention, model startup and queueing. Compare the same work and semantic result, not isolated serializer microbenchmarks alone.
+4. Apply a small structural remedy: bounded queues, ownership/borrowing, batching, backpressure, coalescing, query pruning or rendering only affected widgets. Keep authorization, revision pinning, correctness and fairness intact; avoid speculative caches or dependency churn.
+5. Repeat under equivalent conditions with uncached correctness checks. Report variance and workload caveats; identify regressions, cold/warm differences and resource ceilings. A missing profiler/benchmark is a blocker, not a gain.
+6. Deliver before/after, commands, attribution, correctness evidence and rollback criteria. Use observability for operational signals rather than pretending instrumentation proves performance.
 
-Show baseline versus candidate, reproducibility, uncertainty, correctness
-checks, resource regressions and rollback criteria. If profiling is blocked,
-provide an instrumented hypothesis, not a claimed speedup. For signal design
-use `$galadril-observability`; do not confuse logging with profiling.
+## Load on demand
+
+- [CONCURRENCY.md](../../references/CONCURRENCY.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)
+- [INTERACTIONS.md](../../references/design/INTERACTIONS.md)
+- [QUERY_EXECUTION.md](../../references/analytics/QUERY_EXECUTION.md)

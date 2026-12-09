@@ -1,27 +1,23 @@
 ---
 name: galadril-code-quality
 description: >-
-  Use for Galadril CRAP, structural duplication, mutation testing, or a
-  review of risky Rust, Python or TypeScript functions.
+  Use for CRAP, Dryer duplication, Mutator, test adequacy and structural risk in Rust, Python, TypeScript or Vue; not general defect triage.
+metadata:
+  version: "2.0.0"
 ---
 
-# Galadril code quality
+# Code Quality
 
-1. Identify changed functions and callers. Record tool versions, Bazel
-   invocation, source scope and existing evidence. Run targeted tests first.
-2. Use the [Bazel engineering gate](../../../build/quality/README.md) and its
-   Crapper adapter with real LCOV from the same revision. CRAP below 10 is the
-   objective. A score above 30 or missing function evidence blocks the gate.
-   Review scores from 10 through 30. Record measured zero, missing evidence
-   and declarations without runtime bodies separately. For reproduction, repeat
-   collection with uncached test results and compare per-function measurements.
-3. Read the [quality analysis reference](../../references/QUALITY_ANALYSIS.md)
-   when investigating scores or using Dryer or Mutator.
-4. Improve assertions, properties or genuinely complex design. Preserve API
-   behavior and avoid hiding risk by splitting cohesive functions or suppressing
-   diagnostics.
-   In TypeScript and Vue, prefer named `const` arrow bindings over function
-   declarations. Keep ordinary class methods; use a declaration only when a
-   concrete language constraint requires hoisting or overloads.
-5. Report complexity, coverage source and fraction, CRAP, reviewed duplicate
-   candidates, surviving mutants and verification limits as applicable.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
+
+1. Inspect changed executable functions, callers, existing tests and the pinned engineering gate. Capture exact source digest, tool versions and LCOV receipt. Use real coverage from the same revision.
+2. Interpret CRAP with measured branch coverage where available, executable lines otherwise. Below 10 meets the objective; 10–30 requires review; above 30 blocks default `crap`. The default also blocks on missing function measurements. CI uses `--warn-high-crap --warn-missing-coverage` for annotations and fails on invalid coverage evidence or failed collection. Read current gate config rather than broadening or relaxing thresholds. Separate zero hits, unmeasured functions and non-applicable declarations.
+3. Reproduce anomalies with uncached tests and comparable function-level reports; verify Vue source maps and generated chunks. Do not treat partial coverage as passing.
+4. For Dryer, examine whether candidates implement the same invariant and belong to the same owner. For Mutator, isolate bounded critical functions and real Bazel tests; distinguish survivors from equivalent mutants, build failures and timeouts.
+5. Improve design or assertions, not merely scores. Keep cohesive functions and meaningful failure tests. Prefer named `const` arrow bindings in TS/Vue as instructed; normal class methods remain valid. No suppression, artificial splitting, tautological test or coverage exclusion.
+6. Deliver per-function evidence, affected callers, duplicate candidates, surviving mutants, meaningful fixes, exact command/results and limitations.
+
+## Load on demand
+
+- [QUALITY_ANALYSIS.md](../../references/QUALITY_ANALYSIS.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

@@ -1,13 +1,13 @@
 :root {
-  --p-amber: rgb(var(--ui-primary-foreground));
-  --p-ink: rgb(var(--ui-foreground));
-  --p-muted: rgb(var(--ui-muted));
-  --p-line: rgb(var(--ui-border));
-  --p-bg: rgb(var(--ui-surface));
-  --p-sidebar: rgb(var(--ui-canvas));
-  --p-hover: rgb(var(--ui-surface-muted));
-  --p-surface: rgb(var(--ui-surface-muted));
-  --p-menu: rgb(var(--ui-surface));
+  --p-accent: var(--ui-primary-foreground);
+  --p-ink: var(--ui-foreground);
+  --p-muted: var(--ui-muted);
+  --p-line: var(--ui-border);
+  --p-bg: var(--ui-surface);
+  --p-sidebar: var(--ui-canvas);
+  --p-hover: var(--ui-surface-muted);
+  --p-surface: var(--ui-surface-muted);
+  --p-menu: var(--ui-surface);
   --p-shadow: var(--ui-shadow-popover);
 }
 .p-workspace {
@@ -56,7 +56,7 @@
   letter-spacing: -0.025em;
 }
 .p-brand strong {
-  color: var(--p-amber);
+  color: var(--p-accent);
   font-weight: 600;
 }
 .p-brand .p-icon {
@@ -161,7 +161,7 @@
 }
 .p-chat-row:hover,
 .p-chat-row.active {
-  background: rgb(var(--ui-surface-hover));
+  background: var(--ui-surface-hover);
 }
 .p-chat-link {
   display: flex;
@@ -258,15 +258,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
   font-size: 12px;
   line-height: 1.25;
 }
 .p-notice {
   margin: 12px 24px 0;
   padding: 10px 12px 10px 16px;
-  border: 1px solid #d8ad66;
-  border-radius: 12px;
+  border: 1px solid var(--ui-border-control);
+  border-radius: var(--ui-radius-panel);
   background: var(--p-surface);
   font-size: 14px;
   display: flex;
@@ -345,7 +345,7 @@
   flex: 1;
 }
 .p-copy-confirmed svg {
-  color: rgb(var(--ui-success));
+  color: var(--ui-success);
   animation: p-copy-confirm 180ms ease-out;
 }
 @keyframes p-copy-confirm {
@@ -442,7 +442,7 @@
   padding-left: 0;
 }
 .p-markdown a {
-  color: var(--p-amber);
+  color: var(--p-accent);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -467,7 +467,7 @@
   height: 6px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: var(--p-amber);
+  background: var(--p-accent);
 }
 .p-composer-dock {
   flex-shrink: 0;
@@ -517,7 +517,7 @@
   bottom: 10px;
 }
 .p-composer:focus-within {
-  border-color: color-mix(in srgb, var(--p-amber) 40%, var(--p-line));
+  border-color: color-mix(in srgb, var(--p-accent) 40%, var(--p-line));
 }
 .p-composer-input {
   display: flex;
@@ -556,7 +556,7 @@
 .p-composer-editor {
   display: inline;
   font: inherit;
-  caret-color: rgb(var(--ui-foreground));
+  caret-color: var(--ui-foreground);
   overflow-wrap: anywhere;
 }
 .p-composer-editor:empty {
@@ -603,7 +603,7 @@
 }
 .p-thinking {
   margin: 8px 0;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
   font-size: 14px;
 }
 .p-thinking > summary {
@@ -627,7 +627,7 @@
   padding: 4px 0;
 }
 .p-thinking > summary:focus-visible {
-  outline: 2px solid rgb(var(--ui-focus));
+  outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -687,7 +687,7 @@
   color: var(--p-ink);
 }
 .p-chip.context {
-  color: var(--p-amber);
+  color: var(--p-accent);
 }
 .p-chip svg {
   width: 16px;
@@ -831,7 +831,7 @@
   line-height: 1.7;
 }
 .p-error {
-  color: rgb(var(--ui-danger));
+  color: var(--ui-danger);
   background: var(--p-surface);
   border: 1px solid #ce493850;
   padding: 10px 14px;
@@ -892,7 +892,7 @@
   border-radius: 8px;
   display: grid;
   place-items: center;
-  color: var(--p-amber);
+  color: var(--p-accent);
   font-size: 22px;
 }
 .p-file-info {
@@ -944,7 +944,7 @@
   padding: 32px;
 }
 .p-welcome-mark {
-  color: var(--p-amber);
+  color: var(--p-accent);
   margin-bottom: 20px;
 }
 .p-welcome-mark svg {
@@ -1113,7 +1113,7 @@
 
 .p-code {
   margin: 1rem 0;
-  border: 1px solid rgb(var(--ui-border));
+  border: 1px solid var(--ui-border);
   border-radius: 0.75rem;
   overflow: hidden;
 }
@@ -1126,8 +1126,8 @@
   gap: 0.75rem;
   padding: 0.4rem 0.75rem;
   font-size: 0.75rem;
-  color: rgb(var(--ui-muted));
-  background: rgb(var(--ui-canvas));
+  color: var(--ui-muted);
+  background: var(--ui-canvas);
   flex-wrap: wrap;
 }
 .p-code-heading > span {
@@ -1136,7 +1136,7 @@
 .p-markdown .p-code pre {
   margin: 0;
   border-radius: 0;
-  background: rgb(var(--ui-surface));
+  background: var(--ui-surface);
 }
 .p-table {
   max-width: 100%;
@@ -1149,12 +1149,12 @@
   overscroll-behavior-x: contain;
 }
 .p-table-scroll:focus-visible {
-  outline: 2px solid var(--p-amber);
+  outline: 2px solid var(--p-accent);
   outline-offset: -2px;
 }
 .p-markdown .footnotes {
   font-size: 0.85em;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
 }
 .p-markdown .katex-display {
   max-width: 100%;
@@ -1167,8 +1167,8 @@
 }
 .p-chart {
   margin: 1.25rem 0;
-  border: 1px solid rgb(var(--ui-border));
-  border-radius: 0.75rem;
+  background: var(--ui-layer);
+  border: 1px solid var(--ui-layer-border);
   overflow: hidden;
 }
 .p-chart figcaption {
@@ -1181,6 +1181,10 @@
 }
 .p-chart-actions {
   flex-wrap: wrap;
+}
+
+.p-chart-table {
+  overflow: auto;
 }
 
 .p-agent-list {
@@ -1208,7 +1212,7 @@
 
 .p-python-execution {
   margin: 1rem 0;
-  border: 1px solid rgb(var(--ui-border));
+  border: 1px solid var(--ui-border);
   border-radius: 0.75rem;
   padding: 0.75rem;
 }
@@ -1221,7 +1225,7 @@
   overflow: auto;
   white-space: pre;
   padding: 0.75rem;
-  background: rgb(var(--ui-surface-muted));
+  background: var(--ui-surface-muted);
   border-radius: 0.5rem;
 }
 .p-python-execution figure {
@@ -1233,7 +1237,7 @@
   height: auto;
 }
 .p-python-execution figcaption {
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
   font-size: 0.875rem;
 }
 .p-evidence-block {
@@ -1249,7 +1253,7 @@
   vertical-align: top;
 }
 .p-evidence-steps {
-  border-inline-start: 2px solid rgb(var(--ui-border));
+  border-inline-start: 2px solid var(--ui-border);
   padding-inline-start: 1.4rem;
 }
 .p-evidence-steps li + li {
@@ -1260,10 +1264,10 @@
 }
 .p-evidence-priority.critical,
 .p-evidence-priority.serious {
-  color: rgb(var(--ui-danger));
+  color: var(--ui-danger);
 }
 .p-evidence-priority.moderate {
-  color: rgb(var(--ui-warning));
+  color: var(--ui-warning);
 }
 .p-evidence-priority.uncertain {
   color: var(--p-muted);
@@ -1310,7 +1314,7 @@
   pointer-events: auto;
 }
 .p-markdown .p-action-confirmed {
-  color: rgb(var(--ui-success));
+  color: var(--ui-success);
   animation: p-copy-confirm 180ms ease-out;
 }
 .p-action-confirmed::before {
@@ -1342,26 +1346,26 @@
 }
 
 .p-tone-danger {
-  color: rgb(var(--ui-danger));
+  color: var(--ui-danger);
 }
 .p-tone-warning {
-  color: rgb(var(--ui-warning));
+  color: var(--ui-warning);
 }
 .p-tone-success {
-  color: rgb(var(--ui-success));
+  color: var(--ui-success);
 }
 .p-tone-info {
-  color: rgb(var(--ui-info));
+  color: var(--ui-info);
 }
 .p-tone-muted {
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
 }
 .p-markdown ul:has(> .p-task-card) {
   list-style: none;
   padding-left: 0;
 }
 .p-markdown .p-task-card {
-  border: 1px solid rgb(var(--ui-border));
+  border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-control);
   padding: 12px;
   margin: 8px 0;
@@ -1381,7 +1385,7 @@
   flex-shrink: 0;
   width: 20px;
   height: 20px;
-  border: 1px solid rgb(var(--ui-border-control));
+  border: 1px solid var(--ui-border-control);
   border-radius: 50%;
   align-self: flex-start;
   margin-top: 2px;
@@ -1390,8 +1394,8 @@
     border-color 160ms;
 }
 .p-markdown .p-task-card input:checked {
-  background: rgb(var(--ui-primary));
-  border-color: rgb(var(--ui-primary-active));
+  background: var(--ui-primary);
+  border-color: var(--ui-primary-active);
 }
 .p-markdown .p-task-card input:checked::after {
   content: "";
@@ -1400,17 +1404,17 @@
   top: 4px;
   width: 10px;
   height: 6px;
-  border-left: 2px solid rgb(var(--ui-on-primary));
-  border-bottom: 2px solid rgb(var(--ui-on-primary));
+  border-left: 2px solid var(--ui-on-primary);
+  border-bottom: 2px solid var(--ui-on-primary);
   transform: rotate(-45deg);
   animation: p-check 160ms ease-out;
 }
 .p-markdown .p-task-card:has(input:checked) {
-  background: rgb(var(--ui-primary-subtle));
-  border-color: rgb(var(--ui-primary-active));
+  background: var(--ui-primary-subtle);
+  border-color: var(--ui-primary-active);
 }
 .p-markdown .p-task-card input:focus-visible {
-  outline: 2px solid rgb(var(--ui-focus));
+  outline: 2px solid var(--ui-focus);
   outline-offset: 3px;
 }
 @keyframes p-check {

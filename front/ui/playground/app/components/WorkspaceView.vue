@@ -1,12 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import {
-  PencilSquareIcon,
-  ArrowUpRightIcon,
-  CircleStackIcon,
-  CheckCircleIcon,
-  ClockIcon,
-} from "@heroicons/vue/24/outline";
+import { PencilSquareIcon } from "@heroicons/vue/24/outline";
 import type { Tone } from "../../../src/types";
 import type { Source } from "../types";
 
@@ -42,6 +36,7 @@ const draft = ref("");
 const error = ref("");
 const renameOpen = ref(false);
 const createOpen = ref(false);
+const inspectorOpen = ref(false);
 const syncCount = ref(0);
 const failureCount = ref(0);
 const feedback = ref<{ title: string; tone: Tone } | null>(null);
@@ -90,51 +85,57 @@ defineExpose({
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="grid gap-4 md:grid-cols-3">
-      <UiCard
-        ><div class="flex items-center justify-between text-muted">
-          <h2 class="font-medium">Active sources</h2>
-          <CircleStackIcon class="size-5" aria-hidden="true" />
-        </div>
-        <p class="mt-4 text-3xl font-semibold tabular-nums">
-          03<span class="ms-2 text-ui font-normal text-muted"
-            >/ 03 configured</span
-          >
-        </p>
-        <p class="mt-3 flex items-center gap-2 text-ui-meta text-success">
-          <CheckCircleIcon class="size-4" aria-hidden="true" />All sources
-          available
-        </p></UiCard
+  <div>
+    <div
+      class="operations-grid cds--css-grid cds--css-grid--full-width ui-workspace-grid"
+    >
+      <dl
+        class="operations-metrics cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-16"
       >
-      <UiCard
-        ><div class="flex items-center justify-between text-muted">
-          <h2 class="font-medium">Records processed</h2>
-          <ArrowUpRightIcon class="size-5" aria-hidden="true" />
+        <div
+          class="cds--sm:col-span-4 cds--md:col-span-3 cds--lg:col-span-5 min-w-0 bg-layer p-4"
+        >
+          <dt class="text-ui text-muted">Configured sources</dt>
+          <dd class="ui-kpi-value mt-2">3</dd>
+          <dd class="mt-2 text-ui-meta text-muted">
+            2 connected · 1 needs attention
+          </dd>
         </div>
-        <p class="mt-4 text-3xl font-semibold tabular-nums">128,402</p>
-        <p class="mt-3 text-ui-meta text-muted">
-          <span class="font-semibold text-success">+12.8%</span> compared with
-          yesterday
-        </p></UiCard
-      >
-      <UiCard
-        ><div class="flex items-center justify-between text-muted">
-          <h2 class="font-medium">Last synchronization</h2>
-          <ClockIcon class="size-5" aria-hidden="true" />
+        <div
+          class="cds--sm:col-span-4 cds--md:col-span-3 cds--lg:col-span-6 min-w-0 bg-layer p-4"
+        >
+          <dt class="text-ui text-muted">Records processed</dt>
+          <dd class="ui-kpi-value mt-2">128,402</dd>
+          <dd class="mt-2 text-ui-meta text-muted">
+            <span class="text-success">+12.8%</span> since yesterday
+          </dd>
         </div>
-        <p class="mt-4 text-3xl font-semibold">Just now</p>
-        <p class="mt-3 text-ui-meta text-muted">
-          Next automatic check in 5 minutes
-        </p></UiCard
+        <div
+          class="cds--sm:col-span-4 cds--md:col-span-2 cds--lg:col-span-5 min-w-0 bg-layer p-4"
+        >
+          <dt class="text-ui text-muted">Last synchronization</dt>
+          <dd class="ui-kpi-value mt-2">Just now</dd>
+          <dd class="mt-2 text-ui-meta text-muted">Next check in 5 minutes</dd>
+        </div>
+      </dl>
+      <UiAlert
+        v-if="feedback"
+        class="cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-16"
+        :tone="feedback.tone"
+        :title="feedback.title"
+      />
+      <DataSources
+        id="data-sources"
+        class="cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-11 min-w-0"
+        :sources="sources"
+      />
+      <aside
+        class="operations-settings cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-5 min-w-0"
+        aria-label="Workspace settings"
       >
-    </div>
-    <UiAlert v-if="feedback" :tone="feedback.tone" :title="feedback.title" />
-    <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]">
-      <DataSources :sources="sources" />
-      <div class="space-y-5">
-        <UiCard title="Workspace" description="A shared space for your team.">
-          <div class="flex items-start justify-between gap-2">
+        <section class="flex flex-col items-start bg-layer p-4">
+          <h2 class="ui-heading-section mb-4">Workspace</h2>
+          <div class="flex w-full items-start justify-between gap-2">
             <div class="min-w-0">
               <p class="text-ui-meta text-muted">Name</p>
               <h3 class="mt-1 break-words font-semibold">{{ name }}</h3>
@@ -145,13 +146,18 @@ defineExpose({
               @click="rename"
             />
           </div>
-          <div class="my-5 border-t border-border" />
-          <UiCheckbox
-            v-model="notify"
-            label="Notify me about failures"
-            help="Receive a notification when a source needs attention."
-          />
-        </UiCard>
+          <UiButton variant="ghost" class="mt-4" @click="inspectorOpen = true">
+            Inspect workspace
+          </UiButton>
+          <div class="mt-auto w-full pt-5">
+            <div class="mb-5 border-t border-border" />
+            <UiCheckbox
+              v-model="notify"
+              label="Notify me about failures"
+              help="Receive a notification when a source needs attention."
+            />
+          </div>
+        </section>
         <UiAlert tone="warning" title="One source needs attention"
           >Warehouse events has not sent data for 8 minutes. Check its
           connection.</UiAlert
@@ -174,8 +180,14 @@ defineExpose({
             </p>
           </div>
         </details>
-      </div>
+      </aside>
     </div>
+    <UiInspector v-model:open="inspectorOpen" title="Workspace details">
+      <dl class="space-y-2">
+        <dt class="text-ui-meta text-muted">Name</dt>
+        <dd>{{ name }}</dd>
+      </dl>
+    </UiInspector>
     <UiDialog
       v-model:open="renameOpen"
       title="Rename workspace"
@@ -192,13 +204,16 @@ defineExpose({
           @update:model-value="error = ''"
         />
       </form>
-      <template #footer
-        ><UiButton variant="secondary" @click="renameOpen = false"
-          >Cancel</UiButton
-        ><UiButton type="submit" form="rename-workspace"
-          >Save changes</UiButton
-        ></template
-      >
+      <template #footer>
+        <button
+          type="button"
+          class="cds--btn cds--btn--secondary"
+          @click="renameOpen = false"
+        >
+          Cancel
+        </button>
+        <UiButton type="submit" form="rename-workspace">Save changes</UiButton>
+      </template>
     </UiDialog>
     <UiDialog
       v-model:open="createOpen"
@@ -216,3 +231,21 @@ defineExpose({
     </UiDialog>
   </div>
 </template>
+
+<style scoped>
+.operations-grid {
+  gap: var(--ui-space-05);
+}
+
+.operations-metrics {
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: var(--ui-space-05);
+}
+
+.operations-settings {
+  display: grid;
+  grid-template-rows: 1fr auto auto;
+  gap: var(--ui-space-05);
+}
+</style>

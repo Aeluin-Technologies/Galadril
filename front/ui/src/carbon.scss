@@ -1,0 +1,426 @@
+@use "sass:list";
+@use "sass:map";
+@use "@carbon/styles/scss/breakpoint";
+@use "@carbon/styles/scss/colors";
+@use "@carbon/styles/scss/theme";
+@use "@carbon/styles/scss/themes";
+@use "@carbon/styles/scss/grid";
+@use "@carbon/styles/scss/layout";
+@use "@carbon/styles/scss/spacing";
+@use "@carbon/styles/scss/type";
+@use "@carbon/styles/scss/components/button";
+@use "@carbon/styles/scss/components/dialog";
+@use "@carbon/styles/scss/components/tabs";
+@use "@carbon/styles/scss/components/link";
+@use "@carbon/styles/scss/components/search";
+@use "@carbon/styles/scss/components/progress-indicator";
+@use "@carbon/styles/scss/components/tile";
+@use "@carbon/styles/scss/components/data-table";
+@use "@carbon/styles/scss/components/tag";
+@use "@carbon/styles/scss/components/checkbox";
+@use "@carbon/styles/scss/components/notification/inline-notification" as
+  notification;
+@use "@carbon/styles/scss/components/notification/tokens" as notification-tokens;
+@use "./galadril-theme";
+
+@include theme.add-component-tokens(notification-tokens.$notification-tokens);
+@include notification.inline-notification;
+
+:root {
+  @include theme.theme(themes.$g10);
+  --ui-shell-height: #{spacing.$spacing-09};
+  --ui-space-03: #{spacing.$spacing-03};
+  --ui-space-05: #{spacing.$spacing-05};
+  --ui-space-06: #{spacing.$spacing-06};
+  --ui-space-07: #{spacing.$spacing-07};
+  --ui-space-10: #{spacing.$spacing-10};
+  --ui-arrow-right: url("@carbon/icons/svg/16/arrow--right.svg");
+  --ui-draggable-icon: url("@carbon/icons/svg/32/draggable.svg");
+  --ui-apps-icon: url("@carbon/icons/svg/16/apps.svg");
+  --ui-account-icon: url("@carbon/icons/svg/16/user.svg");
+  --ui-search-icon: url("@carbon/icons/svg/16/search.svg");
+  --ui-launch-icon: url("@carbon/icons/svg/16/launch.svg");
+  --ui-checkmark-filled: url("@carbon/icons/svg/16/checkmark--filled.svg");
+  --ui-shell: #{map.get(themes.$g100, "background")};
+  --ui-shell-text: #{map.get(themes.$g100, "text-primary")};
+  --ui-shell-hover: #{map.get(themes.$g100, "background-hover")};
+  --ui-shell-focus: #{map.get(themes.$g100, "focus")};
+  --ui-info: #{map.get(themes.$g10, "link-primary")};
+  --ui-info-subtle: #{colors.$blue-10};
+  --ui-success: #{colors.$green-70};
+  --ui-success-subtle: #{colors.$green-10};
+  --ui-warning: #{colors.$yellow-70};
+  --ui-warning-subtle: #{colors.$yellow-10};
+  --ui-danger: #{colors.$red-70};
+  --ui-danger-subtle: #{colors.$red-10};
+  --ui-project-default-color: var(--cds-link-primary);
+  --ui-graph-input: #{colors.$teal-70};
+  --ui-graph-process: #{colors.$purple-70};
+  --ui-graph-decision: #{colors.$magenta-70};
+  --ui-graph-output: #{colors.$cyan-70};
+
+  // IBM Design Language categorical sequence for canvas consumers.
+  $categorical: colors.$purple-70 colors.$cyan-50 colors.$teal-70
+    colors.$magenta-70 colors.$red-50 colors.$red-90 colors.$green-60
+    colors.$blue-80 colors.$magenta-50 colors.$yellow-50 colors.$teal-50
+    colors.$cyan-90 colors.$orange-70 colors.$purple-50;
+  @each $color in $categorical {
+    --ui-chart-color-#{list.index($categorical, $color)}: #{$color};
+  }
+}
+
+:root,
+.cds--layer-one,
+.cds--layer-two,
+.cds--layer-three {
+  --ui-layer: var(--cds-layer);
+  --ui-layer-hover: var(--cds-layer-hover);
+  --ui-field: var(--cds-field);
+  --ui-layer-border: var(--cds-border-subtle);
+}
+
+.ui-heading-page {
+  @include type.type-style("heading-05");
+}
+
+[data-ui="dialog"].cds--dialog {
+  transition: none;
+
+  &::backdrop {
+    transition: none;
+  }
+
+  .cds--dialog__header-controls {
+    color: theme.$icon-primary;
+  }
+
+  .cds--dialog-footer .cds--btn {
+    justify-content: flex-start;
+    padding-block: spacing.$spacing-05 spacing.$spacing-07;
+  }
+
+  &.ui-dialog--wide {
+    inline-size: 64rem;
+    max-inline-size: calc(100% - #{spacing.$spacing-07});
+  }
+
+  @media (width < 42rem) {
+    &,
+    &.ui-dialog--wide {
+      inline-size: 100%;
+      max-inline-size: 100%;
+      margin-block: auto 0;
+    }
+  }
+}
+
+.ui-heading-section {
+  @include type.type-style("heading-03");
+}
+
+.ui-kpi-value {
+  @include type.type-style("heading-05");
+
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ui="shell-header"] {
+  @include theme.theme(themes.$g100);
+}
+
+// Carbon switches the text color immediately. Change the fill in the same frame.
+.cds--btn:is(.cds--btn--tertiary, .cds--btn--danger--tertiary),
+cds-button:is([kind="tertiary"], [kind="danger-tertiary"])::part(button) {
+  transition-property: box-shadow, border-color, outline;
+}
+
+@media (forced-colors: none) {
+  :root[data-ui-theme="galadril"] {
+    @include galadril-theme.light();
+  }
+
+  :root[data-ui-theme="galadril"] [data-ui="shell-header"] {
+    @include galadril-theme.dark();
+  }
+
+  // The bright primary fill uses dark ink. Carbon's inverse text stays in
+  // scope for danger buttons, notifications, and unrelated components.
+  :root[data-ui-theme="galadril"]
+    :is(
+      .cds--btn--primary,
+      cds-button[kind="primary"],
+      cds-modal-footer-button[kind="primary"]
+    ) {
+    --cds-text-on-color: var(--ui-button-primary-text);
+    --cds-icon-on-color: var(--ui-button-primary-text);
+
+    &:active {
+      --cds-text-on-color: var(--ui-button-primary-text-active);
+      --cds-icon-on-color: var(--ui-button-primary-text-active);
+    }
+  }
+
+  :root[data-ui-theme="galadril"] .cds--btn--primary,
+  :root[data-ui-theme="galadril"]
+    :is(cds-button, cds-modal-footer-button)[kind="primary"]::part(button) {
+    transition-property: box-shadow, border-color, outline;
+  }
+}
+
+.ui-shell-header--centered {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(40%, 30rem) minmax(max-content, 1fr);
+
+  > :last-child {
+    justify-self: end;
+  }
+
+  @include breakpoint.breakpoint-down(md) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+}
+
+.ui-shell-header__center {
+  display: grid;
+  align-items: center;
+  padding-inline: spacing.$spacing-03;
+}
+
+.ui-search-icon {
+  display: block;
+  flex: none;
+  inline-size: spacing.$spacing-05;
+  block-size: spacing.$spacing-05;
+  background: currentColor;
+  mask: var(--ui-search-icon) center / contain no-repeat;
+}
+
+.ui-search-trigger {
+  display: flex;
+  align-items: center;
+  gap: spacing.$spacing-03;
+  min-block-size: var(--cds-layout-size-height-md);
+  padding: spacing.$spacing-02 spacing.$spacing-03;
+  border: 1px solid theme.$border-subtle-02;
+  background: theme.$field-01;
+  color: theme.$text-secondary;
+
+  &:is(:hover, [aria-expanded="true"]) {
+    background: theme.$field-hover-01;
+    color: theme.$text-primary;
+  }
+
+  &:focus-visible {
+    outline: 2px solid theme.$focus;
+    outline-offset: -2px;
+  }
+}
+
+.ui-search-trigger__prompt {
+  flex: 1;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-search-trigger__shortcut {
+  @include type.type-style("label-01");
+  padding-inline: spacing.$spacing-02;
+  border: 1px solid theme.$border-subtle-02;
+  white-space: nowrap;
+}
+
+@include breakpoint.breakpoint-down(md) {
+  .ui-search-trigger__prompt,
+  .ui-search-trigger__shortcut {
+    display: none;
+  }
+}
+
+.ui-dialog--command {
+  --ui-command-offset: clamp(3rem, 13dvh, 8rem);
+
+  position: fixed;
+  inset: var(--ui-command-offset) 0 auto;
+  inline-size: min(calc(100% - #{spacing.$spacing-05} * 2), 42rem);
+  max-inline-size: none;
+  max-block-size: calc(
+    100dvh - var(--ui-command-offset) - #{spacing.$spacing-05}
+  );
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid theme.$border-subtle-01;
+  color: theme.$text-primary;
+  background: theme.$layer-01;
+  box-shadow: var(--ui-shadow-dialog);
+
+  .ui-dialog__body {
+    display: flex;
+    flex-direction: column;
+    max-block-size: min(
+      37rem,
+      calc(100dvh - var(--ui-command-offset) - #{spacing.$spacing-05} - 2px)
+    );
+    background: theme.$layer-01;
+  }
+
+  &::backdrop {
+    background: theme.$overlay;
+  }
+}
+
+.cds--btn.ui-button {
+  align-items: center;
+  gap: spacing.$spacing-03;
+  max-inline-size: 100%;
+
+  &:not(.cds--btn--icon-only) {
+    inline-size: auto;
+    padding-inline: spacing.$spacing-04;
+  }
+
+  &[data-align="center"] {
+    justify-content: center;
+    text-align: center;
+  }
+
+  &[data-align="start"]:not(.cds--btn--icon-only) {
+    justify-content: flex-start;
+  }
+
+  > svg {
+    flex-shrink: 0;
+    inline-size: spacing.$spacing-05;
+    block-size: spacing.$spacing-05;
+  }
+
+  > svg[fill="none"] {
+    fill: none;
+  }
+
+  &[data-selection-tone]:is([aria-pressed="true"], [aria-current="page"]):not(
+      [aria-disabled="true"]
+    ) {
+    background: var(--ui-accent-selected, #{theme.$background-selected});
+    color: theme.$link-primary-hover;
+  }
+
+  &[data-selection-tone="neutral"]:is(
+      [aria-pressed="true"],
+      [aria-current="page"]
+    ):not([aria-disabled="true"]) {
+    background: theme.$layer-hover-01;
+    color: theme.$text-primary;
+  }
+
+  &.cds--btn--disabled[aria-busy="true"]:not(:disabled) {
+    color: theme.$text-secondary;
+    cursor: progress;
+
+    &:focus-visible {
+      outline: 2px solid theme.$focus;
+      outline-offset: -2px;
+    }
+  }
+}
+
+.ui-dialog--tearsheet {
+  position: fixed;
+  inset: spacing.$spacing-07 0 0;
+  inline-size: min(calc(100% - #{spacing.$spacing-07} * 2), 66rem);
+  max-inline-size: none;
+  block-size: calc(100dvh - #{spacing.$spacing-07});
+  max-block-size: none;
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  color: theme.$text-primary;
+  background: theme.$layer-01;
+
+  &[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  &::backdrop {
+    background: theme.$overlay;
+  }
+
+  @include breakpoint.breakpoint-down(md) {
+    inset-block-start: 0;
+    inline-size: 100%;
+    block-size: 100dvh;
+  }
+}
+
+.ui-dialog__heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: spacing.$spacing-05;
+  padding: spacing.$spacing-05 spacing.$spacing-05 spacing.$spacing-06
+    spacing.$spacing-06;
+  border-block-end: 1px solid theme.$border-subtle-01;
+}
+
+.ui-dialog__title {
+  @include type.type-style("heading-04");
+  overflow-wrap: anywhere;
+}
+
+.ui-dialog__description {
+  @include type.type-style("body-01");
+  max-inline-size: 70ch;
+  margin-block-start: spacing.$spacing-03;
+  color: theme.$text-secondary;
+}
+
+.ui-dialog__body {
+  min-block-size: 0;
+  overflow: auto;
+  background: theme.$layer-02;
+}
+
+.ui-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  border-block-start: 1px solid theme.$border-subtle-01;
+
+  > .cds--btn {
+    flex: 1 1 0;
+    max-inline-size: 16rem;
+  }
+}
+
+.ui-card__tile {
+  display: block;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 0;
+}
+
+.cds--css-grid.ui-workspace-grid {
+  padding-inline: 0;
+}
+
+.cds--data-table tbody th[scope="row"] {
+  background: inherit;
+}
+
+.cds--inline-notification.ui-inline-notification {
+  max-inline-size: none;
+  min-inline-size: 0;
+
+  .cds--inline-notification__details {
+    min-inline-size: 0;
+    margin-inline: #{spacing.$spacing-04};
+  }
+
+  .cds--inline-notification__text-wrapper {
+    display: block;
+    min-inline-size: 0;
+  }
+}

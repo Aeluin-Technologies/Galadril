@@ -15,7 +15,7 @@ const agents = usePengoloAgents();
 const contexts = computed(() => executionContexts(agents.catalog));
 const name = ref("");
 const icon = ref("folder");
-const color = ref("#d97706");
+const color = ref("");
 const shared = ref(false);
 const roles = ref("");
 const contextMode = ref<"project" | "personal">("project");
@@ -32,16 +32,17 @@ onClickOutside(
     ignore: ["[data-project-appearance-trigger]"],
   },
 );
-const colors = [
-  "#d97706",
-  "#ef4444",
-  "#f97316",
-  "#eab308",
-  "#16a34a",
-  "#2563eb",
-  "#9333ea",
-  "#db2777",
+const colorTokens = [
+  "--ui-project-default-color",
+  "--ui-chart-color-5",
+  "--ui-chart-color-13",
+  "--ui-chart-color-10",
+  "--ui-chart-color-7",
+  "--ui-chart-color-8",
+  "--ui-chart-color-1",
+  "--ui-chart-color-4",
 ];
+const colors = shallowRef<readonly string[]>([]);
 const busy = ref(false);
 const error = ref("");
 watch(
@@ -52,9 +53,13 @@ watch(
       error.value = t("pengolo.copy.agents_and_skills_could_not_be_loaded_you");
     });
     const project = props.project;
+    const theme = getComputedStyle(document.documentElement);
+    colors.value = colorTokens
+      .map((token) => theme.getPropertyValue(token).trim())
+      .filter((value) => /^#[0-9a-f]{6}$/i.test(value));
     name.value = project?.data.name ?? "";
     icon.value = projectIcon(project?.data.icon ?? "folder").id;
-    color.value = project?.data.color ?? "#d97706";
+    color.value = project?.data.color ?? colors.value[0] ?? "";
     shared.value = project?.data.shared ?? false;
     roles.value = project?.data.roles.join(", ") ?? "";
     contextMode.value = project?.data.contextMode ?? "project";

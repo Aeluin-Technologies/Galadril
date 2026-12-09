@@ -63,7 +63,7 @@ Current GOL test targets and evidence boundaries are documented separately in
 
 BuildBuddy remote execution passed the affected Registry domain/unit tests,
 Compose and Envoy contracts, and the real Envoy proxy integration test. The
-production frontend target `//front/dashboard:pipeline_workspace_browser_test`
+production frontend target `//front/dashboard:ui_browser_test`
 passed 13 Playwright scenarios covering review, branching, publication/deployment
 separation, incomplete blocks, ontology isolation, read-only access, search,
 revocation, mobile layouts and viewport containment. Frontend type checks, tools,

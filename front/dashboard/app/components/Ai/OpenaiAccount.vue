@@ -115,7 +115,7 @@ onBeforeUnmount(() => account.stop());
   align-items: center;
   gap: 0.65rem;
   padding: 0.75rem 0;
-  border-bottom: 1px solid var(--border-color, #d1d5db);
+  border-block-end: 1px solid var(--ui-layer-border);
 }
 .p-openai-accounts span {
   font-size: 0.85rem;

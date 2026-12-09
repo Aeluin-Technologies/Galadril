@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light;
+  --ui-font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --ui-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --ui-ease-productive: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --ui-canvas: var(--cds-background, #f4f4f4);
+  --ui-surface: var(--cds-layer-01, white);
+  --ui-surface-muted: var(--cds-layer-02, #f4f4f4);
+  --ui-surface-hover: var(--cds-layer-hover-01, #e8e8e8);
+  --ui-border: var(--cds-border-subtle-01, #e0e0e0);
+  --ui-border-control: var(--cds-border-strong-01, #8d8d8d);
+  --ui-foreground: var(--cds-text-primary, #161616);
+  --ui-muted: var(--cds-text-secondary, #525252);
+  --ui-primary: var(--cds-button-primary);
+  --ui-primary-hover: var(--cds-button-primary-hover);
+  --ui-primary-active: var(--cds-button-primary-active);
+  --ui-on-primary: var(--ui-button-primary-text, var(--cds-text-on-color));
+  --ui-on-primary-active: var(
+    --ui-button-primary-text-active,
+    var(--cds-text-on-color)
+  );
+  --ui-primary-subtle: var(--ui-accent-selected, var(--cds-layer-selected-01));
+  --ui-primary-foreground: var(--cds-link-primary-hover);
+  --ui-focus: var(--cds-focus);
+  --ui-radius-control: 0px;
+  --ui-radius-panel: 0px;
+  --ui-radius-dialog: 0px;
+  --ui-shadow-panel: 0 0 0 transparent;
+  --ui-shadow-popover: 0 4px 12px rgb(from var(--ui-foreground) r g b / 0.1);
+  --ui-shadow-dialog: 0 16px 48px rgb(from var(--ui-foreground) r g b / 0.16);
+  --ui-duration-fast: 70ms;
+  --ui-duration: 110ms;
+  --ui-duration-dialog: 150ms;
+}
+
+html {
+  font-family: var(--ui-font-sans);
+}
+
+html:has(dialog[data-ui="dialog"][open]) {
+  overflow: hidden;
+}
+
+[data-ui="dialog"]::backdrop {
+  background: rgb(from var(--ui-foreground) r g b / 0.35);
+}
+[data-ui="dialog"][open] {
+  animation: ui-enter var(--ui-duration-dialog) var(--ui-ease-productive);
+}
+[data-ui="tooltip"]:popover-open {
+  animation: ui-enter var(--ui-duration-fast) var(--ui-ease-productive);
+}
+[data-ui="tooltip"] {
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 1rem));
+  padding: clamp(0.375rem, 0.3rem + 0.25vw, 0.5rem)
+    clamp(0.5rem, 0.4rem + 0.4vw, 0.75rem);
+  font-size: clamp(0.75rem, 0.7rem + 0.25vw, 0.875rem);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+[data-ui="select-content"][data-state="open"] {
+  animation: ui-enter var(--ui-duration-fast) var(--ui-ease-productive);
+}
+
+@keyframes ui-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-ui],
+  [data-ui] * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

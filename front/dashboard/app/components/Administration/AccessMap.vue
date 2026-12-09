@@ -156,7 +156,7 @@ const selectWithKeyboard = (event: KeyboardEvent) => {
       ><span>{{ $t("administration.copy.resources") }}</span>
     </div>
     <div
-      class="mt-4 h-80 overflow-hidden rounded-xl border border-border bg-canvas"
+      class="mt-4 h-80 overflow-hidden border border-layer-border bg-canvas"
       role="region"
       :aria-label="$t('administration.copy.access_map')"
       @keydown="selectWithKeyboard"
@@ -172,8 +172,9 @@ const selectWithKeyboard = (event: KeyboardEvent) => {
         :max-zoom="1.5"
         @node-click="({ node }) => selectAccessNode(node.id)"
         @edge-click="({ edge }) => selectAccessEdge(edge.id)"
-        ><Background pattern-color="#e7e5e4" :gap="20" /><Controls
-          :show-interactive="false"
+        ><Background
+          pattern-color="var(--ui-layer-border)"
+          :gap="16" /><Controls :show-interactive="false"
       /></VueFlow>
       <p v-else class="p-8 text-center">
         {{

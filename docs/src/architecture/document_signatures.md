@@ -133,7 +133,7 @@ from `front/dashboard`:
 
 ```sh
 GALADRIL_SIGNING_E2E=1 GALADRIL_UI_TEST_DEV=1 GALADRIL_UI_TEST_PORT=3157 \
-  pnpm exec playwright test -c tests/playwright-pipeline.config.ts \
+  pnpm exec playwright test -c tests/playwright-ui.config.ts \
   library-ui.spec.ts -g 'sign Tectonic PDFs'
 ```
 

@@ -21,14 +21,14 @@ const clear = () => {
 </script>
 
 <template>
-  <UiCard
-    title="Data sources"
-    description="Manage connections and keep your information up to date."
+  <section
+    class="flex min-w-0 flex-col bg-layer"
+    aria-labelledby="data-sources-title"
   >
-    <template #actions
-      ><UiBadge tone="neutral">{{ sources.length }} sources</UiBadge></template
-    >
-    <div class="mb-5 grid gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
+    <header class="px-4 pt-4">
+      <h2 id="data-sources-title" class="ui-heading-section">Data sources</h2>
+    </header>
+    <div class="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
       <UiInput
         v-model="search"
         label="Search sources"
@@ -47,16 +47,16 @@ const clear = () => {
     </div>
     <div
       v-if="filtered.length"
-      class="overflow-x-auto rounded-control border border-border"
+      class="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
       role="region"
       aria-label="Data source connections"
       tabindex="0"
     >
-      <table class="w-full text-start text-ui">
+      <UiTable>
         <caption class="sr-only">
           Data source connections and current status
         </caption>
-        <thead class="border-b border-border bg-canvas text-ui-meta text-muted">
+        <thead>
           <tr>
             <th scope="col" class="px-4 py-3 text-start font-medium">Source</th>
             <th scope="col" class="px-4 py-3 text-start font-medium">Status</th>
@@ -65,12 +65,8 @@ const clear = () => {
             </th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-border">
-          <tr
-            v-for="source in filtered"
-            :key="source.name"
-            class="transition-colors duration-fast hover:bg-canvas"
-          >
+        <tbody>
+          <tr v-for="source in filtered" :key="source.name">
             <th scope="row" class="px-4 py-5 text-start font-normal">
               <span class="block font-medium">{{ source.name }}</span
               ><span
@@ -79,14 +75,16 @@ const clear = () => {
               >
             </th>
             <td class="whitespace-nowrap px-4 py-5">
-              <UiBadge :tone="source.status">{{ source.statusLabel }}</UiBadge>
+              <UiBadge variant="status" :tone="source.status">{{
+                source.statusLabel
+              }}</UiBadge>
             </td>
             <td class="whitespace-nowrap px-4 py-5 text-ui-meta text-muted">
               {{ source.updated }}
             </td>
           </tr>
         </tbody>
-      </table>
+      </UiTable>
     </div>
     <UiEmptyState
       v-else
@@ -96,13 +94,10 @@ const clear = () => {
         >Clear filters</UiButton
       ></UiEmptyState
     >
-    <template #footer
-      ><div
-        class="flex flex-wrap items-center justify-between gap-3 text-ui-meta text-muted"
-      >
-        <span>Demonstration data · changes stay in this browser</span
-        ><span>Last check: 14:32 UTC</span>
-      </div></template
+    <p
+      class="mt-auto border-t border-layer-border px-4 py-3 text-ui-meta text-muted"
     >
-  </UiCard>
+      {{ filtered.length }} of {{ sources.length }} sources
+    </p>
+  </section>
 </template>

@@ -219,6 +219,9 @@ function clear() {
   conflicted.value = false;
   clearTimeout(validationTimer);
   editor.clear();
+  opener = null;
+  configuring.value = false;
+  selected.value = undefined;
   notice.value = "";
   operationError.value = "";
   savedGraph.value = "";
@@ -253,6 +256,18 @@ function pluginSelected(plugin: PluginBlock) {
 const linking = ref(false),
   configuring = ref(false),
   selected = ref<string>();
+let opener: HTMLElement | null = null;
+watch(
+  configuring,
+  (open) => {
+    if (open) return;
+    const previous = opener;
+    opener = null;
+    if (active && previous?.isConnected)
+      previous.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
 const current = computed(() =>
   nodes.value.find((node) => node.id === selected.value),
 );
@@ -284,9 +299,14 @@ function linked(artifact: PipelineArtifact, inputSource: string) {
     failure.value = true;
   }
 }
-const configure = (id: string) => {
+const configure = (id: string, fit = true) => {
+  if (!configuring.value)
+    opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
   view.value = "edit";
-  canvas.value?.revealNode(id);
+  canvas.value?.revealNode(id, fit);
   configurationVersion.value++;
   failure.value = false;
   selected.value = id;
@@ -304,7 +324,7 @@ const keyboard = (event: KeyboardEvent) => {
   if (
     event.target instanceof HTMLElement &&
     event.target.closest(
-      "input, select, textarea, [contenteditable=true], [role=combobox]",
+      "input, select, textarea, [contenteditable=true], [role=combobox], [data-ui=pipeline-inspector]",
     )
   )
     return;
@@ -516,9 +536,11 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
         />
       </details>
       <div
-        class="grid min-h-0 min-w-0 flex-1 overflow-auto border-b border-border"
+        class="grid min-h-0 min-w-0 flex-1 overflow-hidden border-b border-layer-border"
         :class="
-          configuring && current ? 'lg:grid-cols-[minmax(0,1fr)_340px]' : ''
+          configuring && current
+            ? 'grid-rows-[minmax(11.25rem,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,1fr)_23rem] lg:grid-rows-[minmax(0,1fr)]'
+            : ''
         "
       >
         <PipelineEditorCanvas
@@ -527,11 +549,15 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
           v-model:edges="edges"
           :issues="editor.diagnostics.value"
           @connect="editor.connect"
-          @configure="configure"
+          @configure="configure($event, false)"
           @remove="editor.remove"
           @drag-stop="editor.remember"
           @edges-change="validated = false"
-        />
+        >
+          <template #linked-preview="{ reference }">
+            <PipelineLinkedPreview :reference="reference" />
+          </template>
+        </PipelineEditorCanvas>
         <PipelineBlockSettings
           v-if="configuring && current"
           :key="`${current.id}:${configurationVersion}`"

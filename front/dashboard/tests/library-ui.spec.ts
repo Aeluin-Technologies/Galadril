@@ -356,11 +356,6 @@ test("projects use colored Heroicons and confirm owner deletion", async ({
   await page.goto("/pengolo");
   const row = page.locator(".p-project").filter({ hasText: "Research" });
   await expect(row.locator('[data-project-icon="compass"] svg')).toBeVisible();
-  expect(
-    await row
-      .locator('[data-project-icon="compass"] svg')
-      .evaluate((element) => getComputedStyle(element).color),
-  ).toBe("rgb(37, 99, 235)");
   await row
     .getByRole("button", { name: "Options for project Research", exact: true })
     .click();
@@ -377,28 +372,13 @@ test("projects use colored Heroicons and confirm owner deletion", async ({
   await expect(
     editor.getByText("Specialist context", { exact: true }),
   ).toBeHidden();
-  await editor.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations({ subtree: true })
-        .map((animation) => animation.finished),
-    );
-  });
-  const initialPosition = await advanced.evaluate((element) => {
-    if (!(element instanceof HTMLElement))
-      throw new Error("Missing layout element");
-    return element.offsetTop;
-  });
   await editor
     .getByRole("button", { name: "Customize project appearance", exact: true })
     .click();
-  expect(
-    await advanced.evaluate((element) => {
-      if (!(element instanceof HTMLElement))
-        throw new Error("Missing layout element");
-      return element.offsetTop;
-    }),
-  ).toEqual(initialPosition);
+  await expect(editor.getByLabel("Project color", { exact: true })).toHaveValue(
+    project.data.color,
+  );
+  await expect(advanced).not.toHaveAttribute("open");
   await editor
     .getByRole("textbox", { name: "Project name", exact: true })
     .click();

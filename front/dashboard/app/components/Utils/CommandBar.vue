@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import type { SearchHit } from "~/composables/useCommandPaletteSearch";
 import { useCommandBarLogic } from "~/composables/useCommandBar";
-import {
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  CheckCircleIcon,
-  InformationCircleIcon,
-  ArrowPathIcon,
-} from "@heroicons/vue/24/outline";
+import { XMarkIcon, CheckCircleIcon } from "@heroicons/vue/24/outline";
 
 const emit = defineEmits<{ select: [item: SearchHit] }>();
 
@@ -21,223 +15,224 @@ const {
   loadMore,
   searchFailed,
   visibleItems,
-  commandHistory,
   localAlertMessage,
   isStagingModalOpen,
   isSuccessModalOpen,
   activeStagingData,
   finalUploadedKey,
-  closeCommand,
+  handleKeyDown,
   selectItem,
   handleRemoveHistory,
   onUploadSuccess,
   getHitIcon,
   formatHitPayload,
 } = useCommandBarLogic(emit);
+
+const listId = useId();
+const filtersId = useId();
+const filtersOpen = ref(false);
+const optionId = (index: number) => `${listId}-${index}`;
+const activeItem = computed(() => visibleItems.value[activeIndex.value]);
+const groups = computed(() => {
+  const rows = visibleItems.value.map((item, index) => ({
+    item,
+    index,
+    ...formatHitPayload(item),
+  }));
+  return [
+    {
+      name: "recent",
+      rows: rows.filter(
+        ({ item }) => "isHistoryItem" in item && item.isHistoryItem,
+      ),
+    },
+    {
+      name: "commands",
+      rows: rows.filter(
+        ({ item }) => "isStaticAction" in item && item.isStaticAction,
+      ),
+    },
+    {
+      name: "results",
+      rows: rows.filter(
+        ({ item }) => !("isHistoryItem" in item) && !("isStaticAction" in item),
+      ),
+    },
+  ].filter((group) => group.rows.length);
+});
+
+const onSearchKeyDown = async (event: KeyboardEvent) => {
+  handleKeyDown(event);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    await nextTick();
+    document
+      .getElementById(optionId(activeIndex.value))
+      ?.scrollIntoView({ block: "nearest" });
+  }
+};
+
+const removeActiveHistory = () => {
+  handleRemoveHistory(activeIndex.value);
+  inputRef.value?.focus();
+};
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition
-      enter-active-class="transition-opacity duration-200 ease-out"
-      enter-from-class="opacity-0"
-      enter-to-class="opacity-100"
-      leave-active-class="transition-opacity duration-150 ease-in"
-      leave-from-class="opacity-100"
-      leave-to-class="opacity-0"
+  <UiDialog
+    v-model:open="isCommandOpen"
+    :title="$t('command_palette.label')"
+    presentation="command"
+  >
+    <div class="command-palette__header">
+      <div class="cds--search cds--layout--size-lg">
+        <span
+          class="cds--search-magnifier-icon ui-search-icon"
+          aria-hidden="true"
+        />
+        <input
+          ref="inputRef"
+          v-model="searchQuery"
+          class="cds--search-input"
+          type="text"
+          role="combobox"
+          :aria-label="$t('command_palette.label')"
+          aria-autocomplete="list"
+          :aria-expanded="visibleItems.length > 0"
+          :aria-controls="visibleItems.length ? listId : undefined"
+          :aria-activedescendant="
+            activeItem ? optionId(activeIndex) : undefined
+          "
+          :placeholder="$t('command_palette.placeholder')"
+          maxlength="512"
+          spellcheck="false"
+          autocomplete="off"
+          autofocus
+          @keydown="onSearchKeyDown"
+        />
+      </div>
+      <UiIconButton
+        :label="$t('command_palette.close')"
+        :icon="XMarkIcon"
+        size="lg"
+        @click="isCommandOpen = false"
+      />
+    </div>
+
+    <div v-if="localAlertMessage" class="command-palette__feedback">
+      <UiAlert tone="danger">
+        <div class="command-palette__feedback-content">
+          <span>{{ localAlertMessage }}</span>
+          <UiIconButton
+            :label="$t('command_palette.errors.dismiss')"
+            :icon="XMarkIcon"
+            size="sm"
+            @click="localAlertMessage = null"
+          />
+        </div>
+      </UiAlert>
+    </div>
+    <div
+      class="command-palette__results"
+      role="region"
+      :aria-label="$t('command_palette.result_region')"
+      :tabindex="visibleItems.length ? 0 : undefined"
     >
+      <p v-if="searchFailed" role="alert" class="command-palette__message">
+        {{ $t("command_palette.errors.search_failed") }}
+      </p>
+      <p v-else-if="isLoading" role="status" class="command-palette__message">
+        {{ $t("command_palette.searching") }}
+      </p>
+      <p v-else-if="!visibleItems.length" class="command-palette__message">
+        {{ $t("command_palette.empty_state") }}
+      </p>
       <div
-        v-if="isCommandOpen"
-        class="fixed inset-0 bg-foreground/40 backdrop-blur-[2px] z-[100] flex justify-center pt-32 p-4"
-        @click="closeCommand"
+        v-if="visibleItems.length"
+        :id="listId"
+        role="listbox"
+        :aria-label="$t('command_palette.matches')"
       >
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Search Galadril"
-          class="bg-surface border border-border w-full max-w-[620px] h-fit rounded-2xl shadow-2xl overflow-hidden flex flex-col"
-          @click.stop
+          v-for="group in groups"
+          :key="group.name"
+          role="group"
+          :aria-label="$t(`command_palette.sections.${group.name}`)"
         >
+          <p class="command-palette__group" aria-hidden="true">
+            {{ $t(`command_palette.sections.${group.name}`) }}
+          </p>
           <div
-            v-if="localAlertMessage"
-            class="bg-danger-subtle border-b border-danger px-4 py-3 text-xs text-danger flex items-center justify-between"
+            v-for="row in group.rows"
+            :id="optionId(row.index)"
+            :key="row.index"
+            role="option"
+            :aria-selected="activeIndex === row.index"
+            class="command-palette__option"
+            @mouseenter="activeIndex = row.index"
+            @mousedown.prevent
+            @click="selectItem(row.item)"
           >
-            <span>{{ localAlertMessage }}</span>
-            <UiButton variant="danger" @click="localAlertMessage = null">
-              X
-            </UiButton>
-          </div>
-
-          <div
-            class="flex items-center border-b border-border px-4 py-4 relative"
-          >
-            <MagnifyingGlassIcon class="w-6 h-6 text-muted mr-3" />
-            <UiInput
-              ref="inputRef"
-              v-model="searchQuery"
-              type="text"
-              aria-label="Search Galadril"
-              maxlength="512"
-              :placeholder="$t('command_palette.placeholder')"
-              class="w-full placeholder:text-muted"
-            />
-            <span
-              v-if="isLoading"
-              role="status"
-              aria-label="Searching Galadril"
-              class="absolute right-4 text-primary-foreground"
-              ><ArrowPathIcon aria-hidden="true" class="h-4 w-4 animate-spin"
-            /></span>
-          </div>
-
-          <div
-            class="bg-primary-subtle/60 border-b border-border/70 px-4 py-2.5 flex items-start space-x-2 text-xs text-primary-foreground"
-          >
-            <InformationCircleIcon
-              class="w-4 h-4 text-primary-foreground mt-0.5 shrink-0"
-            />
-            <div>
-              <span class="font-semibold">{{
-                $t("command_palette.advanced_search.title")
-              }}</span>
-              {{ $t("command_palette.advanced_search.description") }}
-              <code
-                class="bg-primary-subtle/80 px-1 py-0.5 rounded text-[11px] font-mono mx-0.5"
-                >entity_id:E101</code
-              >,
-              <code
-                class="bg-primary-subtle/80 px-1 py-0.5 rounded text-[11px] font-mono mx-0.5"
-                >event:type</code
-              >, or
-              <code
-                class="bg-primary-subtle/80 px-1 py-0.5 rounded text-[11px] font-mono mx-0.5"
-                >modality:vision</code
-              >.
-            </div>
-          </div>
-
-          <div class="max-h-[380px] overflow-y-auto p-2">
-            <p v-if="searchFailed" role="alert" class="p-3 text-sm text-danger">
-              Search could not be completed. Try again.
-            </p>
-            <div
-              v-if="!searchQuery.trim() && commandHistory.length > 0"
-              class="px-3 py-1.5 text-[10px] font-bold text-muted uppercase tracking-wider"
-            >
-              {{ $t("command_palette.sections.recent_executions") }}
-            </div>
-
-            <div
-              v-if="visibleItems.length === 0 && !isLoading"
-              class="px-3 py-8 text-center text-xs text-muted"
-            >
-              {{ $t("command_palette.empty_state") }}
-            </div>
-
-            <div v-else class="space-y-1">
-              <template v-for="(item, index) in visibleItems" :key="index">
-                <div
-                  v-if="!searchQuery.trim() && index === commandHistory.length"
-                  class="px-3 pt-3 pb-1.5 text-[10px] font-bold text-muted uppercase tracking-wider"
-                >
-                  {{ $t("command_palette.sections.quick_actions") }}
-                </div>
-
-                <div
-                  v-if="
-                    searchQuery.trim() &&
-                    typeof item === 'object' &&
-                    'isStaticAction' in item &&
-                    item.isStaticAction &&
-                    index === 0
-                  "
-                  class="px-3 py-1 text-[10px] font-bold text-primary-foreground uppercase tracking-wider"
-                >
-                  {{ $t("command_palette.actions.suggested_action") }}
-                </div>
-
-                <div
-                  :class="[
-                    'flex items-center px-3 py-3 rounded-xl cursor-pointer transition-colors group relative',
-                    activeIndex === index
-                      ? 'bg-primary-subtle'
-                      : 'hover:bg-primary-subtle',
-                  ]"
-                  @mouseenter="activeIndex = index"
-                  @click="selectItem(item)"
-                >
-                  <component
-                    :is="getHitIcon(item)"
-                    :class="[
-                      'w-5 h-5 mr-3 transition-colors shrink-0',
-                      activeIndex === index
-                        ? 'text-primary-foreground'
-                        : 'text-muted group-hover:text-primary-foreground',
-                    ]"
-                  />
-
-                  <div class="flex-1 min-w-0 pr-8">
-                    <div
-                      :class="[
-                        'text-sm font-medium transition-colors truncate',
-                        activeIndex === index
-                          ? 'text-foreground'
-                          : 'text-foreground group-hover:text-foreground',
-                      ]"
-                    >
-                      {{ formatHitPayload(item).label }}
-                    </div>
-                    <div
-                      :class="[
-                        'text-xs transition-colors truncate',
-                        activeIndex === index
-                          ? 'text-primary-foreground/70'
-                          : 'text-muted group-hover:text-primary-foreground/70',
-                      ]"
-                    >
-                      {{ formatHitPayload(item).description }}
-                    </div>
-                  </div>
-
-                  <div class="flex items-center space-x-2 shrink-0 ml-2">
-                    <div
-                      :class="[
-                        'text-[10px] font-medium px-2 py-1 rounded-md uppercase transition-colors',
-                        activeIndex === index
-                          ? 'text-primary-foreground bg-primary-subtle'
-                          : 'text-muted bg-canvas group-hover:text-primary-foreground group-hover:bg-primary-subtle',
-                      ]"
-                    >
-                      {{ formatHitPayload(item).type }}
-                    </div>
-
-                    <UiIconButton
-                      v-if="
-                        typeof item === 'object' &&
-                        'isHistoryItem' in item &&
-                        item.isHistoryItem
-                      "
-                      variant="danger"
-                      :icon="XMarkIcon"
-                      :label="$t('ui.actions.close')"
-                      @click="handleRemoveHistory(index, $event)"
-                    />
-                  </div>
-                </div>
-              </template>
-              <UiButton
-                v-if="hasMore"
-                variant="secondary"
-                :disabled="isLoading"
-                @click.stop="loadMore"
-                >Load more results</UiButton
+            <component :is="getHitIcon(row.item)" aria-hidden="true" />
+            <div class="command-palette__details">
+              <span>{{ row.label }}</span>
+              <span
+                v-if="row.description"
+                class="command-palette__description"
+                >{{ row.description }}</span
               >
             </div>
+            <span class="command-palette__type">{{ row.type }}</span>
           </div>
         </div>
       </div>
-    </Transition>
-  </Teleport>
+      <UiButton
+        v-if="hasMore"
+        variant="ghost"
+        :disabled="isLoading"
+        class="command-palette__more"
+        @click="loadMore"
+      >
+        {{ $t("command_palette.more") }}
+      </UiButton>
+    </div>
+
+    <p v-if="filtersOpen" :id="filtersId" class="command-palette__filters">
+      {{ $t("command_palette.advanced_search.description") }}
+      <code>entity_id:E101</code>, <code>event:type</code>,
+      <code>modality:vision</code>
+    </p>
+    <footer class="command-palette__footer">
+      <div class="command-palette__keys" aria-hidden="true">
+        <span
+          ><kbd>↑</kbd> <kbd>↓</kbd>
+          {{ $t("command_palette.footer.navigate") }}</span
+        >
+        <span><kbd>↵</kbd> {{ $t("command_palette.footer.select") }}</span>
+        <span><kbd>Esc</kbd> {{ $t("command_palette.footer.close") }}</span>
+      </div>
+      <div class="command-palette__actions">
+        <UiButton
+          v-if="
+            activeItem &&
+            'isHistoryItem' in activeItem &&
+            activeItem.isHistoryItem
+          "
+          size="sm"
+          variant="ghost"
+          @click="removeActiveHistory"
+          >{{ $t("command_palette.tooltips.remove_trace") }}</UiButton
+        >
+        <UiButton
+          size="sm"
+          variant="ghost"
+          :aria-expanded="filtersOpen"
+          :aria-controls="filtersOpen ? filtersId : undefined"
+          @click="filtersOpen = !filtersOpen"
+          >{{ $t("command_palette.advanced_search.title") }}</UiButton
+        >
+      </div>
+    </footer>
+  </UiDialog>
 
   <UploadStagingModal
     :is-open="isStagingModalOpen"
@@ -276,3 +271,130 @@ const {
     </template>
   </UiDialog>
 </template>
+
+<style scoped>
+.command-palette__header {
+  display: flex;
+  flex: none;
+  border-block-end: 1px solid var(--cds-border-subtle-01);
+}
+
+.command-palette__header .cds--search-input {
+  border-block-end: 0;
+}
+
+.command-palette__feedback {
+  padding: var(--ui-space-03) var(--ui-space-05) 0;
+}
+
+.command-palette__feedback-content {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-03);
+}
+
+.command-palette__results {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.command-palette__results:focus-visible {
+  outline: 2px solid var(--cds-focus);
+  outline-offset: -2px;
+}
+
+.command-palette__group,
+.command-palette__message {
+  padding: var(--ui-space-03) var(--ui-space-05);
+  color: var(--cds-text-secondary);
+  font-size: 0.75rem;
+}
+
+.command-palette__option {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: var(--ui-space-05);
+  min-block-size: var(--ui-shell-height);
+  padding: var(--ui-space-03) var(--ui-space-05);
+  border-inline-start: 2px solid transparent;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+
+.command-palette__option:is(:hover, [aria-selected="true"]) {
+  border-inline-start-color: var(--cds-border-interactive);
+  background: var(--cds-layer-selected-01);
+}
+
+.command-palette__option > svg {
+  inline-size: 1rem;
+  block-size: 1rem;
+  color: var(--cds-icon-secondary);
+}
+
+.command-palette__details {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.command-palette__details > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__description,
+.command-palette__type,
+.command-palette__filters,
+.command-palette__keys {
+  color: var(--cds-text-secondary);
+  font-size: 0.75rem;
+}
+
+.command-palette__more {
+  margin: var(--ui-space-03) var(--ui-space-05);
+}
+
+.command-palette__footer,
+.command-palette__filters {
+  flex: none;
+  border-block-start: 1px solid var(--cds-border-subtle-01);
+  background: var(--cds-layer-02);
+}
+
+.command-palette__footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-03);
+  padding: var(--ui-space-03) var(--ui-space-05);
+}
+
+.command-palette__filters {
+  padding: var(--ui-space-03) var(--ui-space-05);
+}
+
+.command-palette__keys,
+.command-palette__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-03);
+}
+
+.command-palette__keys kbd {
+  padding: 0 0.25rem;
+  border: 1px solid var(--cds-border-subtle-02);
+  font-family: var(--ui-font-mono);
+}
+
+@media (width < 42rem) {
+  .command-palette__option {
+    gap: var(--ui-space-03);
+  }
+}
+</style>

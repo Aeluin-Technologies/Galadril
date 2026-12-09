@@ -392,7 +392,8 @@ function submitPrompt() {
         @select="select"
     /></UiDialog>
     <AiAgentPicker :open="agentPicker" @close="agentPicker = false" />
-    <AiDocumentPreview
+    <LazyAiDocumentPreview
+      v-if="previewFile"
       :file="previewFile"
       :temporary-session="ui.temporary ? chats.active?.id : undefined"
       @close="previewFile = null"

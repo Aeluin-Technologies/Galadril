@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { graphQL } from "./graphql-fixture.ts";
 import { text, parseObject } from "../shared/records.ts";
 import { expect } from "@playwright/test";
@@ -565,6 +566,13 @@ test("authors can link, connect, inspect, and validate a pinned pipeline", async
   const node = page.locator('[data-step-kind="pipeline"]');
   await node.getByRole("button", { name: "Configure block" }).click();
   const settings = page.getByRole("region", { name: "Configure block" });
+  await expect(settings.getByRole("heading", { level: 2 })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await expect(
+    node.getByRole("button", { name: "Configure block" }),
+  ).toBeFocused();
+  await node.getByRole("button", { name: "Configure block" }).press("Enter");
   await settings.getByRole("combobox", { name: "Incoming block" }).click();
   await page.getByRole("option", { name: "input", exact: true }).click();
   await settings.getByRole("button", { name: "Apply changes" }).click();
@@ -1207,9 +1215,10 @@ test("email sources, business filters and template replies use readable plugin o
   ).toEqual([]);
 });
 
-test("existing pipelines complete onboarding without retaining the create action", async ({
+test("Studio switches from guided setup to its authorized workspace after export", async ({
   page,
-}) => {
+}, testInfo) => {
+  let hasPipeline = false;
   await page.route("**/auth/session", (route) =>
     route.fulfill({
       json: {
@@ -1227,26 +1236,27 @@ test("existing pipelines complete onboarding without retaining the create action
     route.fulfill({
       json: {
         data: {
-          pipelineDefinitions: [
-            {
-              pipeline_id: "existing",
-              name: "Mail",
-              head_revision_id: "a".repeat(32),
-              published_revision_id: null,
-              lifecycle: "draft",
-              branch_names: ["main"],
-            },
-          ],
+          pipelineDefinitions: hasPipeline
+            ? [
+                {
+                  pipeline_id: "existing",
+                  name: "Mail",
+                  head_revision_id: "a".repeat(32),
+                  published_revision_id: null,
+                  lifecycle: "draft",
+                  branch_names: ["main"],
+                },
+              ]
+            : [],
         },
       },
     }),
   );
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "galadril_onboarding_state",
-      JSON.stringify({ isTutorialCompleted: true }),
-    ),
-  );
+  await page.addInitScript(() => {
+    const key = "galadril_onboarding_state";
+    if (!localStorage.getItem(key))
+      localStorage.setItem(key, JSON.stringify({ isTutorialCompleted: true }));
+  });
   const shell = await page.request.get("/login");
   await page.route(/\/$/, (route) =>
     route.request().isNavigationRequest()
@@ -1254,19 +1264,175 @@ test("existing pipelines complete onboarding without retaining the create action
       : route.continue(),
   );
   await page.goto("/");
-  const first = page
-    .locator("div")
-    .filter({
-      has: page.getByRole("heading", {
-        name: "Processing Pipelines",
-        exact: true,
-      }),
-    })
-    .filter({ hasText: "01" })
-    .last();
+  await expect(
+    page.getByRole("heading", { name: "Set up your workspace" }),
+  ).toBeVisible();
+  const create = page.getByRole("link", { name: "Create a flow" });
+  await expect(create).toBeVisible();
+  const pipelines = page.getByRole("region", {
+    name: "Pipelines",
+    exact: true,
+  });
+  await expect(pipelines).toBeVisible();
+  await expect(pipelines.getByText("No pipelines yet")).toBeVisible();
+  const guides = page.getByRole("region", { name: "Documentation" });
+  await expect(
+    guides.getByRole("link", { name: "Configure a pipeline" }),
+  ).toHaveAttribute("href", /\/configuration\/overview\.md$/);
+  await expect(guides.getByRole("link")).toHaveCount(3);
+  expect(
+    await create.evaluate((element) => element.clientHeight),
+  ).toBeGreaterThanOrEqual(44);
+  await expect(
+    page.getByRole("link", { name: "Build a dashboard" }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("studio-first-visit.png"),
+  });
+  hasPipeline = true;
+  await page.reload();
+
+  const navigation = page.getByRole("navigation", {
+    name: "Studio navigation",
+  });
+  await expect(
+    navigation.getByRole("link", { name: "Registry" }),
+  ).toHaveAttribute("href", "/ontology");
+  const skip = page.getByRole("link", { name: "Skip to content" });
+  await skip.focus();
+  await skip.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  const first = page.getByRole("listitem").filter({
+    has: page.getByRole("heading", {
+      name: "Processing Pipelines",
+      exact: true,
+    }),
+  });
   await expect(
     page.getByRole("heading", { name: "Processing Pipelines", exact: true }),
   ).toBeVisible({ timeout: 60000 });
   await expect(page.locator('a[href="/pipeline/new"]')).toHaveCount(0);
   await expect(first.getByText("Validated", { exact: true })).toBeVisible();
+  await expect(
+    pipelines.getByRole("link", { name: "Mail", exact: true }),
+  ).toBeVisible();
+  const table = pipelines.getByRole("table");
+  expect(
+    await table.evaluate((element) => {
+      const workspace = element.closest("main");
+      return workspace && element.clientWidth / workspace.clientWidth;
+    }),
+  ).toBeGreaterThan(0.85);
+  await page.screenshot({
+    path: testInfo.outputPath("studio-first-visit-pipelines.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page
+      .getByRole("main")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  const pipelineLink = pipelines.getByRole("link", {
+    name: "Mail",
+    exact: true,
+  });
+  await pipelineLink.scrollIntoViewIfNeeded();
+  await expect(pipelineLink).toBeInViewport();
+  await page.screenshot({
+    path: testInfo.outputPath("studio-first-visit-mobile.png"),
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({
+        hasCreatedPipeline: true,
+        hasIngestedData: true,
+        isTutorialCompleted: true,
+      }),
+    );
+  });
+  await page.reload();
+  await page
+    .getByRole("link", { name: "Build a dashboard", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Add a widget" }).click();
+  await page.getByRole("menuitem", { name: "Line Chart", exact: true }).click();
+  const chart = page.getByRole("region", { name: "New Chart", exact: true });
+  await expect(
+    chart.getByText("No data to display.", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("group", { name: "New Chart", exact: true })
+    .getByRole("button", { name: "Edit", exact: true })
+    .click();
+  const config = page.getByRole("dialog", { name: "Configure: LineChart" });
+  await expect(config).toBeVisible();
+  await expect(config).toHaveAttribute("aria-modal", "true");
+  const modal = page.locator("cds-modal[open]");
+  await expect(modal).toHaveCount(1);
+  const title = modal.getByRole("textbox", {
+    name: "Component Title",
+    exact: true,
+  });
+  await expect(title).toBeFocused();
+  await title.fill("Message volume");
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(config).toBeHidden();
+  await expect(
+    page.getByRole("region", { name: "Message volume", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("studio-builder-chart-desktop.png"),
+  });
+  const download = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "Save Dashboard", exact: true })
+    .click();
+  const exported = parseObject(
+    await readFile(await (await download).path(), "utf8"),
+  );
+  expect(exported).toMatchObject({
+    layout: expect.arrayContaining([
+      expect.objectContaining({
+        type: "LineChart",
+        config: {
+          title: "Message volume",
+          data: [],
+          categories: [],
+          iconRef: "ChartBarIcon",
+        },
+      }),
+    ]),
+  });
+  await page
+    .getByRole("link", { name: "Galadril Studio", exact: true })
+    .click();
+
+  await expect(
+    page.getByRole("heading", { name: "Workspace overview" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Set up your workspace" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Mail", exact: true }),
+  ).toHaveAttribute("href", "/pipeline/existing");
+  await page.screenshot({
+    path: testInfo.outputPath("studio-overview-desktop.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("link", { name: "Mail", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page
+      .getByRole("main")
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("studio-overview-mobile.png"),
+    fullPage: true,
+  });
 });

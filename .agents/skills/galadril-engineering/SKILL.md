@@ -1,26 +1,29 @@
 ---
 name: galadril-engineering
 description: >-
-  Use for substantial Galadril code changes, refactoring, and engineering
-  infrastructure. Covers bounded implementation, domain contracts and verification.
+  Use for nontrivial Galadril implementation, refactoring or engineering infrastructure; discover existing solutions, preserve contracts and verify changes.
+metadata:
+  version: "2.0.0"
 ---
 
-# Galadril engineering workflow
+# Engineering
 
-1. Read the applicable `AGENTS.md` files. Define the observable outcome, state
-   owner, contract and callers. Use `$galadril-context-audit` for unfamiliar boundaries.
-2. Write a behavior or gate test and observe it fail for the expected reason.
-   Characterize existing behavior before extraction. Use
-   `$galadril-property-tests` for parsers, invariants and transitions.
-3. Design with DDD and hexagonal architecture. Name the aggregate and its invariants, define ports in business terms, and wire implementations in the composition root. Keep frameworks, codecs and concrete adapters outside the application and domain. Test forbidden dependency edges. Preserve tenant context, authorization, idempotency, cancellation and error
-   semantics across the change. Keep one phase per logical block and one
-   authoritative implementation per invariant.
-4. Run targeted Bazel tests, then the workspace and engineering gates. Introduce
-   a deliberate violation for any new automated control. Report green, red and
-   unavailable checks with the failing target or rule.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
 
-Consult [architecture and language conventions](../../references/ENGINEERING.md)
-for modeling, API design and review. For concurrent work, read the
-[ownership and concurrency guide](../../references/CONCURRENCY.md) and use
-`$galadril-performance` when latency, throughput or allocations are at issue.
-Use `$galadril-code-quality` for CRAP, duplication and mutation evidence.
+## Workflow
+1. Read scoped instructions; identify the outcome, bounded context, owner, callers, observable contract and exclusions. For unknown boundaries use context-audit first.
+2. Search local implementations, tests, dependencies and generated contracts before designing a new helper. For a new dependency investigate authoritative documentation, release status, license, APIs, transitive scripts, Bazel/pnpm/uv integration and alternatives. Record reuse, wrap, extend or build with reasons; no install by default.
+3. Design inward dependency direction (domain → no infrastructure, application → ports, adapters → implementations). Validate wire DTOs into domain types at boundaries; preserve authorization, cancellation, idempotency, errors, telemetry and immutable references. One invariant, one owner. Avoid premature abstraction, unchecked types and compatibility shims without an approved need.
+4. Write a failing behavioral or gate test, observe the expected diagnostic; characterize refactors. For docs-only work use consistency/link checks. Implement the smallest cohesive change; retain concurrent edits. Document public contracts in technical English.
+5. For code and engineering gate changes, run narrow Bazel targets, `bazel test //...` and applicable gates from `build/quality/README.md`. Preserve exit status and tool logs; verify source identity. Never remove checks or claim success when unavailable.
+6. Review diff against scope, tests, failure paths and dependencies. Request code-review if risks warrant. Report outcome, affected contracts, decisions, checks passed/failed/not run and remaining risks.
+
+## Routing
+Use property-tests for actual invariants; security for trust boundaries; ontology for GOL; distributed-pipelines for delivery and compute; frontend-engineering for Vue; design-system for shared visual primitives; analytics for query execution. Do not load all specialists.
+
+## Load on demand
+
+- [ENGINEERING.md](../../references/ENGINEERING.md)
+- [CONCURRENCY.md](../../references/CONCURRENCY.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)
+- [DEPENDENCIES.md](../../references/engineering/DEPENDENCIES.md)

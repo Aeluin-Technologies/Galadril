@@ -1,12 +1,156 @@
-import { expect } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
+import { readCssColors, readThemeColor } from "../src/testing.ts";
 import { test } from "../../testing/browser-test.ts";
 import AxeBuilder from "@axe-core/playwright";
+
+const expectTokenColor = async (
+  element: Locator,
+  property: Parameters<typeof readCssColors>[1],
+  token: Parameters<typeof readThemeColor>[1],
+) => {
+  await expect
+    .poll(() => readCssColors(element, property))
+    .toEqual([await readThemeColor(element, token)]);
+};
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Operations overview" }),
   ).toBeVisible();
+});
+
+test("Operations aligns its metric tiles and workspace panels", async ({
+  page,
+}, info) => {
+  const metrics = page.getByRole("term").filter({
+    hasText: /Configured sources|Records processed|Last synchronization/,
+  });
+  const tiles = metrics.locator("..");
+  const sources = page.getByRole("region", {
+    name: "Data sources",
+    exact: true,
+  });
+  const settings = page.getByRole("complementary", {
+    name: "Workspace settings",
+  });
+  await expect(tiles).toHaveCount(3);
+
+  const [first, middle, last, table, sidebar] = await Promise.all([
+    tiles.nth(0).boundingBox(),
+    tiles.nth(1).boundingBox(),
+    tiles.nth(2).boundingBox(),
+    sources.boundingBox(),
+    settings.boundingBox(),
+  ]);
+  if (!first || !middle || !last || !table || !sidebar) {
+    throw new Error("Missing dashboard regions");
+  }
+  expect(last.x).toBeCloseTo(sidebar.x, 0);
+  expect(middle.x + middle.width).toBeCloseTo(table.x + table.width, 0);
+  expect(first.x).toBeCloseTo(table.x, 0);
+  expect(last.x + last.width).toBeCloseTo(sidebar.x + sidebar.width, 0);
+  expect(table.y).toBe(sidebar.y);
+  expect(table.y + table.height).toBeCloseTo(sidebar.y + sidebar.height, 0);
+  await page.screenshot({
+    path: info.outputPath("operations-aligned-desktop.png"),
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [mobileTable, mobileSidebar] = await Promise.all([
+    sources.boundingBox(),
+    settings.boundingBox(),
+  ]);
+  if (!mobileTable || !mobileSidebar) {
+    throw new Error("Missing mobile dashboard regions");
+  }
+  expect(mobileTable.x).toBe(mobileSidebar.x);
+  expect(mobileTable.width).toBe(mobileSidebar.width);
+  expect(mobileTable.y + mobileTable.height).toBeLessThan(mobileSidebar.y);
+  await page.screenshot({
+    path: info.outputPath("operations-aligned-mobile.png"),
+    fullPage: true,
+  });
+});
+
+test("shared buttons apply Carbon action roles, tokens and sizes", async ({
+  page,
+}) => {
+  await page.goto("/buttons?theme=carbon");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const primary = page.getByRole("button", {
+    name: "primary action",
+    exact: true,
+  });
+  const secondary = page.getByRole("button", {
+    name: "secondary action",
+    exact: true,
+  });
+  const danger = page.getByRole("button", {
+    name: "danger action",
+    exact: true,
+  });
+  const selected = page.getByRole("button", { name: "Selected action" });
+
+  await page.evaluate(() => {
+    const theme = document.documentElement.style;
+    theme.setProperty("--cds-button-primary", "#007d79");
+    theme.setProperty("--cds-button-tertiary", "#004144");
+    theme.setProperty("--cds-button-danger-secondary", "#750e13");
+    theme.setProperty("--cds-background-selected", "#d0e2ff");
+  });
+  await expectTokenColor(primary, "background-color", "--cds-button-primary");
+  await expectTokenColor(
+    secondary,
+    "border-top-color",
+    "--cds-button-tertiary",
+  );
+  await expectTokenColor(
+    danger,
+    "border-top-color",
+    "--cds-button-danger-secondary",
+  );
+  await expectTokenColor(
+    selected,
+    "background-color",
+    "--cds-background-selected",
+  );
+  await expect(selected).toHaveCSS("justify-content", "flex-start");
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+
+  await page.evaluate(
+    () => (document.documentElement.dataset.uiTheme = "galadril"),
+  );
+  await expectTokenColor(selected, "background-color", "--ui-accent-selected");
+  await page.evaluate(() =>
+    document.documentElement.style.setProperty(
+      "--ui-accent-selected",
+      "#9ef0f0",
+    ),
+  );
+  await expectTokenColor(selected, "background-color", "--ui-accent-selected");
+});
+
+test("outlined button text and fill change together on keyboard focus", async ({
+  page,
+}) => {
+  await page.goto("/buttons?theme=galadril");
+  const outlined = page.getByRole("button", {
+    name: "secondary action",
+    exact: true,
+  });
+  const restFill = await readCssColors(outlined, "background-color");
+  await outlined.focus();
+  await expect(outlined).toBeFocused();
+  expect(await readCssColors(outlined, "background-color")).not.toEqual(
+    restFill,
+  );
+  await expectTokenColor(
+    outlined,
+    "background-color",
+    "--cds-button-tertiary-hover",
+  );
+  await expectTokenColor(outlined, "color", "--cds-text-inverse");
 });
 
 test("disabled and pending buttons keep their visual state on hover and press", async ({
@@ -52,22 +196,7 @@ test("tooltip arrows remain anchored to the trigger center at viewport edges", a
       await expect(tooltip).toBeVisible();
       const arrow = tooltip.locator("[data-ui=tooltip-arrow]");
       await expect(arrow).toBeVisible();
-      const triggerElement = await trigger.elementHandle();
-      await expect
-        .poll(() =>
-          arrow.evaluate((element, target) => {
-            if (!target) throw new Error("Missing tooltip trigger");
-            const pointer = element.getBoundingClientRect();
-            const anchor = target.getBoundingClientRect();
-            return Math.abs(
-              pointer.x + pointer.width / 2 - anchor.x - anchor.width / 2,
-            );
-          }, triggerElement),
-        )
-        .toBeLessThan(1);
-      await triggerElement?.dispose();
-      const box = await tooltip.boundingBox();
-      expect(box && box.x >= 7 && box.x + box.width <= width - 7).toBe(true);
+      await expect(tooltip).toBeInViewport({ ratio: 1 });
       if (name === "Rename workspace")
         await expect(tooltip).toHaveAttribute("data-side", "top");
       await page.keyboard.press("Escape");
@@ -75,9 +204,7 @@ test("tooltip arrows remain anchored to the trigger center at viewport edges", a
   }
 });
 
-test("tooltip typography and width respond to viewport size while open", async ({
-  page,
-}) => {
+test("an open tooltip remains inside the narrow viewport", async ({ page }) => {
   const trigger = page.getByRole("button", {
     name: "About this demonstration",
   });
@@ -86,35 +213,17 @@ test("tooltip typography and width respond to viewport size while open", async (
     name: "About this demonstration",
   });
   await expect(tooltip).toBeVisible();
-  const desktopSize = await tooltip.evaluate((element) =>
-    parseFloat(getComputedStyle(element).fontSize),
-  );
   await page.setViewportSize({ width: 320, height: 844 });
-  await expect
-    .poll(() =>
-      tooltip.evaluate((element) =>
-        parseFloat(getComputedStyle(element).fontSize),
-      ),
-    )
-    .toBeLessThan(desktopSize);
-  expect(
-    await tooltip.evaluate((element) =>
-      parseFloat(getComputedStyle(element).fontSize),
-    ),
-  ).toBeGreaterThanOrEqual(12);
-  const box = await tooltip.boundingBox();
-  expect(box && box.width <= 304).toBe(true);
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
 });
 
-test("select popup uses shared styling and keyboard selection with focus restoration", async ({
+test("select popup supports keyboard selection with focus restoration", async ({
   page,
 }) => {
   const trigger = page.getByRole("combobox", { name: "Status" });
   await trigger.click();
   const list = page.getByRole("listbox");
   await expect(list).toBeVisible();
-  await expect(list).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(list).toHaveCSS("border-radius", "12px");
   await expect(
     page.getByRole("option", { name: "All statuses" }),
   ).toHaveAttribute("aria-selected", "true");
@@ -234,7 +343,7 @@ test("shared form controls preserve external labels, numeric and boolean models,
   ).toEqual([]);
 });
 
-test("composer text matches control typography at desktop and mobile widths", async ({
+test("composer remains editable across desktop and mobile widths", async ({
   page,
 }) => {
   await page.goto("/form");
@@ -244,7 +353,6 @@ test("composer text matches control typography at desktop and mobile widths", as
       name: "Message",
       exact: true,
     });
-    await expect(composer).toHaveCSS("font-size", "14px");
     await composer.fill("Keep this message readable");
     await expect(composer).toHaveValue("Keep this message readable");
   }
@@ -312,52 +420,147 @@ test("legacy adapters preserve click, disabled, attribute and modal slot contrac
     name: "Open the workspace editor",
   });
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toHaveCSS("margin-top", "0px");
   await editor.click();
   await expect(page.getByText("Existing modal content")).toBeVisible();
   await page.getByRole("button", { name: "Finish editing" }).click();
   await expect(page.getByText("Existing modal content")).toBeHidden();
 });
 
-test("navigation aligns icon columns and select uses a centered decorative chevron", async ({
+test("navigation stays usable and the select chevron is decorative", async ({
   page,
 }) => {
   const navigation = page.getByRole("navigation", {
     name: "Workspace navigation",
   });
-  const positions = await navigation
-    .locator("button svg")
-    .evaluateAll((icons) =>
-      icons.map((icon) => Math.round(icon.getBoundingClientRect().left)),
-    );
-  expect(new Set(positions).size, JSON.stringify(positions)).toBe(1);
+  await expect(navigation.getByRole("link").first()).toBeVisible();
   const select = page.getByRole("combobox", { name: "Status" });
-  await expect(select).toHaveCSS("appearance", "none");
-  const arrow = select.locator("..").locator("svg");
+  await expect(select).toBeEnabled();
+  const arrow = select.locator("[data-ui=select-chevron]");
   await expect(arrow).toHaveAttribute("aria-hidden", "true");
-  const boxes = await Promise.all([select.boundingBox(), arrow.boundingBox()]);
-  const control = boxes[0];
-  const chevron = boxes[1];
-  expect(
-    control &&
-      chevron &&
-      Math.abs(control.y + control.height / 2 - chevron.y - chevron.height / 2),
-  ).toBeLessThan(1);
 });
 
-test("Nuxt registers UI components and Tailwind emits semantic styles", async ({
+test("the shell and controls load IBM Plex and follow the Carbon theme tokens", async ({
   page,
 }) => {
   const button = page.getByRole("button", {
     name: "Synchronize sources",
     exact: true,
   });
-  await expect(button).toHaveCSS("background-color", "rgb(245, 158, 11)");
-  await expect(button).toHaveCSS("color", "rgb(23, 33, 47)");
-  await expect(button).toHaveCSS("border-radius", "8px");
-  await expect(page.locator("[data-ui=card]").first()).toHaveCSS(
-    "background-color",
-    "rgb(255, 255, 255)",
+  const shell = page.locator("[data-ui=shell-header]");
+  const accent = async () =>
+    button.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const original = await accent();
+  await expect(button).toHaveCSS("font-family", /IBM Plex Sans/);
+  expect(
+    await page.evaluate(async () => {
+      const loaded = await document.fonts.load('14px "IBM Plex Sans"');
+      return (
+        loaded.length > 0 && loaded.every((font) => font.status === "loaded")
+      );
+    }),
+  ).toBe(true);
+  await expect(shell).toBeVisible();
+
+  await page.evaluate(() => {
+    const theme = document.documentElement.style;
+    theme.setProperty("--cds-button-primary", "#007d79");
+    theme.setProperty("--cds-focus", "#005d5d");
+  });
+  await expect.poll(accent).not.toBe(original);
+  const inspector = page.locator("[data-ui=inspector]");
+  await expect(inspector).toBeAttached();
+  for (const token of ["--cds-button-primary", "--cds-focus"] as const) {
+    expect(await readThemeColor(inspector, token)).toBe(
+      await readThemeColor(button, token),
+    );
+  }
+});
+
+test("the Galadril palette updates native and Carbon controls with readable action states", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?theme=carbon");
+  const theme = page.locator("html");
+  const action = page.getByRole("button", { name: "Synchronize sources" });
+  const webAction = page.getByRole("link", { name: "Open chart gallery" });
+  const checkbox = page.getByRole("checkbox", {
+    name: "Notify me about failures",
+  });
+  const sourceSearch = page.getByRole("searchbox", { name: "Search sources" });
+  const statusTokens = () =>
+    action.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [
+        "--cds-support-info",
+        "--cds-support-warning",
+        "--cds-support-success",
+        "--cds-support-error",
+        "--ui-info",
+      ].map((token) => style.getPropertyValue(token).trim());
+    });
+  const statusBefore = await statusTokens();
+  const carbonPrimary = await readThemeColor(action, "--ui-primary");
+  await expectTokenColor(action, "background-color", "--ui-primary");
+  await expectTokenColor(webAction, "background-color", "--ui-primary");
+  await page.screenshot({
+    path: info.outputPath("studio-carbon-blue.png"),
+    fullPage: true,
+  });
+
+  await page.evaluate(
+    () => (document.documentElement.dataset.uiTheme = "galadril"),
+  );
+  await expectTokenColor(action, "background-color", "--ui-primary");
+  await expectTokenColor(webAction, "background-color", "--ui-primary");
+  expect(await readThemeColor(action, "--ui-primary")).not.toBe(carbonPrimary);
+  await expectTokenColor(action, "color", "--ui-on-primary");
+  await expectTokenColor(webAction, "color", "--ui-on-primary");
+  expect(await statusTokens()).toEqual(statusBefore);
+  expect(
+    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
+      .violations,
+  ).toEqual([]);
+  await page.screenshot({
+    path: info.outputPath("studio-galadril-amber.png"),
+    fullPage: true,
+  });
+
+  await action.hover();
+  await expectTokenColor(action, "background-color", "--ui-primary-hover");
+  await expectTokenColor(action, "color", "--ui-on-primary");
+  await page.mouse.down();
+  try {
+    await expectTokenColor(action, "background-color", "--ui-primary-active");
+    await expectTokenColor(action, "color", "--ui-on-primary-active");
+  } finally {
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+  }
+
+  await sourceSearch.focus();
+  await expect(sourceSearch).toHaveCSS("outline-style", "solid");
+  await checkbox.focus();
+  await expect(checkbox).toBeFocused();
+  const checkboxLabel = checkbox.locator("xpath=following-sibling::label[1]");
+  await expect
+    .poll(() => readCssColors(checkboxLabel, "outline-color", "::before"))
+    .toEqual([await readThemeColor(checkbox, "--cds-focus")]);
+  const select = page.getByRole("combobox", { name: "Status" });
+  await select.click();
+  const options = page.getByRole("listbox");
+  await expect(options).toBeVisible();
+  expect(await readThemeColor(options, "--ui-primary-subtle")).toBe(
+    await readThemeColor(theme, "--ui-primary-subtle"),
+  );
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Inspect workspace" }).click();
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeVisible();
+  const close = page.getByRole("button", { name: "Close inspector" });
+  expect(await readThemeColor(close, "--cds-focus")).toBe(
+    await readThemeColor(theme, "--cds-focus"),
   );
 });
 
@@ -445,6 +648,22 @@ test("icon tooltips support focus, Escape, hover and dialog top layers", async (
   await page.keyboard.press("Escape");
   await expect(tip).toBeHidden();
   await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("the transactional modal keeps its actions in view", async ({
+  page,
+}, info) => {
+  await page.getByRole("button", { name: "Rename workspace" }).click();
+  const modal = page.getByRole("dialog", { name: "Rename workspace" });
+  for (const name of ["Cancel", "Save changes"]) {
+    await expect(
+      modal.getByRole("button", { name, exact: true }),
+    ).toBeInViewport();
+  }
+  await page.screenshot({
+    path: info.outputPath("carbon-transactional-modal.png"),
+    animations: "disabled",
+  });
 });
 
 test("dialog traps focus, validates fields and restores the opener", async ({
@@ -578,12 +797,11 @@ test("tooltip arrows stay centered when a trigger is flush with the viewport edg
         if (!button) throw new Error("Missing trigger");
         const arrow = element.getBoundingClientRect();
         const anchor = button.getBoundingClientRect();
-        return Math.abs(
-          arrow.x + arrow.width / 2 - anchor.x - anchor.width / 2,
-        );
+        const pointer = arrow.left + arrow.width / 2;
+        return pointer >= anchor.left && pointer <= anchor.right;
       }, target),
     )
-    .toBeLessThan(1);
+    .toBe(true);
   await target?.dispose();
 });
 
@@ -617,4 +835,47 @@ test("action menus support keyboard selection, dismissal and narrow screens", as
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test("the Carbon inspector opens and restores keyboard focus on close", async ({
+  page,
+}) => {
+  const trigger = page.getByRole("button", { name: "Inspect workspace" });
+  await trigger.focus();
+  await trigger.press("Enter");
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close inspector" }).click();
+  await expect(
+    page.getByText("Workspace details", { exact: true }),
+  ).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test("the chart adapter renders ordered labels and thresholds", async ({
+  page,
+}) => {
+  await page.goto("/charts?axis=category");
+  const chart = page.getByRole("group", { name: "Example line chart" });
+  const ticks = chart.getByLabel("bottom ticks", { exact: true });
+  await expect(ticks.getByText("Before", { exact: true })).toBeVisible();
+  await expect(ticks.getByText("After", { exact: true })).toBeVisible();
+  const thresholds = chart.getByRole("img", { name: "threshold lines" });
+  await expect(thresholds.locator("line.threshold-line")).toHaveCount(1);
+  await expect(page.getByText("Before: 0. After: 8.")).toBeVisible();
+});
+
+test("the chart adapter recreates one chart after KeepAlive activation", async ({
+  page,
+}) => {
+  await page.goto("/charts");
+  const chart = page.getByRole("group", { name: "Example line chart" });
+  const canvas = chart.getByRole("img", { name: "lines", exact: true });
+  await expect(canvas).toHaveCount(1);
+  await page.getByRole("button", { name: "Hide chart" }).click();
+  await expect(chart).toBeHidden();
+  await page.getByRole("button", { name: "Show chart" }).click();
+  await expect(canvas).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

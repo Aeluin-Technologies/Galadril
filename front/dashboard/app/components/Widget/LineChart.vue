@@ -1,136 +1,158 @@
 <script setup lang="ts">
-import { graphic, format } from "echarts/core";
+import {
+  ScaleTypes,
+  TruncationTypes,
+  UiLineChart,
+  type LineChartOptions,
+  type LineChartPoint,
+} from "@galadril/ui/charts";
 import type { Component } from "vue";
-import { record } from "../../../shared/records.ts";
 
 const props = withDefaults(
   defineProps<{
     title?: string;
     icon?: Component;
-    data?: number[];
-    categories?: string[];
+    data?: readonly number[];
+    categories?: readonly string[];
     color?: string;
     showTooltip?: boolean;
-    thresholds?: { value: number; color: string }[];
+    thresholds?: readonly { value: number; color: string }[];
+    preview?: boolean;
   }>(),
   {
     title: undefined,
     icon: undefined,
     data: () => [],
     categories: () => [],
-    color: "#d97706",
+    color: undefined,
     showTooltip: true,
     thresholds: () => [],
+    preview: false,
   },
 );
 
-const chartOptions = computed(() => ({
-  grid: { top: 20, right: 20, bottom: 20, left: 40 },
+const { t, n } = useI18n();
+const titleId = useId();
+const label = computed(
+  () => props.title?.trim() || t("builder.widgets.line_chart"),
+);
+const failed = ref(false);
+const points = computed<LineChartPoint[]>(() =>
+  props.data.map((value, index) => ({
+    group: label.value,
+    category: String(index),
+    value,
+  })),
+);
+
+/** Carbon's discrete domain keys are unique even when display labels repeat. */
+function categoryLabel(tick: unknown): string {
+  if (typeof tick !== "string") return "";
+  return props.categories[Number(tick)] ?? "";
+}
+
+const chartOptions = computed<LineChartOptions>(() => ({
+  axes: {
+    bottom: {
+      title: t("builder.chart_category"),
+      mapsTo: "category",
+      scaleType: ScaleTypes.LABELS,
+      ticks: { formatter: categoryLabel },
+      truncation: { type: TruncationTypes.NONE },
+    },
+    left: {
+      title: t("builder.chart_value"),
+      mapsTo: "value",
+      scaleType: ScaleTypes.LINEAR,
+      thresholds: props.thresholds.map(({ value, color }) => ({
+        value,
+        fillColor: color,
+      })),
+    },
+  },
+  tabularRepModal: {
+    tableCellFormatter: (rows) =>
+      rows.map(([group, category, ...values]) => [
+        group ?? "",
+        categoryLabel(category),
+        ...values,
+      ]),
+  },
+  ...(props.color && { color: { scale: { [label.value]: props.color } } }),
+  accessibility: { svgAriaLabel: label.value },
+  height: "100%",
+  legend: { enabled: false },
+  toolbar: { enabled: !props.preview },
   tooltip: {
-    show: props.showTooltip,
-    trigger: "axis",
-    backgroundColor: "#fff",
-    borderColor: "#e4e4e7",
-    borderWidth: 1,
-    padding: [8, 12],
-    textStyle: { color: "#18181b", fontSize: 12 },
-    formatter: (params: unknown) => {
-      const point = record(Array.isArray(params) ? params[0] : params);
-      return `
-      <div class="font-sans">
-        <div class="text-[10px] text-zinc-400 uppercase font-bold mb-1">${format.encodeHTML(String(point.name ?? ""))}</div>
-        <div class="flex items-center gap-2">
-          <div class="w-2 h-2 rounded-full" style="background-color: ${props.color}"></div>
-          <div class="font-mono font-bold text-zinc-900">${format.encodeHTML(String(point.value ?? ""))}</div>
-        </div>
-      </div>
-    `;
+    enabled: props.showTooltip && !props.preview,
+    valueFormatter(value: unknown, field: string) {
+      if (field === t("builder.chart_category")) return categoryLabel(value);
+      if (typeof value === "number") return n(value);
+      return typeof value === "string" ? value : "";
     },
   },
-  xAxis: {
-    type: "category",
-    data: props.categories,
-    axisLine: { lineStyle: { color: "#e4e4e7" } },
-    axisLabel: { fontSize: 10, color: "#71717a" },
-    boundaryGap: false,
-  },
-  yAxis: {
-    type: "value",
-    splitLine: { lineStyle: { color: "#f4f4f5" } },
-    axisLabel: { fontSize: 10, color: "#71717a" },
-    max: (value: { max: number }) =>
-      Math.max(value.max, ...props.thresholds.map((t) => t.value)) + 20,
-  },
-  series: [
-    {
-      data: props.data,
-      type: "line",
-      smooth: true,
-      symbol: "circle",
-      symbolSize: 6,
-      showSymbol: false,
-      z: 10,
-      itemStyle: { color: props.color },
-      lineStyle: { color: props.color, width: 2.5 },
-      areaStyle: {
-        color: new graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: `${props.color}33` },
-          { offset: 1, color: `${props.color}00` },
-        ]),
-      },
-      markArea: {
-        silent: true,
-        z: 1,
-        data: props.thresholds.map((t) => [
-          {
-            yAxis: t.value,
-            itemStyle: {
-              color: t.color,
-              opacity: 1,
-            },
-          },
-          {
-            yAxis: 2000,
-          },
-        ]),
-      },
-      markLine: {
-        silent: true,
-        symbol: "none",
-        z: 2,
-        label: { show: false },
-        data: props.thresholds.map((t) => ({
-          yAxis: t.value,
-          lineStyle: {
-            type: "dashed",
-            color: "#ef4444",
-            width: 1,
-            opacity: 0.5,
-          },
-        })),
-      },
-    },
-  ],
 }));
+
+watch([points, chartOptions], () => (failed.value = false));
 </script>
 
 <template>
-  <div
-    class="bg-surface border border-border rounded-2xl overflow-hidden flex flex-col"
-  >
-    <div
-      class="px-5 py-4 border-b border-border flex justify-between items-center"
-    >
-      <h3 class="text-sm font-semibold text-foreground flex items-center">
-        <component :is="icon" class="w-4 h-4 mr-2" :style="{ color: color }" />
-        {{ title }}
-      </h3>
-      <UiButton variant="ghost">
-        {{ $t("dashboard.charts.view_details") }}
-      </UiButton>
-    </div>
-    <div class="p-6 h-80">
-      <VChart :option="chartOptions" autoresize />
-    </div>
-  </div>
+  <section :aria-labelledby="titleId" class="cds--tile widget-line-chart">
+    <h3 :id="titleId" class="widget-line-chart__title">
+      <component :is="icon" v-if="icon" aria-hidden="true" />
+      {{ label }}
+    </h3>
+    <p v-if="failed" role="alert" class="widget-line-chart__state">
+      {{ $t("builder.chart_error") }}
+    </p>
+    <UiLineChart
+      v-else-if="points.length"
+      :label="label"
+      :points="points"
+      :options="chartOptions"
+      class="widget-line-chart__plot"
+      @render-error="failed = true"
+    />
+    <p v-else class="widget-line-chart__state" role="status">
+      {{ $t("builder.chart_empty") }}
+    </p>
+  </section>
 </template>
+
+<style scoped>
+.widget-line-chart {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  min-inline-size: 0;
+  gap: var(--ui-space-05);
+  padding: var(--ui-space-05);
+}
+
+.widget-line-chart__title {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-03);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.widget-line-chart__title > svg {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.widget-line-chart__plot {
+  flex: 1;
+  min-block-size: 0;
+}
+
+.widget-line-chart__state {
+  margin-block: auto;
+  color: var(--cds-text-secondary);
+  font-size: 0.875rem;
+  text-align: center;
+}
+</style>

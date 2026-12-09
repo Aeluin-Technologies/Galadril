@@ -45,19 +45,19 @@ const {
   addFile,
   locate,
 } = useOntologyWorkspace(props.ontologyId);
-const sourcePanel = ref<HTMLElement | null>(null);
+const sourcePanel = useTemplateRef<{
+  focus(range?: { start: number; end: number }): void;
+}>("sourcePanel");
 async function inspectDiagnostic(diagnostic: GolDiagnostic) {
   const position = locate(diagnostic);
   if (!position) return;
   await nextTick();
-  const input = sourcePanel.value?.querySelector("textarea");
-  input?.focus();
-  input?.setSelectionRange(position.start, position.end);
+  sourcePanel.value?.focus(position);
 }
 watch(comparing, async (open) => {
   if (open) return;
   await nextTick();
-  sourcePanel.value?.querySelector("textarea")?.focus();
+  sourcePanel.value?.focus();
 });
 function selectField(name: string, checked: boolean) {
   fields.value = checked
@@ -69,7 +69,7 @@ function selectField(name: string, checked: boolean) {
 <template>
   <section class="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
     <header
-      class="shrink-0 border-b border-border bg-surface px-5 py-4 sm:px-8"
+      class="shrink-0 border-b border-layer-border bg-layer px-4 py-4 sm:px-6 lg:px-8"
     >
       <UiPageHeader
         :title="
@@ -113,8 +113,8 @@ function selectField(name: string, checked: boolean) {
         </template>
       </UiPageHeader>
     </header>
-    <div class="min-h-0 flex-1 overflow-auto p-5 sm:p-8">
-      <div class="mx-auto max-w-7xl space-y-5">
+    <div class="min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+      <div class="space-y-4">
         <p v-if="loading" role="status" class="text-sm text-muted">
           {{ $t("gol.loading") }}
         </p>
@@ -142,7 +142,7 @@ function selectField(name: string, checked: boolean) {
         </p>
         <dl
           v-if="summary || projection"
-          class="flex flex-wrap gap-5 rounded-panel border border-border bg-surface p-4 text-sm"
+          class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-px bg-layer-border text-ui [&>div]:bg-layer [&>div]:p-4"
         >
           <div v-if="summary">
             <dt class="text-muted">{{ $t("gol.sourceRevision") }}</dt>
@@ -167,10 +167,12 @@ function selectField(name: string, checked: boolean) {
         </dl>
         <section
           v-if="editing && canEdit && !loading"
-          class="space-y-4 rounded-panel border border-border bg-surface p-4"
+          class="bg-layer"
           :aria-label="$t('gol.sourceEditor')"
         >
-          <div class="grid gap-4 sm:grid-cols-2">
+          <div
+            class="grid gap-4 border-b border-layer-border p-4 sm:grid-cols-2"
+          >
             <UiInput
               v-model="id"
               :label="$t('gol.id')"
@@ -178,75 +180,99 @@ function selectField(name: string, checked: boolean) {
             />
             <UiInput v-model="name" :label="$t('gol.name')" :disabled="busy" />
           </div>
-          <div class="flex flex-wrap items-end gap-3">
-            <UiSelect
-              v-model="activeFile"
-              :label="$t('gol.file')"
-              :disabled="busy"
-              :options="
-                files.map((file, index) => ({ value: index, label: file.path }))
-              "
-            />
-            <UiButton
-              variant="secondary"
-              :disabled="busy || files.length >= 32"
-              @click="addFile"
-              >{{ $t("gol.addFile") }}</UiButton
-            >
-          </div>
-          <UiInput
-            v-if="current"
-            v-model="current.path"
-            :label="$t('gol.path')"
-            :disabled="busy"
-          />
-          <div ref="sourcePanel">
-            <UiTextarea
-              v-model="source"
-              :label="$t('gol.source')"
-              :disabled="busy"
-              class="min-h-[420px] font-mono text-xs"
-              spellcheck="false"
-            />
-          </div>
-          <p class="text-sm text-muted">{{ $t("gol.sourceHelp") }}</p>
-          <UiButton
-            v-if="canDelete && summary"
-            variant="danger"
-            :disabled="busy || dirty"
-            @click="deleting = true"
-            >{{ $t("gol.delete") }}</UiButton
+          <div
+            class="grid min-w-0 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,4fr)]"
           >
-        </section>
-        <section
-          v-if="editing && diagnostics.length"
-          class="rounded-panel border border-border bg-surface p-4"
-          :aria-label="$t('gol.diagnostics')"
-        >
-          <h2 class="mb-3 font-semibold">{{ $t("gol.diagnostics") }}</h2>
-          <ul class="space-y-2">
-            <li
-              v-for="(diagnostic, index) in diagnostics"
-              :key="`${diagnostic.path}:${diagnostic.start}:${index}`"
+            <aside
+              class="min-w-0 space-y-4 border-b border-layer-border p-4 lg:border-b-0 lg:border-e"
             >
-              <UiButton
-                variant="ghost"
-                align="start"
-                class="w-full"
-                @click="inspectDiagnostic(diagnostic)"
-                ><span class="break-words text-left"
-                  ><strong>{{ diagnostic.code }}</strong> ·
-                  {{ diagnostic.path }} · {{ diagnostic.start }}–{{
-                    diagnostic.end
-                  }}<span class="block">{{ diagnostic.message }}</span></span
-                ></UiButton
+              <nav :aria-label="$t('gol.file')">
+                <h2 class="mb-2 text-ui font-semibold">{{ $t("gol.file") }}</h2>
+                <div
+                  class="flex gap-1 overflow-x-auto lg:flex-col lg:overflow-x-visible"
+                >
+                  <UiButton
+                    v-for="(file, index) in files"
+                    :key="index"
+                    variant="ghost"
+                    align="start"
+                    :aria-pressed="activeFile === index"
+                    :disabled="busy"
+                    class="min-w-0 font-mono lg:w-full"
+                    @click="activeFile = index"
+                  >
+                    <span class="truncate">{{ file.path }}</span>
+                  </UiButton>
+                </div>
+                <UiButton
+                  variant="secondary"
+                  :disabled="busy || files.length >= 32"
+                  class="mt-2"
+                  @click="addFile"
+                >
+                  {{ $t("gol.addFile") }}
+                </UiButton>
+              </nav>
+              <section
+                v-if="diagnostics.length"
+                :aria-label="$t('gol.diagnostics')"
               >
-            </li>
-          </ul>
+                <h2 class="mb-2 text-ui font-semibold">
+                  {{ $t("gol.diagnostics") }}
+                </h2>
+                <ul class="divide-y divide-layer-border">
+                  <li
+                    v-for="(diagnostic, index) in diagnostics"
+                    :key="`${diagnostic.path}:${diagnostic.start}:${index}`"
+                  >
+                    <UiButton
+                      variant="ghost"
+                      align="start"
+                      class="w-full min-w-0"
+                      @click="inspectDiagnostic(diagnostic)"
+                    >
+                      <span class="min-w-0 break-words text-start">
+                        <strong>{{ diagnostic.code }}</strong>
+                        <span class="block text-ui-meta font-mono"
+                          >{{ diagnostic.path }} · {{ diagnostic.start }}–{{
+                            diagnostic.end
+                          }}</span
+                        >
+                        <span class="block">{{ diagnostic.message }}</span>
+                      </span>
+                    </UiButton>
+                  </li>
+                </ul>
+              </section>
+            </aside>
+            <div class="cds--layer-two min-w-0 space-y-4 bg-layer p-4">
+              <UiInput
+                v-if="current"
+                v-model="current.path"
+                :label="$t('gol.path')"
+                :disabled="busy"
+              />
+              <OntologyGolSourceEditor
+                ref="sourcePanel"
+                v-model="source"
+                :label="$t('gol.source')"
+                :disabled="busy"
+              />
+              <p class="text-ui text-muted">{{ $t("gol.sourceHelp") }}</p>
+              <UiButton
+                v-if="canDelete && summary"
+                variant="danger"
+                :disabled="busy || dirty"
+                @click="deleting = true"
+              >
+                {{ $t("gol.delete") }}
+              </UiButton>
+            </div>
+          </div>
         </section>
         <section
           v-if="dependencies.length"
-          class="rounded-panel border border-border bg-surface p-4"
+          class="bg-layer p-4"
           :aria-label="$t('gol.dependencies')"
         >
           <h2 class="mb-3 font-semibold">{{ $t("gol.dependencies") }}</h2>
@@ -267,13 +293,10 @@ function selectField(name: string, checked: boolean) {
         </section>
         <template v-if="projection">
           <section
-            class="grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]"
+            class="grid gap-px bg-layer-border lg:grid-cols-[minmax(12rem,1fr)_minmax(0,4fr)]"
             :aria-label="$t('gol.symbols')"
           >
-            <nav
-              class="rounded-panel border border-border bg-surface p-3"
-              :aria-label="$t('gol.symbols')"
-            >
+            <nav class="bg-layer p-2" :aria-label="$t('gol.symbols')">
               <UiButton
                 v-for="item in projection.symbols"
                 :key="item.key"
@@ -285,10 +308,7 @@ function selectField(name: string, checked: boolean) {
                 >{{ item.name }}</UiButton
               >
             </nav>
-            <section
-              v-if="symbol"
-              class="min-w-0 space-y-4 rounded-panel border border-border bg-surface p-4"
-            >
+            <section v-if="symbol" class="min-w-0 space-y-4 bg-layer p-4">
               <h2 class="text-lg font-semibold">{{ symbol.name }}</h2>
               <p class="break-all text-xs text-muted">
                 {{ symbol.kind }} · {{ symbol.key }}
@@ -371,7 +391,7 @@ function selectField(name: string, checked: boolean) {
         />
         <section
           v-if="schema !== undefined"
-          class="rounded-panel border border-border bg-surface p-4"
+          class="bg-layer p-4"
           :aria-label="$t('gol.schema')"
         >
           <h2 class="mb-3 font-semibold">{{ $t("gol.schema") }}</h2>

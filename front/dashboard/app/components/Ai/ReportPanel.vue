@@ -100,7 +100,7 @@ onBeforeUnmount(clear);
     <div v-else class="p-markdown">
       <template v-for="(block, index) in blocks" :key="index">
         <AiSafeHtml v-if="block.kind === 'markdown'" :html="block.html" />
-        <AiChart v-else-if="block.kind === 'chart'" :chart="block.chart" />
+        <LazyAiChart v-else-if="block.kind === 'chart'" :chart="block.chart" />
         <AiEvidenceBlock
           v-else-if="block.kind !== 'checkpoint'"
           :block="block"

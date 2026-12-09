@@ -48,6 +48,7 @@ export const useOnboardingStore = defineStore("onboarding", {
     },
 
     setStepCompleted(step: "ingest" | "pipeline" | "dashboard") {
+      this.hydrate();
       if (step === "ingest") this.hasIngestedData = true;
       if (step === "pipeline") this.hasCreatedPipeline = true;
       if (step === "dashboard") this.hasBuiltDashboard = true;

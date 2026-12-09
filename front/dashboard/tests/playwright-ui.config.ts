@@ -6,7 +6,25 @@ export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
   const origin = env.GALADRIL_UI_TEST_ORIGIN;
   return defineConfig({
     testDir: ".",
-    testMatch: "dashboard-ui.spec.ts",
+    projects: [
+      { name: "dashboard", testMatch: "dashboard-ui.spec.ts" },
+      {
+        name: "workspace",
+        testMatch: [
+          "command-bar.spec.ts",
+          "email-profile.spec.ts",
+          "email-ui.spec.ts",
+          "library-ui.spec.ts",
+          "ontology-ui.spec.ts",
+          "pipeline-ui.spec.ts",
+        ],
+        expect: { timeout: env.GALADRIL_UI_TEST_DEV === "1" ? 30_000 : 5_000 },
+        use: {
+          actionTimeout: env.GALADRIL_UI_TEST_DEV === "1" ? 60_000 : 15_000,
+          trace: "retain-on-failure",
+        },
+      },
+    ],
     workers: 1,
     retries: 0,
     timeout: 90_000,

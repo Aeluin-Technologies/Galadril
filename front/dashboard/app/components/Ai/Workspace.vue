@@ -654,7 +654,8 @@ onUnmounted(() => {
         </div>
       </div>
     </aside>
-    <main
+    <component
+      :is="compact ? 'div' : 'main'"
       :class="[
         'p-main',
         { empty: (!view || view === 'chat') && !messages.length && !opening },
@@ -828,7 +829,7 @@ onUnmounted(() => {
           </p>
         </div>
       </template>
-    </main>
+    </component>
     <AiProjectEditor
       :open="creatingProject"
       :project="editingProject"

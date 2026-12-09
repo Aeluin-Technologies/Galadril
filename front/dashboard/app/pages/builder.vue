@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { GridLayout, GridItem } from "grid-layout-plus";
+import { useMediaQuery } from "@vueuse/core";
 import {
   PlusIcon,
   PencilSquareIcon,
@@ -8,9 +9,20 @@ import {
   ArrowDownTrayIcon,
 } from "@heroicons/vue/24/outline";
 import type { WidgetConfig, WidgetLayout } from "~/types/widget-layout";
+import { useOnboardingStore } from "~/stores/useOnboarding";
 import type { IamPermission } from "~/composables/useIamPermissions";
 
 const { t } = useI18n();
+const onboarding = useOnboardingStore();
+const compact = useMediaQuery("(width < 42rem)");
+
+const widgetOptions = computed(() => [
+  { id: "Card", label: t("builder.widgets.card") },
+  { id: "LineChart", label: t("builder.widgets.line_chart") },
+  { id: "Alerts", label: t("builder.widgets.alerts") },
+  { id: "Objects", label: t("builder.widgets.objects") },
+  { id: "Map", label: t("builder.widgets.map") },
+]);
 
 const dashboardName = ref("");
 const permissions = ref<IamPermission[]>([]);
@@ -32,6 +44,13 @@ const layout = ref<WidgetLayout[]>([
     },
   },
 ]);
+const visibleWidgets = computed(() =>
+  compact.value
+    ? layout.value.toSorted(
+        (first, second) => first.y - second.y || first.x - second.x,
+      )
+    : layout.value,
+);
 
 const isConfigModalOpen = ref(false);
 
@@ -126,145 +145,138 @@ const saveDashboard = () => {
   document.body.appendChild(downloadAnchorNode);
   downloadAnchorNode.click();
   downloadAnchorNode.remove();
+  onboarding.setStepCompleted("dashboard");
 };
 </script>
 
 <template>
-  <div
-    class="h-full overflow-y-auto p-6 bg-canvas font-sans space-y-6 overflow-x-hidden relative"
-  >
-    <header class="space-y-4">
-      <div class="flex items-center justify-between">
-        <UiInput
-          v-model="dashboardName"
-          :placeholder="$t('builder.title_placeholder')"
-          class="w-1/2"
-        />
-        <div class="flex items-center gap-3">
-          <UiButton variant="secondary" @click="saveDashboard">
-            <ArrowDownTrayIcon class="w-4 h-4 mr-2" />
-            {{ $t("builder.save_dashboard") }}
-          </UiButton>
-
-          <UtilsDropdown>
-            <template #trigger>
-              <UiButton variant="primary">
-                <PlusIcon class="w-4 h-4 mr-2" /> {{ $t("builder.add_widget") }}
-              </UiButton>
-            </template>
-            <UiButton
-              variant="secondary"
-              class="block w-full"
-              @click="addWidget('Card')"
-            >
-              {{ $t("builder.widgets.card") }}
-            </UiButton>
-            <UiButton
-              variant="secondary"
-              class="block w-full"
-              @click="addWidget('LineChart')"
-            >
-              {{ $t("builder.widgets.line_chart") }}
-            </UiButton>
-            <UiButton
-              variant="secondary"
-              class="block w-full"
-              @click="addWidget('Alerts')"
-            >
-              {{ $t("builder.widgets.alerts") }}
-            </UiButton>
-            <UiButton
-              variant="secondary"
-              class="block w-full"
-              @click="addWidget('Objects')"
-            >
-              {{ $t("builder.widgets.objects") }}
-            </UiButton>
-            <UiButton
-              variant="ghost"
-              class="block w-full"
-              @click="addWidget('Map')"
-            >
-              {{ $t("builder.widgets.map") }}
-            </UiButton>
-          </UtilsDropdown>
-        </div>
-      </div>
-
-      <UploadPermissionManager v-model="permissions" :simple-presets="true" />
-    </header>
+  <div class="space-y-6 p-4 sm:p-6 lg:p-8">
+    <UiPageHeader :title="$t('builder.title')">
+      <template #actions>
+        <UiButton variant="secondary" @click="saveDashboard">
+          <template #leading><ArrowDownTrayIcon aria-hidden="true" /></template>
+          {{ $t("builder.save_dashboard") }}
+        </UiButton>
+        <UiMenu
+          :label="$t('builder.add_widget')"
+          :items="widgetOptions"
+          @select="addWidget"
+        >
+          <template #icon><PlusIcon aria-hidden="true" /></template>
+        </UiMenu>
+      </template>
+    </UiPageHeader>
 
     <div
-      class="bg-surface-hover/50 rounded-xl border border-border p-4 min-h-[600px] pb-32"
+      class="cds--css-grid cds--css-grid--full-width ui-workspace-grid items-start gap-y-4"
     >
-      <GridLayout
-        v-model:layout="layout"
-        :col-num="12"
-        :row-height="30"
-        :is-draggable="true"
-        :is-resizable="true"
-        :vertical-compact="true"
-        :margin="[16, 16]"
-        :use-css-transforms="true"
+      <aside
+        class="cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-4 min-w-0 lg:pe-4"
+        :aria-label="$t('builder.settings')"
       >
-        <GridItem
-          v-for="item in layout"
-          :key="item.i"
-          :x="item.x"
-          :y="item.y"
-          :w="item.w"
-          :h="item.h"
-          :i="item.i"
-          class="group relative bg-surface border border-border rounded-xl shadow-sm hover:shadow-md transition-shadow cursor-move flex flex-col"
-        >
-          <div
-            class="absolute top-2 right-2 z-[60] flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
-          >
-            <UiIconButton
-              variant="secondary"
-              :icon="PencilSquareIcon"
-              :label="$t('ui.actions.edit')"
-              @click="openConfig(item)"
-            />
-            <UiIconButton
-              variant="danger"
-              :icon="TrashIcon"
-              :label="$t('ui.actions.delete')"
-              @click="removeWidget(item.i)"
-            />
-          </div>
+        <div class="space-y-5 bg-layer p-4">
+          <h2 class="ui-heading-section">{{ $t("builder.settings") }}</h2>
+          <UiInput
+            v-model="dashboardName"
+            :label="$t('builder.title_placeholder')"
+          />
+          <UploadPermissionManager
+            v-model="permissions"
+            :simple-presets="true"
+          />
+        </div>
+      </aside>
 
-          <div
-            class="flex-1 w-full pointer-events-none overflow-hidden rounded-xl"
+      <section
+        class="cds--sm:col-span-4 cds--md:col-span-8 cds--lg:col-span-12 min-w-0 bg-surface-muted"
+      >
+        <h2
+          id="dashboard-canvas-title"
+          class="ui-heading-section border-b border-layer-border bg-layer px-4 py-4"
+        >
+          {{ $t("builder.canvas") }}
+        </h2>
+        <div
+          role="region"
+          aria-labelledby="dashboard-canvas-title"
+          tabindex="0"
+          class="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+        >
+          <GridLayout
+            v-model:layout="layout"
+            class="builder-layout"
+            :col-num="12"
+            :row-height="30"
+            :is-draggable="!compact"
+            :is-resizable="!compact"
+            :vertical-compact="true"
+            :margin="[16, 16]"
+            :use-css-transforms="true"
           >
-            <WidgetCard
-              v-if="item.type === 'Card'"
-              v-bind="item.config"
-              class="h-full border-none shadow-none bg-transparent"
-            />
-            <WidgetMap
-              v-else-if="item.type === 'Map'"
-              :points="[]"
-              class="h-full border-none shadow-none rounded-none"
-            />
-            <WidgetLineChart
-              v-else-if="item.type === 'LineChart'"
-              v-bind="item.config"
-              class="h-full border-none shadow-none rounded-none"
-            />
-            <WidgetAlerts
-              v-else-if="item.type === 'Alerts'"
-              v-bind="item.config"
-              class="h-full border-none shadow-none rounded-none"
-            />
-            <WidgetObjects
-              v-else-if="item.type === 'Objects'"
-              v-bind="item.config"
-              class="h-full border-none shadow-none rounded-none"
-            />
-          </div>
-        </GridItem>
-      </GridLayout>
+            <GridItem
+              v-for="item in visibleWidgets"
+              :key="item.i"
+              :x="item.x"
+              :y="item.y"
+              :w="item.w"
+              :h="item.h"
+              :i="item.i"
+              role="group"
+              :aria-label="
+                item.config.title ||
+                widgetOptions.find(({ id }) => id === item.type)?.label
+              "
+              :data-widget-type="item.type"
+              drag-allow-from=".builder-widget__toolbar"
+              class="builder-widget cds--layer-one"
+            >
+              <div class="builder-widget__toolbar">
+                <span
+                  v-if="!compact"
+                  class="builder-widget__handle"
+                  aria-hidden="true"
+                />
+                <UiIconButton
+                  variant="ghost"
+                  size="sm"
+                  :icon="PencilSquareIcon"
+                  :label="$t('ui.actions.edit')"
+                  @click="openConfig(item)"
+                />
+                <UiIconButton
+                  variant="danger"
+                  size="sm"
+                  :icon="TrashIcon"
+                  :label="$t('ui.actions.delete')"
+                  @click="removeWidget(item.i)"
+                />
+              </div>
+
+              <div class="builder-widget__preview">
+                <WidgetCard v-if="item.type === 'Card'" v-bind="item.config" />
+                <LazyWidgetMap
+                  v-else-if="item.type === 'Map'"
+                  :points="[]"
+                  preview
+                />
+                <LazyWidgetLineChart
+                  v-else-if="item.type === 'LineChart'"
+                  v-bind="item.config"
+                  preview
+                />
+                <WidgetAlerts
+                  v-else-if="item.type === 'Alerts'"
+                  v-bind="item.config"
+                />
+                <WidgetObjects
+                  v-else-if="item.type === 'Objects'"
+                  v-bind="item.config"
+                />
+              </div>
+            </GridItem>
+          </GridLayout>
+        </div>
+      </section>
     </div>
 
     <WidgetConfigModal
@@ -275,3 +287,91 @@ const saveDashboard = () => {
     />
   </div>
 </template>
+
+<style scoped>
+.builder-layout {
+  --vgl-placeholder-bg: var(--ui-focus);
+  --vgl-placeholder-opacity: 20%;
+  --vgl-resizer-border-color: var(--ui-border-control);
+  min-block-size: 24rem;
+}
+
+.builder-layout,
+.builder-widget {
+  transition-duration: var(--ui-duration);
+  transition-timing-function: var(--ui-ease-productive);
+}
+
+.builder-widget {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  border: 1px solid var(--ui-layer-border);
+  background: var(--ui-layer);
+}
+
+.builder-widget:focus-within {
+  border-color: var(--ui-focus);
+}
+
+.builder-widget__toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  border-block-end: 1px solid var(--ui-layer-border);
+  cursor: move;
+}
+
+.builder-widget__handle {
+  inline-size: 1rem;
+  block-size: 1rem;
+  flex: none;
+  margin-inline: var(--ui-space-03) auto;
+  background: var(--ui-muted);
+  mask: var(--ui-draggable-icon) center / contain no-repeat;
+}
+
+.builder-widget__preview {
+  min-block-size: 0;
+  min-inline-size: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+@media (width < 42rem) {
+  .builder-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    block-size: auto !important;
+    min-block-size: 0;
+    gap: var(--ui-space-05);
+    padding: var(--ui-space-05);
+  }
+
+  /* Inline geometry belongs to the desktop editor and stays in the export. */
+  .builder-widget {
+    position: relative !important;
+    width: 100% !important;
+    height: auto !important;
+    transform: none !important;
+  }
+
+  .builder-widget__toolbar {
+    cursor: auto;
+  }
+
+  .builder-widget:is([data-widget-type="Map"], [data-widget-type="LineChart"])
+    .builder-widget__preview {
+    block-size: 18rem;
+    flex: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .builder-layout,
+  .builder-widget {
+    transition: none;
+  }
+}
+</style>

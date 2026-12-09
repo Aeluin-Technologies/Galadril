@@ -1,38 +1,25 @@
 ---
 name: galadril-distributed-pipelines
 description: >-
-  Use for Galadril Kafka/Redpanda ingestion, FastStream acknowledgement,
-  Ray execution, pipeline routing, asynchronous retries, graph persistence
-  or distributed worker state. Not for a purely local transformation.
+  Use for Vision, Registry pipeline revisions, Kafka/Redpanda delivery, FastStream, Ray, routing, retries, replay and distributed compute.
+metadata:
+  version: "2.0.0"
 ---
-# Distributed pipeline correctness
 
-Read `platform/pipeline/README.md`, `platform/vision/README.md` and the
-applicable `docs/src/architecture/pipeline_routing.md` before changes.
+# Distributed Pipelines
 
-1. Separate responsibilities: durable workflow log in Kafka/Redpanda,
-   delivery and acknowledgement in FastStream, compute placement in Ray,
-   immutable pipeline and ontology authority in Registry.
-2. Verify admission from trusted tenant, pipeline and revision context.
-   Reject conflicting headers/payloads and unpublished or unauthorized
-   routes; do not let a model choose trusted handler factories or credentials.
-3. Specify delivery semantics. Plan for duplicates, partial completion,
-   timeouts, crash/restart and replay; do not claim an exactly-once guarantee
-   across services without proof.
-4. Use tenant- and revision-qualified idempotency/deduplication keys where
-   appropriate. Preserve atomic domain writes and authorization-outbox
-   creation when that is the existing ownership boundary.
-5. Protect ordering, watermarks and late data explicitly. Non-scheduled
-   steps have one upstream input in the present pipeline contract; a
-   multi-input join needs an intentional stateful processor.
-6. Inspect Ray actor lifecycle, shared model/pool ownership, bounded
-   concurrency, backpressure, cleanup and context reset after failures.
-   Optimize allocations only with measurements; avoid cross-tenant shared
-   mutable state.
-7. Run deterministic Bazel cases for duplicate delivery, retry,
-   interruption, stale revision, wrong tenant, route transfer and partial
-   outbox delivery. Report checks impossible to perform in the environment.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
 
-Deliver a short failure-mode matrix: scenario, owner, durable state,
-recovery behavior, corresponding test. Consult
-`../../references/GALADRIL_CONTRACTS.md` for source locations.
+1. Read `platform/pipeline/README.md`, `platform/vision/README.md`, `docs/src/architecture/pipeline_routing.md`, `gol-registry.md` and actual worker implementation. Do not assume a proposed Rust migration or managed Ray is deployed. Map durable log, delivery/ack, admission, compute and effects to real owners.
+2. Require trusted tenant/root deployed revision/step, origin binding and signed handoff where the contract requires it. Re-admit before claim and effects; no model-selected handler/credential or caller-provided trusted route.
+3. Preserve duplicate/retry/replay semantics, tenant/revision-qualified idempotency and atomic writes/outbox. Completed model-based routing reuses recorded branch/provenance when permitted. Do not claim exactly-once across services without proof.
+4. Distinguish single-input streaming steps, explicit forwarding unions and unsupported stateful joins. Respect declared branches, pinned child transfer revisions and no implicit return. Use exact current routing docs and actual validation.
+5. Bound admission, queues and native/GPU work; verify Ray model initialization ownership and eviction on failure. Native work may outlive cancellation: retain admission until it exits and discard cancelled results. Release context/resources on every path; measure fairness and context reset.
+6. Test duplicate, crash/restart, timeout, revoked scope, wrong tenant, stale revision, transfer, partial outbox and cancellation before/during native work. No live broker or model call unless approved.
+7. Deliver failure-mode matrix (state owner, durable record, recovery, test), actual revision pins and remaining gaps.
+
+## Load on demand
+
+- [GOL_REGISTRY.md](../../references/semantics/GOL_REGISTRY.md)
+- [CONCURRENCY.md](../../references/CONCURRENCY.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

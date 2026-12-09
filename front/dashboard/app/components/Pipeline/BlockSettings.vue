@@ -2,7 +2,7 @@
 import { XMarkIcon } from "@heroicons/vue/24/outline";
 import { branchLabels, copyConfig, isScheduled } from "~/utils/pipeline";
 import type { NodeConfig } from "~/utils/pipeline";
-import type { EditorNode } from "~/composables/usePipelineEditor";
+import type { EditorNode } from "~/types/pipeline-editor";
 const props = defineProps<{
   node: EditorNode;
   nodes: EditorNode[];
@@ -12,6 +12,15 @@ const props = defineProps<{
   issues?: readonly import("~/utils/pipeline").PipelineDiagnostic[];
 }>();
 const open = defineModel<boolean>({ required: true });
+const title = ref<HTMLHeadingElement | null>(null);
+const formId = useId();
+onMounted(() => title.value?.focus({ preventScroll: true }));
+const dismiss = (event: KeyboardEvent) => {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  open.value = false;
+};
 const emit = defineEmits<{
   save: [config: NodeConfig, upstream: string, branch: string];
 }>();
@@ -67,13 +76,23 @@ watch(upstream, () => {
 <template>
   <aside
     v-if="open"
+    data-ui="pipeline-inspector"
     role="region"
     :aria-label="$t('pipeline.composition.configure')"
-    class="min-w-0 overflow-y-auto border-t border-border bg-surface p-4 lg:border-s lg:border-t-0"
+    class="cds--layer-two flex min-h-0 min-w-0 flex-col overflow-hidden border-t border-layer-border bg-layer lg:border-s lg:border-t-0"
+    @keydown.esc="dismiss"
   >
-    <div class="mb-4 flex items-center justify-between gap-2">
+    <header
+      class="flex shrink-0 items-start justify-between gap-2 border-b border-layer-border bg-layer px-4 py-3"
+    >
       <div class="min-w-0">
-        <h2 class="font-medium">{{ $t("pipeline.inspector.title") }}</h2>
+        <h2
+          ref="title"
+          tabindex="-1"
+          class="ui-heading-section focus:outline-none"
+        >
+          {{ $t("pipeline.inspector.title") }}
+        </h2>
         <p class="break-all text-xs text-muted">
           {{ node.data.title ?? node.id }}
         </p>
@@ -84,9 +103,10 @@ watch(upstream, () => {
         variant="ghost"
         @click="open = false"
       />
-    </div>
+    </header>
     <form
-      class="space-y-4"
+      :id="formId"
+      class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
       @submit.prevent="
         emit('save', draft, isScheduled(draft) ? '' : upstream, label)
       "
@@ -179,9 +199,16 @@ watch(upstream, () => {
             >{{ JSON.stringify(draft, null, 2) }}</pre>
         </div>
       </details>
-      <UiButton :disabled="!available" type="submit" class="w-full">{{
-        $t("pipeline.composition.apply")
-      }}</UiButton>
     </form>
+    <footer class="shrink-0 border-t border-layer-border bg-layer p-4">
+      <UiButton
+        :disabled="!available"
+        type="submit"
+        :form="formId"
+        class="w-full"
+      >
+        {{ $t("pipeline.composition.apply") }}
+      </UiButton>
+    </footer>
   </aside>
 </template>

@@ -49,25 +49,10 @@ const tooltipText = computed(() =>
       (typeof attrs["aria-label"] === "string" ? attrs["aria-label"] : "")),
 );
 const variants: Record<ButtonVariant, string> = {
-  primary:
-    "border-primary-active bg-primary text-on-primary shadow-panel enabled:aria-[disabled=false]:hover:bg-primary-hover enabled:aria-[disabled=false]:active:bg-primary-active enabled:aria-[disabled=false]:active:text-on-primary-active",
-  secondary:
-    "border-border-control bg-surface text-foreground shadow-panel enabled:aria-[disabled=false]:hover:bg-surface-muted enabled:aria-[disabled=false]:active:bg-surface-hover",
-  ghost:
-    "border-transparent bg-transparent text-muted enabled:aria-[disabled=false]:hover:bg-surface-muted enabled:aria-[disabled=false]:hover:text-foreground enabled:aria-[disabled=false]:active:bg-surface-hover",
-  danger:
-    "border-danger bg-surface text-danger enabled:aria-[disabled=false]:hover:bg-danger-subtle enabled:aria-[disabled=false]:active:bg-danger enabled:aria-[disabled=false]:active:text-surface",
-};
-const selectionStyles = {
-  accent:
-    "aria-[current=page]:bg-primary-subtle aria-[current=page]:text-primary-foreground aria-[pressed=true]:bg-primary-subtle aria-[pressed=true]:text-primary-foreground enabled:aria-[disabled=false]:hover:aria-[pressed=true]:bg-primary-subtle enabled:aria-[disabled=false]:active:aria-[pressed=true]:bg-primary-subtle enabled:aria-[disabled=false]:hover:aria-[current=page]:bg-primary-subtle enabled:aria-[disabled=false]:active:aria-[current=page]:bg-primary-subtle",
-  neutral:
-    "aria-[current=page]:bg-surface-hover aria-[current=page]:text-foreground aria-[pressed=true]:bg-surface-hover aria-[pressed=true]:text-foreground enabled:aria-[disabled=false]:hover:aria-[current=page]:bg-surface-hover",
-};
-const sizes: Record<ControlSize, string> = {
-  sm: "min-h-8 px-3",
-  md: "min-h-9 px-3",
-  lg: "min-h-11 px-4",
+  primary: "cds--btn--primary",
+  secondary: "cds--btn--tertiary",
+  ghost: "cds--btn--ghost",
+  danger: "cds--btn--danger--tertiary",
 };
 const click = async (event: MouseEvent) => {
   if (props.disabled || busy.value) {
@@ -104,16 +89,13 @@ const click = async (event: MouseEvent) => {
     :disabled="disabled"
     :aria-busy="busy"
     :aria-disabled="disabled || busy"
+    :data-align="align"
+    :data-selection-tone="variant === 'ghost' ? selectionTone : undefined"
     :class="[
-      'inline-flex shrink-0 items-center gap-2 rounded-control border text-ui font-medium transition-colors duration-fast focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0',
+      'cds--btn ui-button',
+      `cds--layout--size-${size}`,
       variants[variant],
-      variant === 'ghost' ? selectionStyles[selectionTone] : '',
-      iconOnly
-        ? { sm: 'size-8 p-0', md: 'size-9 p-0', lg: 'size-11 p-0' }[size]
-        : sizes[size],
-      align === 'start' ? 'justify-start text-start' : 'justify-center',
-      busy ? 'cursor-wait' : '',
-      attrs.class,
+      { 'cds--btn--icon-only': iconOnly, 'cds--btn--disabled': busy },
     ]"
     @click="click"
   >

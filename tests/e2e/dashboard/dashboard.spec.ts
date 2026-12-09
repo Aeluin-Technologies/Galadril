@@ -128,15 +128,17 @@ test("password and passkey transitions keep the document, session survives reloa
     path: "/",
   });
   await expect(
-    page.getByRole("link", { name: "Galadril Platform", exact: true }),
+    page.getByRole("link", { name: "Galadril Studio", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", {
-      name: "Deploy your data foundations.",
+      name: "Get started with Galadril",
       exact: true,
     }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Skip tour", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Set up your workspace", exact: true }),
+  ).toBeVisible();
   expect(
     await page.evaluate(() => document.cookie.includes("galadril-token")),
   ).toBe(false);
@@ -509,12 +511,16 @@ test("permissions guide administrators through choices, filtered access maps and
   await page.locator('[data-tour="search"]').click();
   const commandSearch = page.getByRole("dialog", { name: "Search Galadril" });
   try {
-    await commandSearch.getByRole("textbox").fill("ajouter un rôle");
+    await commandSearch
+      .getByRole("combobox", { name: "Search Galadril", exact: true })
+      .fill("ajouter un rôle");
     await expect(
       commandSearch.getByText("Create a role", { exact: true }),
     ).toBeVisible();
     await expect(
-      commandSearch.getByRole("status", { name: "Searching Galadril" }),
+      commandSearch
+        .getByRole("status")
+        .filter({ hasText: "Searching Galadril…" }),
     ).toBeVisible();
     await commandSearch.screenshot({
       path: testInfo.outputPath("navigation-search.png"),

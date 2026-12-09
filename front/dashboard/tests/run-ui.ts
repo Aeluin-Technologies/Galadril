@@ -1,13 +1,28 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { resolve, join } from "node:path";
+import { delimiter, dirname, resolve, join } from "node:path";
 import { stageFrontend } from "../../testing/stage.ts";
 import { createServer } from "node:net";
 
 const stage = stageFrontend(resolve(process.cwd(), ".."), "dashboard");
 process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
-const environment = { ...process.env };
+const requireUi = createRequire(resolve(stage.path, "../ui/package.json"));
+const studioDemo = process.env.GALADRIL_STUDIO_DEMO_TEST === "1";
+const fontRoots = ["@ibm/plex-sans", "@ibm/plex-mono"].map((name) =>
+  dirname(requireUi.resolve(`${name}/package.json`)),
+);
+const environment: NodeJS.ProcessEnv = {
+  ...process.env,
+  GALADRIL_UI_TEST_FONT_ROOTS: fontRoots.join(delimiter),
+  GALADRIL_UI_TEST_SOURCE_ROOT: resolve(process.cwd(), ".."),
+  NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]
+    .filter(Boolean)
+    .join(delimiter),
+};
+if (environment.GALADRIL_UI_CSS_REPORT === "1") {
+  environment.GALADRIL_UI_TEST_DEV = "0";
+}
 if (!environment.GALADRIL_UI_TEST_ORIGIN) {
   if (environment.GALADRIL_UI_TEST_DEV !== "1")
     environment.GALADRIL_BROWSER_ASSETS = join(
@@ -33,7 +48,12 @@ const runner = spawn(
     require.resolve("@playwright/test/cli"),
     "test",
     "--config",
-    join(stage.path, "tests/playwright-ui.config.ts"),
+    join(
+      stage.path,
+      studioDemo
+        ? "tests/playwright-demo.config.ts"
+        : "tests/playwright-ui.config.ts",
+    ),
     ...process.argv.slice(2),
   ],
   { stdio: "inherit", env: environment, cwd: stage.path },

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { isScheduled, branchLabels } from "~/utils/pipeline";
+import { isScheduled, branchLabels } from "../../utils/pipeline";
+import type { PipelineReference } from "../../utils/pipeline";
 import { Handle, Position } from "@vue-flow/core";
 import {
   PencilSquareIcon,
@@ -12,15 +13,15 @@ import {
   AdjustmentsHorizontalIcon,
   ExclamationCircleIcon,
 } from "@heroicons/vue/24/outline";
-import { readConditions } from "~/utils/pipeline-conditions";
-import { nodeCategory, pipelinePalette } from "~/utils/pipeline-visuals";
-import type { EditorNodeData } from "~/composables/usePipelineEditor";
+import { readConditions } from "../../utils/pipeline-conditions";
+import { nodeCategory, pipelinePalette } from "../../utils/pipeline-visuals";
+import type { EditorNodeData } from "../../types/pipeline-editor";
 const props = defineProps<{
   id: string;
   data: EditorNodeData;
   selected?: boolean;
   readonly?: boolean;
-  issues?: readonly import("~/utils/pipeline").PipelineDiagnostic[];
+  issues?: readonly import("../../utils/pipeline").PipelineDiagnostic[];
 }>();
 const { t } = useI18n();
 const label = computed(() =>
@@ -68,12 +69,15 @@ const summary = computed(() => {
   return t(label.value);
 });
 defineEmits<{ configure: []; remove: [] }>();
+defineSlots<{
+  "linked-preview"(props: { reference: PipelineReference }): unknown;
+}>();
 </script>
 <template>
   <div
     :data-pipeline-node="id"
     :data-step-kind="data.stepType"
-    class="relative w-60 border bg-surface text-foreground shadow-sm"
+    class="relative w-60 border bg-layer text-foreground"
     :class="
       issues?.length
         ? 'border-danger ring-1 ring-danger'
@@ -91,8 +95,8 @@ defineEmits<{ configure: []; remove: [] }>();
       :aria-label="$t('pipeline.composition.input')"
     />
     <div
-      class="flex items-center gap-2 px-3 py-2 text-white"
-      :style="{ backgroundColor: pipelinePalette[category].color }"
+      class="flex items-center gap-2 border-s-4 border-b border-b-layer-border px-3 py-2"
+      :style="{ borderInlineStartColor: pipelinePalette[category].color }"
     >
       <component :is="icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
       <p class="min-w-0 break-words text-sm font-semibold">{{ title }}</p>
@@ -102,8 +106,9 @@ defineEmits<{ configure: []; remove: [] }>();
         {{ summary }}
       </p>
       <div class="nodrag flex shrink-0">
-        <PipelineLinkedPreview
+        <slot
           v-if="data.config.pipeline_ref"
+          name="linked-preview"
           :reference="data.config.pipeline_ref"
         />
         <UiIconButton

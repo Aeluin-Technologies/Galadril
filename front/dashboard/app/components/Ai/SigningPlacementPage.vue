@@ -272,7 +272,7 @@ const overlay = computed(() => {
     />
     <div
       v-if="editable && overlay"
-      class="absolute border-2 border-primary bg-primary/15"
+      class="absolute border-2 border-focus bg-primary/15"
       :style="overlay"
     >
       <button

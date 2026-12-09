@@ -41,9 +41,10 @@ const query = ref("");
 const open = ref(false);
 const anchor = ref<HTMLElement | null>(null);
 const hints = reactive(new Map<string, HTMLElement>());
-const portalTarget = computed(
-  () => anchor.value?.closest("dialog") ?? undefined,
-);
+const portalTarget = computed(() => {
+  const parent = anchor.value?.closest("dialog, cds-modal-body");
+  return parent && parent instanceof HTMLElement ? parent : undefined;
+});
 const filtered = computed(() => {
   const searchTerm = query.value.trim().toLocaleLowerCase();
   if (!searchTerm) return props.options;
@@ -109,7 +110,7 @@ const hint = (id: string, element: unknown) => {
             role="combobox"
             :id="field.id"
             :aria-label="label"
-            class="flex min-h-9 w-full items-center justify-between gap-2 rounded-control border border-border-control bg-surface px-3 text-start text-ui text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50"
+            class="flex min-h-10 w-full items-center justify-between gap-2 rounded-control border border-border-control bg-surface px-3 text-start text-ui text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50"
           >
             <span class="truncate">{{ labelText }}</span
             ><ChevronDownIcon class="size-4 shrink-0" aria-hidden="true" />
@@ -127,7 +128,7 @@ const hint = (id: string, element: unknown) => {
               v-model="query"
               :aria-label="searchLabel"
               :placeholder="searchLabel"
-              class="mb-2 h-9 w-full rounded-control border border-border-control bg-surface px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+              class="mb-2 h-10 w-full rounded-control border border-border-control bg-surface px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
             />
             <ComboboxViewport class="max-h-64 overflow-auto">
               <ComboboxEmpty class="p-3 text-muted">{{
@@ -147,7 +148,7 @@ const hint = (id: string, element: unknown) => {
                   :value="option.value"
                   :disabled="option.disabled"
                   :text-value="option.label"
-                  class="relative flex min-h-9 cursor-default select-none items-center gap-2 rounded-control py-2 ps-3 pe-9 outline-none data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground"
+                  class="relative flex min-h-10 cursor-default select-none items-center gap-2 rounded-control py-2 ps-3 pe-9 outline-none data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground"
                 >
                   <span>{{ option.label }}</span>
                   <span

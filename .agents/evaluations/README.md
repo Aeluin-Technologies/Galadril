@@ -1,0 +1,2 @@
+# Evaluation fixtures — not executed
+`cases.json` contains scenario specifications and expected routing/acceptance criteria, not executable agent tests. Follow [the evaluation protocol](../references/engineering/SKILL_EVALUATION.md). Build controlled synthetic fixtures and independent oracles before execution. Preserve baseline checkout and agent settings. Record raw evidence, task outcome, routing, cost, failures and limitations; no claimed improvement without measured results. `validate_package.py` checks only static structure, links and cases, not agent behavior.

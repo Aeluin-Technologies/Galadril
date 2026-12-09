@@ -13,11 +13,7 @@ import {
   SelectScrollUpButton,
   SelectScrollDownButton,
 } from "reka-ui";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-} from "@heroicons/vue/20/solid";
+import { ChevronDownIcon, ChevronUpIcon } from "@heroicons/vue/20/solid";
 import type { SelectOption } from "../types";
 import Field from "./Field.vue";
 
@@ -60,9 +56,10 @@ const selectedLabel = computed(
 const open = ref(false);
 const anchor = ref<HTMLElement | null>(null);
 // Native modal top layers make portals outside the dialog inert.
-const portalTarget = computed(
-  () => anchor.value?.closest("dialog") ?? undefined,
-);
+const portalTarget = computed(() => {
+  const parent = anchor.value?.closest("dialog, cds-modal-body");
+  return parent && parent instanceof HTMLElement ? parent : undefined;
+});
 </script>
 
 <template>
@@ -89,7 +86,7 @@ const portalTarget = computed(
           :aria-invalid="field.invalid"
           :aria-describedby="field.describedby"
           :class="[
-            'group flex h-9 w-full appearance-none items-center justify-between gap-3 rounded-control border text-start text-ui text-foreground transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed aria-invalid:border-danger',
+            'group flex h-10 w-full appearance-none items-center justify-between gap-3 rounded-control border text-start text-ui text-foreground transition-colors duration-fast ease-ui focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed aria-invalid:border-danger',
             variant === 'inline'
               ? 'border-transparent bg-transparent px-2 hover:bg-surface-muted data-[state=open]:bg-surface-muted'
               : 'border-border-control bg-surface px-3 hover:border-primary-foreground disabled:bg-surface-muted data-[state=open]:border-primary-foreground',
@@ -100,8 +97,9 @@ const portalTarget = computed(
             class="min-w-0 truncate"
             >{{ selectedLabel }}</SelectValue
           >
-          <ChevronDownIcon
-            class="size-4 shrink-0 text-muted transition-transform group-data-[state=open]:rotate-180"
+          <span
+            data-ui="select-chevron"
+            class="ui-select-chevron size-4 shrink-0 bg-current text-muted group-data-[state=open]:rotate-180"
             aria-hidden="true"
           />
         </SelectTrigger>
@@ -125,7 +123,7 @@ const portalTarget = computed(
                 :key="String(option.value)"
                 :value="String(option.value) || '__ui_empty__'"
                 :disabled="option.disabled"
-                class="relative flex min-h-9 cursor-default select-none items-center gap-3 rounded-control py-2 ps-3 pe-9 outline-none data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground data-[state=checked]:font-medium data-[disabled]:text-muted data-[disabled]:opacity-60"
+                class="relative flex min-h-10 cursor-default select-none items-center gap-3 rounded-control py-2 ps-3 pe-9 outline-none data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground data-[state=checked]:font-medium data-[disabled]:text-muted data-[disabled]:opacity-60"
               >
                 <SelectItemText>{{ option.label }}</SelectItemText>
                 <SelectItemIndicator
@@ -144,3 +142,12 @@ const portalTarget = computed(
     </div>
   </Field>
 </template>
+
+<style>
+.ui-select-chevron {
+  mask: url("@carbon/icons/svg/16/chevron--down.svg") center / contain no-repeat;
+}
+.ui-select-check {
+  mask: url("@carbon/icons/svg/20/checkmark.svg") center / contain no-repeat;
+}
+</style>

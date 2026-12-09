@@ -1,41 +1,22 @@
 ---
 name: galadril-context-audit
 description: >-
-  Use before an unfamiliar Galadril architecture review, threat model or
-  cross-service audit to map assumptions, guarantees, callers and boundaries.
-  This is discovery only, not vulnerability triage or implementation.
+  Use before unfamiliar Galadril architecture or cross-service analysis to trace entry points, invariants, dependencies and change impact; discovery only.
+metadata:
+  version: "2.0.0"
 ---
-# Evidence-first context audit
 
-## Scope
+# Context Audit
 
-Consult [domain design and review](../../references/ENGINEERING.md) when
-assessing dependency direction or ownership of invariants.
+Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_CONTRACTS.md). Use this as a conditional workflow, not an override of repository policy. Verify the current checkout; distinguish existing contracts from target architecture. Do not install dependencies, configure external tools, publish or send private data without authorization.
 
-1. Identify the requested module, entry points and authoritative documentation.
-   Consult `../../references/GALADRIL_CONTRACTS.md` selectively.
-2. Map each bounded context and its inbound and outbound ports. Check dependency direction through re-exports and default implementation types as well as direct imports. Identify the composition root. Trace actual call paths, including failure, timeout, retry and asynchronous
-   paths. For each material boundary, record the inputs, outputs, state owner,
-   invariants, trust level and dependent calls.
-3. Separate what code *enforces* from what comments, function names, external
-   proxies or configuration merely *assume*. Verify downstream guarantees
-   at their implementation, not by name.
-4. Map tenant identity, authorization, immutable revision, event provenance,
-   transaction and telemetry propagation where relevant. Mark unknown
-   implementations or external services explicitly.
-5. Identify conflicts between tests, documentation and behavior without
-   silently reconciling them. Do not treat an architecture document describing
-   a planned service as evidence it is currently deployed.
+1. Identify scope and source of truth; begin with local contract docs, then resolve symbols, callers, tests and build targets. Search progressively, following imports and concrete execution paths, not file names alone.
+2. Map bounded contexts, ports, re-exports, concrete adapter dependencies and the composition root. Trace success, deny, timeout, cancellation, retry and deferred effects. Map inputs, outputs, invariant owner, trust, transaction, tenant, authorization, immutable revision, lineage and telemetry propagation.
+3. Record enforced vs assumed vs not found vs unknown; locate concrete checks downstream. Distinguish docs, source, fixtures and real-service runtime evidence.
+4. For impact analysis, map direct and transitive consumers, generated schemas, plugin extensions, migration/deployment effects and compatibility constraints. Do not claim completeness when dynamic discovery or external services are unavailable.
+5. Report boundary/call graph with `path:line`, affected contracts, contradictions and next evidence. No severity rating or implementation unless separately requested. Pass the evidence to security or engineering as needed.
 
-## Deliverable
+## Load on demand
 
-- Concise boundary map and call chain, each substantive assertion backed by
-  `path:line` evidence.
-- Table or compact notes with `guaranteed`, `assumed`, `not found`, `unknown`.
-- Open questions and the next files or checks needed.
-- No vulnerability severity ratings, speculative exploits or unsolicited fixes.
-
-Keep the analysis bounded to the requested area; use external files only when
-they materially help. Do not assume agent delegation or a vendor-specific
-command is available. If a later security assessment is requested, hand its
-evidence to `$galadril-security`.
+- [ENGINEERING.md](../../references/ENGINEERING.md)
+- [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

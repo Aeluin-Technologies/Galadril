@@ -1,0 +1,67 @@
+@use "sass:map";
+@use "@carbon/styles/scss/colors";
+@use "@carbon/styles/scss/utilities/custom-property";
+
+$amber: #f59e0b;
+$amber-hover: #d97706;
+$amber-active: #b45309;
+$ink: #92400e;
+$deep-ink: #78350f;
+$light-amber: #ffbf47;
+
+$action: (
+  button-primary: $amber,
+  button-primary-hover: $amber-hover,
+  button-primary-active: $amber-active,
+);
+
+$light: map.merge(
+  $action,
+  (
+    button-tertiary: $ink,
+    button-tertiary-hover: $ink,
+    button-tertiary-active: $deep-ink,
+    link-primary: $ink,
+    link-primary-hover: $deep-ink,
+    link-secondary: $ink,
+    interactive: $ink,
+    border-interactive: $ink,
+    icon-interactive: $ink,
+    focus: $deep-ink,
+  )
+);
+
+$dark: map.merge(
+  $action,
+  (
+    button-tertiary: $amber,
+    button-tertiary-hover: $light-amber,
+    button-tertiary-active: $amber-hover,
+    link-primary: $amber,
+    link-primary-hover: $light-amber,
+    link-secondary: $light-amber,
+    interactive: $amber,
+    border-interactive: $amber,
+    icon-interactive: $amber,
+  )
+);
+
+// Keep Carbon's component token resolution on Gray 10 and Gray 100. Override
+// the brand roles after the official theme resolves its component tokens.
+@mixin accents($tokens, $selected) {
+  @each $name, $value in $tokens {
+    @include custom-property.declaration($name, $value);
+  }
+
+  --ui-accent-selected: #{$selected};
+  --ui-button-primary-text: #{colors.$gray-100};
+  --ui-button-primary-text-active: #{colors.$white};
+}
+
+@mixin light() {
+  @include accents($light, #fef3c7);
+}
+
+@mixin dark() {
+  @include accents($dark, #352912);
+}

@@ -1,4 +1,5 @@
 import { isDevelopment } from "std-env";
+import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pdfSigningDependencies = [
@@ -20,6 +21,8 @@ export default defineNuxtConfig({
               ...(process.env.GALADRIL_UI_TEST_SOURCE_ROOT
                 ? [process.env.GALADRIL_UI_TEST_SOURCE_ROOT]
                 : []),
+              ...(process.env.GALADRIL_UI_TEST_FONT_ROOTS?.split(delimiter) ??
+                []),
             ],
           },
         },
@@ -70,6 +73,24 @@ export default defineNuxtConfig({
   compatibilityDate: "2025-07-15",
   builder: "vite",
   vite: {
+    plugins: [
+      {
+        name: "galadril:oxc-options",
+        enforce: "post",
+        config(config: unknown) {
+          // Nuxt's legacy drop options are ignored whenever Oxc is configured.
+          if (
+            config &&
+            typeof config === "object" &&
+            "oxc" in config &&
+            config.oxc &&
+            "esbuild" in config &&
+            config.esbuild
+          )
+            delete config.esbuild;
+        },
+      },
+    ],
     environments: {
       ssr: {
         build: {
@@ -96,7 +117,7 @@ export default defineNuxtConfig({
   app: {
     keepalive: true,
     head: {
-      htmlAttrs: { lang: "en" },
+      htmlAttrs: { lang: "en", "data-ui-theme": "galadril" },
       charset: "utf-8",
       viewport: "width=device-width,initial-scale=1",
       title: "Galadril Dashboard",

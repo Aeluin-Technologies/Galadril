@@ -1,5 +1,21 @@
 import type { Component } from "vue";
 
+/** An alert row keeps its supplied display status and observation time. */
+export interface WidgetAlert {
+  id: string | number;
+  title: string;
+  time?: string;
+  meta?: string;
+  status?: string;
+}
+
+/** An object row identifies a named record in the preview. */
+export interface WidgetObject {
+  id: string | number;
+  name: string;
+  icon?: Component;
+}
+
 /** Dashboard export data includes presentation options and an in-memory icon. */
 export interface WidgetConfig {
   title?: string;
@@ -8,8 +24,8 @@ export interface WidgetConfig {
   icon?: Component;
   data?: number[];
   categories?: string[];
-  alerts?: unknown[];
-  items?: unknown[];
+  alerts?: WidgetAlert[];
+  items?: WidgetObject[];
 }
 
 export interface WidgetLayout {

@@ -3,7 +3,7 @@ import { VueFlow } from "@vue-flow/core";
 import { Background } from "@vue-flow/background";
 import { stringify } from "yaml";
 import type { NodeProps } from "@vue-flow/core";
-import type { EditorNodeData } from "~/composables/usePipelineEditor";
+import type { EditorNodeData } from "~/types/pipeline-editor";
 import { reviewChanges } from "~/utils/pipeline-review";
 import { graphFromDefinition } from "~/utils/pipeline";
 import type { Definition } from "~/utils/pipeline";
@@ -39,16 +39,16 @@ const graph = computed(() => {
       ...node,
       type: "custom",
       style: {
-        background: "rgb(var(--ui-surface))",
-        borderColor: "rgb(var(--ui-primary))",
-        color: "rgb(var(--ui-foreground))",
+        background: "var(--ui-surface)",
+        borderColor: "var(--ui-primary)",
+        color: "var(--ui-foreground)",
         fontSize: "12px",
       },
     })),
     edges: value.edges.map((edge) => ({
       ...edge,
       type: "smoothstep",
-      style: { stroke: "rgb(var(--ui-border-control))" },
+      style: { stroke: "var(--ui-border-control)" },
     })),
   };
 });
@@ -102,7 +102,11 @@ const graph = computed(() => {
               readonly
               :selected="selected === node.id"
               @configure="selected = node.id"
-            />
+            >
+              <template #linked-preview="{ reference }">
+                <PipelineLinkedPreview :reference="reference" />
+              </template>
+            </PipelineEditorNode>
           </div>
         </template>
       </VueFlow>

@@ -333,14 +333,14 @@ async function remove(agent: Specialist) {
 
 <style scoped>
 .p-specialist-team {
-  border: 1px solid rgb(var(--ui-border));
+  border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-panel);
   padding: 12px;
   cursor: pointer;
 }
 .p-specialist-team.selected {
-  border-color: rgb(var(--ui-primary-active));
-  background: rgb(var(--ui-primary-subtle));
+  border-color: var(--ui-primary-active);
+  background: var(--ui-primary-subtle);
 }
 .p-team-heading {
   display: flex;
@@ -350,7 +350,7 @@ async function remove(agent: Specialist) {
 .p-team-members {
   margin: 12px 12px 0;
   font-size: 14px;
-  color: rgb(var(--ui-muted));
+  color: var(--ui-muted);
 }
 .p-team-members summary {
   cursor: pointer;
