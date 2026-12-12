@@ -83,6 +83,13 @@ def _correlate_receipts(
                 raise GolDenied("GOL effect permit unavailable")
         elif not isinstance(receipt, str) or not 1 <= len(receipt) <= 65536:
             raise GolDenied("GOL effect permit unavailable")
+        if effect.embedding_space_id is not None:
+            try:
+                profile = _EFFECT.validate_json(receipt or "")
+            except ValidationError:
+                raise GolDenied("GOL embedding profile unavailable") from None
+            if profile.get("space_id") != effect.embedding_space_id:
+                raise GolDenied("GOL embedding profile unavailable")
         receipts.append(receipt)
     return tuple(receipts)
 
@@ -313,6 +320,12 @@ class GatewayGolClient:
                 effect.related_resource is not None for effect in checked
             ):
                 raise GolDenied("Related resource requires remote completion")
+            if (
+                remote_effect is None or select_readable or len(checked) != 1
+            ) and any(
+                effect.embedding_space_id is not None for effect in checked
+            ):
+                raise GolDenied("Embedding requires a single remote effect")
             for effect in checked:
                 if effect.operation in {"write", "execute"} and (
                     effect.proposal is None or not effect.instance_id

@@ -271,6 +271,63 @@ class TestTasksDatabasePipelines:
         assert peak == expected_concurrency
 
     @pytest.mark.anyio
+    async def test_entity_index_binds_source_without_identity_inference(
+        self,
+    ) -> None:
+        """Two index spaces share one source without comparing index vectors."""
+        stores = AsyncMock(
+            side_effect=AssertionError("Unexpected identity lookup")
+        )
+        provenance = {
+            "embedding_profile": "a" * 64,
+            "embedding_execution_id": "b" * 64,
+            "embedding_artifact_sha256": "c" * 64,
+            "model_name": "fixture/encoder.v1",
+            "model_version": "1.2",
+        }
+
+        async def resolve(vector: list[float]) -> list[list[dict[str, object]]]:
+            return await resolve_entities_batch(
+                state=PostgresRuntimeState(),
+                postgres_config=_postgres_config(),
+                inference_results=[
+                    {
+                        **provenance,
+                        "prediction": {"embedding": vector, "modality": "text"},
+                    }
+                ],
+                records=[{"record_id": "r" * 252}],
+                tenant_ids=["acme"],
+                modality="text",
+                threshold=0.8,
+                candidate_top_k=3,
+            )
+
+        runtime = GolRuntimeManager(_ComputeGateway())
+        async with runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        ):
+            with patch(
+                "galadril_vision.compute.tasks.get_pg_stores", new=stores
+            ):
+                ((item,),) = await resolve([1.0] + [0.0] * 1023)
+                assert all(
+                    item[key] == value for key, value in provenance.items()
+                )
+                assert item["modality"] == "text"
+                with pytest.raises(ValueError):
+                    await resolve([1.0])
+                with pytest.raises(ValueError):
+                    await resolve([1.00008] + [0.0] * 1023)
+                provenance["embedding_profile"] = "d" * 64
+                ((other,),) = await resolve([0.0, 1.0] + [0.0] * 1022)
+                assert item["resolved_entity_id"] == other["resolved_entity_id"]
+                assert "licorne_identity_id" not in other
+                stores.assert_not_awaited()
+        with pytest.raises(GolDenied):
+            await resolve([1.0] + [0.0] * 1023)
+
+    @pytest.mark.anyio
     async def test_resolve_entities_batch(self) -> None:
         """Evaluates resolution routing when executing vector embedding similarity searches."""
         state = PostgresRuntimeState()

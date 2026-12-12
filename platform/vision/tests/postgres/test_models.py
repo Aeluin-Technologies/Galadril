@@ -157,17 +157,20 @@ def test_entity_embedding_schema_attributes() -> None:
         entity_id="ent-88",
         modality="TEXT",
         embedding=[0.1] * 1024,
+        embedding_profile="b" * 64,
         metadata_={"source": "transformer_v4"},
     )
 
     assert instance.modality == "TEXT"
+    assert instance.embedding_profile == "b" * 64
     assert len(instance.embedding) == 1024
     assert instance.metadata_["source"] == "transformer_v4"
     assert _mapped_name(EntityEmbedding) == "entity_embeddings"
 
     table_args = EntityEmbedding.__table_args__
     index_names = [arg.name for arg in table_args if isinstance(arg, Index)]
-    assert "idx_entity_embeddings" in index_names
+    assert "idx_entity_embeddings" not in index_names
+    assert "idx_entity_embeddings_profile" in index_names
     assert "idx_entity_embeddings_tenant_time" in index_names
     assert "idx_entity_embeddings_tenant_entity_time" in index_names
     assert "idx_entity_embeddings_tenant_modality_time" in index_names

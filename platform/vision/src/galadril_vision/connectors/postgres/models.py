@@ -273,6 +273,7 @@ class EntityEmbedding(Base):
     entity_id: Mapped[str] = mapped_column(String)
     modality: Mapped[str] = mapped_column(String)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding_profile: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         primary_key=True,
@@ -285,13 +286,26 @@ class EntityEmbedding(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "embedding_profile IS NULL OR ("
+            "embedding_profile ~ '^[0-9a-f]{64}$' AND "
+            "(metadata->'gol_value'->>'embedding_profile') "
+            "IS NOT DISTINCT FROM embedding_profile)",
+            name="ck_entity_embeddings_profile",
+        ),
         Index(
-            "idx_entity_embeddings",
-            embedding,
-            postgresql_using="hnsw",
-            postgresql_ops={
-                "embedding": "vector_cosine_ops",
-            },
+            "ux_entity_embeddings_profile_identity",
+            tenant_id,
+            id,
+            unique=True,
+            postgresql_where=text("embedding_profile IS NOT NULL"),
+        ),
+        Index(
+            "idx_entity_embeddings_profile",
+            tenant_id,
+            embedding_profile,
+            modality,
+            postgresql_where=text("embedding_profile IS NOT NULL"),
         ),
         Index(
             "idx_entity_embeddings_tenant_time",
@@ -335,12 +349,6 @@ class IdentityPrototype(Base):
             "tenant_id",
             "licorne_identity_id",
             name="ux_identity_prototypes_tenant_licorne_id",
-        ),
-        Index(
-            "idx_identity_prototypes_vector",
-            embedding,
-            postgresql_using="hnsw",
-            postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
         Index(
             "idx_identity_prototypes_tenant_modality",

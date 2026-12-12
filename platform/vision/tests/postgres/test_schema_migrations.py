@@ -48,6 +48,19 @@ def test_vision_database_extensions_are_idempotent() -> None:
     assert "ontology_revisions" not in schema_sql
 
 
+def test_profile_migration_preserves_legacy_rows() -> None:
+    """Legacy rows have no verifiable encoder and must remain unprofiled."""
+    schema = "\n".join(vision_schema_sql())
+    assert "ADD COLUMN IF NOT EXISTS embedding_profile VARCHAR(64)" in schema
+    assert "UPDATE public.entity_embeddings" not in schema
+    assert "IS NOT DISTINCT FROM embedding_profile" in schema
+    assert "CREATE INDEX IF NOT EXISTS idx_entity_embeddings_profile" in schema
+    assert "DROP INDEX IF EXISTS public.idx_entity_embeddings;" in schema
+    assert (
+        "DROP INDEX IF EXISTS public.idx_identity_prototypes_vector;" in schema
+    )
+
+
 def test_entity_states_primary_key_includes_observation_identity() -> None:
     """Same-entity rows from one S3 object must coexist at one event time."""
     schema_sql = "\n".join(vision_schema_sql())

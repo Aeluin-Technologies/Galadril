@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from typing import Never
@@ -19,6 +20,7 @@ from galadril_ontology import (
     GolLease,
     GolRequest,
 )
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
 from galadril_vision.causal.runner import (
     AmarthCausalRunner,
     CausalJobError,
@@ -98,11 +100,16 @@ class _Client:
 
 
 def _causal_runner(
-    client: _Client, *, graph: GraphStore | None = None, k_max: int = 0
+    client: _Client,
+    *,
+    graph: GraphStore | None = None,
+    k_max: int = 0,
+    profile: EmbeddingProfile | None = None,
 ) -> AmarthCausalRunner:
     """Exercises the public coordinator with typed SQL and graph ports."""
     return AmarthCausalRunner(
         pg=client.pg,
+        embedding_profile=profile,
         graph=graph if graph is not None else Mock(spec=GraphStore),
         tenant_id="tenant-a",
         spec=build_slice_spec_from_step_params(
@@ -148,12 +155,33 @@ class _ObservationCapture:
         }
 
 
+def _space() -> EmbeddingProfile:
+    return EmbeddingProfile.model_validate_json(
+        Path(
+            "platform/pipeline/tests/fixtures/embedding_profile.json"
+        ).read_bytes()
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_causal_graph_without_approved_space_omits_vectors() -> None:
+    client = _Client()
+    await _causal_runner(client, graph=_graph_scope(), k_max=2).run()
+    assert all(
+        "FROM entity_embeddings" not in query
+        for query, _ in client.connection.calls
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("admitted_sql_transport")
 async def test_causal_queries_use_psycopg_placeholders() -> None:
     """Keeps every causal SQL path compatible with the live psycopg pool."""
     client = _Client()
-    result = await _causal_runner(client, graph=_graph_scope(), k_max=2).run()
+    result = await _causal_runner(
+        client, graph=_graph_scope(), k_max=2, profile=_space()
+    ).run()
 
     assert result["reason"] == "empty_slice"
     assert client.connection.statements == 7
@@ -163,6 +191,18 @@ async def test_causal_queries_use_psycopg_placeholders() -> None:
     assert sum("pg_advisory_xact_lock(" in query for query in queries) == 1
     assert sum("FROM entity_states" in query for query in queries) == 1
     assert sum("FROM entity_embeddings" in query for query in queries) == 1
+    query, arguments = next(
+        (query, params)
+        for query, params in client.connection.calls
+        if "FROM entity_embeddings" in query
+    )
+    assert "embedding_profile = %s" in query
+    assert _space().space_id in arguments
+    assert _space().index.execution_id in arguments
+    assert _space().index.artifact_sha256 in arguments
+    assert _space().index.model in arguments
+    assert _space().index.revision in arguments
+    assert "metadata->'gol_value'->>'event_id'" in query
     assert sum("FROM eskg_events" in query for query in queries) == 1
     assert sum("INSERT INTO causal_runs" in query for query in queries) == 1
 
@@ -212,8 +252,8 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
                     [
                         (
                             observed,
-                            "face",
-                            [0.1, 0.2, 0.3],
+                            "text",
+                            [1.0] + [0.0] * 1023,
                             "one",
                             {"state_type": "Trial"},
                             "embedding-1",
@@ -234,7 +274,7 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
         return_value=analysis,
     ):
         result = await _causal_runner(
-            client, graph=_graph_scope(relationships), k_max=2
+            client, graph=_graph_scope(relationships), k_max=2, profile=_space()
         ).run()
 
     assert result["status"] == "success"
@@ -245,7 +285,7 @@ async def test_analysis_receives_states_embeddings_scalar_values_and_edges() -> 
         "treatment": 1.0,
         "outcome": 6.5,
     }
-    assert embedding.embeddings["face_embedding"] == (0.1, 0.2, 0.3)
+    assert embedding.embeddings["text_embedding"] == (1.0,) + (0.0,) * 1023
     assert window.relationships[0].relationship_type == "TRIGGERS"
 
 

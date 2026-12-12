@@ -199,13 +199,25 @@ class GolEffect(Transport):
     related_resource: GolRelatedResource | None = Field(
         default=None, alias="relatedResource", repr=False
     )
+    embedding_space_id: str | None = Field(
+        default=None,
+        alias="embeddingSpaceId",
+        pattern=r"^[a-f0-9]{64}$",
+        repr=False,
+    )
 
     @model_validator(mode="after")
-    def related_resource_transfer(self) -> GolEffect:
+    def scoped_transfer(self) -> GolEffect:
         """This selector cannot add authority to another kind of effect."""
+        if self.related_resource is None and self.embedding_space_id is None:
+            return self
         if self.related_resource is not None and (
-            self.operation != "transfer"
+            self.embedding_space_id is not None
             or self.target != self.related_resource.symbol
+        ):
+            raise ValueError("Invalid related resource transfer")
+        if (
+            self.operation != "transfer"
             or self.destination != "llm"
             or self.purpose != "extraction"
             or self.instance_id is not None
@@ -214,7 +226,7 @@ class GolEffect(Transport):
             or self.handoff is not None
             or self.read_fields is not None
         ):
-            raise ValueError("Invalid related resource transfer")
+            raise ValueError("Invalid scoped transfer")
         return self
 
     @field_validator("target")

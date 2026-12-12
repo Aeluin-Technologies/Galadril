@@ -237,6 +237,7 @@ def _command(
     admission: str | None = "accepted",
     step_type: StepType = StepType.INFERENCE,
     data: JsonValue = None,
+    record_id: str | None = None,
 ) -> dict[str, JsonValue]:
     command = PipelineCommand(
         correlation_id=uuid4(),
@@ -248,6 +249,7 @@ def _command(
         admission=admission,
         payload={
             "record": {
+                **({"record_id": record_id} if record_id is not None else {}),
                 "storage_path": "s3://raw/tenant_a/raw/source.txt",
                 "raw_payload": {"content": "hello"},
                 "gol_value": {},
@@ -308,6 +310,36 @@ def test_cpu_inference_reuses_pinned_weights_and_joins_cleanup(
     assert gateway.closed
     with pytest.raises(WorkerBindingError):
         worker.execute("embed", _command())
+
+
+@pytest.mark.parametrize("capability_id", [None, "core.model.entity_embedding"])
+def test_profiled_embedding_worker_uses_scribe_without_local_weights(
+    capability_id: str | None,
+) -> None:
+    """Studio publishes the Scribe alias with or without a capability ID."""
+    config = _config()
+    model = "galadril_scribe.retrieval_models.ProfiledEmbeddings"
+    config.pipeline[0] = PipelineStepConfig(
+        step="embed",
+        type="inference",
+        input_from=["source"],
+        model=model,
+        ontology_required=True,
+        capability_id=capability_id,
+        params={
+            "embedding_space_id": "a" * 64,
+            "gol_transfer_symbol_key": "operations::Text",
+        },
+    )
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, config, gateway)
+    try:
+        worker.load(model)
+        with pytest.raises(WorkerBindingError):
+            worker.load(_MODEL_NAME)
+    finally:
+        worker.drain()
+    assert gateway.closed
 
 
 def test_worker_rejects_rebinding_and_authorizes_before_prediction(
@@ -419,6 +451,87 @@ def test_sink_uses_only_the_transport_fence_in_the_pinned_gateway_calculation(
         assert isinstance(failure, dict)
         assert failure["code"] == "concurrent_conflict"
         assert failure["phase"] == "handler"
+    finally:
+        worker.drain()
+
+
+def test_only_the_deployed_embedding_space_reaches_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An untrusted sidecar or data field cannot select an identity space."""
+    config = _config(StepType.RESOLVE)
+    config.pipeline[0].input_from = ["index"]
+    config.pipeline.insert(
+        0,
+        PipelineStepConfig(
+            step="index",
+            type="inference",
+            input_from=["source"],
+            model="galadril_scribe.retrieval_models.ProfiledEmbeddings",
+            ontology_required=True,
+            params={
+                "embedding_space_id": "a" * 64,
+                "gol_transfer_symbol_key": "operations::Text",
+            },
+        ),
+    )
+    client = PostgresClient(config.postgres)
+    vectors = VectorStore(client, config.postgres)
+    find = AsyncMock(return_value=[])
+    monkeypatch.setattr(VectorStore, "find_resolution_candidates", find)
+    monkeypatch.setattr(
+        tasks,
+        "get_pg_stores",
+        AsyncMock(
+            return_value=PostgresStores(
+                client, vectors, GraphStore(client, config.postgres)
+            )
+        ),
+    )
+    worker = PublishedWorker(_PROFILE, config, _Gateway())
+    worker.load(NO_MODEL)
+    try:
+        for digest, record_id, expected in [
+            (None, "source", "failed"),
+            ("b" * 64, "source", "failed"),
+            ("a" * 64, None, "failed"),
+            ("a" * 64, "source", "completed"),
+        ]:
+            data = _JSON_OBJECT.validate_python(
+                {
+                    "prediction": {
+                        "embedding": [1.0] + [0.0] * 1023,
+                        "modality": "text",
+                    },
+                    "model_name": "fixture/index",
+                    "model_version": "v1",
+                }
+            )
+            if digest:
+                data.update(
+                    {
+                        "embedding_profile": digest,
+                        "embedding_execution_id": "c" * 64,
+                        "embedding_artifact_sha256": "d" * 64,
+                    }
+                )
+            result = worker.execute(
+                "embed",
+                _command(
+                    step_type=StepType.RESOLVE, data=data, record_id=record_id
+                ),
+            )
+            assert result["type"] == expected
+            if expected == "completed":
+                output = result["output"]
+                assert isinstance(output, dict)
+                entities = output["data"]
+                assert isinstance(entities, list)
+                (entity,) = entities
+                assert isinstance(entity, dict)
+                assert entity["resolution_action"] == "index_source"
+                assert entity["embedding_profile"] == digest
+        find.assert_not_awaited()
     finally:
         worker.drain()
 

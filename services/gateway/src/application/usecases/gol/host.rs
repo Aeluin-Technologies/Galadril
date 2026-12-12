@@ -3,6 +3,7 @@
 mod business;
 mod checkpoint;
 pub(super) mod document_delivery;
+mod embedding;
 mod native_authorization;
 mod related_resource;
 mod resource_resolver;
@@ -1737,7 +1738,7 @@ impl GolService {
             rechecked,
             source_override: None,
         };
-        let (receipts, allowed_reads) = if request.select_readable {
+        let (mut receipts, allowed_reads) = if request.select_readable {
             let selected = self
                 .select_readable(
                     &request.effects,
@@ -1763,6 +1764,9 @@ impl GolService {
         // publication, including every pinned capability activation.
         *phase = "live_binding";
         self.recheck_effect_binding(&request.tenant_id, &lease)
+            .await?;
+        *phase = "embedding_profile";
+        self.resolve_embedding_effects(&request, &mut receipts)
             .await?;
         let native_authorization = native_running
             .as_ref()
@@ -2089,6 +2093,20 @@ impl GolService {
                         .await?;
                 }
                 *phase = "receipt_dependencies";
+                // Native prototypes are private to the published resolver.
+                // A receipt predating producer binding cannot authorize
+                // ranking.
+                if effect.destination == "identity_state" {
+                    ensure!(
+                        receipt.lineage.as_ref().is_some_and(|origin| origin
+                            .produced_by(
+                                &lease.pipeline,
+                                &lease.revision,
+                                &lease.block
+                            )),
+                        RuntimeError::Denied
+                    );
+                }
                 for dependency in &receipt.dependencies {
                     if !batch.rechecked.contains(dependency) {
                         let dependency_label =
@@ -2600,6 +2618,7 @@ fn worker_origin(
         source_marker: worker.source_marker,
         pipeline_id: lease.pipeline.clone(),
         pipeline_revision_id: lease.revision.clone(),
+        producer_block: Some(lease.block.clone()),
         pins: worker
             .pins
             .lock()
@@ -3122,6 +3141,7 @@ mod tests {
             source_marker: worker.source_marker,
             pipeline_id: PIPELINE.into(),
             pipeline_revision_id: REVISION.into(),
+            producer_block: None,
             pins: BTreeMap::new(),
             handoff: None,
         };
@@ -3486,6 +3506,7 @@ mod tests {
             source_marker: [53; 32],
             pipeline_id: PIPELINE.into(),
             pipeline_revision_id: REVISION.into(),
+            producer_block: None,
             pins: BTreeMap::new(),
             handoff: None,
         };

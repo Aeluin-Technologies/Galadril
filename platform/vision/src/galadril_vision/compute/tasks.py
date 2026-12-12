@@ -12,6 +12,7 @@ from functools import partial
 from itertools import repeat
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Literal,
     NamedTuple,
     NotRequired,
@@ -26,7 +27,9 @@ from psycopg.rows import TupleRow
 from pydantic import (
     AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
+    FiniteFloat,
     JsonValue,
     TypeAdapter,
     ValidationError,
@@ -40,6 +43,7 @@ from galadril_vision.common.eskg import (
 )
 from galadril_vision.common.exceptions import TenantIsolationError
 from galadril_vision.common.types import (
+    EmbeddingProvenance,
     EntityEmbedding,
     EntityStateRecord,
     EventRecord,
@@ -79,6 +83,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 _GOL_VALUE = TypeAdapter(dict[str, JsonValue])
+_PROFILE_VECTOR = TypeAdapter(
+    Annotated[list[FiniteFloat], Field(min_length=1024, max_length=1024)],
+    config=ConfigDict(hide_input_in_errors=True),
+)
 # The Gateway issues at most 64 effects per retained transaction permit.
 _MAX_SINK_EFFECTS = 64
 # Gateway expires effect permits after 30 seconds. Leave time to finish.
@@ -513,6 +521,40 @@ async def resolve_entities_batch(
     return resolved_batch
 
 
+def _profile(
+    source: Mapping[str, object], vector: object
+) -> EmbeddingProvenance | None:
+    """Reject partial or malformed evidence before legacy padding can occur."""
+    if not {
+        "embedding_profile",
+        "embedding_execution_id",
+        "embedding_artifact_sha256",
+    }.intersection(source):
+        return None
+    profile = EmbeddingProvenance.model_validate(
+        {key: source.get(key) for key in EmbeddingProvenance.model_fields}
+    )
+    profile.check(_PROFILE_VECTOR.validate_python(vector, strict=True))
+    return profile
+
+
+def indexed_source_id(tenant: str, record_id: object) -> str:
+    """Bind the indexed source to its admission independently of encoder choice."""
+    from galadril_ontology import active_gol_lease, scoped_instance_id
+
+    lease = active_gol_lease()
+    if (
+        lease is None
+        or lease.tenant_id != tenant
+        or not isinstance(record_id, str)
+        or not record_id.strip()
+        or len(record_id) > 252
+    ):
+        raise GolDenied("Missing admitted indexing source")
+    digest = hashlib.sha256(orjson.dumps((tenant, record_id))).hexdigest()
+    return scoped_instance_id(f"indexed_source_{digest}")
+
+
 def _prepare_resolution_inputs(
     inference_results: Sequence[Mapping[str, object]],
     tenant_ids: Sequence[str],
@@ -561,12 +603,17 @@ def _prepare_resolution_inputs(
             raw_model_name if isinstance(raw_model_name, str) else modality
         )
         items = extract_embedding_items(prediction, model_name)
+        if "embedding_profile" in inference_data and len(items) != 1:
+            raise ValueError("Invalid profiled inference count")
         defaults = tuple(
             (key, inference_data.get(key))
             for key in ("raw_modality", "model_version", "confidence")
         )
 
         for ordinal, item in enumerate(items):
+            if "embedding_profile" in item:
+                raise ValueError("Untrusted embedding profile")
+            profile = _profile(inference_data, item["embedding"])
             for key, value in defaults:
                 if value is not None:
                     item.setdefault(key, value)
@@ -576,6 +623,16 @@ def _prepare_resolution_inputs(
             )
             item["model_name"] = item_modality
             item.setdefault("modality", item_modality)
+            if profile is not None:
+                # An index encoder need not be a valid query encoder.
+                # Index the admitted source without inferring an identity.
+                item.update(profile.fields())
+                item["resolved_entity_id"] = indexed_source_id(
+                    tenant_id, record.get("record_id")
+                )
+                item["is_unknown"] = False
+                item["resolution_action"] = "index_source"
+                continue
             pending_resolutions.append(
                 _PendingResolution(
                     item, tenant_id, item_modality, record, ordinal
@@ -1067,6 +1124,10 @@ def _prepare_sink_entity(
     modality_key = normalize_embedding_modality(
         observed_modality or item.get("model_name") or projection.modality
     )
+    profile = _profile(item, raw_embedding)
+    if profile and projection.vector_dimensions != 1024:
+        raise ValueError("Incompatible profiled embedding storage")
+    model_name = profile.model_name if profile else modality_key
     state_name = str(item.get("state_type") or projection.state_type)
     state_record = EntityStateRecord(
         entity_id,
@@ -1075,7 +1136,7 @@ def _prepare_sink_entity(
         build_state_value(
             item,
             modality=modality_key,
-            model_name=modality_key,
+            model_name=model_name,
             event_id=event_id,
         ),
         event.timestamp,
@@ -1107,22 +1168,29 @@ def _prepare_sink_entity(
             raise GolDenied("ESKG writes require an embedding GOL target")
         # Ordinals are local to a single inference result. Distinct fan-out
         # projections for the same event must not overwrite one another.
-        embedding_id = hashlib.sha256(
-            orjson.dumps(
-                (
-                    event_id,
-                    entity_id,
-                    ordinal,
-                    modality_key,
-                    state_name,
-                    item.get("model_name"),
-                    item.get("model_version"),
-                    projection.embedding_target,
-                )
+        identity_parts = (
+            event_id,
+            entity_id,
+            ordinal,
+            modality_key,
+            state_name,
+            item.get("model_name"),
+            item.get("model_version"),
+            projection.embedding_target,
+        )
+        embedding_id = (
+            hashlib.sha256(orjson.dumps(identity_parts)).hexdigest()
+            if profile is None
+            else VectorStore.profiled_id(
+                event_id,
+                entity_id,
+                profile.embedding_profile,
+                projection.embedding_target,
             )
-        ).hexdigest()
+        )
         embedding = EntityEmbedding(
             embedding_id=embedding_id,
+            provenance=profile,
             modality=modality_key,
             vector=vector,
             tenant_id=tenant,
@@ -1134,7 +1202,7 @@ def _prepare_sink_entity(
                     "entity_type": item.get("entity_type")
                     or projection.entity_type,
                     "raw_modality": raw_modality,
-                    "model_name": modality_key,
+                    "model_name": model_name,
                     "model_version": item.get("model_version"),
                     "licorne_identity_id": identity,
                     "licorne_version": raw_version,
@@ -1188,6 +1256,15 @@ def _prepare_sink_observation(
         row.raw_payload, tenant, admitted_source
     )
     parsed_spatial = _spatial_evidence(row.spatial)
+    if any("embedding_profile" in item for item in row.batch) and (
+        len(row.batch) != 1
+        or not row.record_id
+        or not isinstance(row.event_time, (datetime, str, int, float))
+        or isinstance(row.event_time, bool)
+    ):
+        raise ValueError(
+            "A profiled observation requires one entity and a stable event time"
+        )
     event_id = scoped_instance_id(f"evt_{row.record_id}")
     event = EventRecord(
         event_id=event_id,
@@ -1281,8 +1358,30 @@ async def _write_authorized_observations(
         )
     )
     async with connection as conn, conn.transaction():
+        profiled_only = True
         for observation in observations:
             event = observation.event
+            entry = (
+                observation.entities[0]
+                if len(observation.entities) == 1
+                else None
+            )
+            if (
+                entry is not None
+                and entry.embedding is not None
+                and entry.embedding.provenance is not None
+            ):
+                inserted = await vector_store.insert_profiled_observation(
+                    conn,
+                    entry.embedding,
+                    entry.vertex.vertex_id,
+                    effects[observation.effect_index : entry.effect_index + 4],
+                    tenant_id=tenant_id,
+                )
+                if not inserted:
+                    continue
+            else:
+                profiled_only = False
             event.properties["gol_receipt"] = receipts[observation.effect_index]
             await graph_store.insert_event_on_connection(conn, event)
             await _write_observation_outbox(conn, observation)
@@ -1307,13 +1406,17 @@ async def _write_authorized_observations(
                 )
                 states.append(entry.state)
                 business_values.append((value, receipt))
-                if entry.embedding is not None:
+                if (
+                    entry.embedding is not None
+                    and entry.embedding.provenance is None
+                ):
                     embeddings.append((entry.embedding, vertex.vertex_id))
         await graph_store.insert_entity_states_batch_on_connection(
             conn,
             states,
             expected_tenant_id=tenant_id,
             gol_target=state_target,
+            preserve_observation=profiled_only,
             business_values=business_values,
         )
         await vector_store.store_embeddings_batch_on_connection(

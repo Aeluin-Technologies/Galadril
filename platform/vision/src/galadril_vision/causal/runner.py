@@ -34,6 +34,7 @@ from galadril_ontology import (
     protected_gol_state_effect,
     scoped_instance_id,
 )
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
 from galadril_vision.common.exceptions import GaladrilVisionError
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.client import PostgresClient
@@ -45,6 +46,10 @@ from galadril_vision.connectors.postgres.graph import (
     CausalLinkWrite,
     GraphStore,
     prepare_causal_link,
+)
+from galadril_vision.connectors.postgres.vector import (
+    INDEXED_OBSERVATIONS,
+    indexed_observation_parameters,
 )
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
@@ -556,11 +561,14 @@ async def _load_embedding_rows(
     client: PostgresClient,
     *,
     tenant_id: str,
+    profile: EmbeddingProfile | None,
     entity_ids: Sequence[str],
     window_start: datetime,
     window_end: datetime,
     max_rows: int,
 ) -> tuple[_EmbeddingObservationRow, ...]:
+    if profile is None:
+        return ()
     async with protected_gol_state_effect(
         operation="read",
         tenant_id=tenant_id,
@@ -573,13 +581,21 @@ async def _load_embedding_rows(
             result = await conn.execute(
                 """
                 SELECT created_at, modality, embedding, entity_id, metadata, id
-                FROM entity_embeddings
-                WHERE created_at >= %s AND created_at <= %s
+                """
+                + INDEXED_OBSERVATIONS
+                + """
+                  AND created_at >= %s AND created_at <= %s
                   AND entity_id = ANY(%s::text[])
                 ORDER BY created_at ASC
                 LIMIT %s
                 """,
-                (window_start, window_end, list(entity_ids), max_rows),
+                (
+                    *indexed_observation_parameters(tenant_id, profile),
+                    window_start,
+                    window_end,
+                    list(entity_ids),
+                    max_rows,
+                ),
             )
             rows = cast(list[_EmbeddingObservationRow], await result.fetchall())
         return tuple(rows)
@@ -810,7 +826,12 @@ class AmarthCausalRunner:
         spec: CausalSliceSpec | None = None,
         target_outcome: str | None = None,
         window_size: str | None = None,
+        *,
+        embedding_profile: EmbeddingProfile | None = None,
     ) -> None:
+        # Only the trusted caller can provide a live Registry approval.
+        # Pipeline parameters never substitute for this contract.
+        self._embedding_profile = embedding_profile
         self._pg = pg
         self._graph = graph
         self._tenant_id = normalize_tenant_id(tenant_id)
@@ -866,7 +887,10 @@ class AmarthCausalRunner:
         if lease.tenant_id != self._tenant_id:
             raise GolDenied("Causal admission tenant does not match the runner")
         cache_payload = {
-            "v": 6,
+            "v": 7,
+            "embedding_space": self._embedding_profile.space_id
+            if self._embedding_profile
+            else None,
             "gol_generation": lease.generation_id,
             "tenant_id": self._tenant_id,
             "target": effective_spec.target,
@@ -1157,6 +1181,7 @@ class AmarthCausalRunner:
             asyncio.create_task(
                 _load_embedding_rows(
                     self._pg,
+                    profile=self._embedding_profile,
                     tenant_id=self._tenant_id,
                     entity_ids=entity_scope,
                     window_start=window_start,

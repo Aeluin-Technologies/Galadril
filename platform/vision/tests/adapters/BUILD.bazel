@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_test(
     name = "test_routing",
@@ -15,17 +15,48 @@ py_test(
     ],
 )
 
-py_test(
-    name = "test_memory",
-    srcs = ["test_memory.py"],
-    legacy_create_init = False,
+py_library(
+    name = "vision_scribe_fixtures",
+    srcs = ["vision_scribe_fixtures.py"],
+    imports = ["."],
+    visibility = ["//platform/vision/tests:__pkg__"],
     deps = [
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/common",
+    ],
+)
+
+py_test(
+    name = "test_entity_embedding",
+    srcs = ["test_entity_embedding.py"],
+    legacy_create_init = False,
+    visibility = ["//platform/vision/tests:__pkg__"],
+    deps = [
+        ":vision_scribe_fixtures",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//platform/vision/src/galadril_vision/adapters:memory",
         "//platform/vision/src/galadril_vision/application",
-        "//platform/vision/src/galadril_vision/common",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_memory",
+    srcs = ["test_memory.py"],
+    legacy_create_init = False,
+    visibility = ["//platform/vision/tests:__pkg__"],
+    deps = [
+        ":vision_scribe_fixtures",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/adapters:memory",
+        "//platform/vision/src/galadril_vision/application",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//httpx",
         "@pip//pydantic",

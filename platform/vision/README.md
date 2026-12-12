@@ -25,6 +25,64 @@ requested schema provisioning. Failed or cancelled setup closes the
 provisional pool and disposes the migration engine. Tenant operations still
 bind their RLS context inside each transaction.
 
+## Registry-approved entity embeddings
+
+Use an ontology-bound `core.model.entity_embedding` inference step with
+`params.embedding_space_id` and `params.gol_transfer_symbol_key`. Point its
+resolver directly at this step and the ESKG sink directly at the resolver.
+Each branch selects exactly one space. Separate branches can index the same
+source in different spaces. The deployed model alias dispatches to Scribe at
+`/pipeline/embed` with mandatory remote effect headers.
+
+Vision admits one bounded inline text per transfer. Gateway resolves the
+tenant's approved space under a retained GOL permit before any text is sent.
+Vision verifies both role fingerprints and the space fingerprint, requires the
+observed Scribe encoder to match the index role, and rejects vectors outside
+the native 1024-dimensional unit sphere. Only text indexing is enabled here.
+
+The ESKG embedding declaration must admit the string fields
+`embedding_profile`, `embedding_execution_id`, `embedding_artifact_sha256`,
+`model_name` and `model_version` alongside the ordinary observation fields.
+The signed proposal binds these values to the vector. The space identifier
+participates in the embedding row ID. Resolution binds the source entity to
+the admitted tenant, source object and record, independently of space. The
+sink verifies this binding. An index encoder need not be a valid query encoder,
+so this operation performs no LI-ESKG inference or prototype publication.
+Other resolution routes retain their configured identity matching. Native
+prototypes cannot enter the Registry-backed entity search. Gateway checks
+the signed pipeline ID, revision and producing resolver block before
+admitting a native prototype. Rebuild historical prototypes without this
+binding. Changing the published revision also starts a new candidate set.
+Each profiled write requires one admitted entity, a stable event time and
+the complete signed observation. A partial unique index on tenant and row ID
+serializes concurrent claims. Vision compares the original vector and the
+digest of every proposal before accepting a replay. An exact replay preserves
+all original receipts and skips graph and outbox writes. A changed proposal
+aborts the transaction. Separate indexing spaces share an existing state only
+when its non-encoder evidence and business identity match.
+
+The PostgreSQL/AGE contract test runs a published inference, resolution and
+fenced sink twice with the same source. It uses isolated Gateway and Scribe
+transports, then verifies the stored proposal, receipt, compatible query and
+tenant isolation. It indexes the same source in a second space with native
+identity matching enabled and verifies one entity with no identity side effects.
+Rows with a conflicting model revision or originating event are excluded from
+presence checks, scoring and causal observation reads by the same SQL predicate.
+
+Migration `008_embedding_profile.sql` leaves existing rows unprofiled.
+Similarity and presence queries require the approved profile. Similarity
+also requires the encoder actually used for the query. A causal analysis
+without an explicit, trusted approval omits vectors entirely. Its cache is
+partitioned by space and never reuses a pre-migration analysis.
+
+Run the migration in a maintenance window before deploying readers. It removes
+global HNSW indexes for entity embeddings and identity prototypes, since index
+construction itself compares neighboring vectors. PostgreSQL may block
+concurrent writers during the change. Tenant, space and modality indexes narrow
+the candidates for exact scoring. Latency can increase for large spaces.
+Migration preserves source rows and existing tenant policies.
+Reprocessing requires a new admitted calculation and an approved profile.
+
 ## ESKG causal analysis
 
 Scheduled causal workers materialize a tenant-scoped `ObservationWindow` from

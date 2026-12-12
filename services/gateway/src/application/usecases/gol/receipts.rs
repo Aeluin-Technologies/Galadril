@@ -290,9 +290,27 @@ pub(super) struct LineageOrigin {
     pub source_marker: [u8; 32],
     pub pipeline_id: String,
     pub pipeline_revision_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_block: Option<String>,
     pub pins: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<CommandHandoff>,
+}
+
+impl LineageOrigin {
+    /// Scope native identity evidence to its signed producer, independently
+    /// of the destination of a broker handoff.
+    pub fn produced_by(
+        &self,
+        pipeline: &str,
+        revision: &str,
+        block: &str,
+    ) -> bool {
+        self.handoff.is_none() &&
+            self.pipeline_id == pipeline &&
+            self.pipeline_revision_id == revision &&
+            self.producer_block.as_deref() == Some(block)
+    }
 }
 
 /// The signature authenticates a label and value binding, never an Allow.

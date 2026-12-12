@@ -5,15 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import orjson
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.core.engine import InferenceEngine
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
+from jsonschema import Draft202012Validator
 from pydantic import JsonValue, TypeAdapter
 
+from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
 from galadril_vision.adapters.inference import (
     get_inference_engine,
     predict_with_admission,
@@ -39,6 +41,7 @@ from galadril_vision.compute.helpers import (
 from galadril_vision.compute.tasks import (
     PostgresRuntimeState,
     get_pg_stores,
+    indexed_source_id,
     resolve_entities_batch,
     sink_to_db_batch,
 )
@@ -57,6 +60,17 @@ class IdentityRuntimeState:
     """Preserves one allocator owner across compatible routes of a tenant."""
 
     runtime: LicorneActorRuntime | None = None
+
+
+class ParameterValidator(Protocol):
+    """Validate the JSON parameters of a shipped capability."""
+
+    def validate(self, instance: object, /) -> None: ...
+
+
+def builtin_validator(schema: dict[str, JsonValue]) -> ParameterValidator:
+    """Compile a deployed builtin schema at the adapter boundary."""
+    return Draft202012Validator(schema)
 
 
 class BuiltinAdapterFactory:
@@ -93,6 +107,8 @@ class BuiltinAdapterFactory:
         return {
             step.step: MemorySink(config)
             if step.capability_id == "core.output.hipporag2"
+            else EntityEmbeddingStep(config)
+            if step.model == EntityEmbeddingStep.MODEL
             else RoutingStepAdapter(step, config.connectors.scribe_endpoint)
             if step.type is StepType.ROUTE
             else ConditionRouter(step)
@@ -330,6 +346,7 @@ class BuiltinStepAdapter:
         """Resolves a single inference result using the actor-local vector pool."""
         record = _required_object(command.payload, "record")
         inference = _required_object(command.payload, "data")
+        _require_embedding_path(config, step, [inference])
         params = step.params.model_extra or {}
         identity_config = config.identity_resolution
         threshold = cast("Mapping[str, object]", params).get("threshold")
@@ -338,7 +355,10 @@ class BuiltinStepAdapter:
         ):
             raise CommandProcessingError("Resolution threshold must be numeric")
 
-        if identity_config.enabled and self._identity_state.runtime is None:
+        infer_identity = (
+            identity_config.enabled and "embedding_profile" not in inference
+        )
+        if infer_identity and self._identity_state.runtime is None:
             self._identity_state.runtime = LicorneActorRuntime(identity_config)
 
         async def resolve(
@@ -354,7 +374,7 @@ class BuiltinStepAdapter:
                 if threshold is None
                 else float(threshold),
                 resolver=self._identity_state.runtime
-                if identity_config.enabled
+                if infer_identity
                 else None,
                 records=[record],
                 identity_work=identity_work,
@@ -365,7 +385,7 @@ class BuiltinStepAdapter:
             )
             return _json_object({"record": record, "data": resolved[0]})
 
-        if execution_fence is None or not identity_config.enabled:
+        if execution_fence is None or not infer_identity:
             return await resolve(None)
 
         _, vector_store, _ = await get_pg_stores(
@@ -389,6 +409,15 @@ class BuiltinStepAdapter:
             raise CommandProcessingError(
                 "Sink command data must be a JSON array of objects"
             )
+        items = [item for item in resolved if isinstance(item, dict)]
+        _require_embedding_path(config, step, items)
+        for item in items:
+            if "embedding_profile" in item and (
+                item.get("resolved_entity_id")
+                != indexed_source_id(command.tenant_id, record.get("record_id"))
+                or any(key.startswith("licorne_") for key in item)
+            ):
+                raise CommandProcessingError("Unbound indexing source")
 
         params = step.params.model_extra or {}
         success = await sink_to_db_batch(
@@ -462,6 +491,41 @@ class BuiltinStepAdapter:
             window_size=str(params.get("amarth_window_size") or "14D"),
         ).run()
         return _json_object({"data": result})
+
+
+def _require_embedding_path(
+    config: VisionConfig,
+    step: PipelineStep,
+    items: list[dict[str, JsonValue]],
+) -> None:
+    """Only direct inference → resolve → sink edges can convey a profile."""
+    profiled = any("embedding_profile" in item for item in items)
+    inputs = step.input_from
+    steps = {node.step: node for node in config.pipeline}
+    if step.type is StepType.SINK:
+        resolver = steps.get(inputs[0]) if len(inputs) == 1 else None
+        if resolver is None or resolver.type != StepType.RESOLVE.value:
+            if profiled:
+                raise CommandProcessingError("Unbound embedding resolution")
+            return
+        inputs = resolver.input_from
+    producer = steps.get(inputs[0]) if len(inputs) == 1 else None
+    if not profiled and (
+        producer is None or producer.model != EntityEmbeddingStep.MODEL
+    ):
+        return
+    if (
+        producer is None
+        or producer.type != StepType.INFERENCE.value
+        or producer.model != EntityEmbeddingStep.MODEL
+        or producer.capability_id not in {None, EntityEmbeddingStep.CAPABILITY}
+        or not producer.ontology_required
+        or len(items) != 1
+        or items[0].get("embedding_profile")
+        != producer.params.get("embedding_space_id")
+        or not producer.params.get("embedding_space_id")
+    ):
+        raise CommandProcessingError("Unbound embedding producer")
 
 
 def _optional_string(parameters: dict[str, object], name: str) -> str | None:

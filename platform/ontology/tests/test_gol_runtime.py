@@ -137,6 +137,73 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.worker_key_path = Path(directory.name) / "worker-key"
         self.worker_key_path.write_bytes(b"t" * 32)
 
+    async def test_embedding_requires_a_correlated_remote_profile(self) -> None:
+        wire: dict[str, JsonValue] = {
+            "operation": "transfer",
+            "target": "samples.files::Report",
+            "destination": "llm",
+            "purpose": "extraction",
+            "embeddingSpaceId": "a" * 64,
+        }
+        effect = GolEffect.model_validate(wire)
+        for invalid in (
+            {"embeddingSpaceId": "A" * 64},
+            {"destination": "kafka"},
+            {"instanceId": "other"},
+        ):
+            with self.assertRaises(ValidationError):
+                GolEffect.model_validate({**wire, **invalid})
+
+        receipt: str | None = None
+
+        def exchange(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            if "effects" in body:
+                self.assertEqual(body["effects"], [wire])
+            return httpx.Response(
+                200,
+                json={
+                    "allowed": True,
+                    "permit": "held",
+                    "receipts": [receipt],
+                },
+            )
+
+        async with mock_gateway(
+            exchange, worker_key_path=self.worker_key_path
+        ) as client:
+            for remote, response_receipt in (
+                (None, None),
+                (RemoteEffect(), None),
+                (RemoteEffect(), '{"space_id":"other"}'),
+                (RemoteEffect(), "malformed"),
+            ):
+                receipt = response_receipt
+                with self.assertRaises(GolDenied):
+                    async with client.protected(
+                        WorkerCredential.request(),
+                        lease(),
+                        "private admission",
+                        effects=(effect,),
+                        remote_effect=remote,
+                    ):
+                        self.fail("An unbound encoder cannot enter the scope")
+
+            receipt = json.dumps({"space_id": effect.embedding_space_id})
+            remote = RemoteEffect()
+            async with client.protected(
+                WorkerCredential.request(),
+                lease(),
+                "private admission",
+                effects=(effect,),
+                remote_effect=remote,
+            ) as receipts:
+                self.assertEqual(receipts, (receipt,))
+                proof = remote.request_headers(
+                    asyncio.get_running_loop().time() + 10
+                )
+                remote.confirm([proof[EFFECT_REQUEST_HEADER]])
+
     async def test_related_resource_uses_its_exact_private_transfer_wire(
         self,
     ) -> None:
