@@ -287,14 +287,44 @@ async fn trace_context(
     response
 }
 
+/// Decode JSON numbers before Juniper's untagged batch deserializer. With
+/// arbitrary-precision JSON enabled, direct deserialization otherwise exposes
+/// decimal variables as internal number maps instead of GraphQL floats.
+async fn graphql_request(
+    request: Request<axum::body::Body>,
+) -> Result<GraphQLBatchRequest, StatusCode> {
+    use axum::extract::FromRequest as _;
+
+    if request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"application/json"))
+    {
+        let Json(value) =
+            Json::<serde_json::Value>::from_request(request, &())
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return serde_json::from_value(value)
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
+    let JuniperRequest(req) = JuniperRequest::from_request(request, &())
+        .await
+        .map_err(|response| response.status())?;
+    Ok(req)
+}
+
 /// Handles standard incoming GraphQL queries and mutations.
 async fn graphql_handler(
     Extension(schema): Extension<Arc<AppSchema>>,
     Extension(services): Extension<Arc<GatewayServices>>,
     Extension(limits): Extension<GraphqlLimits>,
     claims: Claims,
-    JuniperRequest(req): JuniperRequest,
+    request: Request<axum::body::Body>,
 ) -> Response {
+    let req = match graphql_request(request).await {
+        Ok(req) => req,
+        Err(status) => return status.into_response(),
+    };
     if let Err(message) = validate_request_depth(&req, limits.max_depth) {
         return (
             StatusCode::BAD_REQUEST,
@@ -1021,6 +1051,29 @@ mod tests {
     fn graphql_fragments_do_not_artificially_increase_field_depth() {
         let request = GraphQLBatchRequest::Single(GraphQLRequest::new("query { ontologies { ...A } } fragment A on Ontology { ... on Ontology { ...B } } fragment B on Ontology { ontologyId }".into(), None, None));
         assert!(validate_request_depth(&request, 2).is_ok());
+    }
+
+    #[tokio::test]
+    async fn document_similarity_variables_remain_floats() -> anyhow::Result<()>
+    {
+        let request = Request::post("/graphql")
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .body(axum::body::Body::from(
+                r#"{"query":"query Search { __typename }","variables":{"input":{"minSimilarity":-1.0}}}"#,
+            ))?;
+        let Ok(GraphQLBatchRequest::Single(query)) =
+            graphql_request(request).await
+        else {
+            anyhow::bail!("Document search request rejected");
+        };
+        let expected = juniper::InputValue::scalar(-1.0_f64);
+        let variables = query.variables();
+        let input = variables
+            .get("input")
+            .and_then(juniper::InputValue::to_object_value)
+            .ok_or_else(|| anyhow::anyhow!("Missing input"))?;
+        assert_eq!(input.get("minSimilarity").copied(), Some(&expected));
+        Ok(())
     }
     #[test]
     fn identity_invalidation_only_tracks_the_selected_mutation() {
