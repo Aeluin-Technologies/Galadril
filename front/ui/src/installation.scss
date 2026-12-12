@@ -1,0 +1,60 @@
+@use "@carbon/styles/scss/breakpoint";
+@use "@carbon/styles/scss/spacing";
+@use "@carbon/styles/scss/theme";
+@use "@carbon/styles/scss/type";
+
+.installation-body,
+.installation-form,
+.installation-review,
+.installation-field-grid,
+.installation-dependencies,
+.installation-scope,
+.installation-transition,
+.installation-identity,
+.installation-dependency-list {
+  display: grid;
+  min-inline-size: 0;
+  gap: spacing.$spacing-05;
+}
+
+.installation-body {
+  @include type.type-style("body-compact-01");
+}
+
+.installation-identity,
+.installation-dependencies,
+.installation-dependency-list {
+  gap: spacing.$spacing-03;
+}
+
+.installation-fields > legend {
+  margin-block-end: spacing.$spacing-04;
+}
+
+.installation-field-grid,
+.installation-transition {
+  @include breakpoint.breakpoint(md) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.installation-dependency-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: spacing.$spacing-03;
+  overflow-wrap: anywhere;
+}
+
+.installation-transition {
+  border-inline-start: spacing.$spacing-02 solid theme.$border-interactive;
+}
+
+.installation-scope dt,
+.installation-transition dt {
+  margin-block-end: spacing.$spacing-02;
+}
+
+.installation-change-marker {
+  margin-inline-start: spacing.$spacing-03;
+}

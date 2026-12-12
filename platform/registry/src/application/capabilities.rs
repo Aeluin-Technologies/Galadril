@@ -8,12 +8,17 @@ use uuid::Uuid;
 use crate::application::ports::revision::RevisionStore;
 use crate::application::registry::Registry;
 use crate::domain::activation::{
-    ActivationBinding, CapabilityActivation, CapabilityResolution,
+    ActivationBinding, CapabilityActivation, CapabilityActivations,
+    CapabilityResolution,
 };
 use crate::domain::capabilities::{
-    valid_capability_id, valid_capability_version,
+    ApprovedRelease, ReleaseSet, valid_capability_id, valid_capability_version,
 };
 use crate::domain::identity::valid_tenant;
+use crate::domain::marketplace::InstallationValues;
+use crate::domain::plugin_archive::PluginArchiveReceipt;
+use crate::domain::source_schema::valid_sha256;
+use crate::domain::state::TenantState;
 
 const MAX_ACTIVATIONS: usize = 1024;
 const MAX_PAGE: u32 = 100;
@@ -21,6 +26,7 @@ const MAX_PAGE: u32 = 100;
 pub(crate) struct CapabilityPage<'catalog> {
     pub(crate) capabilities: Vec<CapabilityResolution<'catalog>>,
     pub(crate) next_page_token: Option<String>,
+    pub(crate) pending_archives: Vec<PluginArchiveReceipt>,
 }
 
 pub(crate) struct SetCapabilityActivation<'a> {
@@ -30,6 +36,14 @@ pub(crate) struct SetCapabilityActivation<'a> {
     pub(crate) active: bool,
     pub(crate) expected_revision: Option<Uuid>,
     pub(crate) actor: &'a str,
+    pub(crate) installation_json: Option<&'a str>,
+    pub(crate) expected_release_sha256: Option<&'a str>,
+    pub(crate) replacement: Option<Replacement<'a>>,
+}
+
+pub(crate) struct Replacement<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) revision: Uuid,
 }
 
 #[derive(Debug)]
@@ -47,6 +61,16 @@ impl std::fmt::Display for ActivationConflict {
 impl std::error::Error for ActivationConflict {}
 
 impl<S: RevisionStore> Registry<S> {
+    async fn capability_state(&self, tenant: &str) -> Result<TenantState> {
+        // Browsing an approved catalog must not initialize a tenant
+        // repository.
+        if !self.store.tenant_exists(tenant).await? {
+            return Ok(TenantState::default());
+        }
+        let snapshot = self.store.load(tenant, None).await?;
+        Ok(snapshot.state)
+    }
+
     pub(crate) async fn resolve_executable_capability(
         &self,
         tenant: &str,
@@ -54,12 +78,12 @@ impl<S: RevisionStore> Registry<S> {
         version: Option<&str>,
     ) -> Result<CapabilityResolution<'_>> {
         validate_selection(tenant, id, version)?;
-        let snapshot = self.store.load(tenant, None).await?;
-        Ok(self.executable_capabilities.resolution(
-            id,
-            version,
-            &snapshot.state.capability_activations,
-        ))
+        let state = self.capability_state(tenant).await?;
+        let catalog = self.executable_capabilities.for_tenant(tenant);
+        if let Some(version) = version {
+            require_submission(catalog, id, version, &state)?;
+        }
+        Ok(catalog.resolution(id, version, &state.capability_activations))
     }
 
     pub(crate) async fn list_executable_capabilities(
@@ -74,9 +98,39 @@ impl<S: RevisionStore> Registry<S> {
             "Invalid executable capability page size"
         );
         let after = page_token.map(parse_page_token).transpose()?;
-        let snapshot = self.store.load(tenant, None).await?;
-        let current = &snapshot.state.capability_activations;
-        let catalog = &self.executable_capabilities;
+        let state = self.capability_state(tenant).await?;
+        let current = &state.capability_activations;
+        let catalog = self.executable_capabilities.for_tenant(tenant);
+        // A submission is never an executable selection. Keep the bounded
+        // review queue separate from capability pagination and activation.
+        let mut pending_archives = Vec::new();
+        if after.is_none() {
+            for (digest, record) in &state.plugin_archives {
+                let receipt = &record.receipt;
+                if receipt.sha256 != *digest ||
+                    !self
+                        .executable_capabilities
+                        .permits_archive(tenant, receipt)
+                {
+                    continue;
+                }
+                let listed = receipt.capabilities.iter().any(|id| {
+                    catalog.approved_release(id, &receipt.version).is_some_and(
+                        |release| {
+                            release.marketplace_json.is_some() &&
+                                release.submitted(
+                                    id,
+                                    &receipt.version,
+                                    &state,
+                                )
+                        },
+                    )
+                });
+                if !listed {
+                    pending_archives.push(receipt.clone());
+                }
+            }
+        }
         let mut selections = BTreeSet::new();
         for (id, versions) in &catalog.legacy {
             selections.extend(
@@ -101,7 +155,14 @@ impl<S: RevisionStore> Registry<S> {
         }
         let mut entries = selections
             .into_iter()
-            .filter(|key| after.is_none_or(|after| *key > after));
+            .filter(|key| after.is_none_or(|after| *key > after))
+            .filter(|(id, version)| {
+                version.is_none_or(|value| {
+                    catalog.approved_release(id, value).is_none_or(|release| {
+                        release.submitted(id, value, &state)
+                    })
+                })
+            });
         let selected: Vec<_> =
             entries.by_ref().take(usize::try_from(limit)?).collect();
         let next_page_token = if entries.next().is_some() {
@@ -112,6 +173,7 @@ impl<S: RevisionStore> Registry<S> {
             None
         };
         Ok(CapabilityPage {
+            pending_archives,
             capabilities: selected
                 .into_iter()
                 .map(|(id, version)| catalog.resolution(id, version, current))
@@ -134,81 +196,230 @@ impl<S: RevisionStore> Registry<S> {
                 !input.actor.chars().any(char::is_control),
             "Invalid executable capability actor"
         );
+        validate_transition(&input)?;
+        let catalog = self.executable_capabilities.for_tenant(input.tenant);
+        if !self.store.tenant_exists(input.tenant).await? {
+            require_submission(
+                catalog,
+                input.capability_id,
+                input.version,
+                &TenantState::default(),
+            )?;
+            // Validate against the cold state before provisioning storage.
+            // Then reload the real head to fence concurrent first writes.
+            apply_transition(
+                catalog,
+                &input,
+                &mut CapabilityActivations::new(),
+            )?;
+            self.store.ensure_tenant(input.tenant).await?;
+        }
         let snapshot = self.store.load(input.tenant, None).await?;
         let mut state = snapshot.state;
-        let current = &mut state.capability_activations;
-        let existing = current
-            .get(input.capability_id)
-            .and_then(|versions| versions.get(input.version));
-        if existing.map(|activation| activation.revision) !=
-            input.expected_revision
-        {
-            return Err(ActivationConflict.into());
-        }
-        let binding = if input.active {
-            let approved = self
-                .executable_capabilities
-                .approvals
-                .get(input.capability_id)
-                .and_then(|versions| versions.get(input.version))
-                .context("Executable capability is not approved")?;
-            ensure!(
-                existing.is_none_or(|activation| activation
-                    .binding
-                    .matches(approved)),
-                "Executable capability artifact or projection changed under the same version"
-            );
-            ActivationBinding::Fingerprint {
-                release_sha256: approved.digest,
-            }
-        } else {
-            existing
-                .context("Executable capability activation is unavailable")?
-                .binding
-                .clone()
-        };
-        if existing.is_some_and(|activation| activation.active == input.active)
-        {
-            return Ok(self.executable_capabilities.resolution(
+        if input.active {
+            require_submission(
+                catalog,
                 input.capability_id,
-                Some(input.version),
-                current,
-            ));
-        }
-        ensure!(
-            existing.is_some() ||
-                current.values().map(BTreeMap::len).sum::<usize>() <
-                    MAX_ACTIVATIONS,
-            "Executable capability activation limit exceeded"
-        );
-        let activation = CapabilityActivation {
-            revision: Uuid::new_v4(),
-            binding,
-            active: input.active,
-        };
-        current
-            .entry(input.capability_id.to_owned())
-            .or_default()
-            .insert(input.version.to_owned(), activation);
-        self.store
-            .commit(
-                input.tenant,
-                &snapshot.revision_id,
+                input.version,
                 &state,
-                input.actor,
-                if input.active {
-                    "Activate executable capability"
-                } else {
-                    "Revoke executable capability"
-                },
-            )
-            .await?;
-        Ok(self.executable_capabilities.resolution(
+            )?;
+        }
+        if apply_transition(
+            catalog,
+            &input,
+            &mut state.capability_activations,
+        )? {
+            let message = if input.replacement.is_some() {
+                "Replace executable capability version"
+            } else if input.active {
+                "Activate or configure executable capability"
+            } else {
+                "Revoke executable capability"
+            };
+            self.store
+                .commit(
+                    input.tenant,
+                    &snapshot.revision_id,
+                    &state,
+                    input.actor,
+                    message,
+                )
+                .await?;
+        }
+        Ok(catalog.resolution(
             input.capability_id,
             Some(input.version),
             &state.capability_activations,
         ))
     }
+}
+
+fn require_submission(
+    catalog: &ReleaseSet,
+    id: &str,
+    version: &str,
+    state: &TenantState,
+) -> Result<()> {
+    ensure!(
+        catalog
+            .approved_release(id, version)
+            .is_none_or(|release| release.submitted(id, version, state)),
+        "Executable capability is not approved"
+    );
+    Ok(())
+}
+
+fn validate_transition(input: &SetCapabilityActivation<'_>) -> Result<()> {
+    ensure!(
+        input.active ||
+            (input.installation_json.is_none() &&
+                input.replacement.is_none()),
+        "Revocation cannot configure or replace a release"
+    );
+    ensure!(
+        input.expected_release_sha256.is_none_or(valid_sha256),
+        "Invalid expected release digest"
+    );
+    if let Some(replacement) = &input.replacement {
+        ensure!(
+            valid_capability_version(replacement.version) &&
+                replacement.version != input.version,
+            "Invalid replacement version"
+        );
+    }
+    Ok(())
+}
+
+fn apply_transition(
+    catalog: &ReleaseSet,
+    input: &SetCapabilityActivation<'_>,
+    current: &mut CapabilityActivations,
+) -> Result<bool> {
+    let existing = current
+        .get(input.capability_id)
+        .and_then(|versions| versions.get(input.version));
+    if existing.map(|activation| activation.revision) !=
+        input.expected_revision
+    {
+        return Err(ActivationConflict.into());
+    }
+    let activation = if input.active {
+        create_activation(catalog, input, existing, current)?
+    } else {
+        let mut previous = existing
+            .context("Executable capability activation is unavailable")?
+            .clone();
+        previous.active = false;
+        previous.revision = Uuid::new_v4();
+        previous
+    };
+
+    if input.replacement.is_none() &&
+        existing.is_some_and(|existing| {
+            existing.active == activation.active &&
+                existing.installation == activation.installation &&
+                existing.dependency_pins == activation.dependency_pins
+        })
+    {
+        return Ok(false);
+    }
+    ensure!(
+        existing.is_some() ||
+            current.values().map(BTreeMap::len).sum::<usize>() <
+                MAX_ACTIVATIONS,
+        "Executable capability activation limit exceeded"
+    );
+    if let Some(replacement) = &input.replacement {
+        let old_active = catalog.active_release(
+            input.capability_id,
+            replacement.version,
+            current,
+        );
+        let previous = current
+            .get_mut(input.capability_id)
+            .and_then(|versions| versions.get_mut(replacement.version))
+            .filter(|previous| {
+                old_active && previous.revision == replacement.revision
+            })
+            .ok_or(ActivationConflict)?;
+        previous.active = false;
+        previous.revision = Uuid::new_v4();
+    }
+    current
+        .entry(input.capability_id.to_owned())
+        .or_default()
+        .insert(input.version.to_owned(), activation);
+    ensure!(
+        !input.active ||
+            catalog.active_release(
+                input.capability_id,
+                input.version,
+                current
+            ),
+        "Replacement would invalidate an installation dependency"
+    );
+    Ok(true)
+}
+
+fn create_activation(
+    catalog: &ReleaseSet,
+    input: &SetCapabilityActivation<'_>,
+    existing: Option<&CapabilityActivation>,
+    current: &CapabilityActivations,
+) -> Result<CapabilityActivation> {
+    let approved = catalog
+        .approved_release(input.capability_id, input.version)
+        .context("Executable capability is not approved")?;
+    if input
+        .expected_release_sha256
+        .is_some_and(|expected| expected != approved.digest_hex.as_str())
+    {
+        return Err(ActivationConflict.into());
+    }
+    ensure!(
+        approved.installation.is_none() ||
+            input.expected_release_sha256.is_some(),
+        "Expected release digest is required for installation"
+    );
+    ensure!(
+        existing.is_none_or(|activation| activation.binding.matches(approved)),
+        "Executable capability artifact or projection changed under the same version"
+    );
+
+    let installation =
+        select_installation(approved, existing, input.installation_json)?;
+    let dependency_pins = catalog.pin_dependencies(approved, current)?;
+    Ok(CapabilityActivation {
+        revision: Uuid::new_v4(),
+        binding: ActivationBinding::Fingerprint {
+            release_sha256: approved.digest,
+        },
+        active: true,
+        installation,
+        dependency_pins,
+    })
+}
+
+fn select_installation(
+    approval: &ApprovedRelease,
+    existing: Option<&CapabilityActivation>,
+    input: Option<&str>,
+) -> Result<Option<InstallationValues>> {
+    let provided = input.map(InstallationValues::parse).transpose()?;
+    let Some(schema) = &approval.installation else {
+        ensure!(
+            provided.as_ref().is_none_or(InstallationValues::is_empty),
+            "Release has no installation schema"
+        );
+        return Ok(None);
+    };
+    let values = provided
+        .or_else(|| {
+            existing.and_then(|activation| activation.installation.clone())
+        })
+        .unwrap_or_default();
+    schema.verify_values(&values)?;
+    Ok(Some(values))
 }
 
 fn validate_selection(

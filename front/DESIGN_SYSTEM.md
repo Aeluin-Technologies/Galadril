@@ -9,6 +9,13 @@ controls. Studio uses Galadril amber for primary actions and accent ink on the
 Carbon neutrals. Its global shell uses Gray 100. Organize depth with tonal
 layers and borders, and use elevation for floating surfaces.
 
+The marketplace and plugin extension surfaces follow the user's system color
+preference. They use Gray 10 in light mode and Gray 100 in dark mode. Apply
+`studio-extension-surface` to the host-owned surface and its teleported dialogs
+so both modes share the same component, focus and contrast rules. Plugin
+descriptors select presentation primitives through the extension contract.
+Studio owns their appearance.
+
 Prioritize understanding and task completion. Organize screens around user goals,
 reveal advanced settings progressively and keep related actions near their data.
 Use explicit names instead of exposing infrastructure terminology by default.

@@ -1,41 +1,92 @@
 # gazelle:ignore
 # gazelle:exclude src
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
 load("@rules_python//python:defs.bzl", "py_library", native_py_binary = "py_binary")
 load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 
+filegroup(
+    name = "utils_manifest",
+    srcs = ["utils/src/galadril_plugins/utils/plugin.json"],
+    visibility = ["//front/dashboard:__pkg__", "//tests/e2e:__pkg__"],
+)
+
 py_library(
-    name = "galadril_plugins",
-    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugins/proposal_worker.py"]),
-    data = glob(["src/**/*.json", "src/**/*.gol", "src/**/*.md", "src/**/*.tex", "src/**/*.cls", "src/**/skills/**/*.yaml"], allow_empty = True),
-    imports = ["src"],
+    name = "law",
+    srcs = glob(["law/src/**/*.py"]),
+    data = glob(["law/src/**/*.json", "law/src/**/*.gol", "law/src/**/*.md", "law/src/**/*.tex", "law/src/**/*.cls", "law/src/**/*.yaml", "law/src/**/*.png"]),
+    imports = ["law/src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//mcp",
+        "@pip//opentelemetry_api",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+    ],
+)
+
+# Compose a provider deployment on the unchanged core image.
+pkg_tar(
+    name = "law_layer",
+    srcs = glob(["law/src/**/*.py", "law/src/**/*.json", "law/src/**/*.gol", "law/src/**/*.md", "law/src/**/*.tex", "law/src/**/*.cls", "law/src/**/*.yaml", "law/src/**/*.png"]),
+    package_dir = "/site-packages",
+    strip_prefix = "law/src",
+)
+
+oci_image(
+    name = "law_mcp_linux",
+    visibility = ["//tests/architecture:__pkg__"],
+    base = "//services/mcp:service_linux",
+    env = {"PYTHONPATH": "/site-packages"},
+    tars = [":law_layer"],
+)
+platform_transition_filegroup(name = "law_mcp_amd64", srcs = [":law_mcp_linux"], target_platform = "//:linux_amd64")
+platform_transition_filegroup(name = "law_mcp_arm64", srcs = [":law_mcp_linux"], target_platform = "//:linux_arm64")
+oci_image_index(name = "law_mcp_images", images = [":law_mcp_amd64", ":law_mcp_arm64"])
+oci_push(name = "push_law_mcp", image = ":law_mcp_images", remote_tags = "//:stamped_tags", repository = "ghcr.io/aeluin-technologies/galadril-plugin-law-mcp", visibility = ["//visibility:public"])
+
+py_library(
+    name = "utils",
+    srcs = glob(["utils/src/**/*.py"]),
+    data = glob(["utils/src/**/*.json", "utils/src/**/*.gol", "utils/src/**/*.md"]) + [":utils_schema"],
+    imports = ["utils/src"],
     visibility = ["//visibility:public"],
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
-        "@pip//jsonschema",
         "@pip//httpx",
-        "//platform/mcp:galadril_mcp_core",
         "@pip//markdown_it_py",
         "@pip//dnspython",
+        "//platform/plugin_runtime:ingestion",
         "@pip//cryptography",
         "@pip//fastapi",
         "@pip//uvicorn",
         "@pip//structlog",
         "@pip//opentelemetry_api",
-        "@pip//opentelemetry_sdk",
-        "@pip//opentelemetry_exporter_otlp_proto_grpc",
     ],
 )
 
 py_library(
+    name = "galadril_plugins",
+    testonly = True,
+    visibility = ["//visibility:public"],
+    deps = [":law", ":utils", "//platform/plugin_runtime", "//platform/plugin_runtime:telemetry"],
+)
+
+py_library(
     name = "proposal_worker_lib",
-    srcs = ["src/galadril_plugins/proposal_worker.py"],
+    srcs = ["proposal_worker.py"],
     visibility = ["//plugins/tests:__pkg__"],
     deps = [
-        ":galadril_plugins",
+        ":proposal_image_lib",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "@pip//pydantic",
@@ -44,44 +95,30 @@ py_library(
 
 native_py_binary(
     name = "proposal_worker",
-    srcs = ["src/galadril_plugins/proposal_worker.py"],
-    main = "src/galadril_plugins/proposal_worker.py",
+    srcs = ["proposal_worker.py"],
+    main = "proposal_worker.py",
     precompile = "disabled",
     visibility = ["//visibility:public"],
     deps = [":proposal_worker_lib"],
 )
 
-# Files reachable by the isolated proposals. Legacy mailbox and service
-# adapters stay in the separate service bundle.
+# Proposal isolation excludes the service, MCP adapters and account dependencies.
 py_library(
     name = "proposal_image_lib",
     srcs = [
-        "src/galadril_plugins/__init__.py",
-        "src/galadril_plugins/law/dossier.py",
-        "src/galadril_plugins/ontologies.py",
-        "src/galadril_plugins/registry.py",
-        "src/galadril_plugins/validation.py",
+        "law/src/galadril_plugins/law/__init__.py",
+        "law/src/galadril_plugins/law/dossier.py",
     ],
-    data = [
-        "src/galadril_plugins/law/plugin.json",
-    ],
-    imports = ["src"],
+    data = ["law/src/galadril_plugins/law/plugin.json"],
+    imports = ["law/src"],
     precompile = "disabled",
-    deps = [
-        "//platform/mcp:galadril_mcp_core",
-        "//platform/pipeline/src/galadril_pipeline",
-        "//platform/pipeline/src/galadril_pipeline/config",
-        "@pip//jsonschema",
-        "@pip//opentelemetry_api",
-        "@pip//pydantic",
-        "@pip//structlog",
-    ],
+    deps = ["//platform/plugin_runtime", "@pip//pydantic"],
 )
 
 py_binary(
     name = "proposal_container_worker",
-    srcs = ["src/galadril_plugins/proposal_worker.py"],
-    main = "src/galadril_plugins/proposal_worker.py",
+    srcs = ["proposal_worker.py"],
+    main = "proposal_worker.py",
     deps = [
         ":proposal_image_lib",
         "//platform/pipeline/src/galadril_pipeline",
@@ -112,31 +149,41 @@ oci_load(
 
 py_binary(
     name = "utils_init",
-    srcs = ["src/galadril_plugins/utils/provision.py"],
-    main = "src/galadril_plugins/utils/provision.py",
+    srcs = ["utils/src/galadril_plugins/utils/provision.py"],
+    main = "utils/src/galadril_plugins/utils/provision.py",
     visibility = ["//visibility:public"],
-    deps = [":galadril_plugins"],
+    deps = [":utils"],
+)
+
+native_py_binary(
+    name = "utils_approval",
+    srcs = ["utils/deploy/approval.py"],
+    data = ["utils/src/galadril_plugins/utils/plugin.json", ":utils_schema", "//schemas:avro_schema"],
+    main = "utils/deploy/approval.py",
+    visibility = ["//visibility:public"],
+    deps = ["//platform/plugin_sdk", "@pip//pydantic"],
 )
 
 py_binary(
     name = "service",
-    srcs = ["src/galadril_plugins/worker.py"],
-    main = "src/galadril_plugins/worker.py",
+    srcs = ["//platform/plugin_runtime:src/galadril_plugin_runtime/worker.py"],
+    main = "//platform/plugin_runtime:src/galadril_plugin_runtime/worker.py",
     visibility = ["//visibility:public"],
-    deps = [":galadril_plugins"],
+    deps = [":utils", "//platform/plugin_runtime:telemetry"],
 )
 
 py_binary(
     name = "deployment",
-    srcs = ["src/galadril_plugins/deployment.py"],
-    main = "src/galadril_plugins/deployment.py",
+    srcs = ["//platform/plugin_runtime:src/galadril_plugin_runtime/deployment.py"],
+    main = "//platform/plugin_runtime:src/galadril_plugin_runtime/deployment.py",
     visibility = ["//visibility:public"],
-    deps = [":galadril_plugins"],
+    deps = [":law", ":utils", "//platform/plugin_runtime"],
 )
 
 py_image_layer(name = "service_layers", binary = ":service")
 oci_image(
     name = "service_linux",
+    visibility = ["//tests/architecture:__pkg__"],
     base = "@bristroless_python",
     entrypoint = ["/app"],
     env = {"PYTHONPATH": "/site-packages"},
@@ -145,25 +192,37 @@ oci_image(
 platform_transition_filegroup(name = "service_amd64", srcs = [":service_linux"], target_platform = "//:linux_amd64")
 platform_transition_filegroup(name = "service_arm64", srcs = [":service_linux"], target_platform = "//:linux_arm64")
 oci_image_index(name = "images", images = [":service_amd64", ":service_arm64"])
-oci_push(name = "push", image = ":images", remote_tags = "//:stamped_tags", repository = "ghcr.io/aeluin-technologies/galadril-plugins", visibility = ["//visibility:public"])
+oci_push(name = "push_utils", image = ":images", remote_tags = "//:stamped_tags", repository = "ghcr.io/aeluin-technologies/galadril-plugin-utils", visibility = ["//visibility:public"])
 
 filegroup(
     name = "ontology_packages",
-    srcs = glob(["src/**/*.gol"]),
+    srcs = glob(["utils/src/**/*.gol", "law/src/**/*.gol"]),
     visibility = ["//visibility:public"],
 )
 
 filegroup(
     name = "law_latex_sources",
     srcs = glob([
-        "src/galadril_plugins/law/latex/*.cls",
-        "src/galadril_plugins/law/latex/*.tex",
+        "law/src/galadril_plugins/law/latex/*.cls",
+        "law/src/galadril_plugins/law/latex/*.tex",
     ]),
     visibility = ["//plugins/tests:__pkg__"],
 )
 
 filegroup(
     name = "mail_ontology_source",
-    srcs = ["src/galadril_plugins/utils/mail.gol"],
+    srcs = ["utils/src/galadril_plugins/utils/mail.gol"],
     visibility = ["//services/gateway:__pkg__", "//tests/e2e:__pkg__"],
+)
+
+filegroup(
+    name = "utils_schema",
+    srcs = ["utils/src/galadril_plugins/utils/email.avsc"],
+    visibility = ["//services/intake:__pkg__", "//tests/e2e:__pkg__", "//plugins/tests:__pkg__"],
+)
+
+filegroup(
+    name = "utils_deployment",
+    srcs = glob(["utils/deploy/*.yaml"]) + ["utils/src/galadril_plugins/utils/kustomization.yaml", ":utils_schema"],
+    visibility = ["//plugins/tests:__pkg__"],
 )

@@ -4,7 +4,7 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
 _PluginClosure = provider(fields = ["packages"])
 _CLOSURE_EDGES = ["actual", "compile_data", "data", "deps", "proc_macro_deps", "resolutions", "venv"]
-_PLUGIN_PATHS = ["/galadril_plugins/law/", "/galadril_plugins/utils/", "/plugins/law/", "/plugins/utils/"]
+_PLUGIN_PATHS = ["/galadril_plugins/", "/plugins/law/", "/plugins/utils/"]
 
 def _concrete_plugin(file):
     path = "/" + file.short_path
@@ -60,7 +60,7 @@ def _vision_plugin_closure_test_impl(ctx):
     asserts.true(
         env,
         not packages,
-        "Vision includes {} files or targets from Utils and Law: {}".format(len(packages), packages[:8]),
+        "{} includes {} files or targets from concrete plugins: {}".format(worker.label, len(packages), packages[:8]),
     )
     return analysistest.end(env)
 

@@ -1,17 +1,11 @@
 <script setup lang="ts">
-import {
-  BookOpenIcon,
-  CircleStackIcon,
-  RectangleGroupIcon,
-  Squares2X2Icon,
-} from "@heroicons/vue/24/outline";
-
 const route = useRoute();
 const workspaces = [
-  { path: "/pengolo/library", label: "library", icon: BookOpenIcon },
-  { path: "/ontology", label: "registry", icon: CircleStackIcon },
-  { path: "/pipeline", label: "pipeline", icon: RectangleGroupIcon },
-  { path: "/builder", label: "builder", icon: Squares2X2Icon },
+  { path: "/pengolo/library", label: "library" },
+  { path: "/ontology", label: "registry" },
+  { path: "/pipeline", label: "pipeline" },
+  { path: "/builder", label: "builder" },
+  { path: "/marketplace", label: "marketplace" },
 ] as const;
 const isActive = (path: string) =>
   route.path === path || route.path.startsWith(`${path}/`);
@@ -55,7 +49,7 @@ onUnmounted(() => {
     >
       <nav
         :aria-label="$t('navbar.workspace_navigation')"
-        class="flex shrink-0 overflow-x-auto border-t border-shell-text/20 bg-shell md:flex-col md:py-2"
+        class="ui-studio-rail"
       >
         <NuxtLink
           v-for="workspace in workspaces"
@@ -63,16 +57,16 @@ onUnmounted(() => {
           :to="workspace.path"
           :aria-label="$t(`navbar.workspace_links.${workspace.label}`)"
           :aria-current="isActive(workspace.path) ? 'location' : undefined"
-          class="flex min-h-12 shrink-0 items-center gap-2 border-s-4 border-transparent px-3 text-ui text-shell-text hover:bg-shell-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-focus"
-          :class="
-            isActive(workspace.path)
-              ? '!border-primary !bg-shell-hover font-semibold'
-              : undefined
-          "
+          class="cds--side-nav__link"
+          :class="{ 'cds--side-nav__link--current': isActive(workspace.path) }"
           :title="$t(`navbar.workspace_links.${workspace.label}`)"
         >
-          <component :is="workspace.icon" class="size-5" aria-hidden="true" />
-          <span class="md:sr-only">{{
+          <span
+            class="ui-studio-icon"
+            :data-workspace="workspace.label"
+            aria-hidden="true"
+          />
+          <span class="cds--side-nav__link-text">{{
             $t(`navbar.workspace_links.${workspace.label}`)
           }}</span>
         </NuxtLink>

@@ -1,4 +1,5 @@
 import type { Json, NodeConfig, StepKind } from "./pipeline";
+import { sourceKeys } from "./pipeline.ts";
 
 export interface PluginBlock {
   id: string;
@@ -152,14 +153,16 @@ export function pluginConfig(capability: PluginBlock): NodeConfig {
     : { ...config, params: defaults };
 }
 export function sourceParameters(config: NodeConfig): Record<string, Json> {
-  return Object.fromEntries(
-    Object.entries(config).filter(
-      ([key, value]) =>
-        !["capability_id", "capability_version", "params"].includes(key) &&
-        value !== undefined &&
-        isJson(value),
-    ),
-  );
+  const parameters = { ...config.params };
+  for (const [key, value] of Object.entries(config)) {
+    if (
+      sourceKeys.has(key) &&
+      !["id", "capability_id", "capability_version"].includes(key) &&
+      isJson(value)
+    )
+      parameters[key] = value;
+  }
+  return parameters;
 }
 export function sourceConfig(
   config: NodeConfig,
@@ -185,7 +188,9 @@ export function sourceConfig(
   return {
     capability_id: config.capability_id,
     capability_version: config.capability_version,
-    account_id: read("account_id"),
+    params: Object.fromEntries(
+      Object.entries(parameters).filter(([key]) => !sourceKeys.has(key)),
+    ),
     topic: read("topic") ?? "raw",
     match_pattern: matchPattern,
     schema_path: read("schema_path") ?? "schemas/avro/text.avsc",
@@ -216,4 +221,28 @@ export function modelCategory(item: PluginBlock): string {
   ].includes(family)
     ? family
     : "other";
+}
+
+/** Parse an untrusted resource-select-v1 response. Labels are plain text. */
+export function resourceOptions(
+  payload: unknown,
+): Array<{ value: string; label: string }> {
+  if (!Array.isArray(payload) || payload.length > 100)
+    throw new Error("INVALID_RESOURCE_OPTIONS");
+  const seen = new Set<string>();
+  return payload.map((item: unknown) => {
+    if (
+      !object(item) ||
+      Object.keys(item).length !== 2 ||
+      typeof item.value !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(item.value) ||
+      typeof item.label !== "string" ||
+      !item.label.trim() ||
+      item.label.length > 512 ||
+      seen.has(item.value)
+    )
+      throw new Error("INVALID_RESOURCE_OPTION");
+    seen.add(item.value);
+    return { value: item.value, label: item.label };
+  });
 }

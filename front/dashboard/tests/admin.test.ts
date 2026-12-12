@@ -110,12 +110,14 @@ test("command shortcuts list implemented destinations and preserve administrativ
     locale: "fr",
   });
   assert.ok(publicEntries.some((item) => item.id === "documents"));
-  assert.ok(publicEntries.some((item) => item.href === "/settings/user#email"));
+  assert.ok(
+    publicEntries.some((item) => item.href === "/settings/user#account"),
+  );
   assert.ok(
     !publicEntries.some(
       (item) =>
         item.href.startsWith("/settings") &&
-        item.href !== "/settings/user#email",
+        item.href !== "/settings/user#account",
     ),
   );
   assert.ok(

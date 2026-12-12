@@ -22,6 +22,9 @@ pub struct TenantState {
     #[serde(default)]
     pub(crate) capability_activations:
         crate::domain::activation::CapabilityActivations,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) plugin_archives:
+        BTreeMap<String, crate::domain::plugin_archive::PluginArchiveRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

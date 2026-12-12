@@ -548,7 +548,18 @@ impl AttachmentClaim {
             (1..=128).contains(&self.tenant_id.len()) &&
                 self.source_key.len() <= 1024 &&
                 self.source_key
-                    .starts_with(&format!("{}/raw/email/", self.tenant_id)) &&
+                    .strip_prefix(&format!("{}/raw/", self.tenant_id))
+                    .and_then(|suffix| suffix.split_once('/'))
+                    .is_some_and(|(group, key)| !group.is_empty() &&
+                        !key.is_empty() &&
+                        group
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() ||
+                                matches!(b, b'_' | b'-')) &&
+                        key.split('/').all(|part| !matches!(
+                            part,
+                            "" | "." | ".."
+                        ))) &&
                 self.sha256.len() == 64 &&
                 self.sha256
                     .bytes()

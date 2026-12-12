@@ -61,6 +61,252 @@ surfaces. Keep transport-specific details in adapters. The same catalogue
 entry must resolve consistently across discovery, publication and runtime.
 Treat an unsupported capability version as an explicit resolution error.
 
+## Studio extensions
+
+A plugin declares an optional `frontend` map in its manifest, keyed by
+capability ID. Registry stores the version 1 descriptor on the corresponding
+release approval and includes it in the release digest. An update that changes
+the descriptor requires a new release. Registry exposes the descriptor to
+Gateway only while the matching tenant activation is current.
+
+Studio validates the versioned schema and renders it with the platform's Vue
+components. The contribution consists of data. The contract rejects unknown
+fields, JavaScript, TypeScript, WebAssembly, HTML, custom CSS, templates, event
+handlers, executable modules and external content. This applies to every
+publisher, including Galadril. Studio owns navigation and rendering.
+
+| Field | Contract |
+| --- | --- |
+| `version` | Descriptor API version. Use `1`. |
+| `entries` | Bounded list of entries with local `id`, `kind` and `title`. Optional properties declare text, host layout and icon, bound children, steps, typed fields, a route and registered actions. |
+| `actions` | Explicit operation names the host can send to the approved extension service. |
+| `permission` | Live tenant permission required for disclosure and invocation. Use `view`, `ingest` or `manage`. |
+
+Entry kinds cover pages, settings, navigation, widgets, modals, resources,
+actions, selectors, parameter editors, forms and components. The descriptor
+is limited to 64 KiB. The host resolves
+routes in the extension namespace and permits settings entries at
+`/settings/<id>`. Protected routes and reserved identifiers are unavailable.
+An entry can describe a stack, grid, tabs, accordion, drawer, wizard, table,
+list or cards. Child references stay in the same descriptor and are bounded
+to keep the rendered tree finite. Each contribution carries host-generated
+publisher attribution.
+
+Input fields can describe text, paragraphs, email addresses, hosts,
+passwords, numbers, integers, booleans, choices and authorized resource
+selectors. Properties such as bounds, conditional visibility, grouping and
+wizard steps come from the schema. Table rows supply only declared fields
+to a detail view. Initial loads use the approved action on an authorized
+mounted view. Wizard transitions and form submissions invoke only registered
+actions, and a password uses a host-controlled credential prompt.
+
+Use the SDK to validate the manifest before preparing an approval. The runtime
+can output the normalized descriptor for one capability.
+
+```sh
+uv run --package galadril-plugin-runtime galadril-plugin-frontend MANIFEST CAPABILITY_ID
+```
+
+A declarative settings entry may use a descriptor like this one.
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "observations",
+      "kind": "settings",
+      "title": "Observations",
+      "route": "/settings/observations",
+      "description": "Review this source's collection settings."
+    }
+  ],
+  "actions": [],
+  "permission": "view"
+}
+```
+
+Gateway's `extensionUi` query returns capability ID, version, activation
+revision and frontend descriptor for the current authorized actor.
+`extensionOperation` requires the exact capability, version and activation
+revision. Gateway rechecks the approved operation name, the tenant permission
+and the available service binding before forwarding the authenticated actor.
+The gateway routes a call through the operator's configured bridge for that
+tenant and exact release. The service validates submitted values and enforces
+contextual resource rights. Secrets stay out of descriptors, URLs, telemetry
+and cached state. A tenant,
+actor or activation change drops mounted extensions, pending requests and
+their state. Revocation prevents new invocations even before the client
+refreshes the catalogue.
+
+## Plugin marketplace
+
+The marketplace lists releases through `pluginMarketplace` for current
+authorized members. It reads operator-reviewed Registry metadata on exact
+releases. The query requires no worker invocation. Availability, active
+installation and disabled state come from Registry. Configuration required is
+a declaration for the UI, independent of activation. Manage permissions come
+from Gateway's live checks and constrain the activation control.
+
+The optional `marketplace` approval object records the name, publisher,
+description and operator-assigned origin (`official`, `third_party` or
+`community`). It can include compatibility, license, feature and requirement
+lists, permission and data categories, destinations, configuration requirements,
+readme and changelog text, and digest-pinned PNG illustrations. Studio renders
+metadata as text and host components. The metadata is limited to 64 KiB.
+Illustrations are supplied inline as canonical base64 PNGs, each limited to
+32 KiB decoded and 768 pixels per side. Registry validates their format,
+dimensions and digest before disclosure. Marketplace declarations explain what the service requests.
+They never grant permissions or authorize destinations.
+
+### Installation, lifecycle and resource configuration
+
+Studio separates **Available plugins** and **Installed plugins**. Both views
+support sorting by name, publisher or category. Changing between tiles and
+rows preserves the order. The release page shows its documentation, requested
+access, versions, existing installations and any declared inputs, outputs,
+dependencies and changes.
+
+1. **Prepare an installation.** Select an approved version. A simple release
+   opens a permission review. A configurable release can collect typed
+   settings and check exact dependencies first. The review shows proposed
+   values, requested access, data categories, destinations and declared
+   outputs. Outputs describe the expected result. The preview never executes
+   a plugin to predict its output. Save an incomplete draft to resume it in
+   this catalog session. Drafts exist in page memory only. Navigating away,
+   losing management access, changing identity, changing the activation
+   revision or reloading the document discards affected drafts.
+2. **Administer the installation.** Use **Edit installation** to replace
+   non-secret parameters for the same version. Select another approved
+   version to review an update. Studio passes the old version and its
+   activation revision together, so Registry can retire it and activate
+   the replacement in one tenant revision. An unchanged configuration keeps
+   the current revision. A changed configuration invalidates old handles.
+   Deactivation blocks new invocations and preserves history.
+3. **Configure resources.** The **Configuration** link appears only for an
+   active version for which Gateway disclosed an authorized settings entry.
+   The command palette searches those entries by title or capability ID.
+   These shortcuts stay out of query history. Personal preferences do not
+   host plugin panels. A settings route is a deep link into this catalog.
+   Studio keeps the selected release and entry when clearing provider
+   callback parameters. Credentials belong in protected resource flows,
+   never in installation settings or drafts.
+
+The optional `marketplace.installation` object is part of the approval digest.
+Each array holds at most 16 elements. At least one array must be nonempty.
+An example for a neutral reporting plugin follows.
+
+```json
+{
+  "version": 1,
+  "inputs": [
+    {"id": "batch", "label": "Batch size", "type": "integer", "required": true, "min": 1, "max": 50},
+    {"id": "mode", "label": "Mode", "type": "select", "required": true, "options": ["Daily", "Hourly"]},
+    {"id": "diagnostics", "label": "Record diagnostics", "type": "boolean", "required": false}
+  ],
+  "dependencies": [{"capabilityId": "weather.input.station", "version": "1.0.0"}],
+  "outputs": ["Observation report"]
+}
+```
+
+Integers have explicit bounds within ±1,000,000. Selectors contain 2–16
+distinct choices. Plain text is capped at 128 UTF-8 bytes. Optional values
+are omitted. Undeclared fields, invalid types, missing required values and
+unavailable dependencies block activation. A required plugin is never
+installed or granted permissions implicitly.
+
+Gateway uses `administration.setExecutableCapabilityActivation` with
+`expectedReleaseSha256` for the reviewed release, `expectedActivationRevision`
+for an existing installation, and `installationJson` for the full input
+object. A replacement adds `replacesVersion` and `replacesRevision`.
+Registry validates values against the approved schema and pins dependency
+revisions. Losing a dependency invalidates dependent operations. An operator
+must review the updated dependencies before reactivation. Only managers
+receive saved parameters through the catalog. An operator-configured
+private service binding must opt in with `installation_protocol: 1` to
+consume nonempty parameters. The authenticated Gateway sends those values
+in the sensitive `x-extension-installation` header as unpadded base64url JSON.
+Workers must authenticate the bridge before reading that header and exclude
+it from logs. Encoding provides no confidentiality.
+
+Gateway requires every action to appear both in the approved frontend
+descriptor and in the operator's `allowed_actions` service binding. Automatic
+panel and option reads additionally require `read_actions`. The host reserves
+`consent_providers`, `consent_begin` and `consent_complete` for an
+operator-configured OAuth client. A declaration cannot use them in a field,
+wizard or action. Without matching operator pins, no provider redirect starts.
+
+## Importing a package for review
+
+Use **Import a plugin** in the catalog to submit a third-party ZIP. The
+`canImportPlugin` query reflects the caller's current tenant management
+permission. Gateway checks it again for `importPluginArchive`. The mutation
+accepts one base64 string, never a caller-selected tenant or approval flag.
+The ZIP contains a root `plugin.json` and passive resources such as GOL
+sources, JSON descriptors and Avro schemas. Keep the ZIP below 512 KiB,
+with at most 64 entries, 512 KiB per file, 2 MiB expanded and a maximum
+expansion ratio of 64 to one. Store files directly or use deflate. Paths
+must be relative and unambiguous. Never include credentials.
+
+Registry validates the package without executing or installing it. A
+successful submission returns the plugin ID, version and SHA-256 of the
+submitted bytes. Studio checks this digest before displaying the receipt.
+Registry admits at most four concurrent uploads per process and retains
+at most sixteen distinct immutable submissions per tenant.
+The catalog displays pending receipts separately from installable
+releases. Gateway checks management authority for `pendingPluginArchives`
+and exposes only the current tenant's plugin IDs, versions and digests.
+This list has no action, files, release metadata or executable bindings.
+It survives a reload. A matching approved listing replaces the receipt
+in the catalog without activating the plugin.
+An operator still reviews the contents, builds or identifies any backend
+artifacts through the normal supply chain, and approves a release before
+it can be activated. The upload path never places any file in a runtime's
+distribution directory, import path or public storage.
+
+The [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
+highlights the risks of general-purpose ZIPs. Registry accepts a restricted
+data package. It reads bounded streams in memory without extracting paths
+to disk. It compares central and local headers, checks the complete byte
+layout and rejects ambiguous names, colliding ancestors, links, executable
+permissions and unsupported content. Compressed bytes, expansion ratio,
+entry count and expanded sizes have independent limits. A valid digest
+identifies the submitted bytes and grants no trust.
+
+### Distribution scope
+
+The Registry operator controls distribution in the executable release
+catalog. A registered official listing without a tenant archive is available
+to authorized members of every tenant. Its activation, configuration and
+user permissions remain local to each tenant.
+
+For a reviewed ZIP, set the approval's `tenant_archive` beside
+`capability_id` and `capability_version`. Supply the uploading tenant's ID
+and the SHA-256 from its immutable receipt. For example, an approval for
+the tenant `research` has the following shape, with the example digest
+replaced by the receipt digest.
+
+```json
+{
+  "tenant_archive": {
+    "tenant_id": "research",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}
+```
+
+Registry requires this scope for community and third-party listings.
+Global and legacy capabilities reserve their entire plugin namespace,
+including other versions. Registry rejects a private approval claiming
+official status and rejects replacement bytes for an existing tenant,
+plugin and version. Exact replays are idempotent.
+It verifies the local receipt, version and
+declared capability before listing, resolving or activating the release.
+The tenant and archive digest are included in the release fingerprint.
+Even importing identical bytes into another tenant cannot transfer an
+approval. Publishing a global release requires a separate operator decision.
+The upload API accepts no ownership, visibility or trust fields.
+
 ## Effects and isolation
 
 Some operations require an object related to the admitted source. A plugin
@@ -79,6 +325,15 @@ identity and isolation. The plugin's self-reported identity cannot establish
 its artifact or grant privileges.
 
 ## Design references
+
+Studio adapts the input review and draft workflow from
+[Foundry Marketplace installation](https://www.palantir.com/docs/foundry/marketplace/install-product)
+and the version review from
+[Marketplace upgrades](https://www.palantir.com/docs/foundry/marketplace/upgrades).
+The distinction between installation inputs and operational connection
+settings follows [Data Connection source setup](https://www.palantir.com/docs/foundry/data-connection/set-up-source).
+Studio keeps drafts in memory and uses its existing Galadril UI and Carbon
+components throughout these flows.
 
 Kubernetes separates declarative extension schemas and validation from
 independently hosted APIs. Galadril uses Registry for the declarative catalogue

@@ -212,7 +212,7 @@ async fn native_steps_preserve_payload_and_persist_the_filter_decision_for_routi
         "payload":{
             "record":{
                 "storage_path":"s3://lake/tenant/raw/file",
-                "raw_payload":{"metadata":{"subject":"Other"}}
+                "raw_payload":{"metadata":{"condition_fields_v1":{"subject":["Other"]}}}
             },
             "filter_accepted":true
         },

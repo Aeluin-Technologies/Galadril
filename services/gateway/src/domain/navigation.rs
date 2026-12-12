@@ -141,7 +141,7 @@ impl NavigationCatalog {
             );
             ensure!(
                 !entry.href.starts_with("/settings") ||
-                    entry.href == "/settings/user#email" ||
+                    entry.href == "/settings/user#account" ||
                     entry.administrator,
                 "Unprotected administration destination"
             );
@@ -303,11 +303,11 @@ mod tests {
         );
         assert!(visible.iter().all(|entry| !entry.administrator &&
             (!entry.href.starts_with("/settings") ||
-                entry.href == "/settings/user#email")));
+                entry.href == "/settings/user#account")));
         assert!(
             visible
                 .iter()
-                .any(|entry| entry.href == "/settings/user#email")
+                .any(|entry| entry.href == "/settings/user#account")
         );
         let action = catalog
             .visible(true)

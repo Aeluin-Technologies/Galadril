@@ -84,7 +84,7 @@ def anyio_backend() -> str:
 @pytest.mark.anyio
 async def test_native_routing_is_discoverable_without_any_plugins() -> None:
     async with httpx.AsyncClient() as client:
-        from galadril_plugins import PluginRegistry
+        from galadril_plugin_runtime import PluginRegistry
 
         runtime = Runtime(
             settings(),

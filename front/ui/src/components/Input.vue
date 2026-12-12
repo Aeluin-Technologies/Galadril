@@ -18,11 +18,12 @@ const props = withDefaults(
 );
 const model = defineModel<T>();
 const attrs = useAttrs();
-const describedBy = computed(() =>
+const ariaInvalid = () =>
+  attrs["aria-invalid"] === true || attrs["aria-invalid"] === "true";
+const describedBy = () =>
   typeof attrs["aria-describedby"] === "string"
     ? attrs["aria-describedby"]
-    : undefined,
-);
+    : undefined;
 const bound = computed({
   get: () => model.value ?? props.value,
   set: (value: T | undefined) => {
@@ -54,13 +55,13 @@ defineExpose({
       :type="type"
       :required="required"
       :disabled="disabled"
-      :aria-invalid="
-        field.invalid ||
-        attrs['aria-invalid'] === true ||
-        attrs['aria-invalid'] === 'true'
+      :aria-invalid="field.invalid || ariaInvalid()"
+      :data-invalid="field.invalid || ariaInvalid() ? '' : undefined"
+      :aria-describedby="
+        [field.describedby, describedBy()].filter(Boolean).join(' ') ||
+        undefined
       "
-      :aria-describedby="field.describedby ?? describedBy"
-      class="h-10 w-full min-w-0 rounded-control border-b border-border-control bg-surface-muted px-3 text-ui text-foreground transition-colors duration-fast ease-ui placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:bg-surface-muted aria-invalid:border-danger"
+      class="cds--text-input ui-text-input"
     />
   </Field>
 </template>

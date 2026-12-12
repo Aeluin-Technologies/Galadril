@@ -1,21 +1,16 @@
 import type { Json } from "./pipeline";
 
-export type BusinessField =
-  "sender" | "recipient" | "subject" | "body" | "account";
 export type ConditionOperator =
   "equals" | "contains" | "starts_with" | "not_equals";
 export interface BusinessCondition {
-  field: BusinessField;
+  field: string;
   operator: ConditionOperator;
   value: string;
 }
-export const businessFields: readonly BusinessField[] = [
-  "sender",
-  "recipient",
-  "subject",
-  "body",
-  "account",
-];
+/** Field names address only the source's explicit v1 projection. */
+export function conditionField(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value);
+}
 export const conditionOperators: readonly ConditionOperator[] = [
   "equals",
   "contains",
@@ -33,7 +28,7 @@ export function conditionParams(
     conditions.length > 16 ||
     conditions.some(
       (rule) =>
-        !businessFields.includes(rule.field) ||
+        !conditionField(rule.field) ||
         !conditionOperators.includes(rule.operator) ||
         !rule.value.trim() ||
         rule.value.length > 2048,
@@ -56,7 +51,7 @@ export function readConditions(value: Json | undefined): BusinessCondition[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((rule) => {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) return [];
-    const field = businessFields.find((field) => field === rule.field);
+    const field = conditionField(rule.field) ? rule.field : undefined;
     const operator = conditionOperators.find(
       (operator) => operator === rule.operator,
     );

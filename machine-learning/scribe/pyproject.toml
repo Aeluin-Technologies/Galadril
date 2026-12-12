@@ -6,7 +6,8 @@ requires-python = ">=3.13"
 dependencies = [
     "galadril-ontology",
     "galadril-pipeline",
-    "galadril-plugins",
+    "galadril-plugin-runtime",
+    "galadril-plugin-sdk",
     "eru",
     "pydantic-ai-slim[openai,mcp]==2.62.0",
     "mcp>=2.3,<3",
@@ -45,6 +46,7 @@ packages = ["python/galadril_scribe", "python/galadril_sandbox"]
 galadril-ontology = { workspace = true }
 galadril-document-memory = { workspace = true }
 galadril-pipeline = { workspace = true }
-galadril-plugins = { workspace = true }
+galadril-plugin-runtime = { workspace = true }
+galadril-plugin-sdk = { workspace = true }
 eru = { workspace = true }
 galadril-inference = { workspace = true }

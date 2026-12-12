@@ -5,9 +5,10 @@ from collections.abc import Mapping
 import pytest
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
-from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins import registry as module
-from galadril_plugins.registry import HandlerFactory
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime import registry as module
+from galadril_plugin_sdk import PluginScope
+from galadril_plugin_sdk.contracts import HandlerFactory
 from pydantic import JsonValue
 
 
@@ -55,13 +56,21 @@ def test_catalog_and_services_do_not_import_vision_or_scribe(
     monkeypatch.setattr(module, "_load", load)
     registry = PluginRegistry.from_manifests((manifest(),))
     assert calls == []
-    registry.service("fixture", "listener")
+    listener = registry.service("fixture", "listener")
     assert calls == ["galadril_plugins.fixture.worker.Factory"]
-    registry.toolsets()
+    ((_, tools),) = registry.toolsets()
     assert calls == [
         "galadril_plugins.fixture.worker.Factory",
         "galadril_plugins.fixture.scribe.Factory",
     ]
+
+    registry.mark_unavailable(
+        "fixture", stage="operator", error_type="Disabled"
+    )
+    with pytest.raises(module.PluginExecutionError, match="unavailable"):
+        listener({})
+    with pytest.raises(module.PluginExecutionError, match="unavailable"):
+        tools()
 
 
 def test_parameters_and_version_are_checked_before_constructing_a_handler(
@@ -156,7 +165,7 @@ def test_validation_checks_a_whole_graph_without_importing_handlers(
 
 def test_independent_steps_check_their_own_model_compatibility() -> None:
     from galadril_pipeline.capabilities import Compatibility
-    from galadril_plugins.registry import PluginManifest
+    from galadril_plugin_sdk import PluginManifest
 
     original = PluginManifest.model_validate(manifest())
     first = original.capabilities[0].model_copy(
@@ -265,7 +274,7 @@ def test_transitive_dependencies_can_use_independent_step_models(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from galadril_pipeline.capabilities import Compatibility
-    from galadril_plugins.registry import PluginManifest
+    from galadril_plugin_sdk import PluginManifest
 
     original = PluginManifest.model_validate(manifest())
     capabilities = tuple(

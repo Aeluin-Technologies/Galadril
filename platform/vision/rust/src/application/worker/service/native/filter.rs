@@ -53,20 +53,17 @@ impl Filter {
         };
 
         self.conditions.iter().all(|condition| {
-            let value = match condition.field {
-                Field::Body => raw.get("content"),
-                Field::Recipient => metadata(raw, "recipients"),
-                Field::Account => metadata(raw, "account_id"),
-                Field::Sender => metadata(raw, "sender"),
-                Field::Subject => metadata(raw, "subject"),
+            let value = if condition.field == "body" {
+                raw.get("content")
+            } else {
+                raw.get("metadata")
+                    .and_then(|item| item.get("condition_fields_v1"))
+                    .and_then(Value::as_object)
+                    .and_then(|fields| fields.get(&condition.field))
             };
             condition.matches(value)
         })
     }
-}
-
-fn metadata<'a>(raw: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
-    raw.get("metadata")?.as_object()?.get(key)
 }
 
 #[derive(Deserialize)]
@@ -100,19 +97,9 @@ enum Mode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConditionInput {
-    field: Field,
+    field: String,
     operator: Operator,
     value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Field {
-    Sender,
-    Recipient,
-    Subject,
-    Body,
-    Account,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +112,7 @@ enum Operator {
 }
 
 struct Condition {
-    field: Field,
+    field: String,
     operator: Operator,
     casefolded: String,
 }
@@ -134,7 +121,16 @@ impl TryFrom<ConditionInput> for Condition {
     type Error = InvalidFilter;
 
     fn try_from(input: ConditionInput) -> Result<Self, Self::Error> {
-        if !valid_length(&input.value, 2_048) ||
+        if input.field.len() > 64 ||
+            !input
+                .field
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase) ||
+            !input.field.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'
+            }) ||
+            !valid_length(&input.value, 2_048) ||
             input.value.chars().all(|ch| {
                 ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}')
             })

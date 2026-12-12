@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scribe
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: scribe
+          env:
+            - name: EXTENSION_SERVICE_KEY_FILE
+              value: /run/utils-service/service-key
+          volumeMounts:
+            - name: descriptor
+              mountPath: /site-packages/galadril_plugins/utils
+              readOnly: true
+            - name: utils-service-key
+              mountPath: /run/utils-service
+              readOnly: true
+      volumes:
+        - name: descriptor
+          configMap:
+            name: utils-descriptor
+        - name: utils-service-key
+          secret:
+            secretName: utils-email-service-key
+            defaultMode: 0440

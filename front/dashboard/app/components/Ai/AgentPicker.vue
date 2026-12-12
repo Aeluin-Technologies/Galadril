@@ -3,7 +3,7 @@ import { usePengoloAgents, type Specialist } from "~/stores/usePengoloAgents";
 import { usePengoloModels } from "~/stores/usePengoloModels";
 import { usePengoloUi } from "~/stores/usePengoloUi";
 import {
-  ScaleIcon,
+  ShieldCheckIcon,
   UserGroupIcon,
   CheckIcon,
   InformationCircleIcon,
@@ -174,10 +174,16 @@ async function remove(agent: Specialist) {
         >
           <span class="p-team-heading">
             <component
-              :is="team.pluginId === 'law' ? ScaleIcon : UserGroupIcon"
+              :is="
+                teams.usesPrivateProcessing(team)
+                  ? ShieldCheckIcon
+                  : UserGroupIcon
+              "
               :class="[
                 'size-6 shrink-0',
-                team.pluginId === 'law' ? 'text-success' : 'text-info',
+                teams.usesPrivateProcessing(team)
+                  ? 'text-success'
+                  : 'text-info',
               ]"
               aria-hidden="true"
             />
@@ -287,11 +293,7 @@ async function remove(agent: Specialist) {
           maxlength="8192"
           rows="4"
           :disabled="saving"
-          :placeholder="
-            $t(
-              'pengolo.copy.for_example_monitor_french_administrative_case_law_verify',
-            )
-          "
+          :placeholder="$t('pengolo.specialists.missionExample')"
         />
       </label>
       <label v-if="scope"
@@ -304,8 +306,8 @@ async function remove(agent: Specialist) {
       <UiSearchSelect
         :model-value="skillIds"
         :label="$t('pengolo.copy.skills')"
-        :search-label="$t('email.searchSkills')"
-        :empty-label="$t('email.noMatches')"
+        :search-label="$t('pengolo.specialists.searchSkills')"
+        :empty-label="$t('pengolo.specialists.noMatchingSkills')"
         :options="skillOptions"
         multiple
         :disabled="saving || loading"

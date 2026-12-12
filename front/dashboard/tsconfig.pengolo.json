@@ -20,7 +20,6 @@
     "app/components/Administration/**/*.vue",
     "app/pages/settings/sso.vue",
     "app/pages/settings/user.vue",
-    "app/pages/settings/email.vue",
     "app/components/Settings/**/*.vue",
     "app/types/settings.ts",
     "app/composables/useAccount.ts",
@@ -28,11 +27,7 @@
     "app/composables/useCommandPaletteHistory.ts",
     "app/composables/useCommandBar.ts",
     "app/components/Utils/CommandBar.vue",
-    "app/components/Email/**/*.vue",
-    "app/composables/useEmailApi.ts",
-    "app/composables/usePipelineCatalog.ts",
-    "app/utils/email.ts",
-    "app/utils/email-thread.ts"
+    "app/composables/usePipelineCatalog.ts"
   ],
   "exclude": ["node_modules", ".output"]
 }

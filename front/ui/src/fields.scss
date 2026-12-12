@@ -1,0 +1,123 @@
+@use "@carbon/styles/scss/components/form";
+@use "@carbon/styles/scss/components/text-area";
+@use "@carbon/styles/scss/components/text-input";
+@use "@carbon/styles/scss/components/list-box";
+@use "@carbon/styles/scss/spacing";
+@use "@carbon/styles/scss/theme";
+@use "@carbon/styles/scss/utilities/focus-outline";
+@use "@carbon/styles/scss/utilities/layout";
+
+[data-ui="field"] {
+  min-inline-size: 0;
+}
+
+.ui-field-required {
+  margin-inline-start: spacing.$spacing-02;
+  color: theme.$text-error;
+}
+
+// Field associates the requirement with its control through aria-describedby.
+.cds--form-requirement.ui-field-error {
+  display: block;
+  overflow: visible;
+  color: theme.$text-error;
+  max-block-size: none;
+}
+
+.cds--text-input.ui-text-input,
+.cds--text-area.ui-text-area {
+  min-inline-size: 0;
+}
+
+.cds--text-area.ui-text-area {
+  inline-size: 100%;
+  min-block-size: 6rem;
+
+  &[aria-invalid="true"]:not(:focus) {
+    @include focus-outline.focus-outline("invalid");
+  }
+}
+
+// The chat composer owns the surrounding field surface and focus indication.
+.cds--text-area.ui-text-area--composer {
+  border: none;
+  background-color: transparent;
+  min-block-size: 1.5rem;
+  padding: spacing.$spacing-02;
+  resize: none;
+
+  &:focus,
+  &:active {
+    outline: none;
+  }
+}
+
+.cds--list-box__field.ui-select-field {
+  inline-size: 100%;
+  text-align: start;
+}
+
+.cds--list-box__label.ui-select-label {
+  overflow: hidden;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+}
+
+// Reka positions the portalled Carbon list and owns its keyboard state.
+.cds--list-box__menu.ui-select-menu {
+  @include layout.use("size", $default: "md");
+
+  position: relative;
+  display: block;
+  inset-inline: auto;
+  inline-size: var(--reka-select-trigger-width);
+  max-block-size: var(--reka-select-content-available-height);
+  max-inline-size: calc(100vw - 1rem);
+
+  .cds--list-box__menu-item[data-highlighted] {
+    @include focus-outline.focus-outline("outline");
+  }
+
+  .cds--list-box__menu-item[data-disabled],
+  .cds--list-box__menu-item[data-disabled] .cds--list-box__menu-item__option {
+    background-color: transparent;
+    color: theme.$text-disabled;
+    cursor: not-allowed;
+  }
+}
+
+.ui-select-scroll {
+  display: grid;
+  min-block-size: spacing.$spacing-06;
+  place-items: center;
+}
+
+.ui-select-chevron::before,
+.ui-select-chevron-up,
+.ui-select-chevron-down,
+.ui-select-check {
+  display: block;
+  background-color: theme.$icon-primary;
+  block-size: spacing.$spacing-05;
+  inline-size: spacing.$spacing-05;
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+
+.ui-select-chevron::before,
+.ui-select-chevron-down {
+  content: "";
+  mask-image: url("@carbon/icons/svg/16/chevron--down.svg");
+}
+
+.ui-select-chevron-up {
+  mask-image: url("@carbon/icons/svg/16/chevron--up.svg");
+}
+
+.ui-select-check {
+  mask-image: url("@carbon/icons/svg/16/checkmark--filled.svg");
+}
+
+.cds--list-box--disabled .ui-select-chevron::before {
+  background-color: theme.$icon-disabled;
+}

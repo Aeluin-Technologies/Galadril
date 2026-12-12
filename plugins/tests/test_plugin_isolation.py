@@ -11,9 +11,10 @@ from galadril_pipeline.capabilities import (
     CapabilityTarget,
 )
 from galadril_pipeline.config import PipelineStep
-from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins import registry as module
-from galadril_plugins.registry import Binding, PluginManifest, UnavailablePlugin
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime import registry as module
+from galadril_plugin_runtime.registry import UnavailablePlugin
+from galadril_plugin_sdk import Binding, PluginManifest, PluginScope
 
 
 def ontology_identifiers(

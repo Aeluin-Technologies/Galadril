@@ -31,28 +31,31 @@ def source_metadata(payload: object) -> dict[str, JsonValue]:
     if not _is_object_dict(metadata):
         return {}
 
-    allowed = {
-        "source_kind",
-        "account_id",
-        "email_id",
-        "message_id",
-        "thread_id",
-        "sender",
-        "recipients",
-        "subject",
-        "date",
-        "references",
-        "reference",
-        "message_reference",
-        "thread_number",
-        "name",
-        "filename",
-        "mime",
-        "attachments",
-    }
+    allowed = {"source_kind", "name", "filename", "mime"}
     result = _SOURCE_OBJECT.validate_python(
         {key: value for key, value in metadata.items() if key in allowed}
     )
+    projection = metadata.get("evidence_v1")
+    if projection is not None:
+        descriptors = _SOURCE_OBJECT.validate_python(projection, strict=True)
+        for key in ("title", "originator", "correlation_id", "occurred_at"):
+            value = descriptors.get(key)
+            if value is not None:
+                if not isinstance(value, str) or len(value) > 1024:
+                    raise ValueError("Invalid evidence descriptor")
+                result[key] = value
+        participants = descriptors.get("participants")
+        if participants is not None:
+            if (
+                not isinstance(participants, list)
+                or len(participants) > 100
+                or not all(
+                    isinstance(item, str) and len(item) <= 320
+                    for item in participants
+                )
+            ):
+                raise ValueError("Invalid evidence participants")
+            result["participants"] = participants
     if len(json.dumps(result, ensure_ascii=False).encode()) > 32768:
         raise ValueError("Source metadata exceeds limit")
     return result

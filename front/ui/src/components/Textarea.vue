@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { nextTick, onMounted, ref, useAttrs, watch } from "vue";
 import Field from "./Field.vue";
 
 defineOptions({ inheritAttrs: false });
@@ -17,6 +17,9 @@ const props = withDefaults(
   { variant: "field" },
 );
 const model = defineModel<string>();
+const attrs = useAttrs();
+const ariaInvalid = () =>
+  attrs["aria-invalid"] === true || attrs["aria-invalid"] === "true";
 const input = ref<HTMLTextAreaElement | null>(null);
 const resize = async () => {
   await nextTick();
@@ -50,14 +53,14 @@ defineExpose({
       data-ui="textarea"
       :required="required"
       :disabled="disabled"
-      :aria-invalid="field.invalid"
-      :aria-describedby="field.describedby"
-      :class="[
-        'block w-full min-w-0 text-foreground placeholder:text-muted disabled:cursor-not-allowed aria-invalid:border-danger',
-        variant === 'composer'
-          ? 'text-ui min-h-6 resize-none border-0 bg-transparent px-1 py-1 leading-6 outline-none focus:outline-none'
-          : 'text-ui min-h-24 resize-y rounded-control border-b border-border-control bg-surface-muted px-3 py-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:bg-surface-muted',
-      ]"
+      :aria-invalid="field.invalid || ariaInvalid()"
+      :aria-describedby="
+        [field.describedby, attrs['aria-describedby']]
+          .filter((description) => typeof description === 'string')
+          .join(' ') || undefined
+      "
+      class="cds--text-area ui-text-area"
+      :class="{ 'ui-text-area--composer': variant === 'composer' }"
     />
   </Field>
 </template>

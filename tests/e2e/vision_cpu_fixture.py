@@ -161,7 +161,8 @@ def _gateway_endpoints() -> dict[str, JsonValue]:
 
 def vision_streaming_ingress_configuration(tenant: str) -> dict[str, JsonValue]:
     """Configure Rust ingress before any pipeline revision is published."""
-    return _gateway_endpoints() | {
+    return {
+        **_gateway_endpoints(),
         "role": "ingress",
         "consumer_group": VISION_CPU_GROUPS[0],
         "tenants": [tenant],
@@ -245,7 +246,8 @@ def _native_cpu_files(
         if mode is VisionCpuMode.RAY:
             lane_runtime["journal_scope"] = journal_scope
 
-        return _gateway_endpoints() | {
+        return {
+            **_gateway_endpoints(),
             "role": "worker",
             "consumer_group": group,
             "lane": lane,
@@ -346,7 +348,11 @@ def vision_cpu_configuration(
         profiles,
         durable_workload=durable_workload,
     )
-    roles = dict(zip(VISION_CPU_SERVICES, ("ingress", "gpu"), strict=True))
+    ingress_service, worker_service = VISION_CPU_SERVICES
+    roles: dict[str, Literal["ingress", "gpu", "cpu", "causal"]] = {
+        ingress_service: "ingress",
+        worker_service: "gpu",
+    }
     if native.command_worker is not None:
         roles[_CPU_COMMAND_SERVICE] = "cpu"
     if native.causal_worker is not None:

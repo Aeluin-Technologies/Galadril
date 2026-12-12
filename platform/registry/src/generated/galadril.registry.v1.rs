@@ -540,6 +540,9 @@ pub struct ExecutableCapabilityRelease {
     pub capability_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub capability_version: ::prost::alloc::string::String,
+    /// Operator-approved frontend descriptor for this active release.
+    #[prost(string, optional, tag = "7")]
+    pub frontend_json: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(
         oneof = "executable_capability_release::Binding",
         tags = "3, 4, 5, 6"
@@ -579,6 +582,19 @@ pub struct ExecutableCapabilityResolution {
         ::core::option::Option<::prost::alloc::string::String>,
     #[prost(enumeration = "ExecutableCapabilityKind", tag = "6")]
     pub kind: i32,
+    /// Operator-registered metadata is visible before a tenant approves it.
+    #[prost(string, optional, tag = "7")]
+    pub marketplace_json:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Non-secret tenant parameters. Only disclose this field to a tenant
+    /// manager.
+    #[prost(string, optional, tag = "8")]
+    pub installation_json:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Immutable fingerprint of the exact approved release and consent
+    /// schema.
+    #[prost(string, optional, tag = "9")]
+    pub release_sha256: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListExecutableCapabilitiesRequest {
@@ -596,6 +612,10 @@ pub struct ListExecutableCapabilitiesResponse {
     #[prost(string, optional, tag = "2")]
     pub next_page_token:
         ::core::option::Option<::prost::alloc::string::String>,
+    /// First page only. Tenant submissions awaiting review, without file
+    /// lists.
+    #[prost(message, repeated, tag = "3")]
+    pub pending_archives: ::prost::alloc::vec::Vec<PluginArchiveReceipt>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ResolveExecutableCapabilityRequest {
@@ -624,6 +644,42 @@ pub struct SetExecutableCapabilityActivationRequest {
     /// Gateway-authenticated and authorized human actor.
     #[prost(string, tag = "6")]
     pub actor_id: ::prost::alloc::string::String,
+    /// Complete replacement of installation parameters. Absent preserves
+    /// them.
+    #[prost(string, optional, tag = "7")]
+    pub installation_json:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "8")]
+    pub replaces_version:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "9")]
+    pub replaces_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Required for activation when the approval declares installation
+    /// metadata.
+    #[prost(string, optional, tag = "10")]
+    pub expected_release_sha256:
+        ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImportPluginArchiveRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub actor_id: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub archive: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PluginArchiveReceipt {
+    #[prost(string, tag = "1")]
+    pub plugin_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub version: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub sha256: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "4")]
+    pub files: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 /// Registry decisions carry release metadata only while the activation is
 /// valid.
@@ -1228,6 +1284,33 @@ pub mod registry_client {
             self.inner.unary(req, path, codec).await
         }
 
+        /// Stores an inert archive for operator review. Only Gateway may
+        /// submit it.
+        pub async fn import_plugin_archive(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ImportPluginArchiveRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PluginArchiveReceipt>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ImportPluginArchive",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ImportPluginArchive",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
         pub async fn save_gol_ontology(
             &mut self,
             request: impl tonic::IntoRequest<super::SaveGolOntologyRequest>,
@@ -1599,6 +1682,15 @@ pub mod registry_server {
             >,
         ) -> std::result::Result<
             tonic::Response<super::ExecutableCapabilityResolution>,
+            tonic::Status,
+        >;
+        /// Stores an inert archive for operator review. Only Gateway may
+        /// submit it.
+        async fn import_plugin_archive(
+            &self,
+            request: tonic::Request<super::ImportPluginArchiveRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PluginArchiveReceipt>,
             tonic::Status,
         >;
         async fn save_gol_ontology(
@@ -2578,6 +2670,62 @@ pub mod registry_server {
                     let fut = async move {
                         let method =
                             SetExecutableCapabilityActivationSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ImportPluginArchive" => {
+                    #[allow(non_camel_case_types)]
+                    struct ImportPluginArchiveSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ImportPluginArchiveRequest,
+                        > for ImportPluginArchiveSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::PluginArchiveReceipt;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ImportPluginArchiveRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::import_plugin_archive(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ImportPluginArchiveSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

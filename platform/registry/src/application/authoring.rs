@@ -163,6 +163,7 @@ impl<S: RevisionStore> Registry<S> {
             AuthoringCommand::SaveDraft { branch } => {
                 validate_draft(&input.definition)?;
                 self.executable_capabilities
+                    .for_tenant(input.tenant_id)
                     .materialize(&mut input.definition)?;
                 ensure!(
                     input
@@ -174,6 +175,7 @@ impl<S: RevisionStore> Registry<S> {
                 );
                 let source_pins = self
                     .executable_capabilities
+                    .for_tenant(input.tenant_id)
                     .source_pins(&input.definition)?;
                 if branch == "main" {
                     record.source_pins = source_pins;
@@ -328,6 +330,7 @@ impl<S: RevisionStore> Registry<S> {
                     .to_owned();
                 record.source_pins = self
                     .executable_capabilities
+                    .for_tenant(input.tenant_id)
                     .source_pins(&preview.definition)?;
                 record.definition = preview.definition;
                 record.authoring.approval = None;

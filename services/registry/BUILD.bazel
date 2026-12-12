@@ -55,7 +55,7 @@ oci_image(
     base = "@distroless_cc",
     entrypoint = ["/registry"],
     tars = [":layer"],
-    visibility = ["//tests/e2e:__pkg__"],
+    visibility = ["//tests/e2e:__pkg__", "//tests/architecture:__pkg__"],
 )
 
 platform_transition_filegroup(

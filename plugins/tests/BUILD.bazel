@@ -1,7 +1,19 @@
 # gazelle:ignore
 # gazelle:exclude fixtures
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+js_test(
+    name = "email_test",
+    copy_data_to_bin = False,
+    data = [
+        "fixtures/email-thread.ts",
+        "fixtures/email.ts",
+    ],
+    entry_point = "email.test.ts",
+    visibility = ["//front/dashboard:__pkg__"],
+)
 
 py_library(
     name = "json_assertions",
@@ -32,7 +44,7 @@ py_test(
     srcs = ["test_law_mcp.py"],
     main = "test_law_mcp.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//services/mcp:lib", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
+    deps = [":json_assertions", "//services/mcp:lib", "//plugins:law", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
 )
 
 py_test(
@@ -48,7 +60,7 @@ py_test(
     srcs = ["test_piste.py"],
     main = "test_piste.py",
     legacy_create_init = False,
-    deps = ["//services/mcp:lib", "@pip//pydantic", "@pip//httpx"],
+    deps = ["//services/mcp:lib", "//plugins:law", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(
@@ -96,6 +108,20 @@ py_test(
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
         "//plugins:galadril_plugins",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "frontend_contract_test",
+    srcs = ["test_frontend_contract.py"],
+    data = [":fixture_bundle"],
+    main = "test_frontend_contract.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "@pip//pydantic",
         "@pip//pytest",
     ],
@@ -162,7 +188,7 @@ py_test(
     legacy_create_init = False,
     main = "test_ingestion.py",
     deps = [
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime:ingestion",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pytest",
@@ -281,18 +307,18 @@ py_test(
 
 py_test(
     name = "utils_packaging_test",
-    data = ["//schemas:avro_schema"],
+    data = ["//plugins:utils_schema"],
     srcs = ["test_utils_packaging.py"],
     main = "test_utils_packaging.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic"],
+    deps = [":json_assertions", "//platform/plugin_sdk", "//plugins:galadril_plugins", "@pip//pydantic"],
 )
 
 py_test(
     name = "utils_deployment_test",
     srcs = ["test_utils_deployment.py"],
     main = "test_utils_deployment.py",
-    data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//infrastructure/kubernetes-overlays:configuration"],
+    data = ["//infrastructure/docker:compose_configuration", "//infrastructure/kubernetes:configuration", "//plugins:utils_deployment", "//infrastructure/kubernetes-overlays:configuration"],
     legacy_create_init = False,
     deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//pydantic", "@pip//pyyaml"],
 )
@@ -320,4 +346,53 @@ py_test(
     main = "test_ontologies.py",
     legacy_create_init = False,
     deps = [":json_assertions", "//plugins:galadril_plugins"],
+)
+
+py_test(
+    name = "legal_providers_test",
+    srcs = ["test_legal_providers.py"],
+    main = "test_legal_providers.py",
+    legacy_create_init = False,
+    deps = [
+        "//plugins:law",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_legal_contract",
+    srcs = ["test_legal_contract.py"],
+    legacy_create_init = False,
+    deps = [
+        "//plugins:law",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "law_client_test",
+    srcs = ["test_law_client.py"],
+    main = "test_law_client.py",
+    legacy_create_init = False,
+    deps = ["//plugins:law", "//services/mcp:lib", "@pip//pydantic"],
+)
+
+genrule(
+    name = "utils_approval_fixture",
+    testonly = True,
+    outs = ["utils-approval.json"],
+    cmd = """
+        tool=$(location //plugins:utils_approval)
+        digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        "$$tool" --image-digest "$$digest" > "$@"
+        "$$tool" --image-digest "$$digest" --existing-catalog < "$@" > "$@.merged"
+        cmp "$@" "$@.merged"
+        rm -f "$@.merged"
+        if printf '[]' | "$$tool" --image-digest "$$digest" --existing-catalog; then
+            exit 1
+        fi
+    """,
+    tools = ["//plugins:utils_approval"],
+    visibility = ["//platform/registry:__pkg__"],
 )

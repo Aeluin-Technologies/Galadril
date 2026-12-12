@@ -1,4 +1,215 @@
 {
+  "extensionHost": {
+    "consentError": "Impossible de terminer l’autorisation.",
+    "authorize": "Autoriser un compte externe pour {name}",
+    "account": "Adresse de courriel du compte",
+    "continue": "Continuer avec {name}"
+  },
+  "navbar": {
+    "workspace_navigation": "Navigation de Studio",
+    "workspace_links": {
+      "marketplace": "Catalogue des plugins",
+      "library": "Bibliothèque de documents",
+      "registry": "Registre",
+      "pipeline": "Pipelines",
+      "builder": "Tableaux de bord"
+    }
+  },
+  "extensionUi": {
+    "progress": "Étape {step} sur {total}",
+    "plugin": "Extension",
+    "pluginDialog": "Panneau d’extension",
+    "pluginCredential": "Identifiant secret demandé par une extension",
+    "credentialDestination": "Extension approuvée destinataire de l’identifiant",
+    "requestedRecipient": "Informations de connexion saisies ou renvoyées pour ce formulaire",
+    "credentialWarning": "Utilisez le mot de passe de cette connexion. Ne saisissez jamais votre mot de passe Galadril ici.",
+    "password": "Mot de passe",
+    "back": "Retour",
+    "continue": "Continuer",
+    "submit": "Enregistrer",
+    "done": "Terminer",
+    "completed": "Opération terminée.",
+    "open": "Ouvrir",
+    "openNamed": "Ouvrir {name}",
+    "actions": "Actions",
+    "loading": "Chargement des ressources…",
+    "loadError": "Impossible de charger les ressources. Vérifiez vos droits et réessayez.",
+    "actionError": "Impossible de terminer l’opération. Vérifiez vos droits et les informations saisies.",
+    "invalid": "Vérifiez les champs obligatoires et saisissez des valeurs valides.",
+    "noResults": "Aucune ressource disponible.",
+    "yes": "Oui",
+    "no": "Non"
+  },
+  "marketplace": {
+    "title": "Catalogue des plugins",
+    "description": "Découvrez les plugins disponibles et gérez les installations de votre organisation.",
+    "browse": "Plugins disponibles",
+    "installations": "Plugins installés",
+    "configuration": "Configuration du plugin",
+    "backToInstalled": "Plugins installés",
+    "importPlugin": "Importer un plugin",
+    "archive": "Archive du plugin",
+    "chooseArchive": "Choisir un fichier ZIP",
+    "pendingArchives": "Soumissions en attente d’approbation",
+    "pendingArchivesDescription": "Ces archives sont en quarantaine. Leur installation devient possible après l’approbation de l’opérateur.",
+    "archiveDigest": "SHA-256",
+    "archiveHint": "Sélectionnez une archive ZIP de 512 Kio maximum avec plugin.json à la racine. Incluez les fichiers GOL et les ressources déclarées par le plugin.",
+    "quarantine": "Après approbation par l’opérateur, ce plugin sera disponible uniquement dans votre organisation. Le dépôt ne donne aucun droit et ne lance aucun code.",
+    "submitArchive": "Soumettre pour examen",
+    "invalidArchive": "Sélectionnez un fichier ZIP valide de 512 Kio maximum.",
+    "importFailed": "Registry a refusé le dépôt. Vérifiez le contenu de l’archive et vos droits.",
+    "submitted": "Archive transmise pour examen",
+    "close": "Fermer",
+    "search": "Rechercher des plugins",
+    "sortBy": "Trier par",
+    "ascending": "Nom (A–Z)",
+    "descending": "Nom (Z–A)",
+    "byPublisher": "Éditeur (A–Z)",
+    "byCategory": "Catégorie (A–Z)",
+    "filterOrigin": "Type d’éditeur",
+    "allOrigins": "Tous les éditeurs",
+    "categories": "Catégories",
+    "allCategories": "Toutes les catégories",
+    "results": "Résultats de recherche",
+    "resultCount": "Aucun plugin | {count} plugin | {count} plugins",
+    "display": "Affichage du catalogue",
+    "gridView": "Vue en grille",
+    "listView": "Vue en liste",
+    "noResults": "Aucun plugin correspondant",
+    "noInstallations": "Aucune installation correspondante",
+    "emptyDescription": "Ajustez votre recherche ou vos filtres pour afficher plus de résultats.",
+    "plugin": "Plugin",
+    "publisher": "Éditeur",
+    "version": "Version",
+    "versions": "Versions",
+    "status": "État",
+    "provenance": "Provenance",
+    "category": "Catégorie",
+    "compatibility": "Compatibilité",
+    "license": "Licence",
+    "approval": "Approbation des artefacts",
+    "approved": "Approuvé par l’opérateur",
+    "unapproved": "Approbation de l’opérateur en attente",
+    "capability": "Capacité",
+    "release": "Détails de la version",
+    "features": "Fonctionnalités",
+    "requirements": "Prérequis",
+    "permissions": "Autorisations demandées",
+    "dataCategories": "Accès aux données",
+    "destinations": "Services externes",
+    "requestedAccess": "Exigences d’accès",
+    "manageRequired": "La gestion de cette version nécessite les droits d’administration de l’organisation.",
+    "configurationRequired": "Configuration requise",
+    "configure": "Configuration",
+    "overview": "Vue d’ensemble",
+    "documentation": "Documentation",
+    "versionHistory": "Historique des versions",
+    "notDeclared": "Aucune information fournie",
+    "loading": "Chargement des plugins",
+    "unavailable": "Le catalogue des plugins est indisponible.",
+    "releaseUnavailable": "Cette version est indisponible pour votre organisation.",
+    "retry": "Réessayer",
+    "install": "Installer et activer",
+    "reactivate": "Réactiver",
+    "activate": "Activer le plugin",
+    "beginDeactivate": "Désactiver",
+    "deactivate": "Désactiver le plugin",
+    "confirmInstall": "Vérifier l’installation",
+    "confirmDeactivate": "Désactiver le plugin",
+    "confirmDescription": "Examinez les accès demandés avant d’activer cette version pour votre organisation.",
+    "deactivateDescription": "La désactivation retire l’extension et bloque les nouvelles opérations. L’historique est conservé.",
+    "approve": "J’approuve les accès indiqués pour cette version",
+    "state": {
+      "available": "Disponible",
+      "active": "Actif",
+      "disabled": "Désactivé",
+      "unapproved": "Approbation requise"
+    },
+    "origin": {
+      "official": "Officiel",
+      "third_party": "Tiers",
+      "community": "Communautaire"
+    },
+    "feedback": {
+      "activated": "Plugin activé.",
+      "deactivated": "Plugin désactivé.",
+      "stale": "Cette version a changé. Vérifiez la version actuelle et confirmez à nouveau.",
+      "failed": "Studio n’a pas pu confirmer le changement demandé. Vérifiez la version actuelle avant de réessayer.",
+      "updated": "Installation mise à jour.",
+      "saved": "Brouillon conservé jusqu’à la fermeture du catalogue ou au changement d’organisation."
+    },
+    "productTabs": {
+      "overview": "Vue d’ensemble",
+      "permissions": "Autorisations",
+      "versions": "Versions",
+      "inputs": "Entrées",
+      "outputs": "Sorties",
+      "dependencies": "Dépendances",
+      "installations": "Installations",
+      "changelog": "Historique des versions",
+      "releaseSections": "Sections de la version",
+      "releaseVersion": "Version {version}",
+      "resume": "Reprendre le brouillon",
+      "update": "Mettre à jour",
+      "edit": "Modifier l’installation",
+      "noInstallations": "Aucune version installée",
+      "actions": "Actions",
+      "currentVersion": "Affichée",
+      "viewVersion": "Voir la version {version}",
+      "input": "Entrée",
+      "inputFormat": "Format",
+      "savedValue": "Valeur enregistrée",
+      "required": "Obligatoire",
+      "notSet": "Non renseignée",
+      "yes": "Oui",
+      "no": "Non",
+      "inputType": {
+        "integer": "Entier",
+        "select": "Choix",
+        "boolean": "Oui ou non",
+        "text": "Texte"
+      },
+      "dependencyUnavailable": "Version indisponible"
+    },
+    "draft": {
+      "configure": "Configurer l’installation",
+      "edit": "Modifier l’installation",
+      "review": "Vérifier l’installation",
+      "saveDraft": "Enregistrer le brouillon",
+      "saveConfiguration": "Enregistrer la configuration",
+      "update": "Mettre à jour",
+      "activate": "Activer",
+      "back": "Retour",
+      "parameters": "Paramètres d’installation",
+      "dependencies": "Dépendances",
+      "outputs": "Résultats",
+      "dependencyUnavailable": "Indisponible pour cette installation",
+      "dependenciesRequired": "Activez les versions requises des dépendances avant de confirmer l’installation.",
+      "choose": "Choisir une valeur",
+      "configureHelp": "Renseignez les paramètres de votre organisation. Gardez les mots de passe et les clés d’API en dehors de ce formulaire.",
+      "noInputs": "Cette version ne comporte aucun paramètre d’installation.",
+      "reviewHelp": "Vérifiez la version sélectionnée, sa configuration et les accès qui lui seront accordés avant de confirmer.",
+      "requiredInput": "Saisissez une valeur pour ce paramètre obligatoire.",
+      "invalidInput": "Saisissez une valeur conforme aux exigences du paramètre.",
+      "invalid": "Vérifiez les paramètres d’installation avant de continuer.",
+      "noValue": "Aucune valeur",
+      "previousVersion": "Version précédente",
+      "newVersion": "Nouvelle version",
+      "before": "Avant",
+      "after": "Valeur proposée",
+      "changed": "Modifié",
+      "added": "Ajouté",
+      "removed": "Retiré",
+      "consent": "J’approuve ces paramètres et les autorisations de l’installation."
+    }
+  },
+  "pipeline": {
+    "plugins": {
+      "resourcesLoading": "Chargement des ressources disponibles…",
+      "resourcesError": "Impossible de charger les ressources. Vérifiez vos droits et réessayez.",
+      "retry": "Réessayer"
+    }
+  },
   "signatureSettings": {
     "method": "Source de la signature",
     "drawMethod": "Dessiner",
@@ -69,6 +280,17 @@
     }
   },
   "pengolo": {
+    "archivedDraft": {
+      "to": "À",
+      "cc": "Cc",
+      "bcc": "Cci"
+    },
+    "specialists": {
+      "contextName": "{plugin} — {context}",
+      "searchSkills": "Rechercher des compétences",
+      "noMatchingSkills": "Aucun résultat",
+      "missionExample": "Par exemple, comparez les sources disponibles et citez les éléments qui étayent chaque constat."
+    },
     "analysis": {
       "checks": "Vérifications au fil de la réponse",
       "issue": "Point examiné",
@@ -106,14 +328,6 @@
         "error": "Exécution interrompue. Vos messages publiés sont conservés."
       }
     },
-    "litigation": {
-      "label": "Branche du contentieux",
-      "general": "Projet général",
-      "administratif": "Contentieux administratif",
-      "judiciaire": "Contentieux civil",
-      "penal": "Procédure pénale",
-      "shareAttachments": "Communiquer toutes les pièces jointes de ce message à l’agent indépendant de la défense"
-    },
     "redaction": {
       "title": "Caviarder un document",
       "private": "L’original est traité sans être ajouté au chat ou à la bibliothèque ni envoyé à un modèle de langage.",
@@ -146,20 +360,7 @@
       "close": "Fermer le rapport"
     }
   },
-  "email": {
-    "signatureHelp": "Markdown et HTML sont pris en charge.",
-    "chat": {
-      "seeDetails": "Voir les détails",
-      "hideDetails": "Masquer les détails",
-      "sent": "Courriel envoyé"
-    }
-  },
-  "mcp": {
-    "emailReview": {
-      "title": "Vérifier le courriel préparé via MCP",
-      "reviewed": "J’ai vérifié l’expéditeur, les destinataires, le message et les pièces jointes.",
-      "send": "Approuver et envoyer",
-      "unavailable": "Ce brouillon est indisponible ou a été modifié. Demandez un nouveau lien de validation."
-    }
+  "actions": {
+    "retry": "Réessayer"
   }
 }

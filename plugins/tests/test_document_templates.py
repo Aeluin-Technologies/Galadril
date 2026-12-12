@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import galadril_plugins
-from galadril_plugins import PluginRegistry
+import galadril_plugins.law
+from galadril_plugin_runtime import PluginRegistry
 from pydantic import JsonValue, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -27,7 +27,7 @@ class PackagedTemplatesTest(unittest.TestCase):
     def test_piece_citations_accept_page_details_in_quote_attributions(
         self,
     ) -> None:
-        source = Path(galadril_plugins.__file__).parent / "law" / "latex"
+        source = Path(galadril_plugins.law.__file__).parent / "latex"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copyfile(
@@ -78,7 +78,7 @@ Autre extrait.
     def test_packaged_filings_compile_with_a_native_signature_field(
         self,
     ) -> None:
-        sources = Path(galadril_plugins.__file__).parent / "law" / "latex"
+        sources = Path(galadril_plugins.law.__file__).parent / "latex"
         for draft, field in (
             ("courrier", "galadril:sender"),
             ("memoire", "galadril:claimant"),
@@ -186,7 +186,7 @@ Autre extrait.
         self.assertEqual(template["entrypoint"], "main.tex")
         assets = template["assets"]
         assert isinstance(assets, list)
-        sources = Path(galadril_plugins.__file__).parent / "law" / "latex"
+        sources = Path(galadril_plugins.law.__file__).parent / "latex"
         paths: set[str] = set()
         for asset in assets:
             assert isinstance(asset, dict)
@@ -275,7 +275,7 @@ Autre extrait.
         "Requires Tectonic and qpdf",
     )
     def test_signature_fields_are_optional_named_and_empty(self) -> None:
-        sources = Path(galadril_plugins.__file__).parent / "law" / "latex"
+        sources = Path(galadril_plugins.law.__file__).parent / "latex"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copy2(sources / "recoursadmin.cls", root)
@@ -348,7 +348,6 @@ Autre extrait.
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             package = Path(directory) / "galadril_plugins"
-            shutil.copytree(Path(galadril_plugins.__file__).parent, package)
             shutil.copytree(
                 Path(__file__).parent / "fixtures/fixture", package / "fixture"
             )
@@ -358,7 +357,7 @@ Autre extrait.
                     "-c",
                     """
 import sys
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
 inventory = [
     entry for entry in PluginRegistry.discover().document_templates()
     if entry['plugin_id'] == 'fixture'

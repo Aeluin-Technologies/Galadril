@@ -547,6 +547,7 @@ async fn assert_resource_resolver_requires_a_compiled_transfer(
                 desired_state: proto::ExecutableCapabilityState::Active.into(),
                 expected_activation_revision: None,
                 actor_id: "test".into(),
+                ..Default::default()
             },
         )
         .await?;
@@ -583,6 +584,7 @@ async fn assert_protected_resource_role(
             desired_state: to.into(),
             expected_activation_revision: expected,
             actor_id: "test".into(),
+            ..Default::default()
         }
     };
     let active = client
@@ -1152,6 +1154,7 @@ async fn grpc_executable_activation_and_revocation_survive_a_registry_restart()
             desired_state: to.into(),
             expected_activation_revision,
             actor_id: "authorized-test-principal".into(),
+            ..Default::default()
         }
     };
 

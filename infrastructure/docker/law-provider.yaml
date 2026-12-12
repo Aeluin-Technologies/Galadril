@@ -1,0 +1,9 @@
+# Optional legal provider; the shared workspace MCP runs without these credentials.
+services:
+  mcp:
+    image: ${GALADRIL_LAW_MCP_IMAGE:-ghcr.io/aeluin-technologies/galadril-plugin-law-mcp:latest}
+    environment:
+      GALADRIL_PLUGIN_ALLOWLIST: law
+      MCP_NAMESPACES: '[{"provider":"workspace+law.mcp.research@0.3.0","capability_id":"core.mcp.workspace","path":"/","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt"],"request_body_limit":1048576},{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/workspace/mcp","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt-workspace"],"request_body_limit":1048576},{"provider":"law.mcp.research@0.3.0","capability_id":"law.mcp.research","path":"/law/mcp","scopes":["legal:read"],"clients":["galadril-mcp-chatgpt-law"]}]'
+      LIBREJUSTICE_API_KEY: ${LIBREJUSTICE_API_KEY:-}
+      LAW_PISTE_API_KEY: ${LAW_PISTE_API_KEY:-}

@@ -14,12 +14,10 @@ from pydantic import (
     model_validator,
 )
 
-_METADATA_FIELDS = {"recipient": "recipients", "account": "account_id"}
-
 
 class BusinessCondition(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    field: Literal["sender", "recipient", "subject", "body", "account"]
+    field: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     operator: Literal["equals", "contains", "starts_with", "not_equals"]
     value: str = Field(min_length=1, max_length=2048)
     _normalized: str = PrivateAttr(default="")
@@ -75,9 +73,15 @@ class ConditionParams(BaseModel):
             if condition.field == "body":
                 actual = raw.get("content")
             else:
-                key = _METADATA_FIELDS.get(condition.field, condition.field)
+                fields = (
+                    metadata.get("condition_fields_v1")
+                    if isinstance(metadata, dict)
+                    else None
+                )
                 actual = (
-                    metadata.get(key) if isinstance(metadata, dict) else None
+                    fields.get(condition.field)
+                    if isinstance(fields, dict)
+                    else None
                 )
             if not condition.matches(actual):
                 return False

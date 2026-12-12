@@ -310,9 +310,9 @@ class GatewayGolClient:
                 for effect in effects
             )
             if remote_effect is None and any(
-                effect.mail_attachment is not None for effect in checked
+                effect.related_resource is not None for effect in checked
             ):
-                raise GolDenied("Mail attachment requires remote completion")
+                raise GolDenied("Related resource requires remote completion")
             for effect in checked:
                 if effect.operation in {"write", "execute"} and (
                     effect.proposal is None or not effect.instance_id

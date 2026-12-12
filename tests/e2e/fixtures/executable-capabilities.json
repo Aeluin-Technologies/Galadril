@@ -1,0 +1,82 @@
+{
+  "capabilities": [
+    {
+      "capability_id": "signalprobe.algorithm.count",
+      "capability_version": "7.2.1",
+      "capability_binding": {
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "projection_version": 1,
+        "input_path": "data",
+        "output_key": "words"
+      },
+      "marketplace": {
+        "name": "Signalprobe",
+        "description": "Count words with a tenant probe.",
+        "publisher": "Galadril test fixture",
+        "origin": "official",
+        "configurationRequired": true,
+        "installation": {
+          "version": 1,
+          "inputs": [
+            {
+              "id": "batch",
+              "label": "Batch size",
+              "type": "integer",
+              "required": true,
+              "min": 1,
+              "max": 50
+            },
+            {
+              "id": "mode",
+              "label": "Mode",
+              "type": "select",
+              "required": true,
+              "options": [
+                "Daily",
+                "Hourly"
+              ]
+            }
+          ],
+          "dependencies": [],
+          "outputs": [
+            "Word count report"
+          ]
+        }
+      },
+      "frontend": {
+        "version": 1,
+        "permission": "manage",
+        "actions": [],
+        "entries": [
+          {
+            "id": "signalprobe-count",
+            "kind": "settings",
+            "title": "Signalprobe settings",
+            "description": "Configuration for a tenant probe.",
+            "route": "/extensions/signalprobe"
+          }
+        ]
+      }
+    },
+    {
+      "capability_id": "private_probe.algorithm.count",
+      "capability_version": "1.0.0",
+      "capability_binding": {
+        "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "projection_version": 1,
+        "input_path": "data",
+        "output_key": "words"
+      },
+      "tenant_archive": {
+        "tenant_id": "debug_tenant",
+        "sha256": "fa8b804d401814d118e0b67f6932a69f32c0b6d8a6bceb966372928db0cd6272"
+      },
+      "marketplace": {
+        "name": "Private count",
+        "description": "Private observation counter.",
+        "publisher": "Tenant lab",
+        "origin": "community"
+      }
+    }
+  ]
+}

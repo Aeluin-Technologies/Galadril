@@ -142,7 +142,7 @@ async fn mail_notification_commits_only_the_admitted_avro_message()
         ),
         (
             "email.avsc",
-            include_str!("../../../../../../schemas/avro/email.avsc"),
+            include_str!("../../../../../../plugins/utils/src/galadril_plugins/utils/email.avsc"),
         ),
     ]
     .into_iter()

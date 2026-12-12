@@ -9,8 +9,11 @@ import ssl
 import tempfile
 import threading
 import unittest
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast, override
 from unittest.mock import patch
 
 import httpx
@@ -27,12 +30,13 @@ from galadril_plugins.utils.models import (
 from galadril_plugins.utils.service import MailService, Operation
 from galadril_plugins.utils.store import MailError, MailStore
 from galadril_plugins.utils.transport import MailTransport
-from pydantic import SecretStr
+from pydantic import SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
 
 RAW = b"From: alice@example.org\r\nTo: me@example.org\r\nDate: Fri, 23 Oct 2026 12:00:00 +0000\r\nMessage-ID: <question@example.org>\r\nSubject: Delivery date\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nWhen will this ship?\r\n"
 DELIVERIES: list[bytes] = []
+_IPV4_ADDRESS = TypeAdapter(tuple[str, int])
 
 
 class TLSMailServer(socketserver.ThreadingTCPServer):
@@ -48,9 +52,28 @@ class TLSMailServer(socketserver.ThreadingTCPServer):
         super().__init__(("127.0.0.1", 0), handler)
 
     def get_request(self) -> tuple[ssl.SSLSocket, tuple[str, int]]:
-        stream, address = super().get_request()
+        request = super().get_request()
+        stream = request[0]
+        address = _IPV4_ADDRESS.validate_python(
+            cast(object, request[1]), strict=True
+        )
         stream.settimeout(10)
         return self.context.wrap_socket(stream, server_side=True), address
+
+    def endpoint(self) -> tuple[str, int]:
+        """Return the localhost IPv4 endpoint selected by the kernel."""
+        return _IPV4_ADDRESS.validate_python(self.server_address, strict=True)
+
+
+class FixtureMailService(MailService):
+    """Use the test inference transport while exercising real TLS mail sockets."""
+
+    client: httpx.AsyncClient
+
+    @override
+    @asynccontextmanager
+    async def http(self) -> AsyncGenerator[httpx.AsyncClient, None]:
+        yield self.client
 
 
 class IMAPHandler(socketserver.StreamRequestHandler):
@@ -177,9 +200,9 @@ class MailEndToEnd(unittest.TestCase):
             ) -> socket.socket:
                 host, port = address
                 mapped = (
-                    imap.server_address
+                    imap.endpoint()
                     if port == 993
-                    else smtp.server_address
+                    else smtp.endpoint()
                     if port == 465
                     else (host, port)
                 )
@@ -213,7 +236,7 @@ class MailEndToEnd(unittest.TestCase):
                         model="local", skill_ids=(), mode="approval"
                     ),
                 )
-                service = MailService(
+                service = FixtureMailService(
                     store,
                     MailTransport(("127.0.0.0/8", "::1/128")),
                     "x" * 48,
@@ -223,7 +246,7 @@ class MailEndToEnd(unittest.TestCase):
                 service.gateway = "http://gateway"
 
                 def inference(request: httpx.Request) -> httpx.Response:
-                    if request.url.path == "/internal/utils/authorize":
+                    if request.url.path == "/internal/extensions/v1/authorize":
                         return httpx.Response(200, json={"active": True})
                     return httpx.Response(
                         200,
@@ -238,7 +261,7 @@ class MailEndToEnd(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(inference)
                 ) as client:
-                    service._http = client
+                    service.client = client
                     await service.operate(
                         actor, Operation(operation="sync", account=identifier)
                     )
@@ -255,7 +278,11 @@ class MailEndToEnd(unittest.TestCase):
                         Operation(
                             operation="generate",
                             account=identifier,
-                            message=store.messages(actor, identifier)[0]["id"],
+                            message=json_at(
+                                store.messages(actor, identifier)[0],
+                                "id",
+                                expected=str,
+                            ),
                         ),
                     )
                     drafts = store.drafts(actor, identifier)

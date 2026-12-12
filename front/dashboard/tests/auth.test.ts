@@ -107,7 +107,7 @@ test("email settings support shell renewal without exposing mail or OAuth APIs",
   assert.equal(isDashboardDocument("/settings/email"), true);
   assert.equal(isPublicRoute("/settings/email"), false);
   assert.equal(isDashboardDocument("/settings/email/_payload.json"), false);
-  assert.equal(isDashboardDocument("/internal/utils/authorize"), false);
+  assert.equal(isDashboardDocument("/internal/extensions/v1/authorize"), false);
 });
 
 test("translation assets load before login without opening protected routes", () => {
@@ -269,17 +269,23 @@ test("personal settings expose optional ChatGPT connection without an administra
     new URL("../app/components/Navbar/Account.vue", import.meta.url),
     "utf8",
   );
+  const marketplace = await readFile(
+    new URL("../app/pages/marketplace.vue", import.meta.url),
+    "utf8",
+  );
   assert.equal(isPublicRoute("/settings/user"), false);
   assert.doesNotMatch(settings, /middleware:.*administrator/);
   assert.match(settings, /administration\.copy\.user_settings/);
   assert.match(settings, /<AiOpenaiAccount/);
-  assert.match(settings, /<EmailWorkspace[^>]*\bembedded/);
+  assert.doesNotMatch(
+    settings,
+    /EmailWorkspace|utils\.input|\/settings\/email|\$extensionUi|<ExtensionHost/,
+  );
   assert.match(settings, /<SettingsNavigation/);
-  assert.match(settings, /id: "email"/);
   assert.match(settings, /id: "oauth"/);
   assert.match(settings, /route\.hash/);
-  assert.match(settings, /v-if="activeSection === 'email'"/);
   assert.match(settings, /v-else[\s\S]*?<AiOpenaiAccount/);
+  assert.match(marketplace, /<ExtensionHost/);
   assert.match(account, /to="\/settings\/user#account"/);
   assert.doesNotMatch(account, /to="\/settings\/email"/);
 });

@@ -1,4 +1,6 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":image_runfiles.bzl", "image_runfiles")
 load(":vision_plugin_closure.bzl", "vision_plugin_closure_test")
 
 sh_test(
@@ -39,3 +41,77 @@ vision_plugin_closure_test(
     name = "vision_ray_onnx_gpu_worker_plugin_closure_test",
     target_under_test = "//platform/vision/scientific_worker:ray_onnx_gpu_worker",
 )
+
+vision_plugin_closure_test(
+    name = "scribe_plugin_closure_test",
+    scientific = False,
+    target_under_test = "//machine-learning/scribe/python/galadril_scribe:server",
+)
+
+vision_plugin_closure_test(
+    name = "mcp_plugin_closure_test",
+    scientific = False,
+    target_under_test = "//services/mcp:server",
+)
+
+py_test(
+    name = "core_inventory_test",
+    srcs = ["core_inventory_test.py"],
+    legacy_create_init = False,
+    deps = ["//platform/plugin_runtime"],
+)
+
+vision_plugin_closure_test(
+    name = "gateway_plugin_closure_test",
+    scientific = False,
+    target_under_test = "//services/gateway:gateway",
+)
+
+vision_plugin_closure_test(
+    name = "registry_plugin_closure_test",
+    scientific = False,
+    target_under_test = "//services/registry:registry",
+)
+
+vision_plugin_closure_test(
+    name = "intake_plugin_closure_test",
+    scientific = False,
+    target_under_test = "//services/intake:intake",
+)
+
+_INVENTORY_IMAGES = [
+    ("studio", "//front/dashboard:image_amd64", "studio"),
+    ("gateway", "//services/gateway:linux", "core"),
+    ("intake", "//services/intake:linux", "core"),
+    ("registry", "//services/registry:linux", "core"),
+    ("mcp", "//services/mcp:service_linux", "core"),
+    ("scribe", "//machine-learning/scribe/python/galadril_scribe:linux", "core"),
+    ("vision", "//platform/vision/rust:local_linux", "core"),
+    ("vision_ingress", "//platform/vision/rust:ingress_linux", "core"),
+    ("law", "//plugins:law_mcp_linux", "law"),
+    ("utils", "//plugins:service_linux", "utils"),
+]
+
+[
+    image_runfiles(
+        name = name + "_layout",
+        image = image,
+        testonly = True,
+    )
+    for name, image, _ in _INVENTORY_IMAGES
+]
+
+[
+    py_test(
+        name = name + "_image_inventory_test",
+        size = "large",
+        srcs = ["image_inventory_test.py"],
+        args = [expected],
+        data = [":" + name + "_layout"],
+        legacy_create_init = False,
+        main = "image_inventory_test.py",
+        tags = ["image-layout"],
+        deps = ["@pip//pydantic"],
+    )
+    for name, _, expected in _INVENTORY_IMAGES
+]

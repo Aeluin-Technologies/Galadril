@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.ingestion import IngestionSettings
+from galadril_plugin_runtime.ingestion import IngestionSettings
 from galadril_plugins.utils.mime import parse_message
 from galadril_plugins.utils.models import (
     Attachment,
@@ -90,18 +90,18 @@ class ServiceSecurity(unittest.TestCase):
                         remaining -= chunk_size
 
                 headers = {
-                    "x-utils-key": service.key,
-                    "x-utils-tenant": "mail-tenant",
-                    "x-utils-user": "reader",
+                    "x-extension-key": service.key,
+                    "x-extension-tenant": "mail-tenant",
+                    "x-extension-user": "reader",
                 }
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=create_app(service)),
                     base_url="http://utils",
                 ) as client:
                     for missing in (
-                        "x-utils-key",
-                        "x-utils-tenant",
-                        "x-utils-user",
+                        "x-extension-key",
+                        "x-extension-tenant",
+                        "x-extension-user",
                     ):
                         with self.subTest(missing=missing):
                             response = await client.post(
@@ -283,9 +283,9 @@ class ServiceSecurity(unittest.TestCase):
                             "/operation",
                             json=operation,
                             headers={
-                                "x-utils-key": "k" * 40,
-                                "x-utils-tenant": "t",
-                                "x-utils-user": "reader",
+                                "x-extension-key": "k" * 40,
+                                "x-extension-tenant": "t",
+                                "x-extension-user": "reader",
                             },
                         )
                         self.assertEqual(response.status_code, 403)
@@ -423,9 +423,9 @@ class ServiceSecurity(unittest.TestCase):
                     base_url="http://utils",
                 ) as client:
                     headers = {
-                        "x-utils-key": "k" * 48,
-                        "x-utils-tenant": "t",
-                        "x-utils-user": "owner",
+                        "x-extension-key": "k" * 48,
+                        "x-extension-tenant": "t",
+                        "x-extension-user": "owner",
                     }
                     body = {"operation": "discover", "domain": "example.org"}
                     self.assertEqual(
@@ -462,7 +462,7 @@ class ServiceSecurity(unittest.TestCase):
                                 "/operation",
                                 headers={
                                     **headers,
-                                    "x-utils-delegated": "true",
+                                    "x-extension-delegated": "true",
                                 },
                                 json=body,
                             )
@@ -850,6 +850,23 @@ class ServiceSecurity(unittest.TestCase):
 
                 envelope = _JSON.validate_json(stored_json)
                 self.assertEqual(
+                    json_at(envelope, "resource_links"),
+                    {
+                        "version": 1,
+                        "primary_name": message_name,
+                        "secondary": [
+                            {
+                                "key": attachment_key,
+                                "name": attachment_name,
+                                "sha256": hashlib.sha256(
+                                    attachment_bytes
+                                ).hexdigest(),
+                                "media_type": "text/plain",
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(
                     len(json_at(envelope, "content", expected=str)), 5000
                 )
                 self.assertEqual(
@@ -937,7 +954,7 @@ class ServiceSecurity(unittest.TestCase):
 
                 def verify_owner(request: httpx.Request) -> httpx.Response:
                     self.assertEqual(
-                        request.url.path, "/internal/utils/authorize"
+                        request.url.path, "/internal/extensions/v1/authorize"
                     )
                     self.assertEqual(
                         Principal.model_validate_json(request.content), owner
@@ -991,9 +1008,9 @@ class ServiceSecurity(unittest.TestCase):
                         403,
                     )
                     headers = {
-                        "x-utils-key": "k" * 48,
-                        "x-utils-tenant": "t",
-                        "x-utils-user": "owner",
+                        "x-extension-key": "k" * 48,
+                        "x-extension-tenant": "t",
+                        "x-extension-user": "owner",
                     }
                     created = await api.post(
                         "/operation",
@@ -1021,7 +1038,7 @@ class ServiceSecurity(unittest.TestCase):
                     )
                     self.assertNotIn("private-user", listing.text)
                     self.assertNotIn("private-value", listing.text)
-                    headers["x-utils-user"] = "pipeline-viewer"
+                    headers["x-extension-user"] = "pipeline-viewer"
                     self.assertEqual(
                         (
                             await api.post(
@@ -1045,7 +1062,7 @@ class ServiceSecurity(unittest.TestCase):
                         ).status_code,
                         422,
                     )
-                    headers["x-utils-user"] = "owner"
+                    headers["x-extension-user"] = "owner"
                     result = await api.post(
                         "/operation",
                         headers=headers,
@@ -1059,7 +1076,7 @@ class ServiceSecurity(unittest.TestCase):
                     self.assertIn("no-store", result.headers["cache-control"])
                     delegated = await api.post(
                         "/operation",
-                        headers={**headers, "x-utils-delegated": "true"},
+                        headers={**headers, "x-extension-delegated": "true"},
                         json={"operation": "accounts"},
                     )
                     self.assertEqual(delegated.status_code, 403)
@@ -1126,7 +1143,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
             def respond(request: httpx.Request) -> httpx.Response:
                 body = _JSON_OBJECT.validate_json(request.content)
                 data: dict[str, JsonValue] = {"active": True}
-                if body.get("account_id"):
+                if body.get("resource_id"):
                     data["pipelines"] = [
                         {
                             "pipeline_id": "mail",
@@ -1222,7 +1239,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
 
             def respond(request: httpx.Request) -> httpx.Response:
                 requests.append(request.url.path)
-                if request.url.path == "/internal/utils/authorize":
+                if request.url.path == "/internal/extensions/v1/authorize":
                     return httpx.Response(200, json={"active": True})
                 raise AssertionError(
                     "A template must not invoke Scribe or SMTP"

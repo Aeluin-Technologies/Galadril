@@ -1,4 +1,4 @@
-# Optional legal provider; the shared workspace MCP runs without these credentials.
+# Add after law-provider.yaml for file-based PISTE credentials.
 services:
   mcp:
     environment:

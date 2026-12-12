@@ -1,0 +1,488 @@
+"""Verify that frontend release metadata stays inside its approved contract."""
+
+import base64
+import hashlib
+import json
+import string
+import struct
+import zlib
+from pathlib import Path
+from random import Random
+
+import pytest
+from galadril_plugin_runtime.frontend_package import main, package_frontend
+from galadril_plugin_sdk import (
+    FrontendDescriptor,
+    MarketplaceDescriptor,
+    MarketplaceInstallation,
+    PluginManifest,
+)
+from pydantic import ValidationError
+
+_CAPABILITY = "fixture.algorithm.sample"
+
+
+def _manifest(frontend: dict[str, object]) -> dict[str, object]:
+    return {
+        "id": "fixture",
+        "version": "1.0.0",
+        "capabilities": [
+            {
+                "id": _CAPABILITY,
+                "plugin_id": "fixture",
+                "plugin_version": "1.0.0",
+                "kind": "algorithm",
+                "targets": ["pipeline"],
+                "step_type": "algorithm",
+                "name": "Sample data",
+                "description": "Sample neutral data.",
+                "parameters_schema": {"type": "object"},
+            }
+        ],
+        "bindings": {
+            _CAPABILITY: {"pipeline": "galadril_plugins.fixture.Factory"}
+        },
+        "frontend": frontend,
+    }
+
+
+def _descriptor(**entry: object) -> dict[str, object]:
+    return {
+        "version": 1,
+        "permission": "view",
+        "actions": ["save"],
+        "entries": [
+            {
+                "id": "sample",
+                "kind": "settings",
+                "title": "Sample settings",
+                "route": "/settings/sample",
+                "aliases": ["/extensions/sample/:reference"],
+                "action": "save",
+                "fields": [
+                    {"id": "label", "label": "Label", "type": "text"},
+                    {"id": "secret", "label": "Secret", "type": "password"},
+                ],
+                **entry,
+            }
+        ],
+    }
+
+
+def test_local_route_survives_roundtrip() -> None:
+    random = Random(82)
+    alphabet = string.ascii_lowercase + string.digits + "_-"
+    for tail_length in range(64):
+        segment = random.choice(string.ascii_lowercase) + "".join(
+            random.choices(alphabet, k=tail_length)
+        )
+        route = f"/extensions/{segment}/:resource"
+        descriptor = FrontendDescriptor.model_validate(_descriptor(route=route))
+        decoded = FrontendDescriptor.model_validate_json(
+            descriptor.model_dump_json()
+        )
+        assert decoded == descriptor
+        (entry,) = decoded.entries
+        assert entry.route == route
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "https://example.test/config",
+        "//example.test",
+        "/extensions/../settings",
+        "/extensions/%2e%2e",
+        "/extensions/part?secret=true",
+        "/extensions/part#secret",
+        "/extensions/part/:id/:id",
+        "/extensions/part\\outside",
+        "/extensions/Part",
+        "/settings/other",
+        "/settings/sso",
+        "/extensions/account",
+        "/mail/sample",
+    ],
+)
+def test_rejects_ambiguous_routes(route: str) -> None:
+    for candidate in (_descriptor(route=route), _descriptor(aliases=[route])):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(candidate)
+
+
+def test_neutral_release_owns_the_settings_entry() -> None:
+    source = _manifest({_CAPABILITY: _descriptor()})
+    manifest = PluginManifest.model_validate(source)
+    declared = manifest.frontend[_CAPABILITY]
+    assert package_frontend(manifest, _CAPABILITY) == declared
+    assert declared.model_dump(mode="json", exclude_none=True) == json.loads(
+        declared.model_dump_json(exclude_none=True)
+    )
+    with pytest.raises(ValidationError, match="owned"):
+        PluginManifest.model_validate(
+            _manifest({"other.algorithm.sample": _descriptor()})
+        )
+
+
+def test_studio_settings_cannot_be_shadowed() -> None:
+    with pytest.raises(ValidationError, match="Protected frontend route"):
+        FrontendDescriptor.model_validate(
+            _descriptor(id="sso", route="/settings/sso")
+        )
+
+
+def test_alias_cannot_shadow_the_same_route_pattern() -> None:
+    with pytest.raises(ValidationError, match="Repeated frontend route"):
+        FrontendDescriptor.model_validate(
+            _descriptor(
+                route="/extensions/sample/:id",
+                aliases=["/extensions/sample/:name"],
+            )
+        )
+
+
+def test_packaged_neutral_manifest_renders_declarative_approval(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixture_path = Path(__file__).parent / "fixtures/fixture/plugin.json"
+    main([str(fixture_path), "fixture.algorithm.count"])
+    descriptor = FrontendDescriptor.model_validate_json(capsys.readouterr().out)
+    (entry,) = descriptor.entries
+    assert entry.route == "/settings/sample-counter"
+    assert entry.kind == "settings"
+
+
+def test_requires_every_entry_action_to_be_declared() -> None:
+    with pytest.raises(ValidationError, match="undeclared action"):
+        FrontendDescriptor.model_validate(_descriptor(action="different"))
+
+
+def test_resource_actions_and_result_labels_round_trip() -> None:
+    field = {
+        "id": "choice",
+        "label": "Choose a resource",
+        "type": "resource",
+        "optionsAction": "resource_options",
+    }
+    descriptor = _descriptor(
+        fields=[field],
+        actionLabel="Apply selection",
+        results=[{"id": "name", "label": "Resource name"}],
+    )
+    with pytest.raises(ValidationError, match="undeclared action"):
+        FrontendDescriptor.model_validate(descriptor)
+
+    descriptor["actions"] = ["save", "resource_options"]
+    contract = FrontendDescriptor.model_validate(descriptor)
+    encoded = contract.model_dump_json(by_alias=True)
+    assert '"optionsAction":"resource_options"' in encoded
+    assert '"actionLabel":"Apply selection"' in encoded
+    assert FrontendDescriptor.model_validate_json(encoded) == contract
+
+    field["id"] = "operation"
+    with pytest.raises(ValidationError, match="reserved frontend identifier"):
+        FrontendDescriptor.model_validate(descriptor)
+
+
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        _descriptor(renderer="trusted_module"),
+        {**_descriptor(), "artifact_sha256": "a" * 64},
+        _descriptor(html="<form>"),
+        _descriptor(
+            fields=[
+                {
+                    "id": "name",
+                    "type": "text",
+                    "label": "Name",
+                    "onclick": "run",
+                }
+            ]
+        ),
+        _descriptor(title="Remote form https://example.test"),
+    ],
+)
+def test_rejects_executable_or_external_presentation(
+    descriptor: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(descriptor)
+
+
+def test_credential_actions_require_separate_host_prompt() -> None:
+    opening = {
+        "id": "config",
+        "kind": "page",
+        "title": "Configure",
+        "target": "credential",
+    }
+    credential = {
+        "id": "credential",
+        "kind": "modal",
+        "title": "Password",
+        "action": "save",
+        "fields": [{"id": "password", "type": "password", "label": "Password"}],
+    }
+    descriptor = {**_descriptor(), "entries": [opening, credential]}
+    FrontendDescriptor.model_validate(descriptor)
+    with pytest.raises(ValidationError, match="Invalid frontend child"):
+        FrontendDescriptor.model_validate(
+            {
+                **descriptor,
+                "entries": [
+                    {**opening, "children": ["credential"]},
+                    credential,
+                ],
+            }
+        )
+    with pytest.raises(ValidationError, match="requires an explicit action"):
+        FrontendDescriptor.model_validate(
+            {**descriptor, "entries": [opening, {**credential, "action": None}]}
+        )
+
+
+def test_rejects_undeclared_projected_conditions_and_cycles() -> None:
+    source = {
+        "id": "catalog",
+        "kind": "page",
+        "title": "Catalog",
+        "target": "details",
+        "results": [{"id": "can_edit", "label": "Can edit", "hidden": True}],
+    }
+    target = {
+        "id": "details",
+        "kind": "resource",
+        "title": "Details",
+        "when": {"field": "can_edit", "equals": True},
+    }
+    descriptor = {**_descriptor(), "entries": [source, target]}
+    FrontendDescriptor.model_validate(descriptor)
+    with pytest.raises(ValidationError, match="visibility condition"):
+        FrontendDescriptor.model_validate(
+            {**descriptor, "entries": [{**source, "results": []}, target]}
+        )
+    with pytest.raises(ValidationError, match="Cyclic frontend layout"):
+        FrontendDescriptor.model_validate(
+            {**descriptor, "entries": [source, {**target, "target": "catalog"}]}
+        )
+
+
+def _chunk(code: bytes, data: bytes = b"") -> bytes:
+    return (
+        len(data).to_bytes(4, "big")
+        + code
+        + data
+        + (zlib.crc32(code + data) & 0xFFFFFFFF).to_bytes(4, "big")
+    )
+
+
+def _square_png(width: int, height: int) -> bytes:
+    """Create one validated grayscale pixel or an oversized raster header."""
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", header)
+        + _chunk(b"IDAT", zlib.compress(b"\x00\x80"))
+        + _chunk(b"IEND")
+    )
+
+
+def _marketplace(image: bytes) -> dict[str, object]:
+    return {
+        "name": "Sample",
+        "description": "Count records.",
+        "publisher": "Fixture publisher",
+        "origin": "community",
+        "configurationRequired": True,
+        "dataCategories": ["Observations"],
+        "illustrations": [
+            {
+                "sha256": hashlib.sha256(image).hexdigest(),
+                "alt": "Preview",
+                "png": base64.b64encode(image).decode("ascii"),
+            }
+        ],
+    }
+
+
+def test_marketplace_validates_operator_metadata_and_inline_png() -> None:
+    pixel = _square_png(1, 1)
+    descriptor = MarketplaceDescriptor.model_validate(_marketplace(pixel))
+    encoded = descriptor.model_dump_json()
+    assert '"configurationRequired":true' in encoded
+    assert '"dataCategories":["Observations"]' in encoded
+    assert MarketplaceDescriptor.model_validate_json(encoded) == descriptor
+    with pytest.raises(ValidationError, match="PNG signature or dimensions"):
+        MarketplaceDescriptor.model_validate(_marketplace(_square_png(769, 1)))
+    with pytest.raises(ValidationError, match="PNG structure"):
+        MarketplaceDescriptor.model_validate(_marketplace(pixel[:-12]))
+    with pytest.raises(ValidationError, match="frontend text"):
+        MarketplaceDescriptor.model_validate(
+            {**_marketplace(pixel), "readme": "Guide <a href='https://e.test'>"}
+        )
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        MarketplaceDescriptor.model_validate(
+            {**_marketplace(pixel), "url": "https://e.test"}
+        )
+
+
+def _installation() -> dict[str, object]:
+    return {
+        "version": 1,
+        "inputs": [
+            {
+                "id": "batch",
+                "label": "Batch size",
+                "type": "integer",
+                "required": True,
+                "min": 1,
+                "max": 50,
+            },
+            {
+                "id": "mode",
+                "label": "Mode",
+                "type": "select",
+                "required": True,
+                "options": ["Daily", "Hourly"],
+            },
+            {
+                "id": "include_summary",
+                "label": "Include summary",
+                "type": "boolean",
+                "required": False,
+            },
+            {
+                "id": "display_name",
+                "label": "Display name",
+                "type": "text",
+                "required": False,
+            },
+        ],
+        "dependencies": [
+            {"capabilityId": "fixture.input.records", "version": "1.0.0"}
+        ],
+        "outputs": ["Observation report"],
+    }
+
+
+def test_installation_parameters_round_trip_with_marketplace() -> None:
+    wire = {**_marketplace(_square_png(1, 1)), "installation": _installation()}
+    marketplace = MarketplaceDescriptor.model_validate(wire)
+    encoded = marketplace.model_dump_json(exclude_none=True)
+    assert '"capabilityId":"fixture.input.records"' in encoded
+    decoded = MarketplaceDescriptor.model_validate_json(encoded)
+    assert decoded == marketplace
+    schema = decoded.installation
+    assert schema is not None
+    assert schema.validate_parameters({"batch": 42, "mode": "Daily"}) == {
+        "batch": 42,
+        "mode": "Daily",
+    }
+    configured = {
+        "batch": 42,
+        "mode": "Daily",
+        "include_summary": False,
+        "display_name": "Weather",
+    }
+    assert schema.validate_parameters(configured) == configured
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"batch": 42},
+        {"batch": True, "mode": "Daily"},
+        {"batch": 42.0, "mode": "Daily"},
+        {"batch": 99, "mode": "Daily"},
+        {"batch": 42, "mode": "daily"},
+        {"batch": 42, "mode": "Daily", "include_summary": 0},
+        {"batch": 42, "mode": "Daily", "display_name": "é" * 65},
+        {"batch": 42, "mode": "Daily", "display_name": "<em>Sample</em>"},
+        {"batch": 42, "mode": "Daily", "api_key": "unknown"},
+    ],
+)
+def test_rejects_parameters_outside_installation_contract(
+    values: dict[str, object],
+) -> None:
+    schema = MarketplaceInstallation.model_validate(_installation())
+    with pytest.raises(ValueError):
+        schema.validate_parameters(values)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"id": "_broken"},
+        {"id": "too-long"},
+        {"id": "prototype"},
+        {"id": "provider_password"},
+        {"id": "client_secret"},
+        {"required": "true"},
+        {"min": True},
+        {"min": 51},
+        {"max": 1_000_001},
+        {"type": "boolean"},
+        {"default": 20},
+    ],
+)
+def test_rejects_invalid_installation_input(
+    overrides: dict[str, object],
+) -> None:
+    input_schema = {
+        "id": "batch",
+        "label": "Batch size",
+        "type": "integer",
+        "required": True,
+        "min": 1,
+        "max": 50,
+    }
+    with pytest.raises(ValidationError):
+        MarketplaceInstallation.model_validate(
+            {**_installation(), "inputs": [{**input_schema, **overrides}]}
+        )
+
+
+def test_installation_dependencies_are_exact_and_unique() -> None:
+    source = _installation()
+    dependency = {"capabilityId": "fixture.input.records", "version": "1.0.0"}
+    rejected_documents: tuple[dict[str, object], ...] = (
+        {
+            **source,
+            "dependencies": [dependency, {**dependency, "version": "2.0.0"}],
+        },
+        {**source, "dependencies": [{**dependency, "version": "*"}]},
+        {
+            **source,
+            "dependencies": [
+                {"id": "fixture.input.records", "version": "1.0.0"}
+            ],
+        },
+        {"version": 1, "inputs": [], "dependencies": [], "outputs": []},
+        {
+            "version": 1,
+            "inputs": [],
+            "dependencies": [
+                {"capabilityId": "fixture.input.records", "version": "1.0.0"}
+            ],
+        },
+    )
+    for rejected in rejected_documents:
+        with pytest.raises(ValidationError):
+            MarketplaceInstallation.model_validate(rejected)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize(
+    "action", ["consent_begin", "consent_complete", "consent_providers"]
+)
+def test_reserved_consent_actions_cannot_be_bound_to_fields(
+    action: str,
+) -> None:
+    descriptor = _descriptor(action=action)
+    descriptor["actions"] = [action]
+    with pytest.raises(ValidationError, match="Host consent"):
+        FrontendDescriptor.model_validate(descriptor)

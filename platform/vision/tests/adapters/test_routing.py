@@ -416,8 +416,10 @@ def test_business_conditions_require_both_recipient_and_subject_without_payload_
                 "record": {
                     "raw_payload": {
                         "metadata": {
-                            "recipients": ["support@example.org"],
-                            "subject": "Invoice 42",
+                            "condition_fields_v1": {
+                                "recipient": ["support@example.org"],
+                                "subject": ["Invoice 42"],
+                            }
                         }
                     }
                 }
@@ -433,8 +435,10 @@ def test_business_conditions_require_both_recipient_and_subject_without_payload_
                 "record": {
                     "raw_payload": {
                         "metadata": {
-                            "recipients": ["other@example.org"],
-                            "subject": "Invoice 42",
+                            "condition_fields_v1": {
+                                "recipient": ["other@example.org"],
+                                "subject": ["Invoice 42"],
+                            }
                         }
                     }
                 }

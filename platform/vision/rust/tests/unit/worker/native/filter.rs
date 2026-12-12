@@ -21,7 +21,7 @@ fn payload(metadata: Value, content: Value) -> Map<String, Value> {
     Map::from_iter([(
         "record".to_owned(),
         json!({
-            "raw_payload": {"metadata": metadata, "content": content},
+            "raw_payload": {"metadata": {"condition_fields_v1": metadata}, "content": content},
         }),
     )])
 }
@@ -36,12 +36,12 @@ fn filter_matches_exact_python_casefold_and_named_fields()
         {"field":"account","operator":"not_equals","value":"Support"},
     ]))?;
     let matching = json!({
-        "recipients": ["STRASSE@example.org"],
+        "recipient": ["STRASSE@example.org"],
         "subject": "Courrier: ὀδυσσεύς",
-        "account_id": "finance",
+        "account": "finance",
     });
     let missing_account = json!({
-        "recipients": ["STRASSE@example.org"],
+        "recipient": ["STRASSE@example.org"],
         "subject": "Courrier: ὀδυσσεύς",
     });
     assert!(filter.matches(&payload(matching, json!("ﬃ: Invoice"))));
@@ -55,7 +55,7 @@ fn filter_rejects_mixed_lists_unknown_fields_and_blank_values()
     let conditions = json!([{"field":"recipient","operator":"equals","value":"billing@example.org"}]);
     let positive = filter(conditions)?;
     assert!(!positive.matches(&payload(
-        json!({"recipients":["BILLING@example.org",42]}),
+        json!({"recipient":["BILLING@example.org",42]}),
         Value::Null,
     )));
     assert!(filter(json!([{"field":"record.tenant_id","operator":"equals","value":"tenant"}])).is_err());
@@ -66,6 +66,15 @@ fn filter_rejects_mixed_lists_unknown_fields_and_blank_values()
         .is_err()
     );
     assert!(filter(json!([])).is_err());
+    let renamed = filter(
+        json!([{"field":"station","operator":"equals","value":"Nord"}]),
+    )?;
+    assert!(
+        renamed.matches(&payload(json!({"station":["nord"]}), Value::Null))
+    );
+    assert!(
+        !renamed.matches(&payload(json!({"other":["nord"]}), Value::Null))
+    );
     Ok(())
 }
 

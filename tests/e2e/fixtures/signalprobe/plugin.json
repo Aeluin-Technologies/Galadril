@@ -38,6 +38,22 @@
       }
     }
   },
+  "frontend": {
+    "signalprobe.algorithm.count": {
+      "version": 1,
+      "permission": "manage",
+      "actions": [],
+      "entries": [
+        {
+          "id": "signalprobe-count",
+          "kind": "settings",
+          "title": "Signalprobe settings",
+          "description": "Configuration for a tenant probe.",
+          "route": "/extensions/signalprobe"
+        }
+      ]
+    }
+  },
   "ontologies": [
     {
       "id": "signalprobe.text",

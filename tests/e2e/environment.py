@@ -53,7 +53,6 @@ _AVRO_SCHEMA_NAMES = (
     "authz.avsc",
     "authz_tuple.avsc",
     "document.avsc",
-    "email.avsc",
     "image.avsc",
     "ingestion_manifest.avsc",
     "observation_context.avsc",
@@ -73,6 +72,7 @@ _CONFIG_CATEGORIES = (
     "hydra",
     "gol-secrets",
     "registry-secrets",
+    "scribe-plugins",
     "worker-secrets",
 )
 
@@ -338,10 +338,33 @@ def _add_archive_file(
     archive.addfile(metadata, io.BytesIO(content))
 
 
-def configuration_archive(*, streaming: bool = True) -> bytes:
+def configuration_archive(
+    *, streaming: bool = True, scribe_plugins: tuple[str, ...] = ()
+) -> bytes:
     """Packages isolated configuration volumes without daemon host paths."""
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
+        plugin_volume = tarfile.TarInfo("scribe-plugins")
+        plugin_volume.type = tarfile.DIRTYPE
+        plugin_volume.mode = 0o755
+        archive.addfile(plugin_volume)
+        for name in scribe_plugins:
+            if not name or not all(
+                character in "abcdefghijklmnopqrstuvwxyz0123456789_"
+                for character in name
+            ):
+                raise ValueError("Invalid Scribe plugin fixture package name")
+            package = runfile(
+                f"plugins/{name}/src/galadril_plugins/{name}/plugin.json"
+            ).parent
+            for resource in sorted(package.rglob("*")):
+                if resource.is_file():
+                    relative = resource.relative_to(package).as_posix()
+                    _add_archive_file(
+                        archive,
+                        resource,
+                        f"scribe-plugins/{name}/{relative}",
+                    )
         for relative_path in (
             "connectors.yaml",
             "otel-collector.yaml",
@@ -360,6 +383,11 @@ def configuration_archive(*, streaming: bool = True) -> bytes:
             archive,
             runfile("tests/e2e/fixtures/gol-authorities.json"),
             "application/gol-authorities.json",
+        )
+        _add_archive_file(
+            archive,
+            runfile("tests/e2e/fixtures/executable-capabilities.json"),
+            "application/executable-capabilities.json",
         )
         _add_archive_file(
             archive,
@@ -570,12 +598,19 @@ async def _run(
 class ComposeEnvironment:
     """Loads current-source images and owns an isolated Compose project."""
 
-    __slots__ = ("_command", "_config_volume", "_environment", "_images")
+    __slots__ = (
+        "_command",
+        "_config_volume",
+        "_environment",
+        "_images",
+        "_scribe_plugins",
+    )
 
-    def __init__(self) -> None:
+    def __init__(self, *, scribe_plugins: tuple[str, ...] = ()) -> None:
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
         self._images = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
+        self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
         self._command = (
             str(runfile("infrastructure/docker/docker-compose")),
@@ -589,6 +624,7 @@ class ComposeEnvironment:
             "E2E_SCRIBE_ENABLED": "true"
             if "scribe" in self._images
             else "false",
+            "E2E_SCRIBE_PLUGIN_ALLOWLIST": ",".join(scribe_plugins),
             "E2E_CONFIG_VOLUME": self._config_volume,
             "GALADRIL_AUTH_PASSWORD": "e2e-auth-only",
             "HYDRA_DATABASE_PASSWORD": "e2e-hydra-only",
@@ -652,14 +688,15 @@ class ComposeEnvironment:
                 "sh",
                 "-ec",
                 "tar -xf - -C /bundle; "
-                "for category in application observability database proxy hydra gol-secrets registry-secrets worker-secrets; do "
+                "for category in application observability database proxy hydra gol-secrets registry-secrets scribe-plugins worker-secrets; do "
                 'cp -a "/bundle/$category/." "/config/$category/"; done',
             ),
             input_bytes=configuration_archive(
                 streaming=any(
                     service in self._images
                     for service in ("vision_postgres_admin", "intake")
-                )
+                ),
+                scribe_plugins=self._scribe_plugins,
             ),
         )
 
@@ -779,6 +816,50 @@ class ComposeEnvironment:
             ).encode(),
         )
         return require_mapping(_JSON.validate_json(output), "identity response")
+
+    async def worker_request(
+        self, phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        """Dispatch on-demand work through Vision's private GOL transport.
+
+        Keep the workload credential in its container and send opaque state
+        through stdin. Neither the public listener nor Studio receives it.
+        """
+        if phase not in {"runtime", "effect"}:
+            raise ValueError("Invalid GOL worker operation")
+        script = """
+import http.client
+import os
+import sys
+from pathlib import Path
+
+key = Path(os.environ["GOL_WORKER_KEY_PATH"]).read_bytes()
+client = http.client.HTTPConnection("127.0.0.1", 8082, timeout=35)
+client.request("POST", "/internal/gol/" + sys.argv[1], sys.stdin.buffer.read(), {
+    "content-type": "application/json",
+    "x-galadril-gol-worker-key": key.hex(),
+})
+response = client.getresponse()
+if response.status != 200:
+    sys.exit(f"GOL worker {sys.argv[1]} returned {response.status}")
+sys.stdout.buffer.write(response.read(100_000))
+"""
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "vision-cpu-causal-worker",
+                "/usr/bin/python3.13",
+                "-I",
+                "-c",
+                script,
+                phase,
+            ),
+            environment=self._environment,
+            input_bytes=json.dumps(body).encode(),
+        )
+        return require_mapping(_JSON.validate_json(output), "worker response")
 
     async def authentication_ready(self) -> bool | None:
         """Wait for the public sign-in path as well as private identity services."""
@@ -1421,9 +1502,11 @@ class ComposeEnvironment:
 
 
 @asynccontextmanager
-async def pipeline_environment() -> AsyncGenerator[ComposeEnvironment, None]:
+async def pipeline_environment(
+    *, scribe_plugins: tuple[str, ...] = ()
+) -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
-    environment = ComposeEnvironment()
+    environment = ComposeEnvironment(scribe_plugins=scribe_plugins)
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None
     phases: dict[str, float] = {}

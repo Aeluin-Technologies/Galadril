@@ -11,6 +11,7 @@ use crate::application::ports::iam_store::{
     CedarPolicy, IamRole, IamStore, IamUser, RoleAssignment,
 };
 use crate::application::ports::pagination::Page;
+use crate::application::ports::plugin_archive::PluginArchiveQuarantine;
 use crate::application::usecases::audit::{
     AuditAction, AuditOperation, AuditService, AuditTarget,
 };
@@ -26,6 +27,7 @@ use crate::domain::directory_label::{
 use crate::domain::key::sanitize_upload_group;
 
 mod capability_activation;
+mod plugin_archive;
 
 /// Narrow data-domain privileges that a tenant administrator may delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,7 @@ pub struct IamAdminService {
     audit: Arc<AuditService>,
     access: Option<Arc<dyn AccessStore>>,
     capability_activation: Option<Arc<dyn CapabilityActivation>>,
+    plugin_archive: Option<Arc<dyn PluginArchiveQuarantine>>,
 }
 
 #[cfg(test)]
@@ -1211,6 +1214,7 @@ impl IamAdminService {
             audit,
             access: None,
             capability_activation: None,
+            plugin_archive: None,
         }
     }
 
@@ -1226,6 +1230,15 @@ impl IamAdminService {
         authority: Arc<dyn CapabilityActivation>,
     ) -> Self {
         self.capability_activation = Some(authority);
+        self
+    }
+
+    /// Wires the Gateway-authenticated Registry quarantine service.
+    pub(crate) fn with_plugin_archive(
+        mut self,
+        authority: Arc<dyn PluginArchiveQuarantine>,
+    ) -> Self {
+        self.plugin_archive = Some(authority);
         self
     }
 

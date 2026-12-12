@@ -11,10 +11,24 @@ import {
 import type { Definition, GraphNode } from "../app/utils/pipeline.ts";
 import {
   parameterFields,
+  resourceOptions,
   pluginConfig,
   sourceConfig,
 } from "../app/utils/plugin-blocks.ts";
 import { reviewChanges } from "../app/utils/pipeline-review.ts";
+
+test("resource choices reject duplicates, HTML payload fields and unbounded lists", () => {
+  const item = { value: "field_2", label: "Research station" };
+  assert.deepEqual(resourceOptions([item]), [item]);
+  for (const payload of [
+    null,
+    [item, item],
+    [{ ...item, html: "<b>" }],
+    [{ ...item, value: "../path" }],
+    Array.from({ length: 101 }, (_, i) => ({ ...item, value: String(i) })),
+  ])
+    assert.throws(() => resourceOptions(payload));
+});
 
 test("registered parameter metadata can hide fields until a matching choice", () => {
   const field = parameterFields({
@@ -125,15 +139,15 @@ test("registered source metadata scopes incoming events independently of the cap
   const account = "a".repeat(32);
   const config = sourceConfig(
     { capability_id: "fixture.input.watch" },
-    { account_id: account },
+    { station: account },
     {
       "x-galadril-match-pattern": {
-        parameter: "account_id",
+        parameter: "station",
         template: "email-{value}-[a-f0-9]+[.]json$",
       },
     },
   );
-  assert.equal(config.account_id, account);
+  assert.equal(config.params?.station, account);
   assert.equal(
     new RegExp(config.match_pattern ?? "").test(
       `email-${account}-${"c".repeat(32)}.json`,
@@ -153,7 +167,7 @@ test("registered source metadata scopes incoming events independently of the cap
       [],
     ),
   );
-  assert.equal(result.nodes[0]?.data.config.account_id, account);
+  assert.equal(result.nodes[0]?.data.config.params?.station, account);
 });
 
 test("stored outputs keep their installed names and identify unavailable versions", () => {

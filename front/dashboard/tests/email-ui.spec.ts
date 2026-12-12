@@ -1,19 +1,29 @@
 import { graphQL } from "./graphql-fixture.ts";
+import {
+  configurationPath,
+  expectExtensionOperation,
+  extensionMarketplace,
+  extensionQuery,
+  extensionSession,
+  installExtensionShell,
+  utilsExtension,
+} from "./extension-fixture.ts";
 import { record, text, parseObject } from "../shared/records.ts";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
 import AxeBuilder from "@axe-core/playwright";
 
 test("account settings show the saved document profile and edit one row", async ({
   page,
 }, testInfo) => {
+  const release = await utilsExtension();
   let profile = {
     revision: 7,
     firstName: "Camille",
     lastName: "Martin",
     email: "camille@example.test",
     address: "10 rue Exemple",
-    requireMcpEmailReview: false,
+    requireMcpEmailReview: true,
   };
   await page.route("**/auth/session", (route) =>
     route.fulfill({
@@ -31,6 +41,8 @@ test("account settings show the saved document profile and edit one row", async 
   );
   await page.route("**/graphql", (route) => {
     const body = graphQL(route.request().postDataJSON());
+    const discovery = extensionQuery(route, body, [release]);
+    if (discovery) return discovery;
     if (body.query.includes("pengoloHandwrittenSignatures")) {
       return route.fulfill({
         json: { data: { pengoloHandwrittenSignatures: [] } },
@@ -38,12 +50,14 @@ test("account settings show the saved document profile and edit one row", async 
     }
     if (body.query.includes("savePengoloDocumentProfile")) {
       const expected = {
-        ...profile,
+        revision: profile.revision,
         firstName: "Dominique",
-        requireMcpEmailReview: profile.revision === 8,
+        lastName: profile.lastName,
+        email: profile.email,
+        address: profile.address,
       };
       expect(body.variables.input).toEqual(expected);
-      profile = { ...expected, revision: profile.revision + 1 };
+      profile = { ...profile, ...expected, revision: profile.revision + 1 };
       return route.fulfill({
         json: { data: { savePengoloDocumentProfile: true } },
       });
@@ -68,6 +82,9 @@ test("account settings show the saved document profile and edit one row", async 
   await expect(
     page.getByRole("heading", { name: "General", exact: true }),
   ).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole("link", { name: /Email accounts/ })).toHaveCount(
+    0,
+  );
   await expect(page.getByText("Camille", { exact: true })).toBeVisible();
   const edit = page.getByRole("button", { name: "Edit First name" });
   await edit.click();
@@ -91,14 +108,7 @@ test("account settings show the saved document profile and edit one row", async 
   await expect(page.getByText("Dominique", { exact: true })).toBeVisible();
   await expect(page.getByText("Capacity", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Title", { exact: true })).toHaveCount(0);
-  const review = page.getByRole("checkbox", {
-    name: "Require email approval in Galadril",
-  });
-  await expect(review).not.toBeChecked();
-  await review.check();
-  await expect(page.getByText("Email approval setting saved.")).toBeVisible();
-  await page.reload();
-  await expect(review).toBeChecked({ timeout: 30_000 });
+  expect(profile.requireMcpEmailReview).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("account-wide.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(
@@ -205,417 +215,311 @@ test("personal instructions load, save and survive navigation without exposing a
   await expect(field).toBeDisabled();
 });
 
-test("email setup shows progress and skips detected servers without unavailable OAuth", async ({
-  page,
-}, testInfo) => {
-  const requests: unknown[] = [];
-  const creations: unknown[] = [];
-  const validations: unknown[] = [];
+const installMailFixture = async (page: Page) => {
+  await installExtensionShell(
+    page,
+    /\/(?:settings\/email|marketplace)(?:\?.*)?$/,
+  );
   await page.route("**/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        subject: "owner",
-        tenant: "tenant",
-        displayName: "Owner",
-        expiresAt: Math.floor(Date.now() / 1000) + 3600,
-        requiresPasskey: false,
-      },
-    }),
+    route.fulfill({ json: extensionSession("tenant", "owner") }),
   );
-  await page.routeWebSocket("**/graphql", (socket) =>
-    socket.onMessage(() => {}),
-  );
+  return utilsExtension();
+};
+
+test("the registered mail consent callback preserves only the installed configuration route", async ({
+  page,
+}) => {
+  const release = await installMailFixture(page);
+  const operations: unknown[] = [];
   await page.route("**/graphql", (route) => {
     const input = graphQL(route.request().postDataJSON());
-    if (input.query.includes("emailOperation")) {
-      const request = parseObject(input.variables.request);
-      if (request.operation === "discover") {
-        requests.push(request);
-        expect(Object.keys(request).sort()).toEqual(["domain", "operation"]);
-        const found =
-          request.domain === "example.org" || request.domain === "gmail.com";
-        return route.fulfill({
-          json: {
-            data: {
-              emailOperation: JSON.stringify({
-                domain: request.domain,
-                oauth_provider:
-                  request.domain === "gmail.com" ? "google" : null,
-                imap: found
-                  ? [
-                      {
-                        host: "imap.provider.org",
-                        port: 993,
-                        security: "tls",
-                        priority: 0,
-                        weight: 0,
-                      },
-                    ]
-                  : [],
-                smtp: found
-                  ? [
-                      {
-                        host: "smtp.provider.org",
-                        port: 587,
-                        security: "starttls",
-                        priority: 0,
-                        weight: 0,
-                      },
-                    ]
-                  : [],
-                imap_status: found ? "found" : "absent",
-                smtp_status: found ? "found" : "absent",
-              }),
-            },
-          },
-        });
-      }
-      if (request.operation === "validate_servers") {
-        validations.push(request);
-        return route.fulfill({
-          json: { data: { emailOperation: '{"ok":true}' } },
-        });
-      }
-      if (request.operation === "create") {
-        creations.push(request);
-        return route.fulfill({
-          json: { data: { emailOperation: '{"ok":true}' } },
-        });
-      }
-      return route.fulfill({ json: { data: { emailOperation: "[]" } } });
-    }
-    return route.fulfill({ json: { data: {} } });
+    const discovery =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (discovery) return discovery;
+    if (!input.query.includes("extensionOperation"))
+      return route.fulfill({ json: { data: {} } });
+    expectExtensionOperation(input, release);
+    operations.push(parseObject(input.variables.request).operation);
+    return route.fulfill({ json: { data: { extensionOperation: "[]" } } });
   });
-  const shell = await page.request.get("/login");
-  await page.route(/\/settings\/(?:email|user)(?:\?.*)?$/, (route) =>
-    route.request().isNavigationRequest()
-      ? route.fulfill({ response: shell })
-      : route.continue(),
-  );
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "galadril_onboarding_state",
-      JSON.stringify({ isTutorialCompleted: true }),
-    ),
-  );
-  await page.goto("/settings/email");
-  await page
-    .getByRole("button", { name: "Connect an email account", exact: true })
-    .first()
-    .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Connect an email account",
-    exact: true,
-  });
-  const address = dialog.getByRole("textbox", {
-    name: "Email address",
-    exact: true,
-  });
+
+  await page.goto("/settings/email?code=fixture-code&state=unbound");
   await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toHaveCount(0);
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveCount(0);
-  await expect(
-    dialog.getByText("Step 1 of 3 · Email address", { exact: true }),
+    page.getByText("Authorization could not be completed."),
   ).toBeVisible();
-  await address.fill("person@example.org");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(
-    dialog.getByText("Everything was configured automatically.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveValue("");
-  await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Back", exact: true }).click();
-  await address.fill("person@missing.example");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toBeVisible();
-  await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toHaveValue("");
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Back", exact: true }).click();
-  await address.fill("person@missing.example");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await dialog
-    .getByRole("textbox", { name: "IMAP server", exact: true })
-    .fill("https://imap.example.org");
-  await expect(
-    dialog.getByRole("textbox", { name: "SMTP server" }),
-  ).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toBeVisible();
-  await dialog
-    .getByRole("textbox", { name: "IMAP server", exact: true })
-    .fill("imap.example.org");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(
-    dialog.getByText("Step 3 of 3 · Sign in", { exact: true }),
-  ).toBeVisible();
-  await dialog.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(
-    dialog.getByRole("textbox", { name: "IMAP server", exact: true }),
-  ).toHaveValue("imap.example.org");
-  await dialog.getByRole("button", { name: "Back", exact: true }).click();
-  await address.fill("person@gmail.com");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Connect Gmail", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    dialog.getByText(/OAuth for this provider has not been configured/),
-  ).toHaveCount(0);
-  await expect(
-    dialog.getByText("Step 3 of 3 · Sign in", { exact: true }),
-  ).toBeVisible();
-  await expect(dialog.locator('[aria-current="step"]')).toContainText(
-    "Sign in",
+  await expect(page).toHaveURL(
+    new URL(configurationPath(release, "email"), page.url()).href,
   );
   await expect(
-    dialog.getByText("Everything was configured automatically.", {
-      exact: true,
-    }),
+    page.getByRole("heading", { name: "Email accounts", exact: true }),
   ).toBeVisible();
-  await expect(
-    dialog.getByRole("button", { name: "Edit manually", exact: true }),
-  ).toBeVisible();
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveValue("");
-  await expect(dialog.getByText(/Use a Google app password/)).toBeVisible();
-  expect(requests).toHaveLength(4);
-  expect(
-    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
-      .violations,
-  ).toEqual([]);
-  await page.screenshot({
-    path: testInfo.outputPath("email-discovery-desktop.png"),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(
-    (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
-      .violations,
-  ).toEqual([]);
-  await page.screenshot({
-    path: testInfo.outputPath("email-discovery-narrow.png"),
-    fullPage: true,
-  });
-  await dialog
-    .getByLabel(/Password or access token/)
-    .fill("fixture-app-password");
-  await dialog
-    .getByRole("button", { name: "Save connection", exact: true })
-    .click();
-  await expect(dialog).not.toBeVisible();
-  expect(creations).toEqual([
-    expect.objectContaining({
-      operation: "create",
-      config: {
-        name: "person@gmail.com",
-        address: "person@gmail.com",
-        imap_host: "imap.provider.org",
-        imap_port: 993,
-        folders: ["INBOX"],
-        enabled: true,
-        ingest: false,
-        poll_seconds: 120,
-        initial_sync: "all",
-      },
-      credentials: {
-        username: "person@gmail.com",
-        password: "fixture-app-password",
-      },
-    }),
-  ]);
-  await page
-    .getByRole("button", { name: "Connect an email account", exact: true })
-    .first()
-    .click();
-  await expect(address).toHaveValue("");
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveCount(0);
-  await address.fill("sender@missing.example");
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  const imap = dialog.getByRole("textbox", {
-    name: "IMAP server",
-    exact: true,
-  });
-  await expect(imap).toHaveAttribute("required", "");
-  await expect(imap).toHaveValue("");
-  await expect(
-    dialog.getByRole("textbox", { name: "SMTP server" }),
-  ).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(imap).toBeVisible();
-  await expect(dialog.getByLabel(/Password or access token/)).toHaveCount(0);
-  expect(creations).toHaveLength(1);
-  expect(validations).toEqual([
-    {
-      operation: "validate_servers",
-      servers: { imap_host: "imap.example.org" },
-    },
-  ]);
+  expect(operations).not.toContain("consent_complete");
 });
 
-test("email editors rotate credentials and enable ingestion without outgoing actions", async ({
+test("the email wizard sends each approved operation after confirmation", async ({
   page,
-}, testInfo) => {
-  const account = {
-    id: "a".repeat(32),
-    revision: 1,
-    rights: ["view", "read", "use", "edit", "delete"],
-    config: {
-      name: "Support",
-      address: "support@example.org",
-      imap_host: "imap.example.org",
-      smtp_host: "smtp.example.org",
-      imap_port: 993,
-      smtp_port: 465,
-      folders: ["INBOX"],
-      enabled: true,
-      ingest: false,
-      poll_seconds: 120,
-    },
-    last_sync: 1700000000,
-    sync_status: "ok",
-    sending_status: "authentication_failed",
-    has_credentials: true,
-  };
-  const operations: string[] = [];
-  await page.route("**/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        subject: "editor",
-        tenant: "tenant",
-        displayName: "Editor",
-        expiresAt: Math.floor(Date.now() / 1000) + 3600,
-        requiresPasskey: false,
-      },
-    }),
-  );
-  await page.routeWebSocket("**/graphql", (socket) =>
-    socket.onMessage(() => {}),
-  );
+}, info) => {
+  const release = await installMailFixture(page);
+  const requests: Record<string, unknown>[] = [];
   await page.route("**/graphql", (route) => {
     const input = graphQL(route.request().postDataJSON());
-    if (input.query.includes("emailOperation")) {
-      const request = parseObject(input.variables.request);
-      operations.push(text(request.operation));
-      if (request.operation === "accounts")
-        return route.fulfill({
-          json: { data: { emailOperation: JSON.stringify([account]) } },
-        });
-      if (request.operation === "providers")
-        return route.fulfill({ json: { data: { emailOperation: "[]" } } });
-      if (request.operation === "update") {
-        if (request.credentials)
-          expect(request.credentials).toEqual({
-            username: "replacement",
-            password: "new-password",
-          });
-        const config = record(request.config);
-        expect(config).toMatchObject({
+    const available =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (available) return available;
+    if (!input.query.includes("extensionOperation"))
+      return route.fulfill({ json: { data: {} } });
+
+    expectExtensionOperation(input, release);
+    const request = parseObject(input.variables.request);
+    const operation = text(request.operation);
+    requests.push(request);
+    let response: unknown;
+    switch (operation) {
+      case "settings_accounts":
+      case "consent_providers":
+        response = [];
+        break;
+      case "settings_discover":
+        response = {
           imap_host: "imap.example.org",
           smtp_host: "smtp.example.org",
-          smtp_port: 465,
-        });
-        account.config.ingest = config.ingest === true;
-        account.revision++;
-        return route.fulfill({
-          json: { data: { emailOperation: JSON.stringify(account) } },
-        });
-      }
-      return route.fulfill({ json: { data: { emailOperation: "[]" } } });
+          smtp_port: 587,
+        };
+        break;
+      case "settings_validate":
+      case "settings_create":
+        response = { ok: true };
+        break;
+      default:
+        throw new Error("Unapproved operation in the email fixture");
     }
-    return route.fulfill({ json: { data: {} } });
+    return route.fulfill({
+      json: { data: { extensionOperation: JSON.stringify(response) } },
+    });
   });
-  const shell = await page.request.get("/login");
-  await page.route(/\/settings\/(?:email|user)(?:\?.*)?$/, (route) =>
-    route.request().isNavigationRequest()
-      ? route.fulfill({ response: shell })
-      : route.continue(),
-  );
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "galadril_onboarding_state",
-      JSON.stringify({ isTutorialCompleted: true }),
-    ),
-  );
   await page.goto("/settings/email");
+  await expect(page).toHaveURL(
+    new URL(configurationPath(release, "email"), page.url()).href,
+  );
+  await expect(
+    page.getByRole("heading", { name: "Email accounts", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Connect an email account", exact: true })
+    .click();
+  await page
+    .getByRole("textbox", { name: "Email address", exact: true })
+    .fill("person@example.org");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveCount(0);
+  expect(requests.map(({ operation }) => operation)).not.toContain(
+    "settings_discover",
+  );
+
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "IMAP server", exact: true }),
+  ).toHaveValue("imap.example.org");
+  await page.screenshot({
+    path: info.outputPath("studio-servers.png"),
+    animations: "disabled",
+  });
+  await expect(page.getByText("Step 2 of 3", { exact: true })).toBeVisible();
+  expect(
+    requests.find(({ operation }) => operation === "settings_discover"),
+  ).toMatchObject({
+    address: "person@example.org",
+  });
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  const password = page.getByLabel("Password", { exact: true });
+  await expect(password).toHaveValue("");
+  await expect(
+    page.getByText("utils.input.email", { exact: true }).last(),
+  ).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Connection name", exact: true })
+    .fill("Support");
+  await page
+    .getByRole("textbox", { name: "Username", exact: true })
+    .fill("fixture-user");
+  await password.fill("discard-on-back");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Back", exact: true })
+    .click();
+  await expect(password).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(password).toHaveValue("");
+  await password.fill("fixture-password");
+  expect(requests.every((request) => !Object.hasOwn(request, "password"))).toBe(
+    true,
+  );
+  await page
+    .getByRole("button", { name: "Save connection", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      requests.find(({ operation }) => operation === "settings_create"),
+    )
+    .toMatchObject({
+      name: "Support",
+      address: "person@example.org",
+      imap_host: "imap.example.org",
+      username: "fixture-user",
+      password: "fixture-password",
+    });
+  expect(
+    requests.find(({ operation }) => operation === "settings_validate"),
+  ).toMatchObject({ imap_host: "imap.example.org" });
+  await expect(page.getByText("fixture-password", { exact: true })).toHaveCount(
+    0,
+  );
+});
+
+test("authorized mail settings rotate credentials without displaying stored secrets or sending controls", async ({
+  page,
+}, testInfo) => {
+  const release = await installMailFixture(page);
+  const id = "a".repeat(32);
+  const account = {
+    id,
+    account: id,
+    account_revision: 1,
+    name: "Support",
+    address: "support@example.org",
+    imap_host: "imap.example.org",
+    smtp_host: "smtp.example.org",
+    smtp_port: 465,
+    folders: "INBOX",
+    poll_seconds: 120,
+    enabled: true,
+    ingest: false,
+    can_edit: true,
+    can_delete: false,
+    can_grant: false,
+    can_reveal: false,
+    can_use: true,
+    sync_status: "ok",
+    last_sync: 1700000000,
+  };
+  const rotations: Record<string, unknown>[] = [];
+  const collections: Record<string, unknown>[] = [];
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    const available =
+      extensionQuery(route, input, [release]) ??
+      extensionMarketplace(route, input, [release]);
+    if (available) return available;
+    if (!input.query.includes("extensionOperation"))
+      return route.fulfill({ json: { data: {} } });
+    expectExtensionOperation(input, release);
+    const request = parseObject(input.variables.request);
+    let response: unknown;
+    switch (request.operation) {
+      case "consent_providers":
+        response = [];
+        break;
+      case "settings_accounts":
+        response = [{ ...account, password: "stored-value-must-not-render" }];
+        break;
+      case "settings_rotate":
+        rotations.push(request);
+        account.account_revision++;
+        response = { ok: true };
+        break;
+      case "settings_update_collection":
+        collections.push(request);
+        account.ingest = request.ingest === true;
+        account.account_revision++;
+        response = { ok: true };
+        break;
+      default:
+        throw new Error("Unexpected operation in the email account fixture");
+    }
+    return route.fulfill({
+      json: { data: { extensionOperation: JSON.stringify(response) } },
+    });
+  });
+
+  await page.goto(configurationPath(release, "email"));
   await expect(
     page.getByRole("heading", { name: "Email accounts", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText("support@example.org", { exact: true }).first(),
   ).toBeVisible();
-  await page.getByRole("link", { name: /support@example.org/ }).click();
-  await expect(
-    page.getByText("Incoming mail synchronized (IMAP)", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Pipeline ingestion", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Last synchronization update", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Sending blocked: SMTP login rejected", { exact: true }),
-  ).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Account actions", exact: true })
-    .click();
-  await page
-    .getByRole("menuitem", {
-      name: "Connection name and credentials",
-      exact: true,
-    })
-    .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Connection name and credentials",
-    exact: true,
+  await expect(page.getByText("stored-value-must-not-render")).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("studio-accounts.png"),
+    animations: "disabled",
   });
-  await expect(dialog.getByLabel("Replacement password")).toHaveValue("");
-  await expect(
-    page.getByRole("button", { name: "Reveal credentials", exact: true }),
-  ).toHaveCount(0);
-  await dialog.getByLabel("Replacement username").fill("replacement");
-  await dialog.getByLabel("Replacement password").fill("new-password");
-  await dialog
-    .getByRole("button", { name: "Save connection", exact: true })
-    .click();
-  await expect(dialog).not.toBeVisible();
-  expect(operations).not.toContain("reveal");
   await page
-    .getByRole("button", { name: "Edit collection settings", exact: true })
+    .getByRole("row", { name: /Support/ })
+    .getByRole("button", { name: /Open Support/ })
     .click();
-  const collection = page.getByRole("dialog", {
-    name: "Edit collection settings",
-    exact: true,
+  await page
+    .getByRole("button", { name: "Change password", exact: true })
+    .click();
+
+  const password = page.getByLabel("Password", { exact: true });
+  await expect(password).toHaveValue("");
+  await expect(
+    page.getByText("utils.input.email", { exact: true }).last(),
+  ).toBeVisible();
+  await password.fill("replacement-password");
+  expect(rotations).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Save password", exact: true })
+    .click();
+  await expect
+    .poll(() => rotations)
+    .toEqual([
+      {
+        operation: "settings_rotate",
+        account: id,
+        account_revision: 1,
+        imap_host: "imap.example.org",
+        password: "replacement-password",
+      },
+    ]);
+  await expect(
+    page.getByRole("button", {
+      name: /Reveal credentials|Send email|Edit draft/,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("replacement-password", { exact: true }),
+  ).toHaveCount(0);
+  const passwordDialog = page.getByRole("dialog").filter({
+    has: page.getByRole("heading", { name: "Change password", exact: true }),
   });
-  await collection
-    .getByRole("checkbox", { name: "Send messages to ingestion" })
+  await expect(passwordDialog).toBeVisible();
+  await expect(password).toHaveValue("");
+  await password.press("Escape");
+  await expect(passwordDialog).toBeHidden();
+  await page
+    .getByRole("row", { name: /Support/ })
+    .getByRole("button", { name: /Open Support/ })
+    .click();
+  await page
+    .getByRole("button", { name: "Edit collection", exact: true })
+    .click();
+  await page
+    .getByRole("checkbox", { name: "Send messages to pipelines" })
     .check();
-  await collection
-    .getByRole("button", { name: "Save connection", exact: true })
+  await page
+    .getByRole("button", { name: "Save collection settings", exact: true })
     .click();
-  await expect(collection).toBeHidden();
-  await expect.poll(() => account.config.ingest).toBe(true);
-  await expect(
-    page.getByRole("link", { name: "Replies", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /Compose|Send email|Edit draft/ }),
-  ).toHaveCount(0);
-  expect(
-    operations.filter(
-      (operation) => !["accounts", "providers", "update"].includes(operation),
-    ),
-  ).toEqual([]);
+  await expect
+    .poll(() => collections)
+    .toEqual([
+      expect.objectContaining({
+        operation: "settings_update_collection",
+        account_revision: 2,
+        ingest: true,
+      }),
+    ]);
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
       .violations,
@@ -626,7 +530,7 @@ test("email editors rotate credentials and enable ingestion without outgoing act
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(
-    page.getByRole("heading", { name: "Email accounts", exact: true }),
+    page.getByText("utils.input.email", { exact: true }).last(),
   ).toBeVisible();
   expect(
     (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze())
@@ -638,54 +542,35 @@ test("email editors rotate credentials and enable ingestion without outgoing act
   });
 });
 
-test("legacy email reference routes return to account setup without a mailbox lookup", async ({
+test("legacy email reference routes cannot trigger a mailbox operation", async ({
   page,
 }) => {
   const reference = `GDR-${"B".repeat(32)}`;
   const operations: string[] = [];
+  const release = await utilsExtension();
+  await installExtensionShell(page, /\/email\/GDR-[A-F0-9]{32}$/);
   await page.route("**/auth/session", (route) =>
-    route.fulfill({
-      json: {
-        subject: "reader",
-        tenant: "tenant",
-        expiresAt: Math.floor(Date.now() / 1000) + 3600,
-        requiresPasskey: false,
-      },
-    }),
-  );
-  await page.routeWebSocket("**/graphql", (socket) =>
-    socket.onMessage(() => {}),
+    route.fulfill({ json: extensionSession("tenant", "reader") }),
   );
   await page.route("**/graphql", (route) => {
     const input = graphQL(route.request().postDataJSON());
-    if (!input.query.includes("emailOperation"))
-      return route.fulfill({ json: { data: {} } });
-    const request = parseObject(input.variables.request);
-    operations.push(text(request.operation));
-    return route.fulfill({ json: { data: { emailOperation: "[]" } } });
+    const discovery = extensionQuery(route, input, [release]);
+    if (discovery) return discovery;
+    if (input.query.includes("extensionOperation"))
+      operations.push(text(parseObject(input.variables.request).operation));
+    return route.fulfill({ json: { data: {} } });
   });
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "galadril_onboarding_state",
-      JSON.stringify({ isTutorialCompleted: true }),
-    ),
-  );
-  const shell = await page.request.get("/login");
-  await page.route(/\/email\/GDR-[A-F0-9]{32}$/, (route) =>
-    route.request().isNavigationRequest()
-      ? route.fulfill({ response: shell })
-      : route.continue(),
-  );
+
   await page.goto(`/email/${reference}`);
   await expect(
-    page.getByRole("heading", { name: "Email accounts", exact: true }),
-  ).toBeVisible();
-  await expect(page).toHaveURL(/\/settings\/user#email$/);
-  expect(
-    operations.every(
-      (operation) => operation === "accounts" || operation === "providers",
+    page.getByText(
+      "Resources could not be loaded. Check your access and try again.",
     ),
-  ).toBe(true);
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Email accounts", exact: true }),
+  ).toHaveCount(0);
+  expect(operations).toEqual([]);
 });
 
 test("a handwritten mark can be saved, previewed, and removed", async ({

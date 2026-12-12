@@ -923,6 +923,7 @@ pipeline_e2e_test(
 )
 
 _PENGOLO_BROWSER_DATA = [
+    "//plugins:law",
     "dashboard/live.spec.ts",
     "dashboard/wire.ts",
     "dashboard/package-lock.json",
@@ -983,7 +984,11 @@ py_test(
         "//front/dashboard:shared/records.ts",
         "//front/dashboard:tests/email-profile.spec.ts",
         "//front/dashboard:tests/email-ui.spec.ts",
+        "//front/dashboard:tests/extension-fixture.ts",
+        "//front/dashboard:tests/extension-ui.spec.ts",
         "//front/dashboard:tests/graphql-fixture.ts",
+        "//front/dashboard:tests/marketplace.spec.ts",
+        "//plugins:utils_manifest",
     ],
     exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
     legacy_create_init = False,
@@ -1000,6 +1005,8 @@ pipeline_e2e_test(
         "dashboard/gol-live.spec.ts",
         "dashboard/package-lock.json",
         "dashboard/package.json",
+        "//plugins:law",
+        "//plugins:utils",
     ],
     deps = [":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
 )

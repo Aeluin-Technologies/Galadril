@@ -9,6 +9,7 @@ use galadril_registry::gol_service::SaveGolOntology;
 use galadril_registry::grpc::RegistryGrpc;
 use galadril_registry::proto::registry_server::Registry as RegistryRpc;
 use galadril_registry::proto::{self};
+use galadril_registry::storage::RevisionStore;
 use tonic::{Code, Request};
 
 #[path = "support/memory.rs"]
@@ -127,6 +128,532 @@ fn gateway_request<T>(message: T) -> Result<Request<T>> {
     Ok(request)
 }
 
+fn archive_fixture(
+    entries: &[(&str, &str)],
+    deflated: bool,
+) -> Result<Vec<u8>> {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let method = if deflated {
+        zip::CompressionMethod::Deflated
+    } else {
+        zip::CompressionMethod::Stored
+    };
+    for (name, body) in entries {
+        writer.start_file(
+            *name,
+            SimpleFileOptions::default().compression_method(method),
+        )?;
+        writer.write_all(body.as_bytes())?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
+#[tokio::test]
+async fn imported_archive_is_tenant_scoped_idempotent_and_inert() -> Result<()>
+{
+    use proto::ExecutableCapabilityState as State;
+    use sha2::{Digest, Sha256};
+
+    let store = memory::MemoryStore::default();
+    let service = RegistryGrpc::new(Arc::new(Registry::new(store.clone())))
+        .with_gateway_key(&[7; 32])?;
+    let manifest = r#"{
+        "schema_version":1,"id":"review_fixture","version":"1.0.0",
+        "capabilities":[{
+            "id":"review_fixture.algorithm.count","plugin_id":"review_fixture",
+            "plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline"],
+            "name":"Count","description":"Count records.","step_type":"algorithm",
+            "parameters_schema":{"type":"object"}
+        }],
+        "ontologies":[{"id":"review_fixture.example","name":"Review data","version":"1.0.0","files":["example.gol"]}],
+        "bindings":{"review_fixture.algorithm.count":{"pipeline":"galadril_plugins.review_fixture.factories.Count"}},
+        "frontend":{"review_fixture.algorithm.count":{
+            "version":1,"permission":"view","actions":[],
+            "entries":[{"id":"inspect","kind":"page","title":"Review","route":"/extensions/review_fixture"}]
+        }}
+    }"#;
+    let payload = archive_fixture(
+        &[
+            ("plugin.json", manifest),
+            (
+                "example.gol",
+                r#"ontology review_fixture.example version "1.0.0" { entity Test { field name: String; } }"#,
+            ),
+        ],
+        true,
+    )?;
+    let request = |tenant: &str| proto::ImportPluginArchiveRequest {
+        tenant_id: tenant.into(),
+        actor_id: "approved-reviewer".into(),
+        archive: payload.clone(),
+    };
+    assert_eq!(
+        service
+            .import_plugin_archive(Request::new(request("tenant_a")))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    assert!(!store.tenant_exists("tenant_a").await?);
+    let receipt = service
+        .import_plugin_archive(gateway_request(request("tenant_a"))?)
+        .await?
+        .into_inner();
+    assert_eq!(receipt.plugin_id, "review_fixture");
+    assert_eq!(receipt.version, "1.0.0");
+    assert_eq!(receipt.sha256, format!("{:x}", Sha256::digest(&payload)));
+    assert_eq!(receipt.files, ["example.gol", "plugin.json"]);
+    let before = store.load("tenant_a", None).await?;
+    let repeated = service
+        .import_plugin_archive(gateway_request(request("tenant_a"))?)
+        .await?
+        .into_inner();
+    assert_eq!(receipt, repeated);
+    assert_eq!(
+        before.revision_id,
+        store.load("tenant_a", None).await?.revision_id
+    );
+    assert!(!store.tenant_exists("tenant_b").await?);
+
+    let catalog = service
+        .list_executable_capabilities(gateway_request(
+            proto::ListExecutableCapabilitiesRequest {
+                tenant_id: "tenant_a".into(),
+                limit: 10,
+                page_token: None,
+            },
+        )?)
+        .await?
+        .into_inner();
+    assert!(catalog.capabilities.is_empty());
+    assert_eq!(catalog.pending_archives.len(), 1);
+    let pending = catalog
+        .pending_archives
+        .first()
+        .context("missing submission")?;
+    assert_eq!(pending.sha256, receipt.sha256);
+    assert_eq!(pending.plugin_id, receipt.plugin_id);
+    assert_eq!(pending.version, receipt.version);
+    assert!(pending.files.is_empty());
+    let activate = proto::SetExecutableCapabilityActivationRequest {
+        tenant_id: "tenant_a".into(),
+        capability_id: "review_fixture.algorithm.count".into(),
+        capability_version: "1.0.0".into(),
+        desired_state: State::Active.into(),
+        actor_id: "approved-reviewer".into(),
+        expected_activation_revision: None,
+        ..Default::default()
+    };
+    assert!(
+        service
+            .set_executable_capability_activation(gateway_request(activate)?)
+            .await
+            .is_err()
+    );
+    verify_archive_distribution(store, &receipt.sha256, &payload).await?;
+    let stored = serde_json::to_value(before.state)?;
+    let pointer =
+        format!("/plugin_archives/{}/receipt/sha256", receipt.sha256);
+    assert_eq!(
+        stored.pointer(&pointer),
+        Some(&serde_json::json!(receipt.sha256))
+    );
+    Ok(())
+}
+
+async fn verify_archive_distribution(
+    store: memory::MemoryStore,
+    digest: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+    use serde_json::json;
+    let id = "review_fixture.algorithm.count";
+    let binding = json!({
+        "artifact_sha256": "b".repeat(64),
+        "projection_version": 1,
+        "input_path": "data",
+        "output_key": "count"
+    });
+    let private = json!({
+        "capability_id": id,
+        "capability_version": "1.0.0",
+        "capability_binding": binding,
+        "tenant_archive": {"tenant_id": "tenant_a", "sha256": digest},
+        "marketplace": {
+            "name": "Private count",
+            "description": "Private listing",
+            "publisher": "Tenant",
+            "origin": "community"
+        }
+    });
+    let public = json!({
+        "capability_id": "sample.algorithm.global",
+        "capability_version": "1.0.0",
+        "capability_binding": binding,
+        "marketplace": {
+            "name": "Shared count",
+            "description": "Official listing",
+            "publisher": "Platform",
+            "origin": "official"
+        }
+    });
+    let catalog = |local: &serde_json::Value| {
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+            &json!({"capabilities":[local,public]}),
+        )?)
+    };
+    let mut unscoped = private.clone();
+    unscoped
+        .as_object_mut()
+        .context("missing approval")?
+        .remove("tenant_archive");
+    assert!(catalog(&unscoped).is_err());
+    let mut impersonation = private.clone();
+    *impersonation
+        .pointer_mut("/marketplace/origin")
+        .context("missing origin")? = json!("official");
+    assert!(catalog(&impersonation).is_err());
+    let mut shadow = private.clone();
+    *shadow.pointer_mut("/capability_id").context("missing ID")? =
+        json!("sample.algorithm.global");
+    assert!(catalog(&shadow).is_err());
+    for (field, value) in [
+        ("/tenant_archive/sha256", json!("c".repeat(64))),
+        ("/capability_version", json!("1.0.1")),
+        ("/capability_id", json!("review_fixture.algorithm.extra")),
+    ] {
+        let mut substituted = private.clone();
+        *substituted.pointer_mut(field).context("missing pin")? = value;
+        let changed = RegistryGrpc::new(Arc::new(
+            Registry::new(store.clone())
+                .with_executable_capability_catalog(catalog(&substituted)?),
+        ))
+        .with_gateway_key(&[7; 32])?;
+        let visible = changed
+            .list_executable_capabilities(gateway_request(
+                proto::ListExecutableCapabilitiesRequest {
+                    tenant_id: "tenant_a".into(),
+                    limit: 1,
+                    page_token: None,
+                },
+            )?)
+            .await?
+            .into_inner();
+        assert!(visible.next_page_token.is_none());
+        assert_eq!(
+            visible
+                .capabilities
+                .first()
+                .map(|row| row.capability_id.as_str()),
+            Some("sample.algorithm.global")
+        );
+    }
+    let service = RegistryGrpc::new(Arc::new(
+        Registry::new(store.clone())
+            .with_executable_capability_catalog(catalog(&private)?),
+    ))
+    .with_gateway_key(&[7; 32])?;
+    // Even possession and re-submission of identical bytes cannot transfer
+    // approval.
+    service
+        .import_plugin_archive(gateway_request(
+            proto::ImportPluginArchiveRequest {
+                tenant_id: "tenant_b".into(),
+                actor_id: "reviewer".into(),
+                archive: bytes.to_vec(),
+            },
+        )?)
+        .await?;
+    for (tenant, owner) in
+        [("tenant_b", false), ("tenant_c", false), ("tenant_a", true)]
+    {
+        let page = service
+            .list_executable_capabilities(gateway_request(
+                proto::ListExecutableCapabilitiesRequest {
+                    tenant_id: tenant.into(),
+                    limit: 10,
+                    page_token: None,
+                },
+            )?)
+            .await?
+            .into_inner();
+        assert_eq!(
+            page.pending_archives.len(),
+            usize::from(tenant == "tenant_b")
+        );
+        let releases = page.capabilities;
+        assert_eq!(releases.len(), if owner { 2 } else { 1 });
+        assert!(
+            releases
+                .iter()
+                .any(|r| r.capability_id == "sample.algorithm.global" &&
+                    r.state == State::Inactive as i32)
+        );
+        let decision = service
+            .resolve_executable_capability(gateway_request(
+                proto::ResolveExecutableCapabilityRequest {
+                    tenant_id: tenant.into(),
+                    capability_id: id.into(),
+                    capability_version: Some("1.0.0".into()),
+                },
+            )?)
+            .await?
+            .into_inner();
+        assert_eq!(decision.marketplace_json.is_some(), owner);
+        assert_eq!(decision.release_sha256.is_some(), owner);
+        let activation = service
+            .set_executable_capability_activation(gateway_request(
+                proto::SetExecutableCapabilityActivationRequest {
+                    tenant_id: tenant.into(),
+                    capability_id: id.into(),
+                    capability_version: "1.0.0".into(),
+                    actor_id: "manager".into(),
+                    desired_state: State::Active.into(),
+                    expected_release_sha256: decision.release_sha256,
+                    ..Default::default()
+                },
+            )?)
+            .await;
+        assert_eq!(activation.is_ok(), owner);
+    }
+    assert!(!store.tenant_exists("tenant_c").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_import_cannot_replace_or_claim_another_namespace()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let zip = |plugin: &str, description: &str| -> Result<_> {
+        let id = format!("{plugin}.algorithm.review");
+        let handler = format!("galadril_plugins.{plugin}.factories.Review");
+        let manifest = json!({
+            "id": plugin,
+            "version": "2.0.0",
+            "capabilities": [{
+                "id": id, "plugin_id": plugin, "plugin_version": "2.0.0",
+                "name": "Review", "description": description,
+                "kind": "algorithm", "targets": ["pipeline"],
+                "step_type": "algorithm", "parameters_schema": {"type": "object"}
+            }],
+            "bindings": {id: {"pipeline": handler}},
+        });
+        archive_fixture(&[("plugin.json", &manifest.to_string())], false)
+    };
+    let binding = json!({
+        "artifact_sha256": "b".repeat(64), "projection_version": 1,
+        "input_path": "data", "output_key": "review"
+    });
+    let approved_archive = zip("pinned", "Original reviewed package.")?;
+    let reviewed = format!("{:x}", Sha256::digest(&approved_archive));
+    let global = json!({
+        "capability_id": "reserved.algorithm.deployed",
+        "capability_version": "1.0.0",
+        "capability_binding": binding
+    });
+    let local = |namespace: &str, capability: &str, digest: &str| {
+        json!({
+            "capability_id": format!("{namespace}.algorithm.{capability}"),
+            "capability_version": "2.0.0", "capability_binding": binding,
+            "tenant_archive": {"tenant_id": "tenant_a", "sha256": digest},
+            "marketplace": {
+                "name": "Private review", "description": "Review records.",
+                "publisher": "Tenant", "origin": "community"
+            }
+        })
+    };
+    let pinned = local("pinned", "review", &reviewed);
+    let catalog = |private: &serde_json::Value| {
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
+            "capabilities": [global, pinned, private],
+            "legacy_capabilities": [{"capability_id": "legacy.algorithm.run"}]
+        }))?)
+    };
+    for rejected in [
+        local("reserved", "extra", &reviewed),
+        local("legacy", "extra", &reviewed),
+        local("pinned", "extra", &"c".repeat(64)),
+    ] {
+        assert!(catalog(&rejected).is_err());
+    }
+
+    let store = memory::MemoryStore::default();
+    let service = RegistryGrpc::new(Arc::new(
+        Registry::new(store.clone()).with_executable_capability_catalog(
+            catalog(&local("pinned", "extra", &reviewed))?,
+        ),
+    ))
+    .with_gateway_key(&[7; 32])?;
+    let submit = |tenant: &str, archive: Vec<u8>| {
+        gateway_request(proto::ImportPluginArchiveRequest {
+            tenant_id: tenant.into(),
+            actor_id: "approved-reviewer".into(),
+            archive,
+        })
+    };
+    for rejected in [
+        zip("reserved", "Different ID and version from global release.")?,
+        zip("legacy", "Different ID and version from legacy release.")?,
+        zip("pinned", "Digest differs from the tenant approval.")?,
+    ] {
+        assert_eq!(
+            service
+                .import_plugin_archive(submit("tenant_a", rejected)?)
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(Code::InvalidArgument)
+        );
+        assert!(!store.tenant_exists("tenant_a").await?);
+    }
+
+    let pending = zip("pending", "A new release submitted for review.")?;
+    let original = service
+        .import_plugin_archive(submit("tenant_a", pending.clone())?)
+        .await?
+        .into_inner();
+    let revision = store.load("tenant_a", None).await?.revision_id;
+    assert_eq!(
+        service
+            .import_plugin_archive(submit(
+                "tenant_a",
+                zip("pending", "A different archive under the same release.")?,
+            )?)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::InvalidArgument)
+    );
+    assert_eq!(
+        service
+            .import_plugin_archive(submit("tenant_a", pending.clone())?)
+            .await?
+            .into_inner(),
+        original
+    );
+    assert_eq!(store.load("tenant_a", None).await?.revision_id, revision);
+    assert_eq!(
+        service
+            .import_plugin_archive(submit("tenant_b", pending)?)
+            .await?
+            .into_inner(),
+        original
+    );
+    assert_eq!(
+        service
+            .import_plugin_archive(submit("tenant_a", approved_archive)?)
+            .await?
+            .into_inner()
+            .sha256,
+        reviewed
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_or_active_plugin_archives_leave_storage_untouched()
+-> Result<()> {
+    use std::io::Cursor;
+
+    use zip::write::SimpleFileOptions;
+
+    let store = memory::MemoryStore::default();
+    let service = RegistryGrpc::new(Arc::new(Registry::new(store.clone())))
+        .with_gateway_key(&[7; 32])?;
+    let manifest = r#"{"id":"review-fixture","version":"1.0.0","capabilities":[],"bindings":{}}"#;
+    let valid = archive_fixture(&[("plugin.json", manifest)], false)?;
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    let mut symlink = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    symlink.add_symlink(
+        "plugin.json",
+        "other.json",
+        SimpleFileOptions::default(),
+    )?;
+    let symlink = symlink.finish()?.into_inner();
+    let mut duplicate = archive_fixture(
+        &[
+            ("plugin.json", manifest),
+            ("one.json", "{}"),
+            ("two.json", "{}"),
+        ],
+        false,
+    )?;
+    let offsets: Vec<_> = duplicate
+        .windows(8)
+        .enumerate()
+        .filter_map(|(index, window)| (window == b"two.json").then_some(index))
+        .collect();
+    for offset in offsets {
+        duplicate
+            .get_mut(offset..offset + 8)
+            .context("Broken duplicate ZIP fixture")?
+            .copy_from_slice(b"one.json");
+    }
+    let overexpanded = format!("{{\"value\":\"{}\"}}", "a".repeat(128 * 1024));
+    for archive in [
+        Vec::new(),
+        trailing,
+        symlink,
+        duplicate,
+        archive_fixture(
+            &[("plugin.json", manifest), ("../escape.json", "{}")],
+            false,
+        )?,
+        archive_fixture(
+            &[
+                ("plugin.json", manifest),
+                ("payload.js", "export default 0"),
+            ],
+            false,
+        )?,
+        archive_fixture(
+            &[
+                ("plugin.json", manifest),
+                ("sample.json", r#"{"html":"<script>test</script>"}"#),
+            ],
+            false,
+        )?,
+        archive_fixture(
+            &[("plugin.json", manifest), ("huge.json", &overexpanded)],
+            true,
+        )?,
+        archive_fixture(
+            &[(
+                "plugin.json",
+                r#"{"id":"core","version":"1","capabilities":[],"bindings":{}}"#,
+            )],
+            false,
+        )?,
+    ] {
+        let result = service
+            .import_plugin_archive(gateway_request(
+                proto::ImportPluginArchiveRequest {
+                    tenant_id: "tenant_a".into(),
+                    actor_id: "approved-reviewer".into(),
+                    archive,
+                },
+            )?)
+            .await;
+        assert_eq!(
+            result.err().map(|error| error.code()),
+            Some(Code::InvalidArgument)
+        );
+        assert!(!store.tenant_exists("tenant_a").await?);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
 -> Result<()> {
@@ -134,6 +661,23 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
     use proto::ExecutableCapabilityState as State;
 
     const ID: &str = "test.algorithm.reduce";
+    let frontend = serde_json::json!({
+        "version": 1,
+        "entries": [{
+            "id": "configuration", "kind": "settings",
+            "title": "Configure", "action": "update",
+            "fields": [{"id": "output", "type": "text", "label": "Output", "required": false}]
+        }],
+        "actions": ["update"],
+        "permission": "manage"
+    });
+    let marketplace = serde_json::json!({
+        "name": "Reduce",
+        "description": "Summarize records.",
+        "publisher": "Fixture Publisher",
+        "origin": "official",
+        "configurationRequired": true
+    });
     let config = serde_json::json!({
         "capabilities": [{
             "capability_id": ID,
@@ -141,7 +685,9 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
             "capability_binding": {
                 "artifact_sha256": "a".repeat(64), "projection_version": 1,
                 "input_path": "data", "output_key": "summary"
-            }
+            },
+            "frontend": &frontend,
+            "marketplace": &marketplace
         }],
         "legacy_capabilities": [{"capability_id": "test.algorithm.zlegacy"}]
     });
@@ -156,12 +702,11 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
             accepted
         );
     }
-    let registry = Registry::new(memory::MemoryStore::default())
+    let store = memory::MemoryStore::default();
+    let registry = Registry::new(store.clone())
         .with_executable_capability_catalog(
             ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&config)?)?,
         );
-    registry.put_tenant("tenant_a").await?;
-    registry.put_tenant("tenant_b").await?;
     let service =
         RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[7u8; 32])?;
 
@@ -180,6 +725,7 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
             desired_state: desired.into(),
             expected_activation_revision: expected,
             actor_id: "authorized-user".into(),
+            ..Default::default()
         }
     };
     assert_eq!(
@@ -205,6 +751,53 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
             .map(|error| error.code()),
         Some(Code::PermissionDenied)
     );
+    let cold = service
+        .list_executable_capabilities(gateway_request(
+            proto::ListExecutableCapabilitiesRequest {
+                tenant_id: "tenant_a".into(),
+                limit: 1,
+                page_token: None,
+            },
+        )?)
+        .await?
+        .into_inner();
+    let [candidate] = cold.capabilities.as_slice() else {
+        anyhow::bail!("Expected first approved candidate");
+    };
+    assert_eq!(candidate.capability_id, ID);
+    assert_eq!(candidate.state, State::Inactive as i32);
+    assert!(candidate.release.is_none());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            candidate
+                .marketplace_json
+                .as_deref()
+                .context("Missing marketplace listing")?,
+        )?,
+        marketplace
+    );
+    assert!(!store.tenant_exists("tenant_a").await?);
+    for rejected in [
+        proto::SetExecutableCapabilityActivationRequest {
+            capability_version: "9.0.0".into(),
+            ..mutation(State::Active, None)
+        },
+        mutation(State::Revoked, None),
+        mutation(
+            State::Active,
+            Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+        ),
+    ] {
+        assert!(
+            service
+                .set_executable_capability_activation(gateway_request(
+                    rejected
+                )?)
+                .await
+                .is_err()
+        );
+        assert!(!store.tenant_exists("tenant_a").await?);
+    }
     let permitted = service
         .set_executable_capability_activation(gateway_request(mutation(
             State::Active,
@@ -213,7 +806,61 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
         .await?
         .into_inner();
     assert_eq!(permitted.state, State::Active as i32);
-    assert!(permitted.release.is_some());
+    assert!(store.tenant_exists("tenant_a").await?);
+    let frontend_json = permitted
+        .release
+        .as_ref()
+        .and_then(|release| release.frontend_json.as_deref())
+        .context("Missing approved frontend descriptor")?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(frontend_json)?,
+        frontend
+    );
+    assert_eq!(permitted.marketplace_json, candidate.marketplace_json);
+    for (pointer, replacement) in [
+        (
+            "/capabilities/0/frontend/permission",
+            serde_json::json!("view"),
+        ),
+        (
+            "/capabilities/0/marketplace/publisher",
+            serde_json::json!("Another Publisher"),
+        ),
+    ] {
+        let mut substituted = config.clone();
+        *substituted
+            .pointer_mut(pointer)
+            .context("Missing approved frontend field")? = replacement;
+        let changed = Registry::new(store.clone())
+            .with_executable_capability_catalog(
+                ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+                    &substituted,
+                )?)?,
+            );
+        let changed =
+            RegistryGrpc::new(Arc::new(changed)).with_gateway_key(&[7; 32])?;
+        let decision = changed
+            .resolve_executable_capability(gateway_request(selection(
+                "tenant_a",
+                ID,
+                Some("1.0.0+build"),
+            ))?)
+            .await?
+            .into_inner();
+        assert_eq!(decision.state, State::Unapproved as i32);
+        assert!(decision.release.is_none());
+        assert!(
+            changed
+                .set_executable_capability_activation(gateway_request(
+                    mutation(
+                        State::Active,
+                        permitted.activation_revision.clone()
+                    )
+                )?)
+                .await
+                .is_err()
+        );
+    }
     let repeated = service
         .set_executable_capability_activation(gateway_request(mutation(
             State::Active,
@@ -232,6 +879,7 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
         .into_inner();
     assert_eq!(other.state, State::Inactive as i32);
     assert!(other.release.is_none());
+    assert!(!store.tenant_exists("tenant_b").await?);
     for (id, version, expected) in [
         (ID, None, State::Unapproved),
         (ID, Some("9.0.0"), State::Unapproved),
@@ -273,6 +921,7 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
     assert_ne!(revoked.activation_revision, permitted.activation_revision);
     assert_eq!(revoked.state, State::Revoked as i32);
     assert!(revoked.release.is_none());
+    assert_eq!(revoked.marketplace_json, permitted.marketplace_json);
 
     let list = |page_token| proto::ListExecutableCapabilitiesRequest {
         tenant_id: "tenant_a".into(),
@@ -318,6 +967,220 @@ async fn executable_activation_requires_gateway_and_is_tenant_version_fenced()
         permitted.activation_revision
     );
     assert_ne!(reactivated.activation_revision, revoked.activation_revision);
+    Ok(())
+}
+
+#[test]
+fn frontend_approval_rejects_invalid_descriptors() -> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use serde_json::json;
+
+    let parse = |entry| {
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
+            "capabilities": [{
+                "capability_id": "test.algorithm.reduce",
+                "capability_version": "1.0.0",
+                "capability_binding": {
+                    "artifact_sha256": "a".repeat(64), "projection_version": 1,
+                    "input_path": "data", "output_key": "summary"
+                },
+                "frontend": entry
+            }]
+        }))?)
+    };
+    let approved = json!({
+        "version": 1,
+        "entries": [{
+            "id": "configuration", "kind": "page", "title": "Configure",
+            "route": "/extensions/configuration/:resource",
+            "aliases": ["/extensions/legacy/:resource"],
+            "action": "update",
+            "description": "Set the output.",
+            "fields": [{"id": "output", "type": "text", "label": "Output"}]
+        }],
+        "actions": ["update"],
+        "permission": "manage"
+    });
+    parse(approved.clone())?;
+    for (pointer, value) in [
+        ("/version", json!(2)),
+        ("/entries/0/id", json!("../settings")),
+        ("/entries/0/route", json!("//external.invalid")),
+        (
+            "/entries/0/route",
+            json!("/extensions/a/:parameter/:parameter"),
+        ),
+        ("/entries/0/route", json!("/settings/account")),
+        (
+            "/entries/0/aliases",
+            json!(["/extensions/configuration/:other"]),
+        ),
+        ("/entries/0/action", json!("undeclared")),
+        ("/entries/0/kind", json!("unknown")),
+        ("/entries/0/title", json!("")),
+        ("/entries/0/title", json!("<script>setup</script>")),
+        ("/entries/0/fields/0/id", json!("operation")),
+        ("/entries/0/fields", json!(["f".repeat(65536)])),
+        ("/actions", json!(["update", "update"])),
+        ("/permission", json!("administrator")),
+        ("/entries/0/description", json!("b".repeat(32768))),
+    ] {
+        let mut invalid = approved.clone();
+        *invalid.pointer_mut(pointer).with_context(|| {
+            format!("Missing test descriptor field {pointer}")
+        })? = value;
+        assert!(parse(invalid).is_err(), "{pointer}");
+    }
+    for (pointer, key, value) in [
+        ("", "artifact_sha256", json!("b".repeat(64))),
+        ("/entries/0", "renderer", json!("trusted_module")),
+        ("/entries/0", "renderer", json!("declarative")),
+        ("/entries/0", "script", json!("example()")),
+        ("/entries/0", "html", json!("<input>")),
+        ("/entries/0", "css", json!("display:none")),
+        ("/entries/0", "template", json!("<div></div>")),
+        ("/entries/0/fields/0", "onclick", json!("example()")),
+    ] {
+        let mut executable = approved.clone();
+        executable
+            .pointer_mut(pointer)
+            .and_then(serde_json::Value::as_object_mut)
+            .context("Missing test metadata container")?
+            .insert(key.into(), value);
+        assert!(parse(executable).is_err(), "{pointer}/{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn frontend_approval_requires_bounded_explicit_credential_flow() -> Result<()>
+{
+    use galadril_registry::domain::frontend::FrontendDescriptor;
+    use serde_json::json;
+
+    let panel = json!({
+        "version": 1,
+        "permission": "view",
+        "actions": ["accounts", "rotate"],
+        "entries": [
+            {
+                "id": "credentials",
+                "kind": "page",
+                "title": "Credential settings",
+                "route": "/extensions/fixture",
+                "layout": "table",
+                "loadAction": "accounts",
+                "target": "rotate",
+                "results": [
+                    {"id": "connection", "label": "Connection"},
+                    {"id": "may_rotate", "label": "May rotate", "hidden": true}
+                ]
+            },
+            {
+                "id": "rotate",
+                "kind": "modal",
+                "title": "Rotate credential",
+                "when": {"field":"may_rotate", "equals":true},
+                "fields": [
+                    {"id":"connection","type":"text","label":"Connection","context":true},
+                    {"id":"secret","type":"password","label":"New secret","required":true,"step":"confirm"}
+                ],
+                "steps":[{"id":"confirm","title":"Confirm","action":"rotate"}]
+            }
+        ]
+    });
+    let parse = |value: &serde_json::Value| {
+        FrontendDescriptor::parse(&serde_json::to_string(value)?)
+    };
+    let descriptor = parse(&panel)?;
+    assert_eq!(descriptor.read_actions().collect::<Vec<_>>(), ["accounts"]);
+    assert!(descriptor.permits_action("rotate"));
+    for (pointer, key, value) in [
+        ("/entries/0", "children", json!(["rotate"])),
+        ("/entries/1", "target", json!("credentials")),
+        (
+            "/entries/1",
+            "when",
+            json!({"field":"not_projected","equals":true}),
+        ),
+        ("/entries/1/fields/0", "default", json!("private")),
+        ("/entries/1/fields/1", "default", json!("private")),
+        ("/entries/1/fields/1", "context", json!(true)),
+        ("/entries/1/steps/0", "action", serde_json::Value::Null),
+    ] {
+        let mut invalid = panel.clone();
+        invalid
+            .pointer_mut(pointer)
+            .and_then(serde_json::Value::as_object_mut)
+            .context("Missing test metadata container")?
+            .insert(key.into(), value);
+        assert!(parse(&invalid).is_err(), "{pointer}/{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn marketplace_approval_verifies_inline_png_and_rejects_external_artifacts()
+-> Result<()> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use galadril_registry::domain::marketplace::MarketplaceDescriptor;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jEWQAAAAASUVORK5CYII=";
+    let bytes = STANDARD.decode(png)?;
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let descriptor = json!({
+        "name": "Tenant probe",
+        "description": "Count tenant records.",
+        "publisher": "Fixture publisher",
+        "origin": "community",
+        "readme": format!("[Reference](https://reference.invalid/path)\n\n![Fixture](sha256:{hash})"),
+        "illustrations": [{"sha256":hash,"alt":"A sample pixel","png":png}]
+    });
+    let parse = |value: &serde_json::Value| {
+        MarketplaceDescriptor::parse(&serde_json::to_string(value)?)
+    };
+    parse(&descriptor)?;
+    for (pointer, key, value) in [
+        ("", "origin", json!("unsupported")),
+        ("", "homepage", json!("https://example.invalid")),
+        (
+            "",
+            "readme",
+            json!("[Unexpected](javascript:window.close())"),
+        ),
+        ("", "readme", json!("[Unexpected](http://example.invalid)")),
+        ("/illustrations/0", "sha256", json!("d".repeat(64))),
+        (
+            "/illustrations/0",
+            "png",
+            json!("data:image/png;base64,ABCD"),
+        ),
+    ] {
+        let mut invalid = descriptor.clone();
+        invalid
+            .pointer_mut(pointer)
+            .and_then(serde_json::Value::as_object_mut)
+            .context("Missing test Marketplace container")?
+            .insert(key.into(), value);
+        assert!(parse(&invalid).is_err(), "{pointer}/{key}");
+    }
+    let mut invalid = descriptor;
+    let image = invalid
+        .pointer_mut("/illustrations/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("Missing image")?;
+    let truncated = bytes
+        .get(..bytes.len().saturating_sub(12))
+        .context("Invalid test PNG")?;
+    image.insert(
+        "sha256".into(),
+        json!(format!("{:x}", Sha256::digest(truncated))),
+    );
+    image.insert("png".into(), json!(STANDARD.encode(truncated)));
+    assert!(parse(&invalid).is_err());
     Ok(())
 }
 
@@ -369,6 +1232,7 @@ async fn registered_mcp_release_exposes_only_active_operator_tool_contract()
                 desired_state: State::Active.into(),
                 expected_activation_revision: None,
                 actor_id: "authorized-user".into(),
+                ..Default::default()
             },
         )?)
         .await?
@@ -473,6 +1337,7 @@ async fn registered_resource_resolver_keeps_its_exact_private_projection()
                 desired_state: State::Active.into(),
                 expected_activation_revision: None,
                 actor_id: "authorized-user".into(),
+                ..Default::default()
             },
         )?)
         .await?
@@ -510,5 +1375,289 @@ async fn registered_resource_resolver_keeps_its_exact_private_projection()
         .await?
         .into_inner();
     assert_eq!(page.capabilities, vec![activated]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn installation_parameters_and_version_replacement_are_fenced()
+-> Result<()> {
+    use galadril_registry::capabilities::ExecutableCapabilityCatalog;
+    use proto::ExecutableCapabilityState as State;
+    use serde_json::{Value, json};
+
+    const DEP: &str = "fixture.algorithm.observe";
+    const APP: &str = "fixture.algorithm.aggregate";
+    const INTERMEDIATE: &str = "fixture.algorithm.normalize";
+    let approval = |id, version, marketplace| {
+        json!({
+            "capability_id": id,
+            "capability_version": version,
+            "capability_binding": {
+                "artifact_sha256": "a".repeat(64), "projection_version": 1,
+                "input_path": "data", "output_key": "output"
+            },
+            "marketplace": marketplace
+        })
+    };
+    let install = json!({
+        "name": "Aggregate observations", "description": "Review approved observations.",
+        "publisher": "Fixture", "origin": "official",
+        "installation": {
+            "version": 1,
+            "inputs": [
+                {"id":"batch","type":"integer","label":"Batch size","required":true,"min":1,"max":50},
+                {"id":"mode","type":"select","label":"Mode","required":true,"options":["Daily","Hourly"]}
+            ],
+            "dependencies": [{"capabilityId":DEP,"version":"1.0.0"}],
+            "outputs": ["Observation report"]
+        }
+    });
+    let mut intermediate = install.clone();
+    *intermediate
+        .pointer_mut("/installation/dependencies")
+        .context("Missing dependency fixture")? =
+        json!([{"capabilityId":APP,"version":"2.0.0"}]);
+    let mut exclusive_upgrade = install.clone();
+    *exclusive_upgrade
+        .pointer_mut("/installation/dependencies")
+        .context("Missing dependency fixture")? =
+        json!([{"capabilityId":INTERMEDIATE,"version":"1.0.0"}]);
+    let config = json!({"capabilities":[
+        approval(DEP, "1.0.0", Value::Null),
+        approval(APP, "1.0.0", install.clone()),
+        approval(APP, "2.0.0", install),
+        approval(INTERMEDIATE, "1.0.0", intermediate),
+        approval(APP, "3.0.0", exclusive_upgrade)
+    ]});
+    let store = memory::MemoryStore::default();
+    let registry = Registry::new(store.clone())
+        .with_executable_capability_catalog(
+            ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&config)?)?,
+        );
+    let service =
+        RegistryGrpc::new(Arc::new(registry)).with_gateway_key(&[7; 32])?;
+    let select = |id: &str, version: &str| {
+        gateway_request(proto::ResolveExecutableCapabilityRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: id.into(),
+            capability_version: Some(version.into()),
+        })
+    };
+    let command = |id: &str, version: &str| {
+        proto::SetExecutableCapabilityActivationRequest {
+            tenant_id: "tenant_a".into(),
+            capability_id: id.into(),
+            capability_version: version.into(),
+            actor_id: "authorized-manager".into(),
+            desired_state: State::Active.into(),
+            ..Default::default()
+        }
+    };
+    let available = service
+        .resolve_executable_capability(select(APP, "1.0.0")?)
+        .await?
+        .into_inner();
+    let digest = available.release_sha256.context("Missing release digest")?;
+    assert!(available.installation_json.is_none());
+    let first = proto::SetExecutableCapabilityActivationRequest {
+        expected_release_sha256: Some(digest),
+        installation_json: Some(r#"{"batch":2,"mode":"Daily"}"#.into()),
+        ..command(APP, "1.0.0")
+    };
+    assert!(
+        service
+            .set_executable_capability_activation(gateway_request(
+                first.clone()
+            )?)
+            .await
+            .is_err()
+    );
+    assert!(!store.tenant_exists("tenant_a").await?);
+    let dependency = service
+        .set_executable_capability_activation(gateway_request(command(
+            DEP, "1.0.0",
+        ))?)
+        .await?
+        .into_inner();
+    let before = store.load("tenant_a", None).await?.revision_id;
+    for rejected in [
+        proto::SetExecutableCapabilityActivationRequest {
+            expected_release_sha256: None,
+            ..first.clone()
+        },
+        proto::SetExecutableCapabilityActivationRequest {
+            expected_release_sha256: Some("f".repeat(64)),
+            ..first.clone()
+        },
+        proto::SetExecutableCapabilityActivationRequest {
+            installation_json: None,
+            ..first.clone()
+        },
+        proto::SetExecutableCapabilityActivationRequest {
+            installation_json: Some(r#"{"batch":51,"mode":"Daily"}"#.into()),
+            ..first.clone()
+        },
+        proto::SetExecutableCapabilityActivationRequest {
+            installation_json: Some(
+                r#"{"batch":2,"batch":3,"mode":"Daily"}"#.into(),
+            ),
+            ..first.clone()
+        },
+    ] {
+        assert!(
+            service
+                .set_executable_capability_activation(gateway_request(
+                    rejected
+                )?)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.load("tenant_a", None).await?.revision_id, before);
+    }
+
+    let installed = service
+        .set_executable_capability_activation(gateway_request(first.clone())?)
+        .await?
+        .into_inner();
+    assert_eq!(
+        installed.installation_json.as_deref(),
+        Some(r#"{"batch":2,"mode":"Daily"}"#)
+    );
+    let edited = service
+        .set_executable_capability_activation(gateway_request(
+            proto::SetExecutableCapabilityActivationRequest {
+                expected_activation_revision: installed
+                    .activation_revision
+                    .clone(),
+                installation_json: Some(
+                    r#"{"batch":12,"mode":"Hourly"}"#.into(),
+                ),
+                ..first
+            },
+        )?)
+        .await?
+        .into_inner();
+    assert_eq!(
+        edited.installation_json.as_deref(),
+        Some(r#"{"batch":12,"mode":"Hourly"}"#)
+    );
+    assert_ne!(installed.activation_revision, edited.activation_revision);
+
+    let newer = service
+        .resolve_executable_capability(select(APP, "2.0.0")?)
+        .await?
+        .into_inner();
+    let upgrade = proto::SetExecutableCapabilityActivationRequest {
+        expected_release_sha256: newer.release_sha256,
+        replaces_version: Some("1.0.0".into()),
+        replaces_revision: edited.activation_revision.clone(),
+        installation_json: Some(r#"{"batch":7,"mode":"Daily"}"#.into()),
+        ..command(APP, "2.0.0")
+    };
+    let stale = proto::SetExecutableCapabilityActivationRequest {
+        replaces_revision: installed.activation_revision,
+        ..upgrade.clone()
+    };
+    assert_eq!(
+        service
+            .set_executable_capability_activation(gateway_request(stale)?)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::Aborted)
+    );
+    let still_active = service
+        .resolve_executable_capability(select(APP, "1.0.0")?)
+        .await?
+        .into_inner();
+    assert_eq!(still_active, edited);
+    let upgraded = service
+        .set_executable_capability_activation(gateway_request(upgrade)?)
+        .await?
+        .into_inner();
+    assert_eq!(upgraded.state, State::Active as i32);
+    let replaced = service
+        .resolve_executable_capability(select(APP, "1.0.0")?)
+        .await?
+        .into_inner();
+    assert_eq!(replaced.state, State::Revoked as i32);
+    assert_eq!(replaced.installation_json, edited.installation_json);
+
+    let revoke = proto::SetExecutableCapabilityActivationRequest {
+        desired_state: State::Revoked.into(),
+        expected_activation_revision: dependency.activation_revision,
+        ..command(DEP, "1.0.0")
+    };
+    let revoked = service
+        .set_executable_capability_activation(gateway_request(revoke)?)
+        .await?
+        .into_inner();
+    let interrupted = service
+        .resolve_executable_capability(select(APP, "2.0.0")?)
+        .await?
+        .into_inner();
+    assert_eq!(interrupted.state, State::Revoked as i32);
+    assert!(interrupted.release.is_none());
+    let resume_dependency = proto::SetExecutableCapabilityActivationRequest {
+        expected_activation_revision: revoked.activation_revision,
+        ..command(DEP, "1.0.0")
+    };
+    service
+        .set_executable_capability_activation(gateway_request(
+            resume_dependency,
+        )?)
+        .await?;
+    let stale_dependency = service
+        .resolve_executable_capability(select(APP, "2.0.0")?)
+        .await?
+        .into_inner();
+    assert_eq!(stale_dependency.state, State::Revoked as i32);
+    let repair = proto::SetExecutableCapabilityActivationRequest {
+        expected_release_sha256: upgraded.release_sha256,
+        expected_activation_revision: upgraded.activation_revision.clone(),
+        ..command(APP, "2.0.0")
+    };
+    let restored = service
+        .set_executable_capability_activation(gateway_request(repair)?)
+        .await?
+        .into_inner();
+    assert_eq!(restored.state, State::Active as i32);
+    assert_eq!(restored.installation_json, upgraded.installation_json);
+    assert_ne!(upgraded.activation_revision, restored.activation_revision);
+    let intermediate = service
+        .resolve_executable_capability(select(INTERMEDIATE, "1.0.0")?)
+        .await?
+        .into_inner();
+    service
+        .set_executable_capability_activation(gateway_request(
+            proto::SetExecutableCapabilityActivationRequest {
+                expected_release_sha256: intermediate.release_sha256,
+                installation_json: Some(
+                    r#"{"batch":2,"mode":"Hourly"}"#.into(),
+                ),
+                ..command(INTERMEDIATE, "1.0.0")
+            },
+        )?)
+        .await?;
+    let incompatible = service
+        .resolve_executable_capability(select(APP, "3.0.0")?)
+        .await?
+        .into_inner();
+    let before = store.load("tenant_a", None).await?.revision_id;
+    let result = service
+        .set_executable_capability_activation(gateway_request(
+            proto::SetExecutableCapabilityActivationRequest {
+                expected_release_sha256: incompatible.release_sha256,
+                replaces_version: Some("2.0.0".into()),
+                replaces_revision: restored.activation_revision,
+                installation_json: Some(
+                    r#"{"batch":2,"mode":"Hourly"}"#.into(),
+                ),
+                ..command(APP, "3.0.0")
+            },
+        )?)
+        .await;
+    assert!(result.is_err());
+    assert_eq!(store.load("tenant_a", None).await?.revision_id, before);
     Ok(())
 }

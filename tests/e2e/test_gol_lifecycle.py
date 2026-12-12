@@ -35,7 +35,9 @@ async def test_gol_browser_lifecycle() -> None:
     gateway = GatewayClient()
     spicedb = SpiceDBProbe()
     try:
-        async with pipeline_environment() as environment:
+        async with pipeline_environment(
+            scribe_plugins=("law", "utils"),
+        ) as environment:
             await eventually(
                 environment.authentication_ready,
                 timeout_seconds=90,

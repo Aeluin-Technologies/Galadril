@@ -174,9 +174,9 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     "MCP_DOWNLOAD_ORIGIN": "https://galadril.example",
                 },
             ),
-            patch("galadril_mcp_service.providers.piste.PisteCredentials.load"),
+            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_mcp_service.providers.piste.PisteClient.decision",
+                "galadril_plugins.law.piste.PisteClient.decision",
                 return_value=source,
             ),
         ):
@@ -191,7 +191,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("workspace:use",),
                     ),
                     outgoing,
-                    provider="unified",
+                    provider="workspace+law.mcp.research@0.3.0",
                     verifier=_Verifier(unified=True),
                 )
                 app = server.namespace_app()
@@ -458,9 +458,9 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     "MCP_CREDENTIALS_DIR": secrets,
                 },
             ),
-            patch("galadril_mcp_service.providers.piste.PisteCredentials.load"),
+            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_mcp_service.providers.piste.PisteClient.search",
+                "galadril_plugins.law.piste.PisteClient.search",
                 side_effect=piste,
             ),
         ):
@@ -478,7 +478,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("legal:read",),
                     ),
                     outgoing,
-                    provider="piste",
+                    provider="law.mcp.research@0.3.0",
                     verifier=_Verifier(),
                 )
                 app = server.namespace_app()
@@ -557,9 +557,9 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             },
         }
         with (
-            patch("galadril_mcp_service.providers.piste.PisteCredentials.load"),
+            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_mcp_service.providers.piste.PisteClient.decision",
+                "galadril_plugins.law.piste.PisteClient.decision",
                 return_value=record,
             ) as decision,
         ):
@@ -572,7 +572,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("legal:read",),
                     ),
                     outgoing,
-                    provider="piste",
+                    provider="law.mcp.research@0.3.0",
                     verifier=_Verifier(),
                 )
                 app = server.namespace_app()
@@ -616,7 +616,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_legal_provider_is_a_normal_result_and_can_be_enabled_later(
         self,
     ) -> None:
-        from galadril_mcp_service.providers.piste_api import (
+        from galadril_plugins.law.piste_api import (
             PisteCredentials,
             PisteUnavailable,
         )
@@ -637,7 +637,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     scopes=("legal:read",),
                 ),
                 outgoing,
-                provider="piste",
+                provider="law.mcp.research@0.3.0",
                 verifier=_Verifier(),
             )
             app = server.namespace_app()
@@ -651,7 +651,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     },
                 ) as http:
                     with patch(
-                        "galadril_mcp_service.providers.piste.PisteCredentials.load",
+                        "galadril_plugins.law.piste.PisteCredentials.load",
                         side_effect=PisteUnavailable(
                             "PRIVATE_CONFIGURATION_DETAIL"
                         ),
@@ -697,14 +697,14 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             )
                     with (
                         patch(
-                            "galadril_mcp_service.providers.piste.PisteCredentials.load",
+                            "galadril_plugins.law.piste.PisteCredentials.load",
                             return_value=PisteCredentials(
                                 client_id=SecretStr("fixture"),
                                 client_secret=SecretStr("fixture-secret"),
                             ),
                         ),
                         patch(
-                            "galadril_mcp_service.providers.piste.PisteClient.search",
+                            "galadril_plugins.law.piste.PisteClient.search",
                             new_callable=AsyncMock,
                             return_value={"items": []},
                         ) as search,
@@ -827,7 +827,10 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             transport=httpx.MockTransport(gateway)
         ) as http:
             server = create_server(
-                settings, http, provider="piste", verifier=_Verifier(child)
+                settings,
+                http,
+                provider="law.mcp.research@0.3.0",
+                verifier=_Verifier(child),
             )
             reply = CallToolResult(content=[text('{"value": "public"}')])
 
@@ -999,7 +1002,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
 
         namespaces = [
             {
-                "provider": "piste",
+                "provider": "law.mcp.research@0.3.0",
                 "capability_id": "fixture." + name,
                 "path": "/" + name + "/mcp",
                 "scopes": ["legal:read"],
@@ -1008,7 +1011,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
         ]
         namespaces.append(
             {
-                "provider": "unified",
+                "provider": "workspace+law.mcp.research@0.3.0",
                 "capability_id": "fixture.workspace",
                 "path": "/",
                 "scopes": ["workspace:use"],
@@ -1054,7 +1057,10 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
         ) as http:
             verifier = _Verifier(child)
             server = create_server(
-                settings, http, provider="piste", verifier=verifier
+                settings,
+                http,
+                provider="law.mcp.research@0.3.0",
+                verifier=verifier,
             )
 
             @server.tool()
@@ -1118,7 +1124,10 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
         )
         async with httpx.AsyncClient() as outgoing:
             server = create_server(
-                settings, outgoing, provider="piste", verifier=_Verifier()
+                settings,
+                outgoing,
+                provider="law.mcp.research@0.3.0",
+                verifier=_Verifier(),
             )
             app = server.namespace_app()
             async with (

@@ -1,5 +1,6 @@
 //! Registry transport for authorized executable-capability administration.
 
+use galadril_registry::domain::marketplace::InstallationValues;
 use galadril_registry::grpc::RegistryClient;
 use galadril_registry::proto::{
     ExecutableCapabilityResolution, ExecutableCapabilityState,
@@ -43,6 +44,18 @@ impl CapabilityActivation for RegistryClient {
                         .expected_activation_revision()
                         .map(|revision| revision.to_string()),
                     actor_id: actor_id.to_owned(),
+                    installation_json: request
+                        .installation_json()
+                        .map(str::to_owned),
+                    expected_release_sha256: request
+                        .expected_release_sha256()
+                        .map(str::to_owned),
+                    replaces_version: request
+                        .replacement()
+                        .map(|previous| previous.version.to_owned()),
+                    replaces_revision: request
+                        .replacement()
+                        .map(|previous| previous.revision.to_string()),
                 },
             )
             .await
@@ -83,6 +96,21 @@ fn exact_receipt(
     {
         return Err(CapabilityActivationError::Unavailable);
     }
+    if request.expected_release_sha256().is_some_and(|expected| {
+        answer.release_sha256.as_deref() != Some(expected)
+    }) {
+        return Err(CapabilityActivationError::Unavailable);
+    }
+    if let Some(submitted) = request.installation_json() {
+        let confirmed = answer.installation_json.as_deref().unwrap_or("{}");
+        let confirmed = InstallationValues::parse(confirmed)
+            .map_err(|_| CapabilityActivationError::Unavailable)?;
+        let submitted = InstallationValues::parse(submitted)
+            .map_err(|_| CapabilityActivationError::Unavailable)?;
+        if confirmed != submitted {
+            return Err(CapabilityActivationError::Unavailable);
+        }
+    }
 
     let activation_revision = answer
         .activation_revision
@@ -113,11 +141,15 @@ mod tests {
             None,
         )?;
         let mut reply = ExecutableCapabilityResolution {
+            installation_json: None,
+            release_sha256: None,
+            marketplace_json: None,
             capability_id: request.capability_id().to_owned(),
             capability_version: Some(request.capability_version().to_owned()),
             state: ExecutableCapabilityState::Active.into(),
             kind: galadril_registry::proto::ExecutableCapabilityKind::AlgorithmProposal.into(),
             release: Some(ExecutableCapabilityRelease {
+                frontend_json: None,
                 capability_id: request.capability_id().to_owned(),
                 capability_version: request.capability_version().to_owned(),
                 binding: Some(Binding::AlgorithmProposal(
@@ -134,6 +166,41 @@ mod tests {
             Some(success.activation_revision.to_string()),
             reply.activation_revision
         );
+        let digest = "a".repeat(64);
+        let configured = request.with_installation(
+            Some(r#"{"batch":2}"#),
+            Some(&digest),
+            None,
+            None,
+        )?;
+        reply.release_sha256 = Some(digest.clone());
+        assert!(
+            exact_receipt(
+                &reply,
+                configured,
+                ExecutableCapabilityState::Active
+            )
+            .is_err()
+        );
+        reply.installation_json = Some(r#"{"batch":2}"#.into());
+        assert!(
+            exact_receipt(
+                &reply,
+                configured,
+                ExecutableCapabilityState::Active
+            )
+            .is_ok()
+        );
+        reply.release_sha256 = Some("b".repeat(64));
+        assert!(
+            exact_receipt(
+                &reply,
+                configured,
+                ExecutableCapabilityState::Active
+            )
+            .is_err()
+        );
+        reply.installation_json = None;
         reply.capability_version = Some("7.2.2".to_owned());
         assert!(
             exact_receipt(&reply, request, ExecutableCapabilityState::Active)

@@ -9,13 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from galadril_mcp_service.providers.piste_api import (
+from galadril_plugins.law.piste_api import (
     PisteClient,
     PisteCredentials,
     PisteUnavailable,
     read_private_credential,
 )
-from galadril_mcp_service.providers.piste_references import (
+from galadril_plugins.law.piste_references import (
     Citation,
     verify_reference,
 )

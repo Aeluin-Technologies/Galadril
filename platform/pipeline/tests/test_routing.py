@@ -387,11 +387,41 @@ def test_business_conditions_validate_all_candidates_before_accepting(
         {
             "record": {
                 "raw_payload": {
-                    "metadata": {"recipients": ["alice@example.org", 42]}
+                    "metadata": {
+                        "condition_fields_v1": {
+                            "recipient": ["alice@example.org", 42]
+                        }
+                    }
                 }
             }
         }
     )
+
+
+def test_condition_fields_are_explicit_and_never_resolve_arbitrary_paths() -> (
+    None
+):
+    from galadril_pipeline.config.conditions import ConditionParams
+
+    rule = {"field": "station", "operator": "equals", "value": "Nord"}
+    conditions = ConditionParams.model_validate({"conditions": [rule]})
+    assert conditions.matches(
+        {
+            "record": {
+                "raw_payload": {
+                    "metadata": {"condition_fields_v1": {"station": ["nord"]}}
+                }
+            }
+        }
+    )
+    assert not conditions.matches(
+        {"record": {"raw_payload": {"metadata": {"station": "nord"}}}}
+    )
+    for field in ("metadata.station", "/station", "a" * 65, "__class__"):
+        with pytest.raises(ValueError):
+            ConditionParams.model_validate(
+                {"conditions": [{**rule, "field": field}]}
+            )
 
 
 if __name__ == "__main__":

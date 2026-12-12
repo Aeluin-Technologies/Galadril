@@ -132,6 +132,10 @@ pub(super) struct ActivationInput {
     pub(super) capability_version: String,
     pub(super) state: ActivationState,
     pub(super) expected_activation_revision: Option<String>,
+    pub(super) installation_json: Option<String>,
+    pub(super) expected_release_sha256: Option<String>,
+    pub(super) replaces_version: Option<String>,
+    pub(super) replaces_revision: Option<String>,
 }
 
 #[derive(GraphQLObject)]

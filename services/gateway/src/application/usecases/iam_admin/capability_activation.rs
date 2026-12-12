@@ -41,7 +41,15 @@ impl IamAdminService {
             "executable_capability",
             resource_id,
         )
-        .with_details(json!({"desired_state": desired_state}));
+        .with_details(json!({
+            "desired_state": desired_state,
+            "expected_release_sha256": request.expected_release_sha256(),
+            "installation_submitted": request.installation_json().is_some(),
+            "replacement": request.replacement().map(|previous| json!({
+                "version": previous.version,
+                "revision": previous.revision.to_string(),
+            })),
+        }));
         if let Some(expected) = request.expected_activation_revision() {
             target = target.with_revision_id(expected.to_string());
         }

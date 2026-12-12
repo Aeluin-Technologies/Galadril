@@ -14,7 +14,8 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         ":redaction",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
         "//platform/mcp:galadril_mcp_core",
         "//platform/ontology/src/galadril_ontology",
         "@pip//cryptography",

@@ -50,6 +50,7 @@ def _render_services(
     profiles: tuple[str, ...],
     environment: Mapping[str, str],
     env_file: Path | None = None,
+    overlays: tuple[str, ...] = (),
 ) -> dict[str, dict[str, object]]:
     result = subprocess.run(
         [
@@ -63,6 +64,11 @@ def _render_services(
             ),
             "--file",
             str(ROOT / path),
+            *(
+                argument
+                for overlay in overlays
+                for argument in ("--file", str(ROOT / overlay))
+            ),
             "config",
             "--format",
             "json",
@@ -144,6 +150,86 @@ class ComposeRenderingTest(unittest.TestCase):
 
 
 class ComposeModelTest(unittest.TestCase):
+    def test_studio_accepts_oauth_pins_at_startup_without_changing_image(
+        self,
+    ) -> None:
+        path = "infrastructure/docker/docker-compose.yaml"
+        pin = (
+            '[{"capabilityId":"fixture.input.source","version":"1.0.0",'
+            '"provider":"google","clientId":"reviewed-operator-client",'
+            '"scope":"profile","route":"/settings/fixture"}]'
+        )
+        base = model(path)["studio"]
+        configured = model(
+            path, environment={"NUXT_PUBLIC_EXTENSION_CONSENT": pin}
+        )["studio"]
+        self.assertEqual(configured["image"], base["image"])
+        self.assertEqual(
+            mapping(base["environment"])["NUXT_PUBLIC_EXTENSION_CONSENT"],
+            "",
+        )
+        self.assertEqual(
+            mapping(configured["environment"])["NUXT_PUBLIC_EXTENSION_CONSENT"],
+            pin,
+        )
+
+    def test_utils_ui_reuses_studio_and_mounts_only_operator_configuration(
+        self,
+    ) -> None:
+        path = "infrastructure/docker/docker-compose.yaml"
+        environment = _FIXTURE_ENVIRONMENT | {
+            "GALADRIL_STUDIO_IMAGE": "studio-fixture@sha256:" + "a" * 64,
+            "GALADRIL_EXECUTABLE_CAPABILITY_CATALOG": "/operator/catalog.json",
+            "GALADRIL_EXTENSION_SERVICES_FILE": "/operator/bridges.json",
+        }
+        base = _render_services(path, profiles=(), environment=environment)
+        installed = _render_services(
+            path,
+            profiles=(),
+            environment=environment,
+            overlays=("infrastructure/docker/utils-email.yaml",),
+        )
+        self.assertEqual(installed["studio"]["image"], base["studio"]["image"])
+        self.assertNotIn("utils-email", base)
+        self.assertIn("utils-email", installed)
+        self.assertNotIn(
+            "EXTENSION_TRUSTED_UI_DIR",
+            mapping(installed["gateway"]["environment"]),
+        )
+        for owner, variable, source, target in (
+            (
+                "gateway",
+                "EXTENSION_SERVICES_FILE",
+                "/operator/bridges.json",
+                "/etc/galadril/extension-services.json",
+            ),
+            (
+                "registry",
+                "REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH",
+                "/operator/catalog.json",
+                "/etc/galadril/executable-capabilities.json",
+            ),
+        ):
+            with self.subTest(service=owner):
+                self.assertNotIn(variable, mapping(base[owner]["environment"]))
+                self.assertEqual(
+                    mapping(installed[owner]["environment"])[variable], target
+                )
+                mounts = [
+                    (service, volume)
+                    for service, config in installed.items()
+                    for volume in records(config.get("volumes", []))
+                    if volume.get("source") == source
+                ]
+                self.assertEqual(len(mounts), 1)
+                for service, mount in mounts:
+                    self.assertEqual(service, owner)
+                    self.assertEqual(mount["target"], target)
+                    self.assertIs(mount["read_only"], True)
+                    self.assertFalse(
+                        mapping(mount.get("bind", {})).get("create_host_path")
+                    )
+
     def test_local_search_has_no_public_listener_or_paid_provider_fallback(
         self,
     ) -> None:
@@ -183,6 +269,22 @@ class ComposeModelTest(unittest.TestCase):
             asyncio.run(bootstrap.initialize())
             environment = root / ".local/dev/compose.env"
             tracking = root / ".local/dev/utils-email/private/tracking-key"
+            catalog = (
+                root / ".local/dev/utils-email/executable-capabilities.json"
+            )
+            self.assertFalse(tracking.exists())
+            self.assertFalse(catalog.exists())
+            bootstrap.update_environment({"GALADRIL_DEV_UTILS": "1"})
+            asyncio.run(bootstrap.initialize())
+            self.assertEqual(load_json(catalog), {"capabilities": []})
+            self.assertEqual(
+                load_json(catalog.parent / "extension-services.json"),
+                {"version": 1, "services": []},
+            )
+            operator_catalog = (
+                b'{"capabilities":[], "legacy_capabilities":[]}\n'
+            )
+            catalog.write_bytes(operator_catalog)
             initial, tracking_key = (
                 environment.read_bytes(),
                 tracking.read_bytes(),
@@ -190,6 +292,7 @@ class ComposeModelTest(unittest.TestCase):
             asyncio.run(bootstrap.initialize())
             self.assertEqual(environment.read_bytes(), initial)
             self.assertEqual(tracking.read_bytes(), tracking_key)
+            self.assertEqual(catalog.read_bytes(), operator_catalog)
             self.assertEqual(environment.stat().st_mode & 0o777, 0o600)
             self.assertEqual(tracking.stat().st_mode & 0o777, 0o600)
             deployment = _render_services(
@@ -294,8 +397,8 @@ class ComposeModelTest(unittest.TestCase):
         for name in ("gateway", "scribe"):
             with self.subTest(service=name):
                 environment = mapping(fixture[name]["environment"])
-                self.assertFalse(environment.get("UTILS_SERVICE_URL"))
-                self.assertFalse(environment.get("UTILS_SERVICE_KEY_FILE"))
+                self.assertFalse(environment.get("EXTENSION_SERVICES_FILE"))
+                self.assertFalse(environment.get("EXTENSION_SERVICE_KEY_FILE"))
                 self.assertNotIn(
                     "/run/galadril-utils/service-key",
                     str(fixture[name].get("volumes", [])),

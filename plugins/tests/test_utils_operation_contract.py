@@ -9,7 +9,11 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from galadril_plugins.utils.discovery import Discovery, DiscoveryResult
+from galadril_plugins.utils.discovery import (
+    Discovery,
+    DiscoveryError,
+    DiscoveryResult,
+)
 from galadril_plugins.utils.mime import parse_message
 from galadril_plugins.utils.models import (
     ConnectionInput,
@@ -120,17 +124,183 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_resource_choices_are_bounded_by_live_mailbox_rights(
+        self,
+    ) -> None:
+        response = await self.operation(self.owner, "resource_options")
+        self.assertEqual(
+            _JSON.validate_json(response.content),
+            [{"value": self.account, "label": "Support · support@example.org"}],
+        )
+        for actor in (self.reader, self.foreign_owner):
+            response = await self.operation(actor, "resource_options")
+            self.assertEqual(_JSON.validate_json(response.content), [])
+        denied = await self.operation(
+            self.owner, "resource_options", delegated=True
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    async def test_declarative_settings_project_and_mutate_only_current_mailboxes(
+        self,
+    ) -> None:
+        accounts = await self.operation(self.owner, "settings_accounts")
+        self.assertEqual(accounts.status_code, 200)
+        row = json_at(_JSON.validate_json(accounts.content), 0)
+        self.assertEqual(json_at(row, "account"), self.account)
+        self.assertEqual(json_at(row, "account_revision"), 1)
+        self.assertEqual(json_at(row, "imap_host"), "imap.example.org")
+        self.assertEqual(json_at(row, "can_grant"), True)
+        self.assertNotIn("fixture-user", accounts.text)
+        self.assertNotIn("fixture-password", accounts.text)
+
+        payload: dict[str, JsonValue] = {
+            "account": self.account,
+            "account_revision": 1,
+            "folders": "INBOX, Reports",
+            "enabled": True,
+            "ingest": True,
+            "ingest_historical": False,
+            "poll_seconds": 120,
+        }
+        for actor in (self.reader, self.foreign_owner):
+            rejected = await self.operation(
+                actor, "settings_update_collection", payload
+            )
+            self.assertEqual(rejected.status_code, 403)
+        changed = await self.operation(
+            self.owner, "settings_update_collection", payload
+        )
+        self.assertEqual(changed.status_code, 200)
+        updated = _JSON.validate_json(changed.content)
+        self.assertEqual(json_at(updated, "folders"), "INBOX, Reports")
+        self.assertIs(json_at(updated, "ingest_historical"), False)
+        self.assertEqual(json_at(updated, "account_revision"), 2)
+        stale = await self.operation(
+            self.owner, "settings_update_collection", payload
+        )
+        self.assertEqual(stale.status_code, 409)
+
+    async def test_declarative_passwords_are_verified_and_never_echoed(
+        self,
+    ) -> None:
+        payload: dict[str, JsonValue] = {
+            "name": "New mailbox",
+            "address": "new@example.org",
+            "imap_host": "imap.example.org",
+            "username": "private-login",
+            "password": "private-password",
+        }
+        for extra in (
+            {"auth": "google"},
+            {"tenant": "foreign"},
+            {"imap_host": "https://imap.example.org"},
+            {"ingest": "true"},
+        ):
+            result = await self.operation(
+                self.owner, "settings_create", payload | extra
+            )
+            self.assertEqual(result.status_code, 422)
+            self.assertNotIn("private-password", result.text)
+        self.assertEqual(self.transport.connection_tests, 0)
+
+        self.transport.fail_authentication = True
+        refused = await self.operation(self.owner, "settings_create", payload)
+        self.assertEqual(refused.status_code, 400)
+        self.assertNotIn("private-password", refused.text)
+        self.assertEqual(len(self.store.accounts(self.owner)), 1)
+        self.transport.fail_authentication = False
+        saved = await self.operation(self.owner, "settings_create", payload)
+        self.assertEqual(saved.status_code, 200)
+        self.assertNotIn("private-password", saved.text)
+        self.assertNotIn("private-login", saved.text)
+        self.assertEqual(self.transport.connection_tests, 2)
+
+        rotated_to_other_host = await self.operation(
+            self.owner,
+            "settings_rotate",
+            account=self.account,
+            account_revision=1,
+            imap_host="other.example.org",
+            password="replacement",
+        )
+        self.assertEqual(rotated_to_other_host.status_code, 409)
+        self.assertEqual(self.transport.connection_tests, 2)
+
+        self.transport.fail_authentication = True
+        denied_rotation = await self.operation(
+            self.owner,
+            "settings_rotate",
+            account=self.account,
+            account_revision=1,
+            imap_host="imap.example.org",
+            password="replacement",
+        )
+        self.assertEqual(denied_rotation.status_code, 400)
+        _, current = self.store.connection(self.owner, self.account, "use")
+        self.assertEqual(current.password, self.credentials.password)
+        self.assertNotIn("replacement", denied_rotation.text)
+
+    async def test_declarative_discovery_allows_manual_setup_on_dns_failure(
+        self,
+    ) -> None:
+        async def unavailable(
+            _discovery: Discovery, _address: str
+        ) -> DiscoveryResult:
+            raise DiscoveryError("Mail discovery timed out")
+
+        with patch.object(Discovery, "discover", new=unavailable):
+            fallback = await self.operation(
+                self.owner, "settings_discover", address="new@example.org"
+            )
+        self.assertEqual(fallback.status_code, 200)
+        self.assertEqual(
+            _JSON.validate_json(fallback.content),
+            {"imap_status": "unavailable", "smtp_status": "unavailable"},
+        )
+
+    async def test_declarative_grants_exclude_delivery_and_revoke_live_access(
+        self,
+    ) -> None:
+        denied = await self.operation(
+            self.owner,
+            "settings_grant",
+            account=self.account,
+            target_user=self.reader.user,
+            rights=["send"],
+        )
+        self.assertEqual(denied.status_code, 422)
+        grants: tuple[tuple[list[JsonValue], int], ...] = (
+            (["use"], 200),
+            ([], 403),
+        )
+        for rights, status in grants:
+            changed = await self.operation(
+                self.owner,
+                "settings_grant",
+                account=self.account,
+                target_user=self.reader.user,
+                rights=rights,
+            )
+            self.assertEqual(changed.status_code, 200)
+            tested = await self.operation(
+                self.reader, "settings_test", account=self.account
+            )
+            self.assertEqual(tested.status_code, status)
+        self.assertEqual(self.transport.connection_tests, 1)
+
     async def operation(
         self,
         actor: Principal,
-        name: str,
+        action: str,
+        payload: dict[str, JsonValue] | None = None,
+        /,
         *,
         delegated: bool = False,
         **fields: JsonValue,
     ) -> httpx.Response:
         return await self.client.post(
             "/operation",
-            json={"operation": name, **fields},
+            json={"operation": action, **(payload or {}), **fields},
             headers=self._bridge_headers(actor, delegated=delegated),
         )
 
@@ -152,10 +322,10 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
         self, actor: Principal, *, delegated: bool = False
     ) -> dict[str, str]:
         return {
-            "x-utils-key": "k" * 48,
-            "x-utils-tenant": actor.tenant,
-            "x-utils-user": actor.user,
-            "x-utils-delegated": "true" if delegated else "false",
+            "x-extension-key": "k" * 48,
+            "x-extension-tenant": actor.tenant,
+            "x-extension-user": actor.user,
+            "x-extension-delegated": "true" if delegated else "false",
         }
 
     async def test_read_only_worker_does_not_dispatch_deferred_mail_requests(
@@ -226,7 +396,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
             json_at(_JSON.validate_json(discovered.content), "domain"),
             "example.org",
         )
-        providers = await self.operation(self.owner, "providers")
+        providers = await self.operation(self.owner, "consent_providers")
         self.assertEqual(_JSON.validate_json(providers.content), ["google"])
 
         servers: dict[str, JsonValue] = {
@@ -260,7 +430,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
 
         started = await self.operation(
             self.owner,
-            "oauth_start",
+            "consent_begin",
             provider="google",
             address="new@example.org",
         )
@@ -289,7 +459,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
         async with _provider_http(token):
             denied = await self.operation(
                 self.foreign_owner,
-                "oauth_finish",
+                "consent_complete",
                 state=state,
                 code="fixture-code",
             )
@@ -297,7 +467,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(exchanges, [])
 
             connected = await self.operation(
-                self.owner, "oauth_finish", state=state, code="fixture-code"
+                self.owner, "consent_complete", state=state, code="fixture-code"
             )
             self.assertEqual(connected.status_code, 200)
             result = _JSON.validate_json(connected.content)
@@ -311,7 +481,7 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("fixture-refresh", connected.text)
 
             replay = await self.operation(
-                self.owner, "oauth_finish", state=state, code="fixture-code"
+                self.owner, "consent_complete", state=state, code="fixture-code"
             )
             self.assertEqual(replay.status_code, 400)
 
@@ -371,7 +541,9 @@ class OperationContract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "scribe")
                 return httpx.Response(200, json={"body": "Proposed answer"})
             self.assertEqual(request.url.host, "gateway")
-            self.assertEqual(request.url.path, "/internal/utils/authorize")
+            self.assertEqual(
+                request.url.path, "/internal/extensions/v1/authorize"
+            )
             return httpx.Response(200, json={"active": True})
 
         original_profile = await self.historical_operation(

@@ -7,20 +7,45 @@ import {
 } from "~/utils/plugin-blocks";
 import type { PluginBlock } from "~/utils/plugin-blocks";
 import type { Json, NodeConfig } from "~/utils/pipeline";
+import type { ExtensionEntry, ExtensionValues } from "~/utils/extension-ui";
+import {
+  editorValues,
+  parameterEditors,
+  privateParameterKeys,
+} from "./extension-parameters.ts";
 const { t, te } = useI18n();
 const props = defineProps<{ capability: PluginBlock }>();
+const { releases } = useNuxtApp().$extensionUi;
+const release = computed(() =>
+  releases.value.find(
+    (item) =>
+      item.capabilityId === props.capability.id &&
+      item.version === props.capability.pluginVersion,
+  ),
+);
 const config = defineModel<NodeConfig>({ required: true });
 const emit = defineEmits<{ valid: [value: boolean] }>();
 const fields = computed(() => parameterFields(props.capability));
 const schema = computed(() =>
   parseParameters(props.capability.parametersSchemaJson),
 );
+const editors = computed(() => parameterEditors(release.value, schema.value));
+const editedKeys = computed(
+  () =>
+    new Set(editors.value.flatMap((entry) => entry.fields.map(({ id }) => id))),
+);
+const protectedKeys = shallowRef(new Set<string>());
+const revoked = ref(false);
 const values = computed(() =>
   props.capability.stepType === "source"
     ? sourceParameters(config.value)
     : (config.value.params ?? {}),
 );
-const text = ref(JSON.stringify(values.value, null, 2));
+const withoutProtected = (source: Record<string, Json>): Record<string, Json> =>
+  Object.fromEntries(
+    Object.entries(source).filter(([id]) => !protectedKeys.value.has(id)),
+  );
+const text = ref("");
 const failed = ref(false);
 const advanced = ref(false);
 const models = ref<Array<{ value: string; label: string }>>([]);
@@ -51,7 +76,6 @@ onBeforeUnmount(() => {
 const schemas = [
   "audio",
   "document",
-  "email",
   "image",
   "observation_context",
   "sensor",
@@ -111,6 +135,8 @@ function help(field: (typeof fields.value)[number]): string | undefined {
 const visibleFields = computed(() =>
   fields.value.filter(
     (field) =>
+      !editedKeys.value.has(field.key) &&
+      !protectedKeys.value.has(field.key) &&
       (advanced.value ||
         (!field.advanced &&
           !(props.capability.kind === "MODEL" && field.key === "action"))) &&
@@ -120,6 +146,14 @@ const visibleFields = computed(() =>
   ),
 );
 function publish(value: Record<string, Json>) {
+  if (
+    revoked.value ||
+    Object.keys(value).some((key) => protectedKeys.value.has(key))
+  ) {
+    failed.value = true;
+    emit("valid", false);
+    return;
+  }
   config.value =
     props.capability.stepType === "source"
       ? sourceConfig(config.value, value, schema.value)
@@ -131,6 +165,25 @@ function publish(value: Record<string, Json>) {
   );
   emit("valid", !failed.value && complete);
 }
+const updateEditor = (entry: ExtensionEntry, edited: ExtensionValues) => {
+  if (!release.value || !editors.value.includes(entry)) return;
+  const projected = editorValues(entry, edited, schema.value);
+  if (Object.keys(projected).length !== Object.keys(edited).length) {
+    failed.value = true;
+    emit("valid", false);
+    return;
+  }
+  const keys = new Set(entry.fields.map(({ id }) => id));
+  const next = {
+    ...Object.fromEntries(
+      Object.entries(values.value).filter(([key]) => !keys.has(key)),
+    ),
+    ...projected,
+  };
+  failed.value = false;
+  publish(next);
+  text.value = JSON.stringify(withoutProtected(next), null, 2);
+};
 function update(
   key: string,
   type: string,
@@ -143,7 +196,7 @@ function update(
     );
     failed.value = false;
     publish(next);
-    text.value = JSON.stringify(next, null, 2);
+    text.value = JSON.stringify(withoutProtected(next), null, 2);
     return;
   }
   const parsed =
@@ -161,12 +214,18 @@ function update(
   failed.value = false;
   const next = { ...values.value, [key]: parsed };
   publish(next);
-  text.value = JSON.stringify(next, null, 2);
+  text.value = JSON.stringify(withoutProtected(next), null, 2);
 }
 function edit(value: string | undefined) {
   text.value = value ?? "";
   try {
     const next = parseParameters(text.value);
+    if (Object.keys(next).some((key) => protectedKeys.value.has(key))) {
+      text.value = JSON.stringify(withoutProtected(next), null, 2);
+      failed.value = true;
+      emit("valid", false);
+      return;
+    }
     failed.value = false;
     publish(next);
   } catch {
@@ -174,11 +233,35 @@ function edit(value: string | undefined) {
     emit("valid", false);
   }
 }
+watch(
+  [() => release.value?.revision, schema],
+  ([revision, parameters], [previous]) => {
+    protectedKeys.value = new Set([
+      ...protectedKeys.value,
+      ...privateParameterKeys(release.value, parameters),
+    ]);
+    if (previous && !revision) revoked.value = true;
+    if (revision) revoked.value = false;
+    text.value = JSON.stringify(withoutProtected(values.value), null, 2);
+    if (revoked.value) emit("valid", false);
+  },
+  { immediate: true, flush: "sync" },
+);
 onMounted(() => publish(values.value));
 </script>
 <template>
-  <div class="grid gap-3">
-    <p class="text-sm text-muted">{{ capability.description }}</p>
+  <div class="ui-plugin-parameters">
+    <p class="ui-settings-note">{{ capability.description }}</p>
+    <template v-if="release">
+      <ExtensionDeclarative
+        v-for="entry in editors"
+        :key="`${release.revision}/${entry.id}`"
+        :release="release"
+        :entry="entry"
+        :model-value="editorValues(entry, values, schema)"
+        @update:model-value="updateEditor(entry, $event)"
+      />
+    </template>
     <template v-for="field in visibleFields" :key="field.key">
       <UiSelect
         v-if="field.key === 'schema_path' && capability.stepType === 'source'"
@@ -209,17 +292,28 @@ onMounted(() => publish(values.value));
         :options="models"
         @update:model-value="update(field.key, field.type, $event)"
       />
-      <PipelineEmailAccountField
-        v-else-if="
-          field.format === 'email-source-account' ||
-          field.format === 'email-sender-account'
+      <PipelineResourceField
+        v-else-if="field.format === 'resource-select-v1' && release"
+        :key="
+          JSON.stringify([
+            capability.id,
+            capability.pluginVersion,
+            release.revision,
+            field.key,
+          ])
         "
+        :revision="release.revision"
         :label="label(field)"
         :help="help(field)"
-        :sender="field.format === 'email-sender-account'"
+        :capability="capability"
         :model-value="String(values[field.key] ?? '')"
         @update:model-value="update(field.key, field.type, $event)"
       />
+      <UiAlert
+        v-else-if="field.format === 'resource-select-v1'"
+        tone="danger"
+        >{{ $t("pipeline.plugins.resourcesError") }}</UiAlert
+      >
       <UiTextarea
         v-else-if="field.format === 'multiline'"
         :label="label(field)"
@@ -259,6 +353,9 @@ onMounted(() => publish(values.value));
     />
     <UiAlert v-if="modelFailed" tone="danger">{{
       $t("pipeline.composition.models_unavailable")
+    }}</UiAlert>
+    <UiAlert v-if="revoked" tone="danger">{{
+      $t("pipeline.plugins.unavailable")
     }}</UiAlert>
     <UiAlert v-if="failed" tone="danger">{{
       $t("pipeline.plugins.invalid")

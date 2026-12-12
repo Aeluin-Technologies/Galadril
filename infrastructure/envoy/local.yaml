@@ -466,6 +466,9 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/ImportPluginArchive
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology
                             - url_path:
                                 path:
@@ -698,6 +701,9 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/ImportPluginArchive
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ValidateGolOntology
                             - url_path:
                                 path:
@@ -833,12 +839,7 @@ static_resources:
                   cluster: scribe
                   timeout: 10s
               - match:
-                  path: /utils/draft
-                route:
-                  cluster: scribe
-                  timeout: 130s
-              - match:
-                  path: /utils/parse
+                  path: /internal/extensions/v1/parse
                 route:
                   cluster: scribe
                   timeout: 130s
@@ -942,12 +943,12 @@ static_resources:
                   cluster: gateway_tools
                   timeout: 15s
               - match:
-                  path: /internal/utils/ingestion
+                  path: /internal/extensions/v1/ingestion
                 route:
                   cluster: gateway_tools
                   timeout: 60s
               - match:
-                  path: /internal/utils/authorize
+                  path: /internal/extensions/v1/authorize
                 route:
                   cluster: gateway_tools
                   timeout: 15s
@@ -1439,6 +1440,9 @@ static_resources:
     health_checks:
     - timeout: 1s
       interval: 3s
+      # A worker may be the first client after Gateway starts.
+      no_traffic_interval: 3s
+      no_traffic_healthy_interval: 60s
       unhealthy_threshold: 2
       healthy_threshold: 1
       http_health_check:

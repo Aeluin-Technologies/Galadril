@@ -21,7 +21,6 @@ export interface PipelineReference {
 }
 export interface NodeConfig {
   ontology_required?: boolean;
-  account_id?: string;
   topic?: string;
   match_pattern?: string;
   schema_path?: string;
@@ -49,8 +48,19 @@ export interface GraphEdge {
   sourceHandle?: string | null;
   targetHandle?: string | null;
 }
+export const sourceKeys = new Set([
+  "id",
+  "capability_id",
+  "capability_version",
+  "topic",
+  "match_pattern",
+  "schema_path",
+  "parser",
+  "source_kind",
+  "group_id",
+  "content_types",
+]);
 export interface SourceDefinition {
-  account_id?: string;
   capability_id?: string;
   capability_version?: string;
   id: string;
@@ -183,7 +193,12 @@ export function graphFromDefinition(
       position: { x: 40, y: 80 + index * 180 },
       data: {
         stepType: "source",
-        config: copyConfig(config),
+        config: copyConfig({
+          ...config,
+          params: Object.fromEntries(
+            Object.entries(config).filter(([key]) => !sourceKeys.has(key)),
+          ),
+        }),
         title: definition.editor?.labels?.[id] ?? title(config),
       },
     }),
@@ -461,7 +476,7 @@ export function definitionFromGraph(
     const config = node.data.config;
     if (node.data.stepType === "source") {
       sources.push({
-        account_id: config.account_id,
+        ...config.params,
         id: node.id,
         capability_id: config.capability_id,
         capability_version: config.capability_version,

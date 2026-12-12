@@ -44,7 +44,7 @@ rust_binary(
 rust_test(
     name = "intake_test",
     crate = ":intake_lib",
-    compile_data = ["tests/fixtures/signalprobe_reading.avsc"],
+    compile_data = ["tests/fixtures/signalprobe_reading.avsc", "//plugins:utils_schema"],
     data = ["//schemas:avro_schema"],
     deps = all_crate_deps(normal_dev = True),
 )
@@ -71,7 +71,7 @@ oci_image(
     base = "@distroless_cc",
     entrypoint = ["/intake"],
     tars = [":layer"],
-    visibility = ["//tests/e2e:__pkg__"],
+    visibility = ["//tests/e2e:__pkg__", "//tests/architecture:__pkg__"],
 )
 
 platform_transition_filegroup(

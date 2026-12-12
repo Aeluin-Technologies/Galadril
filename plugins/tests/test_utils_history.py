@@ -17,7 +17,7 @@ import httpx
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from galadril_pipeline.telemetry_contract import VisionResourceClass
-from galadril_plugins import PluginScope
+from galadril_plugin_sdk import PluginScope
 from galadril_plugins.utils.mime import compose_reply, parse_message
 from galadril_plugins.utils.models import (
     Attachment,
@@ -621,10 +621,10 @@ class History(unittest.TestCase):
                             "/operation",
                             json=operation,
                             headers={
-                                "x-utils-key": "k" * 48,
-                                "x-utils-tenant": tenant,
-                                "x-utils-user": user,
-                                "x-utils-delegated": "true",
+                                "x-extension-key": "k" * 48,
+                                "x-extension-tenant": tenant,
+                                "x-extension-user": user,
+                                "x-extension-delegated": "true",
                             },
                         )
                         self.assertEqual(
@@ -668,7 +668,7 @@ class History(unittest.TestCase):
 
             def parse(request: httpx.Request) -> httpx.Response:
                 calls.append(request.url.path)
-                self.assertEqual(request.headers["x-utils-key"], "k" * 48)
+                self.assertEqual(request.headers["x-extension-key"], "k" * 48)
                 self.assertEqual(
                     json_at(
                         _JSON.validate_json(request.content),
@@ -694,7 +694,7 @@ class History(unittest.TestCase):
                     self.owner, self.account, key, 0
                 )
             self.assertEqual(result["text"], "Evidence")
-            self.assertEqual(calls, ["/utils/parse"])
+            self.assertEqual(calls, ["/internal/extensions/v1/parse"])
             self.assertFalse(
                 self.store.messages(self.owner, self.account)[0]["ingested"]
             )
@@ -1064,14 +1064,14 @@ class History(unittest.TestCase):
                     response = await client.post(
                         "/pipeline/context",
                         json=payload,
-                        headers={"x-utils-key": "k" * 48},
+                        headers={"x-extension-key": "k" * 48},
                     )
                     self.assertEqual(response.status_code, 404, response.text)
                     self.assertNotIn("Private attachment", response.text)
                     denied = await client.post(
                         "/pipeline/reply",
                         json=payload,
-                        headers={"x-utils-key": "k" * 48},
+                        headers={"x-extension-key": "k" * 48},
                     )
                     self.assertEqual(denied.status_code, 404)
             self.assertEqual(self.store.drafts(self.owner, self.account), [])

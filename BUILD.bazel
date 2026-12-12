@@ -13,7 +13,10 @@ exports_files([
 # gazelle:exclude .venv
 # gazelle:exclude target
 # gazelle:resolve py galadril_registry_api //platform/registry/python/galadril_registry_api
-# gazelle:resolve py galadril_plugins //plugins:galadril_plugins
+# gazelle:resolve py galadril_plugin_sdk //platform/plugin_sdk
+# gazelle:resolve py galadril_plugin_runtime //platform/plugin_runtime
+# gazelle:resolve py galadril_plugins.law //plugins:law
+# gazelle:resolve py galadril_plugins.utils //plugins:utils
 
 define_root_targets(name = "galadril")
 

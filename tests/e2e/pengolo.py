@@ -314,7 +314,7 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
         "query { pengoloAgents { id data { skillIds } } }",
     )
     agents = require_sequence(available.get("pengoloAgents"), "specialists")
-    specialist = next(
+    specialists = [
         _pengolo_object(item)
         for item in agents
         if "law.skill.jurisprudence"
@@ -322,7 +322,9 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
             _pengolo_object(_pengolo_object(item).get("data")).get("skillIds"),
             "skills",
         )
-    )
+    ]
+    assert specialists, "Expected the explicitly installed research specialist"
+    specialist = specialists[0]
     project = await execute_pengolo_object_mutation(
         gateway,
         "savePengoloProject",

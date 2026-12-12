@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends string | number | boolean = string">
-import { computed, ref } from "vue";
+import { computed, ref, useAttrs } from "vue";
 import {
   SelectRoot,
   SelectTrigger,
@@ -13,8 +13,8 @@ import {
   SelectScrollUpButton,
   SelectScrollDownButton,
 } from "reka-ui";
-import { ChevronDownIcon, ChevronUpIcon } from "@heroicons/vue/20/solid";
 import type { SelectOption } from "../types";
+import { overlayTarget } from "../internal/overlay";
 import Field from "./Field.vue";
 
 defineOptions({ inheritAttrs: false });
@@ -34,6 +34,9 @@ const props = withDefaults(
   { variant: "field" },
 );
 const model = defineModel<T>();
+const attrs = useAttrs();
+const ariaInvalid = () =>
+  attrs["aria-invalid"] === true || attrs["aria-invalid"] === "true";
 const selected = computed({
   get: () => (model.value === undefined ? "" : String(model.value)),
   set: (value: string) => {
@@ -55,11 +58,7 @@ const selectedLabel = computed(
 );
 const open = ref(false);
 const anchor = ref<HTMLElement | null>(null);
-// Native modal top layers make portals outside the dialog inert.
-const portalTarget = computed(() => {
-  const parent = anchor.value?.closest("dialog, cds-modal-body");
-  return parent && parent instanceof HTMLElement ? parent : undefined;
-});
+const portalTarget = computed(() => overlayTarget(anchor.value));
 </script>
 
 <template>
@@ -71,7 +70,16 @@ const portalTarget = computed(() => {
     :required="required"
     v-slot="field"
   >
-    <div ref="anchor">
+    <div
+      ref="anchor"
+      class="cds--list-box"
+      :class="{
+        'cds--list-box--inline': variant === 'inline',
+        'cds--list-box--expanded': open,
+        'cds--list-box--disabled': disabled,
+      }"
+      :data-invalid="field.invalid || ariaInvalid() ? '' : undefined"
+    >
       <SelectRoot
         v-model="selected"
         v-model:open="open"
@@ -83,23 +91,23 @@ const portalTarget = computed(() => {
           v-bind="$attrs"
           :id="field.id"
           data-ui="select"
-          :aria-invalid="field.invalid"
-          :aria-describedby="field.describedby"
-          :class="[
-            'group flex h-10 w-full appearance-none items-center justify-between gap-3 rounded-control border text-start text-ui text-foreground transition-colors duration-fast ease-ui focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed aria-invalid:border-danger',
-            variant === 'inline'
-              ? 'border-transparent bg-transparent px-2 hover:bg-surface-muted data-[state=open]:bg-surface-muted'
-              : 'border-border-control bg-surface px-3 hover:border-primary-foreground disabled:bg-surface-muted data-[state=open]:border-primary-foreground',
-          ]"
+          :aria-invalid="field.invalid || ariaInvalid()"
+          :aria-describedby="
+            [field.describedby, attrs['aria-describedby']]
+              .filter((description) => typeof description === 'string')
+              .join(' ') || undefined
+          "
+          class="cds--list-box__field ui-select-field"
         >
           <SelectValue
             :placeholder="placeholderText"
-            class="min-w-0 truncate"
+            class="cds--list-box__label ui-select-label"
             >{{ selectedLabel }}</SelectValue
           >
           <span
             data-ui="select-chevron"
-            class="ui-select-chevron size-4 shrink-0 bg-current text-muted group-data-[state=open]:rotate-180"
+            class="cds--list-box__menu-icon ui-select-chevron"
+            :class="{ 'cds--list-box__menu-icon--open': open }"
             aria-hidden="true"
           />
         </SelectTrigger>
@@ -111,43 +119,38 @@ const portalTarget = computed(() => {
             align="start"
             :side-offset="6"
             :collision-padding="8"
-            class="z-50 max-h-[var(--reka-select-content-available-height)] min-w-[var(--reka-select-trigger-width)] max-w-[calc(100vw-1rem)] overflow-hidden rounded-panel border border-border bg-surface p-1 text-ui text-foreground shadow-popover"
+            class="cds--list-box__menu ui-select-menu"
           >
-            <SelectScrollUpButton
-              class="flex h-6 items-center justify-center text-muted"
-              ><ChevronUpIcon class="size-4" aria-hidden="true"
-            /></SelectScrollUpButton>
-            <SelectViewport class="p-0.5">
+            <SelectScrollUpButton class="ui-select-scroll">
+              <span class="ui-select-chevron-up" aria-hidden="true" />
+            </SelectScrollUpButton>
+            <SelectViewport>
               <SelectItem
                 v-for="option in options"
                 :key="String(option.value)"
                 :value="String(option.value) || '__ui_empty__'"
                 :disabled="option.disabled"
-                class="relative flex min-h-10 cursor-default select-none items-center gap-3 rounded-control py-2 ps-3 pe-9 outline-none data-[highlighted]:bg-primary-subtle data-[highlighted]:text-primary-foreground data-[state=checked]:font-medium data-[disabled]:text-muted data-[disabled]:opacity-60"
+                class="cds--list-box__menu-item"
+                :class="{
+                  'cds--list-box__menu-item--active':
+                    String(option.value) === selected,
+                }"
               >
-                <SelectItemText>{{ option.label }}</SelectItemText>
+                <SelectItemText class="cds--list-box__menu-item__option">
+                  {{ option.label }}
+                </SelectItemText>
                 <SelectItemIndicator
-                  class="absolute end-2 flex items-center text-primary-foreground"
-                  ><CheckIcon class="size-4" aria-hidden="true"
-                /></SelectItemIndicator>
+                  class="cds--list-box__menu-item__selected-icon ui-select-check"
+                  aria-hidden="true"
+                />
               </SelectItem>
             </SelectViewport>
-            <SelectScrollDownButton
-              class="flex h-6 items-center justify-center text-muted"
-              ><ChevronDownIcon class="size-4" aria-hidden="true"
-            /></SelectScrollDownButton>
+            <SelectScrollDownButton class="ui-select-scroll">
+              <span class="ui-select-chevron-down" aria-hidden="true" />
+            </SelectScrollDownButton>
           </SelectContent>
         </SelectPortal>
       </SelectRoot>
     </div>
   </Field>
 </template>
-
-<style>
-.ui-select-chevron {
-  mask: url("@carbon/icons/svg/16/chevron--down.svg") center / contain no-repeat;
-}
-.ui-select-check {
-  mask: url("@carbon/icons/svg/20/checkmark.svg") center / contain no-repeat;
-}
-</style>

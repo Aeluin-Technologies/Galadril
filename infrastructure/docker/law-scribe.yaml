@@ -1,0 +1,9 @@
+# Trusted operator installation of Law on the unchanged Scribe image.
+services:
+  scribe:
+    volumes:
+      - type: bind
+        source: ../../plugins/law/src/galadril_plugins/law
+        target: /site-packages/galadril_plugins/law
+        read_only: true
+        bind: {create_host_path: false}

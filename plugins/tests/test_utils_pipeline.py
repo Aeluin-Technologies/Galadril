@@ -14,7 +14,8 @@ import httpx
 from galadril_pipeline.config import PipelineStep, Source, StepParams, StepType
 from galadril_pipeline.events import PipelineCommand
 from galadril_pipeline.telemetry_contract import VisionResourceClass
-from galadril_plugins import PluginRegistry, PluginScope
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk import PluginScope
 from galadril_plugins.utils.pipeline import (
     compose_email_reply,
     decide_email_reply,
@@ -141,7 +142,9 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
             self.assertIn(
                 b"POST /pipeline/reply HTTP/1.1", destination_requests[0]
             )
-            self.assertIn(b"x-utils-key: " + b"k" * 48, destination_requests[0])
+            self.assertIn(
+                b"x-extension-key: " + b"k" * 48, destination_requests[0]
+            )
 
     async def test_mail_requests_preserve_scope_and_only_forward_supported_operation_fields(
         self,

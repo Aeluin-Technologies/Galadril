@@ -19,6 +19,7 @@ import {
 } from "@heroicons/vue/20/solid";
 import Field from "./Field.vue";
 import Tooltip from "./Tooltip.vue";
+import { overlayTarget } from "../internal/overlay";
 const props = withDefaults(
   defineProps<{
     label: string;
@@ -41,10 +42,7 @@ const query = ref("");
 const open = ref(false);
 const anchor = ref<HTMLElement | null>(null);
 const hints = reactive(new Map<string, HTMLElement>());
-const portalTarget = computed(() => {
-  const parent = anchor.value?.closest("dialog, cds-modal-body");
-  return parent && parent instanceof HTMLElement ? parent : undefined;
-});
+const portalTarget = computed(() => overlayTarget(anchor.value));
 const filtered = computed(() => {
   const searchTerm = query.value.trim().toLocaleLowerCase();
   if (!searchTerm) return props.options;

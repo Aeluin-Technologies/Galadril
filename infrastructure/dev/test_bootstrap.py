@@ -103,7 +103,10 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             patch("os.getgid", return_value=0),
             patch("os.chown") as change_owner,
         ):
-            await self.bootstrap.initialize()
+            config = self.root / "extensions.env"
+            config.write_text("GALADRIL_DEV_UTILS=1\n")
+            config.chmod(0o600)
+            await self.bootstrap.initialize(import_env=config)
 
         managed_root = self.bootstrap.state / "utils-email"
         change_owner.assert_any_call(
@@ -608,6 +611,9 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         args = self.bootstrap.compose_arguments()
         self.assertNotIn(
             str(self.root / "infrastructure/docker/law-mcp.yaml"), args
+        )
+        self.assertIn(
+            str(self.root / "infrastructure/docker/law-provider.yaml"), args
         )
         self.assertNotIn("synthetic-secret", " ".join(args))
 

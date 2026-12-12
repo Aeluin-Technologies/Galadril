@@ -8,19 +8,16 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push", "oc
 py_library(
     name = "lib",
     srcs = glob(["src/**/*.py"]),
-    data = glob([
-        "src/galadril_mcp_service/client_plugin/**/*.md",
-        "src/galadril_mcp_service/client_plugin/**/*.yaml",
-        "src/galadril_mcp_service/client_plugin/*.json",
-        "src/galadril_mcp_service/client_plugin/assets/*",
-    ]) + [
+    data = glob(["src/galadril_mcp_service/galadril-latex/**/*"]) + [
         "src/galadril_mcp_service/providers/document_job.html",
     ],
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [
         "//platform/mcp:galadril_mcp_core",
-        "//plugins:galadril_plugins",
+        "//platform/plugin_runtime",
+        "//platform/plugin_runtime:telemetry",
+        "//platform/plugin_sdk",
         "@pip//httpx",
         "@pip//mcp",
         "@pip//pydantic",
@@ -39,7 +36,7 @@ py_binary(
     visibility = ["//visibility:public"],
 )
 py_image_layer(name = "server_layers", binary = ":server")
-oci_image(name = "service_linux", base = "@bristroless_python", entrypoint = ["/app"], tars = [":server_layers"])
+oci_image(name = "service_linux", base = "@bristroless_python", entrypoint = ["/app"], tars = [":server_layers"], visibility = ["//plugins:__pkg__", "//tests/architecture:__pkg__"])
 platform_transition_filegroup(name = "service_amd64", srcs = [":service_linux"], target_platform = "//:linux_amd64", visibility = ["//tests/e2e:__pkg__"])
 platform_transition_filegroup(name = "service_arm64", srcs = [":service_linux"], target_platform = "//:linux_arm64", visibility = ["//tests/e2e:__pkg__"])
 oci_image_index(name = "images", images = [":service_amd64", ":service_arm64"])

@@ -22,7 +22,10 @@ const breadcrumbs = computed<Breadcrumb[]>(() => {
       node === "settings"
         ? "/settings/sso"
         : "/" + pathNodes.slice(0, index + 1).join("/");
-    const i18nKey = `routes.${node}`;
+    const i18nKey =
+      node === "marketplace"
+        ? "navbar.workspace_links.marketplace"
+        : `routes.${node}`;
     const label =
       node === "settings"
         ? "Administration"

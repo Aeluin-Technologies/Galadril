@@ -2,11 +2,10 @@ import { computed } from "vue";
 import { usePengoloAgents, type Specialist } from "~/stores/usePengoloAgents";
 import { usePengoloModels } from "~/stores/usePengoloModels";
 import { usePengoloUi } from "~/stores/usePengoloUi";
-import { compatibleAgent } from "~/utils/pengolo";
+import { compatibleAgent, specialistTeamIdentity } from "~/utils/pengolo";
 
 interface SpecialistTeam {
   id: string;
-  pluginId: string | null;
   name: string;
   description: string;
   members: Specialist[];
@@ -22,32 +21,24 @@ export function useSpecialistTeams(
   const teams = computed(() => {
     const groups = new Map<string, SpecialistTeam>();
     for (const agent of agents.items) {
-      const plugin = agent.data.pluginId || null;
-      const context = agent.data.skillIds
-        .map(
-          (id) =>
-            agents.catalog.find((item) => item.id === id)?.executionProfile
-              ?.requiresContext,
-        )
-        .find(Boolean);
-      const id = plugin
-        ? `plugin:${plugin}:${context ?? "default"}`
-        : `personal:${agent.id}`;
+      const { id, plugin, contextName } = specialistTeamIdentity(
+        agent,
+        agents.catalog,
+      );
       let team = groups.get(id);
       if (!team) {
         team = {
           id,
-          pluginId: plugin,
           name:
-            plugin === "law"
-              ? t(`pengolo.specialists.plugins.${plugin}.name`)
-              : plugin || agent.data.name,
-          description:
-            plugin === "law"
-              ? t(`pengolo.specialists.plugins.${plugin}.description`)
-              : plugin
-                ? t("pengolo.specialists.pluginDescription")
-                : agent.data.mission,
+            plugin && contextName
+              ? t("pengolo.specialists.contextName", {
+                  plugin,
+                  context: contextName,
+                })
+              : (plugin ?? agent.data.name),
+          description: plugin
+            ? t("pengolo.specialists.pluginDescription")
+            : agent.data.mission,
           members: [],
         };
         groups.set(id, team);

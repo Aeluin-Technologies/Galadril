@@ -353,6 +353,7 @@ services:
       GOL_ARTIFACT_BUCKET: ontology-artifacts
       GOL_AUTHORITY_CONFIG_PATH: /etc/galadril/gol-authorities.json
       REGISTRY_BIND_ADDR: 127.0.0.1:50053
+      REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH: /etc/galadril/executable-capabilities.json
       REGISTRY_CONFIG_PATH: /etc/galadril/connectors.yaml
       LAKEFS_ENDPOINT: http://lakefs:8000
       LAKEFS_ACCESS_KEY_ID: development-registry-access
@@ -402,12 +403,17 @@ services:
       service: scribe
     container_name: !reset null
     image: local/galadril-scribe:e2e
-    volumes: !reset []
+    volumes: !override
+      - type: volume
+        source: e2e-scribe-plugins
+        target: /site-packages/galadril_plugins
+        read_only: true
     pull_policy: never
     mem_limit: 512m
     network_mode: service:api-proxy
     environment:
-      UTILS_SERVICE_KEY_FILE: !reset null
+      EXTENSION_SERVICE_KEY_FILE: !reset null
+      GALADRIL_PLUGIN_ALLOWLIST: "${E2E_SCRIBE_PLUGIN_ALLOWLIST:-}"
       SCRIBE_HOST: "127.0.0.1"
       SCRIBE_GATEWAY_TOOLS_URL: "http://127.0.0.1:8082/internal/chat/tools"
       SCRIBE_MODELS: '{"fixture":{"model":"e2e","base_url":"http://chat-model:8000/v1","reasoning_efforts":["medium"]}}'
@@ -436,8 +442,7 @@ services:
     network_mode: service:api-proxy
     environment:
       GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
-      UTILS_SERVICE_URL: !reset null
-      UTILS_SERVICE_KEY_FILE: !reset null
+      EXTENSION_SERVICES_FILE: !reset null
       REGISTRY_GATEWAY_KEY_PATH: /run/registry-secrets/gateway-key
       GOL_ARTIFACT_BUCKET: ontology-artifacts
       GOL_AUTHORITY_CONFIG_PATH: /e2e/gol-authorities.json
@@ -593,6 +598,9 @@ services:
       - 127.0.0.1:15052:50052
 
 volumes:
+  e2e-scribe-plugins:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-scribe-plugins
   e2e-worker-secrets:
     external: true
     name: ${E2E_CONFIG_VOLUME}-worker-secrets

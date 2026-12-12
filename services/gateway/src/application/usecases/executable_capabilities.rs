@@ -7,6 +7,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::application::usecases::extension_frontend::{
+    FrontendRelease, MarketplaceRelease,
+};
+
 /// The exact capability reference from a compiled pipeline graph.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct ExecutableCapability<'a> {
@@ -105,6 +109,32 @@ pub(crate) trait ExecutableCapabilityAuthority: Send + Sync {
         _tenant: &str,
     ) -> Result<AvailableExecutableVersions> {
         anyhow::bail!("Executable capability discovery unavailable")
+    }
+
+    /// Lists only active frontend releases for the tenant.
+    async fn frontend_releases(
+        &self,
+        _tenant: &str,
+    ) -> Result<Vec<FrontendRelease>> {
+        anyhow::bail!("Frontend release discovery unavailable")
+    }
+
+    /// Resolves one approved frontend descriptor against the current
+    /// activation.
+    async fn frontend_release(
+        &self,
+        _tenant: &str,
+        _reference: ExecutableCapability<'_>,
+    ) -> Result<Option<FrontendRelease>> {
+        anyhow::bail!("Frontend release resolution unavailable")
+    }
+
+    /// Lists only releases with Marketplace metadata approved by the operator.
+    async fn marketplace_releases(
+        &self,
+        _tenant: &str,
+    ) -> Result<Vec<MarketplaceRelease>> {
+        anyhow::bail!("Marketplace release discovery unavailable")
     }
 
     /// Classifies the exact reference under the authenticated tenant's current

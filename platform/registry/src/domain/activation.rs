@@ -8,9 +8,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domain::capabilities::{
-    ApprovedRelease, CapabilityBinding, ExecutableBinding,
-    ExecutableCapabilityCatalog, ReleaseDigest, ReleaseKind,
+    ApprovedRelease, CapabilityBinding, ExecutableBinding, ReleaseDigest,
+    ReleaseKind, ReleaseSet,
 };
+use crate::domain::marketplace::InstallationValues;
 use crate::domain::resource_capability::ResourceResolverSelection;
 
 pub(crate) type CapabilityActivations =
@@ -22,6 +23,10 @@ pub(crate) struct CapabilityActivation {
     pub(crate) revision: Uuid,
     pub(crate) binding: ActivationBinding,
     pub(crate) active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) installation: Option<InstallationValues>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) dependency_pins: BTreeMap<String, Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,7 +45,11 @@ impl ActivationBinding {
             (
                 Self::LegacyAlgorithm(previous),
                 ExecutableBinding::Algorithm(current),
-            ) => previous == current,
+            ) => {
+                approved.frontend_json.is_none() &&
+                    approved.marketplace_json.is_none() &&
+                    previous == current
+            },
             _ => false,
         }
     }
@@ -61,6 +70,10 @@ pub(crate) struct CapabilityResolution<'catalog> {
     pub(crate) kind: Option<ReleaseKind>,
     pub(crate) state: CapabilityState,
     pub(crate) binding: Option<&'catalog ExecutableBinding>,
+    pub(crate) frontend_json: Option<&'catalog str>,
+    pub(crate) marketplace_json: Option<&'catalog str>,
+    pub(crate) release_sha256: Option<&'catalog str>,
+    pub(crate) installation: Option<InstallationValues>,
     pub(crate) revision: Option<Uuid>,
 }
 
@@ -79,7 +92,7 @@ impl std::fmt::Display for PipelineReleaseRetired {
 
 impl std::error::Error for PipelineReleaseRetired {}
 
-impl ExecutableCapabilityCatalog {
+impl ReleaseSet {
     pub(crate) fn resolution<'catalog>(
         &'catalog self,
         id: &str,
@@ -93,14 +106,22 @@ impl ExecutableCapabilityCatalog {
         let binding =
             version.and_then(|version| catalog_versions?.get(version));
         let state = match (binding, activation) {
+            (Some(binding), Some(activation))
+                if !activation.binding.matches(binding) =>
+            {
+                CapabilityState::Unapproved
+            },
             (_, Some(activation)) if !activation.active => {
                 CapabilityState::Revoked
             },
-            (Some(binding), Some(activation))
-                if activation.binding.matches(binding) =>
+            (Some(_), Some(_))
+                if version.is_some_and(|version| {
+                    self.active_release(id, version, current)
+                }) =>
             {
                 CapabilityState::Active
             },
+            (Some(_), Some(_)) => CapabilityState::Revoked,
             (Some(_), None) => CapabilityState::Inactive,
             (None, None)
                 if catalog_versions.is_none() &&
@@ -113,16 +134,85 @@ impl ExecutableCapabilityCatalog {
             },
             _ => CapabilityState::Unapproved,
         };
+        let active = binding.filter(|_| state == CapabilityState::Active);
         CapabilityResolution {
             capability_id: id.to_owned(),
             version: version.map(str::to_owned),
             state,
             kind: binding.map(|release| release.binding.kind()),
-            binding: binding
-                .filter(|_| state == CapabilityState::Active)
-                .map(|release| &release.binding),
+            binding: active.map(|release| &release.binding),
+            frontend_json: active
+                .and_then(|release| release.frontend_json.as_deref()),
+            marketplace_json: binding
+                .and_then(|release| release.marketplace_json.as_deref()),
+            release_sha256: binding.map(|release| release.digest_hex.as_str()),
+            installation: activation
+                .filter(|activation| {
+                    binding.is_some_and(|approved| {
+                        activation.binding.matches(approved)
+                    }) && matches!(
+                        state,
+                        CapabilityState::Active | CapabilityState::Revoked
+                    )
+                })
+                .and_then(|activation| activation.installation.clone()),
             revision: activation.map(|activation| activation.revision),
         }
+    }
+
+    pub(crate) fn approved_release(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Option<&ApprovedRelease> {
+        self.approvals
+            .get(id)?
+            .get(version)
+            .map(std::sync::Arc::as_ref)
+    }
+
+    pub(crate) fn active_release(
+        &self,
+        id: &str,
+        version: &str,
+        current: &CapabilityActivations,
+    ) -> bool {
+        DependencyCheck {
+            catalog: self,
+            current,
+            decisions: BTreeMap::new(),
+        }
+        .active(id, version)
+    }
+
+    pub(crate) fn pin_dependencies(
+        &self,
+        approval: &ApprovedRelease,
+        current: &CapabilityActivations,
+    ) -> Result<BTreeMap<String, Uuid>> {
+        let Some(schema) = &approval.installation else {
+            return Ok(BTreeMap::new());
+        };
+        let mut check = DependencyCheck {
+            catalog: self,
+            current,
+            decisions: BTreeMap::new(),
+        };
+        schema
+            .dependencies()
+            .map(|(id, version)| {
+                ensure!(
+                    check.active(id, version),
+                    "An installation dependency is inactive or unapproved"
+                );
+                let revision = current
+                    .get(id)
+                    .and_then(|versions| versions.get(version))
+                    .context("Missing installation dependency")?
+                    .revision;
+                Ok((id.to_owned(), revision))
+            })
+            .collect()
     }
 
     pub(crate) fn verify_activation(
@@ -217,7 +307,8 @@ impl ExecutableCapabilityCatalog {
             origin.active,
             "Published executable capability activation is invalid"
         );
-        Ok(!activation.active || activation.revision != origin.revision)
+        Ok(!self.active_release(id, version, current) ||
+            activation.revision != origin.revision)
     }
 
     fn matching_activation<'a>(
@@ -253,9 +344,71 @@ impl ExecutableCapabilityCatalog {
             pinned,
         )?;
         ensure!(
-            activation.active,
+            self.active_release(
+                &selection.capability_id,
+                &selection.capability_version,
+                pinned
+            ),
             "Published resource resolver activation is invalid"
         );
         Ok(activation.revision)
     }
 }
+
+struct DependencyCheck<'a> {
+    catalog: &'a ReleaseSet,
+    current: &'a CapabilityActivations,
+    decisions: BTreeMap<(&'a str, &'a str), bool>,
+}
+
+impl<'a> DependencyCheck<'a> {
+    fn active(&mut self, id: &'a str, version: &'a str) -> bool {
+        let key = (id, version);
+        if let Some(active) = self.decisions.get(&key) {
+            return *active;
+        }
+        let catalog = self.catalog;
+        let current = self.current;
+        let Some(approval) = catalog.approved_release(id, version) else {
+            return false;
+        };
+        let Some(activation) =
+            current.get(id).and_then(|versions| versions.get(version))
+        else {
+            return false;
+        };
+        if !activation.active || !activation.binding.matches(approval) {
+            return false;
+        }
+
+        // A recursive re-entry sees false, so malformed cycles fail closed.
+        self.decisions.insert(key, false);
+        let active = match (&approval.installation, &activation.installation) {
+            (None, None) => activation.dependency_pins.is_empty(),
+            (Some(schema), Some(values)) => {
+                schema.verify_values(values).is_ok() &&
+                    schema.dependencies().count() ==
+                        activation.dependency_pins.len() &&
+                    schema.dependencies().all(|(dependency, version)| {
+                        let revision = current
+                            .get(dependency)
+                            .and_then(|versions| versions.get(version))
+                            .map(|activation| &activation.revision);
+                        revision.is_some() &&
+                            revision ==
+                                activation
+                                    .dependency_pins
+                                    .get(dependency) &&
+                            self.active(dependency, version)
+                    })
+            },
+            _ => false,
+        };
+        self.decisions.insert(key, active);
+        active
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/frontend_activation.rs"]
+mod tests;

@@ -171,6 +171,7 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
                 desired_state: to.into(),
                 expected_activation_revision: expected,
                 actor_id: "owner".into(),
+                ..Default::default()
             });
         request
             .metadata_mut()
@@ -364,6 +365,7 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
                 desired_state: to.into(),
                 expected_activation_revision: expected,
                 actor_id: "owner".into(),
+                ..Default::default()
             });
         request
             .metadata_mut()

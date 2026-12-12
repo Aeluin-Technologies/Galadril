@@ -7,24 +7,11 @@ py_test(
     main = "test_workspace.py",
     legacy_create_init = False,
     deps = [
-        "//services/mcp:lib",
+        "//services/mcp:lib", "//plugins:law",
         "@pip//httpx",
         "@pip//httpx2",
         "@pip//mcp",
         "@pip//pydantic",
         "@pip//starlette",
-    ],
-)
-
-py_test(
-    name = "legal_providers_test",
-    srcs = ["test_legal_providers.py"],
-    main = "test_legal_providers.py",
-    legacy_create_init = False,
-    deps = [
-        "//platform/mcp:galadril_mcp_core",
-        "//services/mcp:lib",
-        "@pip//httpx",
-        "@pip//pydantic",
     ],
 )

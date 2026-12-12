@@ -26,7 +26,7 @@ use testcontainers_modules::testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
 };
 
-use super::super::{Backend, RuntimeProfile};
+use super::super::{Backend, RelatedResourceBinding, RuntimeProfile};
 use super::*;
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization, identity,
@@ -174,7 +174,7 @@ async fn publish(
     };
     let source = if package == MAIL_PACKAGE {
         include_str!(
-            "../../../../../../../plugins/src/galadril_plugins/utils/mail.gol"
+            "../../../../../../../plugins/utils/src/galadril_plugins/utils/mail.gol"
         )
         .to_owned()
     } else {
@@ -394,6 +394,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
                 desired_state: state.into(),
                 expected_activation_revision: expected,
                 actor_id: USER.into(),
+                ..SetExecutableCapabilityActivationRequest::default()
             });
         request
             .metadata_mut()
@@ -503,6 +504,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
                 context_floor: Flow::new(Classification::Public),
                 shared_state_floor: Flow::new(Classification::Restricted),
                 ingress_floors: BTreeMap::new(),
+                related_resource_bindings: BTreeMap::new(),
             },
             client: storage.client.clone(),
             bucket: BUCKET.into(),
@@ -768,7 +770,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
 }
 
 #[tokio::test]
-async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_bytes()
+async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact_bytes()
 -> Result<()> {
     let authority: GolAuthorityConfig = serde_json::from_str(include_str!(
         "../../../../../../../infrastructure/gol/authorities.json"
@@ -787,11 +789,11 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
     let attachment =
         format!("{TENANT}/raw/email/{}/{attachment_name}", "d".repeat(32));
     let marker = "authenticated-fixture-upload";
-    let envelope = serde_json::to_vec(&json!({"metadata":{
-        "source_kind": "email", "account_id": "a".repeat(32), "email_id": "b".repeat(32),
-        "attachments": [{
-            "source_name": attachment_name, "content_type": "text/plain",
-            "source_key": attachment, "source_sha256": digest
+    let envelope = serde_json::to_vec(&json!({"resource_links":{
+        "version": 1, "primary_name": format!("{basename}.json"),
+        "secondary": [{
+            "name": attachment_name, "media_type": "text/plain",
+            "key": attachment, "sha256": digest
         }]
     }}))?;
 
@@ -867,6 +869,13 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
                 source_purpose: "ontology_authoring".parse()?,
                 context_floor: Flow::new(Classification::Public),
                 shared_state_floor: Flow::new(Classification::Restricted),
+                related_resource_bindings: BTreeMap::from([(
+                    format!("{TENANT}/email"),
+                    RelatedResourceBinding {
+                        issuer: "service:utils".to_owned(),
+                        target: MAIL_ATTACHMENT_TARGET.to_owned(),
+                    },
+                )]),
                 ingress_floors: BTreeMap::from([(
                     format!("{TENANT}/email"),
                     Flow::new(Classification::Internal),
@@ -980,7 +989,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
         serde_json::from_value::<Vec<RequestedEffect>>(json!([{
             "operation": "transfer", "target": target,
             "destination": "llm", "purpose": "extraction",
-            "mailAttachment": { "index": 0, "sourceKey": key, "sha256": digest }
+            "relatedResource": { "symbol": MAIL_ATTACHMENT_TARGET, "index": 0, "sourceKey": key, "sha256": digest }
         }]))
     };
     let boundary = service.worker_boundary(&worker).await?;
@@ -1069,7 +1078,7 @@ async fn mail_attachment_requires_the_current_raw_owner_and_releases_only_exact_
         "contextId": CONTEXT, "generationId": publication.generation,
         "effects": [{"operation": "transfer", "target": target,
             "destination": "llm", "purpose": "extraction",
-            "mailAttachment": {"index": 0, "sourceKey": attachment, "sha256": digest,
+            "relatedResource": {"symbol": MAIL_ATTACHMENT_TARGET, "index": 0, "sourceKey": attachment, "sha256": digest,
                 "receiver": {"requestId": request_id, "deadlineMs": deadline}}}]
     }))?;
     let authorized = batch

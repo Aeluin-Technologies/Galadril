@@ -95,6 +95,7 @@ pub struct Registry<S> {
     pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
     pub(crate) gol: Option<crate::application::gol::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
+    pub(crate) archive_import_slots: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl<S> Registry<S>
@@ -108,6 +109,9 @@ where
             executable_capabilities: ExecutableCapabilityCatalog::default(),
             gol: None,
             gol_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            archive_import_slots: std::sync::Arc::new(
+                tokio::sync::Semaphore::new(4),
+            ),
         }
     }
 
@@ -253,9 +257,11 @@ where
         );
         validate_pipeline_structure(&input.definition)?;
         self.executable_capabilities
+            .for_tenant(input.tenant_id)
             .materialize(&mut input.definition)?;
         let source_pins = self
             .executable_capabilities
+            .for_tenant(input.tenant_id)
             .source_pins(&input.definition)?;
         self.compile_composition(
             input.tenant_id,
@@ -593,7 +599,9 @@ where
         > = std::collections::BTreeMap::new();
         if validation != PipelineValidation::Draft {
             ensure!(
-                self.executable_capabilities.source_pins(definition)? ==
+                self.executable_capabilities
+                    .for_tenant(tenant_id)
+                    .source_pins(definition)? ==
                     *source_pins,
                 "Executable source release differs from the immutable revision"
             );
@@ -625,6 +633,7 @@ where
                 .context("Referenced pipeline unavailable")?;
             let current_pins = self
                 .executable_capabilities
+                .for_tenant(tenant_id)
                 .source_pins(&child.definition)?;
             ensure!(
                 !current_pins.contains_key(&receiving),
@@ -678,12 +687,14 @@ where
             (has_executable_binding || !source_pins.is_empty())
         {
             let current = self.store.load(tenant_id, None).await?;
-            self.executable_capabilities.verify_activation(
-                &compiled,
-                activation_epochs,
-                &linked_activations,
-                &current.state.capability_activations,
-            )?;
+            self.executable_capabilities
+                .for_tenant(tenant_id)
+                .verify_activation(
+                    &compiled,
+                    activation_epochs,
+                    &linked_activations,
+                    &current.state.capability_activations,
+                )?;
             let mut projected_bytes = 0usize;
             for source in compiled
                 .get_mut("sources")
@@ -691,8 +702,10 @@ where
                 .into_iter()
                 .flatten()
             {
-                if let Some(approved) =
-                    self.executable_capabilities.source_selection(source)?
+                if let Some(approved) = self
+                    .executable_capabilities
+                    .for_tenant(tenant_id)
+                    .source_selection(source)?
                 {
                     let release = approved.source()?;
                     projected_bytes = projected_bytes
@@ -770,7 +783,9 @@ where
         validation: PipelineValidation,
     ) -> Result<()> {
         validate_pipeline(definition, &bindings_for(state, pipeline_id))?;
-        self.executable_capabilities.validate(definition)?;
+        self.executable_capabilities
+            .for_tenant(tenant)
+            .validate(definition)?;
         let pins = state
             .bindings
             .values()

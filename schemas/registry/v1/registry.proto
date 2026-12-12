@@ -34,6 +34,8 @@ service Registry {
   // Requires the Gateway source credential and an authorized tenant actor.
   rpc SetExecutableCapabilityActivation(SetExecutableCapabilityActivationRequest)
       returns (ExecutableCapabilityResolution);
+  // Stores an inert archive for operator review. Only Gateway may submit it.
+  rpc ImportPluginArchive(ImportPluginArchiveRequest) returns (PluginArchiveReceipt);
 
   rpc SaveGolOntology(SaveGolOntologyRequest) returns (GolWorkspace);
   rpc GetGolWorkspace(GetGolWorkspaceRequest) returns (GolWorkspace);
@@ -364,6 +366,8 @@ message ExecutableCapabilityRelease {
     McpToolBinding mcp_tool = 5;
     ResourceResolverBinding resource_resolver = 6;
   }
+  // Operator-approved frontend descriptor for this active release.
+  optional string frontend_json = 7;
 }
 
 // Discovery metadata for an exact operator-approved release. This kind
@@ -385,6 +389,12 @@ message ExecutableCapabilityResolution {
   // Opaque CAS identity survives revocation. Absent before any transition.
   optional string activation_revision = 5;
   ExecutableCapabilityKind kind = 6;
+  // Operator-registered metadata is visible before a tenant approves it.
+  optional string marketplace_json = 7;
+  // Non-secret tenant parameters. Only disclose this field to a tenant manager.
+  optional string installation_json = 8;
+  // Immutable fingerprint of the exact approved release and consent schema.
+  optional string release_sha256 = 9;
 }
 
 message ListExecutableCapabilitiesRequest {
@@ -396,6 +406,8 @@ message ListExecutableCapabilitiesRequest {
 message ListExecutableCapabilitiesResponse {
   repeated ExecutableCapabilityResolution capabilities = 1;
   optional string next_page_token = 2;
+  // First page only. Tenant submissions awaiting review, without file lists.
+  repeated PluginArchiveReceipt pending_archives = 3;
 }
 
 message ResolveExecutableCapabilityRequest {
@@ -413,4 +425,23 @@ message SetExecutableCapabilityActivationRequest {
   optional string expected_activation_revision = 5;
   // Gateway-authenticated and authorized human actor.
   string actor_id = 6;
+  // Complete replacement of installation parameters. Absent preserves them.
+  optional string installation_json = 7;
+  optional string replaces_version = 8;
+  optional string replaces_revision = 9;
+  // Required for activation when the approval declares installation metadata.
+  optional string expected_release_sha256 = 10;
+}
+
+message ImportPluginArchiveRequest {
+  string tenant_id = 1;
+  string actor_id = 2;
+  bytes archive = 3;
+}
+
+message PluginArchiveReceipt {
+  string plugin_id = 1;
+  string version = 2;
+  string sha256 = 3;
+  repeated string files = 4;
 }

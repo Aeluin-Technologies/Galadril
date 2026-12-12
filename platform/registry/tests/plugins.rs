@@ -18,58 +18,68 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "law.correspondence.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/law/correspondence.gol"
+            "../../../plugins/law/src/galadril_plugins/law/correspondence.gol"
         ),
     ),
     (
         "communication.delivery.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/utils/delivery.gol"
+            "../../../plugins/utils/src/galadril_plugins/utils/delivery.gol"
         ),
     ),
     (
         "communication.mail.gol",
-        include_str!("../../../plugins/src/galadril_plugins/utils/mail.gol"),
+        include_str!(
+            "../../../plugins/utils/src/galadril_plugins/utils/mail.gol"
+        ),
     ),
     (
         "law.socle.gol",
-        include_str!("../../../plugins/src/galadril_plugins/law/socle.gol"),
+        include_str!(
+            "../../../plugins/law/src/galadril_plugins/law/socle.gol"
+        ),
     ),
     (
         "law.ecritures.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/law/ecritures.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ecritures.gol"
         ),
     ),
     (
         "law.moyens.gol",
-        include_str!("../../../plugins/src/galadril_plugins/law/moyens.gol"),
+        include_str!(
+            "../../../plugins/law/src/galadril_plugins/law/moyens.gol"
+        ),
     ),
     (
         "law.preuves.gol",
-        include_str!("../../../plugins/src/galadril_plugins/law/preuves.gol"),
+        include_str!(
+            "../../../plugins/law/src/galadril_plugins/law/preuves.gol"
+        ),
     ),
     (
         "law.contentieux.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/law/contentieux.gol"
+            "../../../plugins/law/src/galadril_plugins/law/contentieux.gol"
         ),
     ),
     (
         "law.administratif.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/law/administratif.gol"
+            "../../../plugins/law/src/galadril_plugins/law/administratif.gol"
         ),
     ),
     (
         "law.judiciaire.gol",
         include_str!(
-            "../../../plugins/src/galadril_plugins/law/judiciaire.gol"
+            "../../../plugins/law/src/galadril_plugins/law/judiciaire.gol"
         ),
     ),
     (
         "law.penal.gol",
-        include_str!("../../../plugins/src/galadril_plugins/law/penal.gol"),
+        include_str!(
+            "../../../plugins/law/src/galadril_plugins/law/penal.gol"
+        ),
     ),
 ];
 

@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 
 import httpx
+from galadril_mcp_core.authorization import ToolScopeRequired
+from galadril_mcp_core.response import ResponseTooLarge, read_json
 from mcp.server.apps import Apps, ResourceCsp
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
@@ -25,8 +27,6 @@ from opentelemetry.trace.propagation.tracecontext import (
 )
 from pydantic import AnyHttpUrl, JsonValue, TypeAdapter, ValidationError
 
-from galadril_mcp_service.authorization import ToolScopeRequired
-from galadril_mcp_service.providers.response import ResponseTooLarge, read_json
 from galadril_mcp_service.providers.workspace_contracts import (
     Compilation,
     Identifier,

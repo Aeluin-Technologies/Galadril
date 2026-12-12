@@ -20,16 +20,22 @@ const description = computed(() =>
 </script>
 
 <template>
-  <div v-if="label" data-ui="field" class="grid gap-2 text-ui">
-    <label :for="fieldId" class="font-medium text-foreground"
+  <div v-if="label || help || error" data-ui="field" class="cds--form-item">
+    <label v-if="label" :for="fieldId" class="cds--label"
       >{{ label
-      }}<span v-if="required" aria-hidden="true" class="ms-1 text-danger"
+      }}<span v-if="required" aria-hidden="true" class="ui-field-required"
         >*</span
       ></label
     >
     <slot :id="fieldId" :describedby="description" :invalid="Boolean(error)" />
-    <p v-if="error" :id="`${fieldId}-error`" class="text-danger">{{ error }}</p>
-    <p v-else-if="help" :id="`${fieldId}-help`" class="text-muted">
+    <p
+      v-if="error"
+      :id="`${fieldId}-error`"
+      class="cds--form-requirement ui-field-error"
+    >
+      {{ error }}
+    </p>
+    <p v-else-if="help" :id="`${fieldId}-help`" class="cds--form__helper-text">
       {{ help }}
     </p>
   </div>

@@ -9,13 +9,18 @@ from typing import cast
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from pydantic_ai.models import Model
 
 from galadril_scribe.contracts import ModelConfig
+
+
+def _validate_model_contract(model: object, config: object) -> None:
+    if not isinstance(model, Model) or not isinstance(config, ModelConfig):
+        raise ValueError("Plugin model must use native Scribe contracts")
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,10 +31,7 @@ class RegisteredModel:
     config: ModelConfig
 
     def __post_init__(self) -> None:
-        if not isinstance(self.model, Model) or not isinstance(
-            self.config, ModelConfig
-        ):
-            raise ValueError("Plugin model must use native Scribe contracts")
+        _validate_model_contract(self.model, self.config)
 
 
 def registered_models(

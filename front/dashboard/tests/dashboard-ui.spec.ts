@@ -2820,12 +2820,6 @@ test("Pengolo selects a plugin team and explains its specialists without selecti
       skill: "law.skill.jurisprudence",
       mission: "Find and verify relevant public decisions.",
     },
-    {
-      pluginId: "utils",
-      name: "Email correspondence",
-      skill: "utils.skill.email",
-      mission: "Summarize conversations and prepare replies for review.",
-    },
   ];
   await mockDashboard(page, [], {
     pengoloProjects: [
@@ -3307,7 +3301,7 @@ test("Pengolo renders incoming draft activity without enabling mail actions", as
   const operations: string[] = [];
   await page.route("**/graphql", async (route) => {
     const payload = graphQL(route.request().postDataJSON());
-    if (!payload.query.includes("mutation Email")) return route.fallback();
+    if (!payload.query.includes("mutation Extension")) return route.fallback();
     operations.push(text(parseObject(payload.variables.request).operation));
     return route.fulfill({
       json: { errors: [{ message: "Mail action unavailable" }] },
@@ -3910,16 +3904,24 @@ test("colored task cards retain warnings and can be checked by keyboard", async 
     exact: true,
   });
   await expect(checkbox).not.toBeChecked();
+  // Saving the task replaces the Markdown nodes. Read the expected theme
+  // before the update and let the locators resolve the new nodes afterwards.
+  const card = article.locator(".p-task-card").first();
+  const checkedCard = await readThemeColor(card, "--ui-primary-subtle");
+  const checkedBox = await readThemeColor(checkbox, "--ui-primary");
   await checkbox.focus();
   await page.keyboard.press("Space");
-  await expect(checkbox).toBeChecked();
-  const card = article.locator(".p-task-card").first();
-  await expect
-    .poll(() => readCssColors(card, "background-color"))
-    .toEqual([await readThemeColor(card, "--ui-primary-subtle")]);
-  await expect
-    .poll(() => readCssColors(checkbox, "background-color"))
-    .toEqual([await readThemeColor(checkbox, "--ui-primary")]);
+  // The save can detach a node between locator resolution and style lookup.
+  await expect(async () => {
+    await expect(checkbox).toBeEnabled();
+    await expect(checkbox).toBeChecked();
+    expect(await readCssColors(card, "background-color")).toEqual([
+      checkedCard,
+    ]);
+    expect(await readCssColors(checkbox, "background-color")).toEqual([
+      checkedBox,
+    ]);
+  }).toPass({ timeout: 5000 });
   await article.screenshot({
     path: info.outputPath("colored-task-cards.png"),
     animations: "disabled",

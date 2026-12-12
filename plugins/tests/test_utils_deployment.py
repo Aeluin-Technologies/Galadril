@@ -4,6 +4,7 @@ import secrets
 import stat
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -14,6 +15,7 @@ from pydantic import JsonValue, TypeAdapter
 from plugins.tests.json_assertions import json_at
 
 _DOCUMENT = TypeAdapter(dict[str, JsonValue])
+_LIST = TypeAdapter(list[JsonValue])
 
 
 def _read_manifest(path: Path) -> dict[str, JsonValue]:
@@ -23,6 +25,44 @@ def _read_manifest(path: Path) -> dict[str, JsonValue]:
 
 
 class Deployment(unittest.TestCase):
+    def test_kubernetes_studio_consent_uses_optional_public_operator_config(
+        self,
+    ) -> None:
+        root = Path(__file__).resolve().parents[2]
+        auth = root / "infrastructure/kubernetes/auth.yaml"
+        manifests = [
+            _DOCUMENT.validate_python(raw, strict=True)
+            for raw in cast(
+                Iterator[object], yaml.safe_load_all(auth.read_text())
+            )
+        ]
+        deployment = next(
+            doc for doc in manifests if doc["kind"] == "Deployment"
+        )
+        containers = json_at(
+            deployment, "spec", "template", "spec", "containers"
+        )
+        if not isinstance(containers, list):
+            self.fail("Auth deployment containers must be a list")
+        studio = next(
+            container
+            for container in containers
+            if json_at(container, "name") == "studio"
+        )
+        self.assertIn(
+            {
+                "name": "NUXT_PUBLIC_EXTENSION_CONSENT",
+                "valueFrom": {
+                    "configMapKeyRef": {
+                        "name": "galadril-studio-runtime",
+                        "key": "NUXT_PUBLIC_EXTENSION_CONSENT",
+                        "optional": True,
+                    }
+                },
+            },
+            _LIST.validate_python(json_at(studio, "env"), strict=True),
+        )
+
     def test_initialization_creates_private_keys_without_overwriting(
         self,
     ) -> None:
@@ -71,7 +111,7 @@ class Deployment(unittest.TestCase):
             )
             self.assertEqual((root / "service-key").read_text(), "existing-key")
 
-    def test_standard_compose_starts_utils_without_an_optional_overlay(
+    def test_core_compose_needs_no_plugin(
         self,
     ) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -81,25 +121,99 @@ class Deployment(unittest.TestCase):
         includes = config["include"]
         if not isinstance(includes, list):
             self.fail("Compose includes must be a list")
-        self.assertIn(
+        self.assertNotIn(
             "utils-email.yaml",
             [json_at(item, "path", expected=str) for item in includes],
         )
 
-    def test_standard_kubernetes_includes_the_email_worker_and_key_patches(
+    def test_only_the_plugin_overlay_includes_the_worker_and_key_patches(
         self,
     ) -> None:
         root = Path(__file__).resolve().parents[2]
         config = _read_manifest(
             root / "infrastructure/kubernetes/kustomization.yaml"
         )
+        self.assertNotIn(
+            "utils-email.yaml",
+            _LIST.validate_python(json_at(config, "resources"), strict=True),
+        )
+        self.assertNotIn("patches", config)
+        config = _read_manifest(
+            root / "plugins/utils/deploy/kustomization.yaml"
+        )
         resources = config["resources"]
         patches = config["patches"]
         if not isinstance(resources, list) or not isinstance(patches, list):
             self.fail("Kustomize resources and patches must be lists")
         self.assertIn("utils-email.yaml", resources)
+        self.assertIn({"path": "utils-registry.yaml"}, patches)
         self.assertIn({"path": "utils-gateway.yaml"}, patches)
         self.assertIn({"path": "utils-scribe.yaml"}, patches)
+        self.assertNotIn("images", config)
+
+    def test_operator_approval_and_service_bindings_are_read_only(self) -> None:
+        root = Path(__file__).resolve().parents[2] / "plugins/utils/deploy"
+        gateway = _read_manifest(root / "utils-gateway.yaml")
+        gateway_container = json_at(
+            gateway, "spec", "template", "spec", "containers", 0
+        )
+        self.assertIn(
+            {
+                "name": "EXTENSION_SERVICE_ORIGIN_0",
+                "value": "http://utils-email:8095",
+            },
+            _LIST.validate_python(
+                json_at(gateway_container, "env"), strict=True
+            ),
+        )
+        self.assertIn(
+            {
+                "name": "utils-service-key",
+                "mountPath": "/run/galadril-extension-keys/0",
+                "readOnly": True,
+            },
+            _LIST.validate_python(
+                json_at(gateway_container, "volumeMounts"), strict=True
+            ),
+        )
+        registry = _read_manifest(root / "utils-registry.yaml")
+        for config, owner, volume, mount_path, reference in (
+            (
+                gateway,
+                "gateway",
+                "extension-services",
+                "/run/galadril-extension-services",
+                {"configMap": {"name": "galadril-extension-services"}},
+            ),
+            (
+                registry,
+                "registry",
+                "executable-capabilities",
+                "/etc/galadril/executable-capabilities.json",
+                {"configMap": {"name": "galadril-executable-capabilities"}},
+            ),
+        ):
+            with self.subTest(owner=owner):
+                spec = json_at(config, "spec", "template", "spec")
+                self.assertIn(
+                    {"name": volume, **reference},
+                    _LIST.validate_python(
+                        json_at(spec, "volumes"), strict=True
+                    ),
+                )
+                container = json_at(spec, "containers", 0)
+                self.assertEqual(json_at(container, "name"), owner)
+                mounts = _LIST.validate_python(
+                    json_at(container, "volumeMounts"), strict=True
+                )
+                self.assertTrue(
+                    any(
+                        json_at(mount, "name") == volume
+                        and json_at(mount, "mountPath") == mount_path
+                        and json_at(mount, "readOnly") is True
+                        for mount in mounts
+                    )
+                )
 
     def test_compose_worker_has_persistence_and_no_public_port(self) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -107,7 +221,17 @@ class Deployment(unittest.TestCase):
         services = _DOCUMENT.validate_python(
             json_at(config, "services"), strict=True
         )
-        self.assertEqual(set(services), {"utils-email"})
+        self.assertEqual(
+            set(services),
+            {
+                "utils-email",
+                "gateway",
+                "scribe",
+                "intake",
+                "vision",
+                "registry",
+            },
+        )
 
         worker = json_at(config, "services", "utils-email")
         if not isinstance(worker, dict):
@@ -115,6 +239,23 @@ class Deployment(unittest.TestCase):
         self.assertEqual(worker["command"], ["utils", "email"])
         self.assertIs(worker["read_only"], True)
         self.assertEqual(worker["tmpfs"], ["/tmp:size=32m,mode=1777"])
+        self.assertEqual(
+            json_at(
+                services, "gateway", "environment", "EXTENSION_SERVICE_ORIGIN_0"
+            ),
+            "http://127.0.0.1:8095",
+        )
+        gateway_volumes = _LIST.validate_python(
+            json_at(services, "gateway", "volumes"), strict=True
+        )
+        self.assertTrue(
+            any(
+                json_at(volume, "target")
+                == "/run/galadril-extension-keys/0/service-key"
+                and json_at(volume, "read_only") is True
+                for volume in gateway_volumes
+            )
+        )
         self.assertNotIn("ports", worker)
         self.assertNotIn("profiles", worker)
         self.assertEqual(worker["network_mode"], "service:api-proxy")

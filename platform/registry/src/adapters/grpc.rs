@@ -12,7 +12,7 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
 use crate::application::capabilities::{
-    ActivationConflict, SetCapabilityActivation,
+    ActivationConflict, Replacement, SetCapabilityActivation,
 };
 use crate::application::gol::{
     GolCompileApproval, GolDependency, GolSummary, GolWorkspace,
@@ -504,6 +504,16 @@ where
             .await
             .map_err(domain_status)?;
         Ok(Response::new(proto::ListExecutableCapabilitiesResponse {
+            pending_archives: page
+                .pending_archives
+                .into_iter()
+                .map(|receipt| proto::PluginArchiveReceipt {
+                    plugin_id: receipt.plugin_id,
+                    version: receipt.version,
+                    sha256: receipt.sha256,
+                    files: Vec::new(),
+                })
+                .collect(),
             capabilities: page
                 .capabilities
                 .into_iter()
@@ -546,18 +556,34 @@ where
                 ));
             },
         };
+        let revision = |value: &str| {
+            uuid::Uuid::parse_str(value)
+                .ok()
+                .filter(|revision| revision.to_string() == value)
+                .ok_or_else(|| {
+                    Status::invalid_argument("Invalid activation revision")
+                })
+        };
         let expected_revision = request
             .expected_activation_revision
             .as_deref()
-            .map(|value| {
-                uuid::Uuid::parse_str(value)
-                    .ok()
-                    .filter(|revision| revision.to_string() == value)
-                    .ok_or_else(|| {
-                        Status::invalid_argument("Invalid activation revision")
-                    })
-            })
+            .map(revision)
             .transpose()?;
+        let replacement = match (
+            request.replaces_version.as_deref(),
+            request.replaces_revision.as_deref(),
+        ) {
+            (None, None) => None,
+            (Some(version), Some(value)) => Some(Replacement {
+                version,
+                revision: revision(value)?,
+            }),
+            _ => {
+                return Err(Status::invalid_argument(
+                    "Incomplete activation replacement",
+                ));
+            },
+        };
         let decision = self
             .registry
             .set_executable_capability_activation(SetCapabilityActivation {
@@ -567,10 +593,49 @@ where
                 active,
                 expected_revision,
                 actor: &request.actor_id,
+                installation_json: request.installation_json.as_deref(),
+                expected_release_sha256: request
+                    .expected_release_sha256
+                    .as_deref(),
+                replacement,
             })
             .await
             .map_err(domain_status)?;
         Ok(Response::new(capability_message(decision)?))
+    }
+
+    async fn import_plugin_archive(
+        &self,
+        request: Request<proto::ImportPluginArchiveRequest>,
+    ) -> Result<Response<proto::PluginArchiveReceipt>, Status> {
+        use crate::application::plugin_archives::ImportError;
+
+        let request = self.checked_gateway_request(request)?;
+        let receipt = self
+            .registry
+            .import_plugin_archive(
+                &request.tenant_id,
+                &request.actor_id,
+                request.archive,
+            )
+            .await
+            .map_err(|error| match error {
+                ImportError::Invalid => {
+                    Status::invalid_argument("Invalid plugin archive")
+                },
+                ImportError::Capacity => Status::resource_exhausted(
+                    "Plugin quarantine capacity exceeded",
+                ),
+                ImportError::Unavailable => {
+                    Status::unavailable("Plugin quarantine unavailable")
+                },
+            })?;
+        Ok(Response::new(proto::PluginArchiveReceipt {
+            plugin_id: receipt.plugin_id,
+            version: receipt.version,
+            sha256: receipt.sha256,
+            files: receipt.files,
+        }))
     }
 
     async fn save_gol_ontology(
@@ -1050,6 +1115,7 @@ fn capability_message(
                 capability_id: resolution.capability_id.clone(),
                 capability_version: version.clone(),
                 binding: Some(binding),
+                frontend_json: resolution.frontend_json.map(str::to_owned),
             })
         })
         .transpose()?;
@@ -1058,6 +1124,14 @@ fn capability_message(
         capability_version: resolution.version,
         state: state.into(),
         kind: kind.into(),
+        marketplace_json: resolution.marketplace_json.map(str::to_owned),
+        release_sha256: resolution.release_sha256.map(str::to_owned),
+        installation_json: resolution
+            .installation
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(internal_status)?,
         release,
         activation_revision: resolution
             .revision

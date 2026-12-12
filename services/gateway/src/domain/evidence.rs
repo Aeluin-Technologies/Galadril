@@ -10,9 +10,9 @@ use serde_json::Value;
 pub struct EvidenceFilter {
     pub from_ms: i64,
     pub until_ms: i64,
-    pub sender: Option<String>,
-    pub recipient: Option<String>,
-    pub thread_id: Option<String>,
+    pub originator: Option<String>,
+    pub participant: Option<String>,
+    pub correlation_id: Option<String>,
     pub document_id: Option<String>,
     pub ontology_id: Option<String>,
 }
@@ -34,7 +34,7 @@ impl EvidenceFilter {
     ///
     /// # Errors
     ///
-    /// Returns an error if the period, a selector, or an address is invalid.
+    /// Returns an error if the period, a selector, or an identity is invalid.
     pub fn validated(mut self) -> Result<ValidatedEvidenceFilter> {
         ensure!(
             self.from_ms >= 0 &&
@@ -43,9 +43,9 @@ impl EvidenceFilter {
             "Invalid evidence period"
         );
         for text in [
-            &mut self.sender,
-            &mut self.recipient,
-            &mut self.thread_id,
+            &mut self.originator,
+            &mut self.participant,
+            &mut self.correlation_id,
             &mut self.document_id,
             &mut self.ontology_id,
         ]
@@ -64,22 +64,16 @@ impl EvidenceFilter {
             text.truncate(start + trimmed.len());
             drop(text.drain(..start));
         }
-        for address in [&mut self.sender, &mut self.recipient]
+        for identity in [&mut self.originator, &mut self.participant]
             .into_iter()
             .flatten()
         {
             ensure!(
-                address.len() <= 320 &&
-                    address.matches('@').count() == 1 &&
-                    address.split_once('@').is_some_and(
-                        |(local, domain)| !local.is_empty() &&
-                            domain.contains('.') &&
-                            !domain.ends_with('.')
-                    ) &&
-                    address.bytes().all(|b| b.is_ascii_graphic()),
-                "Invalid evidence address"
+                identity.len() <= 320 &&
+                    identity.bytes().all(|byte| byte.is_ascii_graphic()),
+                "Invalid evidence identity"
             );
-            address.make_ascii_lowercase();
+            identity.make_ascii_lowercase();
         }
         Ok(ValidatedEvidenceFilter(self))
     }

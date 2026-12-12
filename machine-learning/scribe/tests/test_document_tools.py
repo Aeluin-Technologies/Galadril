@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.document_templates import TemplateDraft
+from galadril_plugin_sdk.document_templates import TemplateDraft
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.document_tools import (
     Compilation,

@@ -55,7 +55,7 @@ impl<'a> CedarContext<'a> for GaladrilAuthContext {
 }
 
 /// Canonical permissions exposed by the authorization layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(
     dead_code,
     reason = "canonical schema permissions include future mutations"

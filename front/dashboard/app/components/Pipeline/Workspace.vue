@@ -249,6 +249,13 @@ const pickingModel = ref(false);
 function pluginSelected(plugin: PluginBlock) {
   try {
     editor.addPlugin(plugin);
+    labels.value = [
+      ...labels.value.filter(
+        (item) =>
+          item.id !== plugin.id || item.pluginVersion !== plugin.pluginVersion,
+      ),
+      plugin,
+    ];
   } catch {
     failure.value = true;
   }
@@ -568,6 +575,7 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
             )
           "
           :node="current"
+          :catalog="labels"
           :failed="failure"
           :nodes="nodes"
           :incoming="incoming?.source ?? ''"

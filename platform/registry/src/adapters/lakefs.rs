@@ -25,6 +25,7 @@ use crate::application::ports::revision::{
     validate_discovery_page,
 };
 use crate::domain::identity::{valid_revision, valid_tenant};
+use crate::domain::plugin_archive::{MAX_ARCHIVE_BYTES, PluginArchiveRecord};
 use crate::domain::state::{
     GolBindingRecord, GolSourceRecord, PipelineRecord, TenantState,
 };
@@ -101,6 +102,8 @@ struct PipelineState {
     bindings: BTreeMap<String, GolBindingRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     capability_activations: crate::domain::activation::CapabilityActivations,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    plugin_archives: BTreeMap<String, PluginArchiveRecord>,
 }
 
 #[derive(Serialize)]
@@ -110,6 +113,8 @@ struct PipelineStateRef<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     capability_activations:
         &'a crate::domain::activation::CapabilityActivations,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugin_archives: &'a BTreeMap<String, PluginArchiveRecord>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -472,6 +477,7 @@ impl LakeFsStore {
             ontologies: ontology.ontologies,
             bindings: pipeline.bindings,
             capability_activations: pipeline.capability_activations,
+            plugin_archives: pipeline.plugin_archives,
         })
     }
 
@@ -564,6 +570,27 @@ impl LakeFsStore {
         author: &str,
         message: &str,
     ) -> Result<String> {
+        for (sha256, archive) in &state.plugin_archives {
+            if archive.payload.is_empty() {
+                continue;
+            }
+            ensure!(
+                valid_source_digest(sha256) &&
+                    sha256 == &archive.receipt.sha256 &&
+                    archive.payload.len() == archive.compressed_bytes &&
+                    archive.payload.len() <= MAX_ARCHIVE_BYTES &&
+                    format!("{:x}", Sha256::digest(&archive.payload)) ==
+                        *sha256,
+                "Plugin quarantine receipt does not match staged archive"
+            );
+            self.stage_bytes(
+                repository,
+                branch,
+                &format!("plugins/quarantine/{sha256}.zip"),
+                archive.payload.clone(),
+            )
+            .await?;
+        }
         for record in state.ontologies.values() {
             if record.files.is_empty() {
                 continue;
@@ -604,6 +631,7 @@ impl LakeFsStore {
                 pipelines: &state.pipelines,
                 bindings: &state.bindings,
                 capability_activations: &state.capability_activations,
+                plugin_archives: &state.plugin_archives,
             },
         )
         .await?;

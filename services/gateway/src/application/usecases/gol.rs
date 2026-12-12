@@ -113,6 +113,16 @@ struct RuntimeProfile {
     context_floor: Flow,
     shared_state_floor: Flow,
     ingress_floors: BTreeMap<String, Flow>,
+    /// Exact service and target admitted for each tenant/group.
+    #[serde(default)]
+    related_resource_bindings: BTreeMap<String, RelatedResourceBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelatedResourceBinding {
+    issuer: String,
+    target: String,
 }
 
 struct Backend {

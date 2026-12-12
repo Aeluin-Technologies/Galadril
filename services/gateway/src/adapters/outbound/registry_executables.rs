@@ -4,6 +4,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use galadril_registry::domain::frontend::FrontendDescriptor;
+use galadril_registry::domain::marketplace::{
+    InstallationValues, MarketplaceDescriptor,
+};
 use galadril_registry::grpc::RegistryClient;
 use galadril_registry::proto::executable_capability_release::Binding;
 use galadril_registry::proto::{
@@ -14,14 +18,52 @@ use galadril_registry::proto::{
 use tokio::time::{Instant, timeout_at};
 use uuid::{Uuid, Variant, Version};
 
+use crate::application::ports::capability_activation::{
+    CapabilityActivationRequest, CapabilityActivationState,
+    valid_release_sha256,
+};
 use crate::application::usecases::executable_capabilities::{
     AlgorithmProposal, AvailableExecutableVersions, ExecutableCapability,
     ExecutableCapabilityAuthority, ExecutableClass, SourceReleaseContract,
+};
+use crate::application::usecases::extension_frontend::{
+    FrontendRelease, MarketplaceRelease, MarketplaceState,
 };
 
 const DISCOVERY_PAGE_SIZE: u32 = 100;
 const DISCOVERY_MAX_PAGES: usize = 8;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn discover_releases(
+    mut client: RegistryClient,
+    tenant: &str,
+    mut consume: impl FnMut(ExecutableCapabilityResolution) -> Result<()> + Send,
+) -> Result<()> {
+    let mut page_token = None;
+    let mut previous = None;
+    let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+    for _ in 0..DISCOVERY_MAX_PAGES {
+        let page = timeout_at(
+            deadline,
+            client.list_executable_capabilities(
+                ListExecutableCapabilitiesRequest {
+                    tenant_id: tenant.to_owned(),
+                    limit: DISCOVERY_PAGE_SIZE,
+                    page_token: page_token.take(),
+                },
+            ),
+        )
+        .await
+        .context("Executable capability discovery deadline exceeded")?
+        .context("Executable capability discovery unavailable")?
+        .into_inner();
+        page_token = consume_page(&mut previous, page, &mut consume)?;
+        if page_token.is_none() {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("Executable capability discovery exceeds page limit")
+}
 
 #[async_trait::async_trait]
 impl ExecutableCapabilityAuthority for RegistryClient {
@@ -29,33 +71,69 @@ impl ExecutableCapabilityAuthority for RegistryClient {
         &self,
         tenant: &str,
     ) -> Result<AvailableExecutableVersions> {
-        let mut client = self.clone();
         let mut available = AvailableExecutableVersions::new();
-        let mut page_token = None;
-        let mut previous = None;
-        let deadline = Instant::now() + DISCOVERY_TIMEOUT;
-        for _ in 0..DISCOVERY_MAX_PAGES {
-            let page = timeout_at(
-                deadline,
-                client.list_executable_capabilities(
-                    ListExecutableCapabilitiesRequest {
-                        tenant_id: tenant.to_owned(),
-                        limit: DISCOVERY_PAGE_SIZE,
-                        page_token: page_token.take(),
-                    },
-                ),
-            )
-            .await
-            .context("Executable capability discovery deadline exceeded")?
-            .context("Executable capability discovery unavailable")?
-            .into_inner();
-            page_token =
-                collect_available(&mut available, &mut previous, page)?;
-            if page_token.is_none() {
-                return Ok(available);
+        discover_releases(self.clone(), tenant, |row| {
+            record_available(&mut available, row)
+        })
+        .await?;
+        Ok(available)
+    }
+
+    async fn frontend_releases(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<FrontendRelease>> {
+        let mut releases = Vec::new();
+        discover_releases(self.clone(), tenant, |row| {
+            if let Some(release) = active_frontend(row)? {
+                releases.push(release);
             }
-        }
-        anyhow::bail!("Executable capability discovery exceeds page limit")
+            Ok(())
+        })
+        .await?;
+        Ok(releases)
+    }
+
+    async fn marketplace_releases(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<MarketplaceRelease>> {
+        let mut releases = Vec::new();
+        discover_releases(self.clone(), tenant, |row| {
+            if let Some(release) = marketplace_release(row)? {
+                releases.push(release);
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(releases)
+    }
+
+    async fn frontend_release(
+        &self,
+        tenant: &str,
+        reference: ExecutableCapability<'_>,
+    ) -> Result<Option<FrontendRelease>> {
+        let mut client = self.clone();
+        let response = timeout_at(
+            Instant::now() + DISCOVERY_TIMEOUT,
+            client.resolve_executable_capability(
+                ResolveExecutableCapabilityRequest {
+                    tenant_id: tenant.to_owned(),
+                    capability_id: reference.id.to_owned(),
+                    capability_version: reference.version.map(str::to_owned),
+                },
+            ),
+        )
+        .await
+        .context("Frontend release resolution deadline exceeded")?
+        .context("Frontend release resolution unavailable")?
+        .into_inner();
+        ensure!(
+            release_key(&response) == (reference.id, reference.version),
+            "Frontend release identity conflict"
+        );
+        active_frontend(response)
     }
 
     async fn classify(
@@ -88,10 +166,10 @@ fn release_key(
     )
 }
 
-fn collect_available(
-    available: &mut AvailableExecutableVersions,
+fn consume_page(
     previous: &mut Option<(String, Option<String>)>,
     page: ListExecutableCapabilitiesResponse,
+    mut consume: impl FnMut(ExecutableCapabilityResolution) -> Result<()>,
 ) -> Result<Option<String>> {
     let rows = page.capabilities;
     ensure!(
@@ -117,33 +195,170 @@ fn collect_available(
     }
 
     for row in rows {
-        match ExecutableCapabilityState::try_from(row.state)? {
-            ExecutableCapabilityState::Active => {
-                confirm_active_release(
-                    ExecutableCapability {
-                        id: &row.capability_id,
-                        version: row.capability_version.as_deref(),
-                    },
-                    &row,
-                )?;
-            },
-            ExecutableCapabilityState::Unmanaged => ensure!(
-                row.release.is_none() && row.activation_revision.is_none(),
-                "Invalid unmanaged executable capability"
-            ),
-            ExecutableCapabilityState::Inactive |
-            ExecutableCapabilityState::Revoked |
-            ExecutableCapabilityState::Unapproved => continue,
-            ExecutableCapabilityState::Unspecified => {
-                anyhow::bail!("Unclassified executable capability")
-            },
-        }
-        available
-            .entry(row.capability_id)
-            .or_default()
-            .insert(row.capability_version);
+        consume(row)?;
     }
     Ok(page.next_page_token)
+}
+
+fn record_available(
+    available: &mut AvailableExecutableVersions,
+    row: ExecutableCapabilityResolution,
+) -> Result<()> {
+    match ExecutableCapabilityState::try_from(row.state)? {
+        ExecutableCapabilityState::Active => {
+            confirm_active_release(
+                ExecutableCapability {
+                    id: &row.capability_id,
+                    version: row.capability_version.as_deref(),
+                },
+                &row,
+            )?;
+        },
+        ExecutableCapabilityState::Unmanaged => ensure!(
+            row.release.is_none() && row.activation_revision.is_none(),
+            "Invalid unmanaged executable capability"
+        ),
+        ExecutableCapabilityState::Inactive |
+        ExecutableCapabilityState::Revoked |
+        ExecutableCapabilityState::Unapproved => return Ok(()),
+        ExecutableCapabilityState::Unspecified => {
+            anyhow::bail!("Unclassified executable capability")
+        },
+    }
+    available
+        .entry(row.capability_id)
+        .or_default()
+        .insert(row.capability_version);
+    Ok(())
+}
+
+fn active_frontend(
+    row: ExecutableCapabilityResolution,
+) -> Result<Option<FrontendRelease>> {
+    if ExecutableCapabilityState::try_from(row.state)? !=
+        ExecutableCapabilityState::Active
+    {
+        return Ok(None);
+    }
+    let revision = confirm_active_release(
+        ExecutableCapability {
+            id: &row.capability_id,
+            version: row.capability_version.as_deref(),
+        },
+        &row,
+    )?;
+    let release = row.release.context("Frontend release unavailable")?;
+    let Some(frontend) = release.frontend_json else {
+        return Ok(None);
+    };
+    let marketplace = row
+        .marketplace_json
+        .as_deref()
+        .map(MarketplaceDescriptor::parse)
+        .transpose()?;
+    let installation = approved_installation(
+        marketplace.as_ref(),
+        MarketplaceState::Active,
+        row.release_sha256.as_deref(),
+        row.installation_json.as_deref(),
+    )?;
+    Ok(Some(FrontendRelease {
+        capability_id: release.capability_id,
+        version: release.capability_version,
+        revision,
+        frontend: FrontendDescriptor::parse(&frontend)?,
+        installation,
+    }))
+}
+
+fn marketplace_release(
+    row: ExecutableCapabilityResolution,
+) -> Result<Option<MarketplaceRelease>> {
+    let Some(document) = row.marketplace_json.as_deref() else {
+        return Ok(None);
+    };
+    let version = row
+        .capability_version
+        .as_deref()
+        .context("Marketplace release version unavailable")?;
+    let validated = CapabilityActivationRequest::new(
+        &row.capability_id,
+        version,
+        CapabilityActivationState::Active,
+        row.activation_revision.as_deref(),
+    )?;
+    let revision = validated.expected_activation_revision();
+    let state = match ExecutableCapabilityState::try_from(row.state)? {
+        ExecutableCapabilityState::Inactive
+            if row.release.is_none() && revision.is_none() =>
+        {
+            MarketplaceState::Available
+        },
+        ExecutableCapabilityState::Active => {
+            confirm_active_release(
+                ExecutableCapability {
+                    id: &row.capability_id,
+                    version: Some(version),
+                },
+                &row,
+            )?;
+            MarketplaceState::Active
+        },
+        ExecutableCapabilityState::Revoked
+            if row.release.is_none() && revision.is_some() =>
+        {
+            MarketplaceState::Disabled
+        },
+        ExecutableCapabilityState::Unapproved if row.release.is_none() => {
+            MarketplaceState::Unapproved
+        },
+        _ => anyhow::bail!("Invalid Marketplace release state"),
+    };
+    let marketplace = MarketplaceDescriptor::parse(document)?;
+    let installation = approved_installation(
+        Some(&marketplace),
+        state,
+        row.release_sha256.as_deref(),
+        row.installation_json.as_deref(),
+    )?;
+    Ok(Some(MarketplaceRelease {
+        capability_id: row.capability_id,
+        version: version.to_owned(),
+        revision,
+        release_sha256: row.release_sha256,
+        state,
+        marketplace,
+        installation,
+    }))
+}
+
+fn approved_installation(
+    marketplace: Option<&MarketplaceDescriptor>,
+    state: MarketplaceState,
+    digest: Option<&str>,
+    installation: Option<&str>,
+) -> Result<Option<InstallationValues>> {
+    ensure!(
+        digest.is_none_or(valid_release_sha256),
+        "Invalid Marketplace release digest"
+    );
+    let schema = marketplace.and_then(MarketplaceDescriptor::installation);
+    if schema.is_some() {
+        ensure!(digest.is_some(), "Installable release digest unavailable");
+    }
+    match (schema, state, installation) {
+        (Some(schema), MarketplaceState::Active, parameters) => {
+            let values = schema.validate_values(parameters.unwrap_or("{}"))?;
+            Ok(Some(values))
+        },
+        (Some(schema), MarketplaceState::Disabled, Some(parameters)) => {
+            Ok(Some(schema.validate_values(parameters)?))
+        },
+        (_, _, None) => Ok(None),
+        _ => anyhow::bail!(
+            "Installation values have no approved active or disabled release"
+        ),
+    }
 }
 
 fn confirm_active_release(
@@ -259,6 +474,129 @@ mod tests {
 
     use super::*;
 
+    fn collect_available(
+        available: &mut AvailableExecutableVersions,
+        previous: &mut Option<(String, Option<String>)>,
+        page: ListExecutableCapabilitiesResponse,
+    ) -> Result<Option<String>> {
+        consume_page(previous, page, |row| record_available(available, row))
+    }
+
+    #[test]
+    fn marketplace_discloses_only_approved_metadata_under_a_consistent_state()
+    -> Result<()> {
+        let descriptor = serde_json::json!({
+            "name": "Probe",
+            "description": "Review probe configuration",
+            "publisher": "Fixture publisher",
+            "origin": "community",
+        })
+        .to_string();
+        let revision = "11111111-1111-4111-8111-111111111111";
+        let row = || ExecutableCapabilityResolution {
+            capability_id: "fixture.observe".into(),
+            capability_version: Some("1.0".into()),
+            state: ExecutableCapabilityState::Inactive.into(),
+            marketplace_json: Some(descriptor.clone()),
+            ..ExecutableCapabilityResolution::default()
+        };
+        let available = marketplace_release(row())?
+            .context("Available marketplace approval missing")?;
+        assert!(available.state == MarketplaceState::Available);
+        assert!(available.revision.is_none());
+        let disabled = marketplace_release(ExecutableCapabilityResolution {
+            state: ExecutableCapabilityState::Revoked.into(),
+            activation_revision: Some(revision.into()),
+            ..row()
+        })?
+        .context("Disabled marketplace approval missing")?;
+        assert!(disabled.state == MarketplaceState::Disabled);
+        assert_eq!(disabled.revision, Some(Uuid::parse_str(revision)?));
+        assert!(
+            marketplace_release(ExecutableCapabilityResolution {
+                marketplace_json: None,
+                ..row()
+            })?
+            .is_none()
+        );
+        for state in [
+            ExecutableCapabilityState::Revoked,
+            ExecutableCapabilityState::Active,
+            ExecutableCapabilityState::Unmanaged,
+        ] {
+            assert!(
+                marketplace_release(ExecutableCapabilityResolution {
+                    state: state.into(),
+                    ..row()
+                })
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn marketplace_discloses_installation_values_only_to_managers()
+    -> Result<()> {
+        let revision = "11111111-1111-4111-8111-111111111111";
+        let digest = "a".repeat(64);
+        let row = || {
+            ExecutableCapabilityResolution {
+            capability_id: "fixture.observe".into(),
+            capability_version: Some("1.0".into()),
+            state: ExecutableCapabilityState::Revoked.into(),
+            activation_revision: Some(revision.into()),
+            release_sha256: Some(digest.clone()),
+            installation_json: Some(r#"{"batch":2}"#.into()),
+            marketplace_json: Some(serde_json::json!({
+                "name": "Probe",
+                "description": "Review probe configuration",
+                "publisher": "Fixture publisher",
+                "origin": "community",
+                "installation": {
+                    "version": 1,
+                    "inputs": [{"id":"batch","label":"Batch size","type":"integer","required":true,"min":1,"max":5}],
+                    "dependencies": [],
+                    "outputs": [],
+                },
+            }).to_string()),
+            ..ExecutableCapabilityResolution::default()
+        }
+        };
+        let admin = marketplace_release(row())?
+            .context("Marketplace fixture missing")?
+            .for_actor(true);
+        let member = marketplace_release(row())?
+            .context("Marketplace fixture missing")?
+            .for_actor(false);
+        let admin = serde_json::to_value(admin)?;
+        let member = serde_json::to_value(member)?;
+        assert_eq!(
+            admin.get("parameters"),
+            Some(&serde_json::json!({"batch":2}))
+        );
+        assert!(member.get("parameters").is_none());
+        assert_eq!(
+            admin.get("releaseSha256"),
+            Some(&serde_json::json!(digest))
+        );
+        assert!(
+            marketplace_release(ExecutableCapabilityResolution {
+                release_sha256: None,
+                ..row()
+            })
+            .is_err()
+        );
+        assert!(
+            marketplace_release(ExecutableCapabilityResolution {
+                installation_json: Some(r#"{"batch":6}"#.into()),
+                ..row()
+            })
+            .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn executable_capabilities_discovery_checks_page_boundaries_and_withholds_disabled_rows()
     -> Result<()> {
@@ -275,6 +613,7 @@ mod tests {
             }
         };
         let page = ListExecutableCapabilitiesResponse {
+            pending_archives: Vec::new(),
             capabilities: vec![
                 row(
                     "signalprobe.algorithm.a",
@@ -300,6 +639,7 @@ mod tests {
             Some("signalprobe.algorithm.b/1.0.0")
         );
         let repeated = ListExecutableCapabilitiesResponse {
+            pending_archives: Vec::new(),
             capabilities: vec![row(
                 "signalprobe.algorithm.b",
                 ExecutableCapabilityState::Unmanaged,
@@ -312,6 +652,7 @@ mod tests {
         );
 
         let final_page = ListExecutableCapabilitiesResponse {
+            pending_archives: Vec::new(),
             capabilities: vec![
                 row(
                     "signalprobe.algorithm.c",
@@ -323,6 +664,7 @@ mod tests {
                         "11111111-1111-4111-8111-111111111111".into(),
                     ),
                     release: Some(ExecutableCapabilityRelease {
+                        frontend_json: None,
                         capability_id: "signalprobe.algorithm.d".into(),
                         capability_version: "1.0.0".into(),
                         binding: Some(Binding::AlgorithmProposal(
@@ -414,6 +756,9 @@ mod tests {
             output_key: "count".into(),
         };
         let active = ExecutableCapabilityResolution {
+            release_sha256: None,
+            installation_json: None,
+            marketplace_json: None,
             capability_id: requested.id.into(),
             capability_version: requested.version.map(str::to_owned),
             state: ExecutableCapabilityState::Active.into(),
@@ -421,6 +766,7 @@ mod tests {
                 "11111111-1111-4111-8111-111111111111".into(),
             ),
             release: Some(ExecutableCapabilityRelease {
+                frontend_json: None,
                 capability_id: requested.id.into(),
                 capability_version: "1.0.0".into(),
                 binding: Some(Binding::AlgorithmProposal(proposal)),
@@ -477,6 +823,9 @@ mod tests {
             version: Some("1.0.0"),
         };
         let resolution = ExecutableCapabilityResolution {
+            release_sha256: None,
+            installation_json: None,
+            marketplace_json: None,
             capability_id: expected.id.into(),
             capability_version: expected.version.map(str::to_owned),
             state: ExecutableCapabilityState::Active.into(),
@@ -484,6 +833,7 @@ mod tests {
                 "11111111-1111-4111-8111-111111111111".into(),
             ),
             release: Some(ExecutableCapabilityRelease {
+                frontend_json: None,
                 capability_id: expected.id.into(),
                 capability_version: "1.0.0".into(),
                 binding: Some(Binding::Source(

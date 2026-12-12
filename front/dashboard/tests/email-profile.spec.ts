@@ -1,60 +1,49 @@
 import { graphQL } from "./graphql-fixture.ts";
+import {
+  extensionQuery,
+  extensionSession,
+  installExtensionShell,
+  utilsExtension,
+} from "./extension-fixture.ts";
 import { parseObject, text } from "../shared/records.ts";
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
 
 test.use({ channel: "chromium" });
 
-test("legacy draft links route to Mail settings without requesting approval", async ({
+test("legacy draft links do not invoke the installed email extension", async ({
   page,
 }) => {
   const accountId = "a".repeat(32);
   const draftId = "d".repeat(32);
   const oldLink = `/mcp/email/${accountId}/${draftId}/1`;
   const operations: string[] = [];
+  const release = await utilsExtension();
+  await installExtensionShell(page, /\/mcp\/email\/[^/]+\/[^/]+\/1$/);
   await page.route("**/auth/session", (route) =>
     route.fulfill({
-      json: {
-        subject: "owner",
-        tenant: "tenant",
-        displayName: "Owner",
-        expiresAt: Math.floor(Date.now() / 1000) + 3600,
-        requiresPasskey: false,
-      },
+      json: extensionSession("tenant", "owner"),
     }),
   );
-  await page.routeWebSocket("**/graphql", (socket) =>
-    socket.onMessage(() => {}),
-  );
   await page.route("**/graphql", (route) => {
-    const { query, variables } = graphQL(route.request().postDataJSON());
-    if (!query.includes("emailOperation"))
+    const input = graphQL(route.request().postDataJSON());
+    const available = extensionQuery(route, input, [release]);
+    if (available) return available;
+    if (!input.query.includes("extensionOperation"))
       return route.fulfill({ json: { data: {} } });
-    operations.push(text(parseObject(variables.request).operation));
-    return route.fulfill({ json: { data: { emailOperation: "[]" } } });
+    operations.push(text(parseObject(input.variables.request).operation));
+    return route.fulfill({ json: { data: { extensionOperation: "[]" } } });
   });
-  const shell = await page.request.get("/login");
-  await page.route(`**${oldLink}`, (route) =>
-    route.request().isNavigationRequest()
-      ? route.fulfill({ response: shell })
-      : route.continue(),
-  );
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "galadril_onboarding_state",
-      JSON.stringify({ isTutorialCompleted: true }),
-    ),
-  );
   await page.goto(oldLink);
   await expect(
-    page.getByRole("heading", { name: "Email accounts", exact: true }),
-  ).toBeVisible();
-  await expect(page).toHaveURL(/\/settings\/user#email$/);
-  expect(
-    operations.every(
-      (operation) => operation === "accounts" || operation === "providers",
+    page.getByText(
+      "Resources could not be loaded. Check your access and try again.",
     ),
-  ).toBe(true);
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Email accounts" }),
+  ).toHaveCount(0);
+  expect(operations).toEqual([]);
 });
 
 function previewPdf(): Buffer {
@@ -148,7 +137,7 @@ test("Pengolo keeps historical proposals and documents available in read-only mo
   );
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
-    if (query.includes("emailOperation")) {
+    if (query.includes("extensionOperation")) {
       operations.push(text(parseObject(variables.request).operation));
       return route.fulfill({
         json: { errors: [{ extensions: { code: "EMAIL_FAILED" } }] },
@@ -171,35 +160,8 @@ test("Pengolo keeps historical proposals and documents available in read-only mo
       return route.fulfill({
         json: {
           data: {
-            pengoloAgents: [
-              {
-                id: "e".repeat(32),
-                ownerId: "",
-                projectId: null,
-                revision: 1,
-                updatedAt: 0,
-                data: {
-                  name: "Email correspondence",
-                  mission: "Compose a reviewed email",
-                  skillIds: ["utils.skill.email"],
-                  readOnly: true,
-                  pluginId: "utils",
-                },
-              },
-            ],
-            scribeCapabilities: {
-              capabilities: [
-                {
-                  id: "utils.skill.email",
-                  kind: "SKILL",
-                  execution: "REGISTERED",
-                  pluginId: "utils",
-                  name: "Email correspondence",
-                  description: "Compose a reviewed email",
-                  compatibility: { allowedModels: [], requires: [] },
-                },
-              ],
-            },
+            pengoloAgents: [],
+            scribeCapabilities: { capabilities: [] },
           },
         },
       });

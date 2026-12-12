@@ -1,98 +1,97 @@
 # Plugin extensibility boundary
 
-The [plugin GOL source lifecycle](plugin-ontologies.md) documents how deployed
-packages enter the tenant catalog. The design constraints below also cover
-execution and private context isolation.
+Galadril can deploy the same host binaries and Studio image across tenants.
+A compatible plugin supplies versioned artifacts, metadata and deployment
+configuration. Registry records operator approval and tenant activation.
+Gateway authorizes each disclosure and invocation for the current actor.
 
-A plugin using supported extension contracts must not require edits to Gateway,
-Scribe, Registry, Vision or the dashboard to execute. The host can acquire a new
-generic extension point once; adding another plugin that uses it must then be a
-manifest, implementation and resource deployment operation. Installing untrusted
-third-party code is a separate trust boundary from deploying a reviewed bundle.
+## Audit of production boundaries
 
-## Current evidence
-
-| Path | Observed behavior | Assessment |
+| Area | Coupling examined | Host boundary and deployment owner |
 | --- | --- | --- |
-| `front/dashboard/app/composables/useOntologyCatalog.ts` | The catalog renders authorized package names and origins from GraphQL. | Package and workspace rendering use the same path for all plugin IDs. |
-| `services/gateway/src/adapters/outbound/database/pengolo.rs`, `domain/pengolo.rs` | Tool checkpoints retain a text offset and a validated operation category. | Generic conversation protocol; do not require a new hardcoded operation for each plugin. |
-| `platform/registry/src/gol_service.rs` | Registry stores bounded GOL source packages and resolves, compiles and publishes authorized imports. | Generic production boundary. Deployment authority files still name the official modules they approve. |
-| `plugins/src/galadril_plugins/registry.py` | Manifests bind namespaced capabilities to packaged handlers, tools, models, Skills and resources. | Existing generic execution path for trusted deployments. |
-| `plugins/src/galadril_plugins/ontologies.py` | The shared SDK validates the package envelope and transports GOL sources. | Source imports and semantic classification are Registry operations. |
-| `services/gateway/src/application/usecases/pengolo.rs`, `machine-learning/scribe/python/galadril_scribe/teams.py` | The execution catalog supplies plugin contexts, roles and isolation requirements. | Host admission retains responsibility for context privacy and tool delegation. |
-| `services/gateway/src/adapters/inbound/resource_policy.rs`, `platform/registry/src/authoring.rs`, `front/dashboard/app/utils/plugin-blocks.ts` | Mailbox selection and external action policies resolve versioned schema metadata. Source filename selection uses plugin-provided editor metadata. | Replaces the Utils ID branches in deployed policy, validation and source pattern generation. The private email bridge and its UI controls remain specialized. |
+| Python distribution and imports | A shared namespace previously bundled discovery, validation, ingestion and both official implementations. | [Plugin SDK](../../../platform/plugin_sdk) owns manifest and validation contracts. [Plugin runtime](../../../platform/plugin_runtime) owns discovery, loading and generic execution support. Law and Utils are independent distributions under [plugins](../../../plugins). |
+| Registry, GOL and Protobuf | Implementation loading, artifact selection, activation, schema publication, cross-package imports and reserved authority. | Registry resolves exact operator-approved releases and tenant activations through the [Registry v1 contract](../../../schemas/registry/v1/registry.proto). GOL source and imports go through the [existing ontology lifecycle](plugin-ontologies.md). Operators own authority maps, classification floors and authorized targets. |
+| Gateway, GraphQL and authorization | Mail-specific routes and payload interpretation, callback principals, resource selection and document delivery. | The private extension bridge rechecks its credential, operator pin, active release and live actor permissions. Gateway verifies secondary resource provenance and controls destination, admission and settlement. Studio discovery and operations use the same release authority. |
+| Intake, Avro and ingestion | Schema packaging, content type, source selectors, upload delegation, retries and routing. | Intake validates the selected source and wire schema. The optional Utils deployment supplies its own Avro schema. The connector owns polling, provider behavior and source checkpoints. |
+| Vision and GOL effects | Evidence projection, condition evaluation, isolated execution, resource resolution, replay and downstream privileges. | The host reads versioned evidence and condition fields and evaluates generic rules. Registry and the runtime pin executable artifacts and approved projections. Gateway and Vision verify effect provenance, permits and settlement. |
+| Scribe and retrieval | Toolsets, model aliases, Skills, team profiles, ingestion extraction and late document binding. | Scribe loads trusted extensions through the generic runtime and uses admitted tools and profiles. The private document parser remains generic. Retrieval and model bindings use capability and version, and Gateway controls delegated access. |
+| MCP and client packaging | Legal search, provider namespaces, client manifests and provider credentials. | Workspace MCP is the base service. Law provides an optional legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials. |
+| Studio and authorization state | Mail-specific settings, route selection and pipeline authoring. | The single Studio image renders a live, authorized UI catalogue. Plugin-independent pipeline controls read presentation metadata and use the registered resource selector. Utils supplies the declarative mailbox views and service operations. |
+| Bazel, Cargo, Python, OCI and deployment | Direct and transitive dependencies, runfiles, image layers, Compose and Kubernetes defaults. | Closure tests inspect production inputs. OCI tests inspect the built layers and the Studio bundle. Core runs with an empty plugin inventory. The optional deployments supply reviewed artifacts, contracts and secrets. |
 
-The current loader scans packaged `galadril_plugins` resources and limits factory
-imports to the declared plugin namespace. It does not implement a third-party
-marketplace, tenant-supplied imports, arbitrary wheel installation or isolation
-of untrusted Python running inside a host process. Supporting those would require
-an explicit installation and execution security model.
+Security configuration can reserve business identifiers. For example, a GOL
+compartment floor or an existing SpiceDB relation remains an operator policy
+even when the implementation is absent. Removing a plugin leaves historical
+revisions, ownership and effect receipts under their original policies.
+Registry activation checks prevent new use of a retired binding.
 
-## Ownership of behavior
+## Related resources and effect admission
 
-The plugin owns domain vocabulary, ontology modules and views, document templates,
-workflow instructions, specialist roles and declared compatibility. In particular,
-French litigation branches and the meaning of a defense role belong to law.
-Existing public identifiers and saved ontology data must remain stable.
+A connector can commit a primary object with a versioned `resource_links`
+envelope that describes secondary objects. Utils uses this shape to bind
+authorized uploads of message attachments to one primary ingested message.
+Gateway uses the admitted object's tenant, owner, raw group, object name and
+revision to validate the envelope and the selected secondary object. The
+request must match the operator's `related_resource_bindings` entry for that
+tenant and group, including the service issuer and GOL target. Gateway checks
+current permissions, the IFC label and the committed digest before issuing
+a transfer grant. The receiver settles the exact authorized bytes. The
+mailbox MIME envelope and attachment extraction remain in Utils.
 
-The host owns tenant/project authorization, credential custody, validated catalog
-registration, immutable version selection, tool budgets, isolated contexts,
-communication routing and human approval. A plugin can request a narrower context
-or an approval requirement; it cannot grant itself additional access. The model
-and frontend cannot create or relax an execution profile.
+General document delivery uses the existing GOL effect and authorization
+flow. A plugin selection is input to admission. The host chooses the
+approved purpose and destination, confirms the exact effect and records
+settlement. There is no implicit migration of stored records or published
+pipeline and ontology revisions. For example, a historical source may need
+an explicit, reviewed mapping before it can supply the new condition fields
+or related resource envelope.
 
-The target generic profile contract must cover:
+## From publication to Studio
 
-- An opaque, namespaced workflow context and explicit compatible capability IDs.
-  Compatibility must not be inferred from strings such as `law.*`.
-- Explicit team membership and roles, separate from the existence of a Skill.
-  A Skill is not automatically an independently useful specialist.
-- Context policies: permitted current inputs, explicitly shared attachments,
-  history, personal instructions and authorized tools. Sealed participants receive
-  only their approved input package.
-- Communication policies: orchestrator-mediated findings and participants that
-  cannot consult peers, receive internal strategy or access shared scratch state.
-- Output treatment: attributed reports remain untrusted evidence; a specialist's
-  output never grants tools, changes scopes or approves an external action.
-- Progress rendering: registered capability identity and bounded public labels
-  flow through generic host events. Unknown presentation metadata falls back to
-  a neutral tool display; a status event never authorizes execution.
+The [Plugin API](galadril_plugin_api.md#studio-extensions) defines the UI
+descriptor and how it attaches to a release. Studio refreshes the catalogue
+for the current tenant and actor and mounts authorized entries through
+generic routing and shared components. On a tenant or session transition it
+disposes of the previous view, forms and requests. Each server operation
+checks the current activation revision and permissions even when an older
+view is still open.
 
-Profiles must be resolved from the registered, version-pinned plugin configuration
-and intersected with host authorization. Unknown profiles or unsupported policy
-features fail before execution. Declaring a profile is not evidence that a plugin
-is trusted or authorized. The shared catalogs must validate the same contract in
-Gateway and Scribe before a plugin can depend on it.
+Studio renders every contribution from a closed declarative schema.
+The platform owns components, navigation, credentials and the action client.
+The same constraints apply to first-party, third-party and community
+publishers. Plugin metadata cannot supply code, templates, styles or
+external content. The [marketplace](galadril_plugin_api.md#plugin-marketplace)
+discloses approved release metadata separately from active UI and exposes
+activation only to an authorized tenant administrator after confirmation.
 
-## Migration and acceptance
+## Qualification
 
-1. Keep generic conversation events and optional frontend translations. Retain
-   plain manifest labels for plugins without official translations.
-2. Move legal ontology view generation into law resources or an offline package
-   build step. Public metadata discovery must not import domain execution code.
-3. Add the generic execution-profile contract and its admission/context checks.
-   Preserve legacy saved fields through an explicit compatibility migration;
-   changing field names alone does not remove coupling.
-4. Express the three legal branches, legal writing workflow and isolated defense
-   participant through that contract. Remove their identity checks from services.
-5. Describe native email selection and approvals through reusable provider/resource
-   contracts where needed. Existing email UI can remain an optional specialization;
-   a different plugin must not require another hardcoded native adapter.
-6. Exercise an independently named fixture plugin through discovery, pipeline
-   execution, Scribe tools/Skills, team selection, ontology materialization and
-   source rendering, without modifying host source files.
+Use the repository's pinned BuildBuddy configuration for architecture and
+integration checks. The relevant evidence spans several independent tests.
 
-The fixture suite must cover renamed plugin/domain identifiers, unavailable
-bindings, incompatible contexts and dependencies, version mismatches, a second
-tenant/project, denied operations, sealed-participant leakage, orchestrator-only
-communication and replay of saved selections. Assertions must check executed calls
-and received contexts, not just catalog visibility or prompt wording. A runtime
-failure must not silently widen context or substitute a more privileged tool.
+- `//tests/architecture:all` compares packaged and plugin-free closures,
+  starts the runtime with an empty plugin namespace and inspects
+  content-addressed OCI layers.
+- `//tests/e2e/fixtures/signalprobe:all` and
+  `//tests/e2e/fixtures/signalprobe_mcp:all` exercise independently named
+  plugin artifacts and their execution and transport boundaries.
+- Registry and Gateway tests cover exact-version resolution, inactive and
+  revoked releases, artifact substitution, release pins and actor
+  authorization. Gateway effect tests exercise related-resource admission.
+- The Registry/Gateway authorization scenario uses a neutral Signalprobe
+  descriptor to exercise activation, denied membership and revoked UI through
+  the existing Registry contract. It submits the same reviewed ZIP under
+  two tenants and checks that only the owner can discover its private
+  listing. Both tenants see the global release.
+- Studio browser qualification uses the same built app with different
+  catalogue and session responses. It checks absence, authorized discovery,
+  permission denial, revocation, tenant switching and a neutral contribution.
 
-The existing neutral fixture, binding-contract and Scribe integration tests
-establish part of the trusted generic path. They do not establish the proposed
-execution profiles, safe installation of untrusted plugins, or complete legal
-workflow portability. Those remain acceptance gates before publishing law.
+Closure, fixture and browser tests do not by themselves establish that a
+production tenant has been migrated. Qualify deployment-owned pins, storage,
+identity, OAuth callback origins and the actual connector before rollout.
+Qualification of the generic vault, persistence migrations and arbitrary
+third-party workloads remains separate.
 
 ## Private inputs and late document binding
 

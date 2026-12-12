@@ -8,7 +8,7 @@ from importlib.resources import files
 import httpx
 import pytest
 from galadril_pipeline.capabilities import Capability
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
 from galadril_scribe.contracts import HistoryMessage, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime, create_app

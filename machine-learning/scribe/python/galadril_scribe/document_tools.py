@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Annotated, Literal
 
-from galadril_plugins.document_templates import TemplateDraft
+from galadril_plugin_sdk.document_templates import TemplateDraft
 from pydantic import (
     BaseModel,
     ConfigDict,
