@@ -37,6 +37,7 @@
   - [Retrieval Audit and Projection Contracts](architecture/retrieval_audit.md)
   - [Capability Catalog and Tool Extensions](architecture/capabilities.md)
   - [Official Plugin Runtime](architecture/official_plugins.md)
+  - [Plugin Extensibility Boundary](architecture/plugin_extensibility.md)
   - [Native Pipeline Branch Routing](architecture/pipeline_routing.md)
   - [GOL Registry Lifecycle](architecture/gol-registry.md)
   - [GOL Canonical Model](architecture/gol.md)

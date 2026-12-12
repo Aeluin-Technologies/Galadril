@@ -1,13 +1,14 @@
 # Authenticated MCP hub
 
-The public MCP at `https://mcp.gravitalia.com/` combines workspace and legal
-tools. Légifrance and LibreJustice are searched in parallel. Citation checks
-fetch directly from Légifrance.
+Core MCP serves Workspace tools. An operator can add the independent Law
+provider to the public resource at `https://mcp.gravitalia.com/` or to a
+separate registered namespace. Law searches Légifrance and LibreJustice
+in parallel. Citation checks fetch directly from Légifrance.
 
 ## Authority
 
 Public clients use the Galadril login and OAuth authorization code with PKCE
-S256. Configure `AUTH_MCP_CLIENTS` on the dashboard with a JSON array:
+S256. The dashboard's `AUTH_MCP_CLIENTS` setting accepts a JSON array.
 
 ```json
 [
@@ -16,15 +17,15 @@ S256. Configure `AUTH_MCP_CLIENTS` on the dashboard with a JSON array:
     "name": "Galadril",
     "redirectUris": ["https://REPLACE-WITH-THE-EXACT-CHATGPT-CALLBACK"],
     "resource": "https://mcp.gravitalia.com/",
-    "scopes": ["workspace:use", "legal:read", "email:read", "email:write"]
+    "scopes": ["workspace:use", "data:read"]
   }
 ]
 ```
 
 Copy the exact callback displayed when creating the ChatGPT connection and
 enter the predefined client ID manually. This is
-a public OAuth client, with token endpoint authentication method `none`; it has
-no shared client secret. Registration is deployment controlled, not anonymous.
+a public OAuth client with token endpoint authentication method `none`.
+The operator controls registration.
 The dashboard reconciles this policy with Hydra and refuses conflicting existing
 registrations. The authorization bridge binds Hydra's audience to the registered
 MCP resource. Tokens issued for the dashboard or another namespace are rejected.
@@ -46,29 +47,30 @@ invoke the other chat tools and expire after Gateway restarts.
 ## Deployment
 
 The root CI publication target includes `//services/mcp:push`.
-For a local image, build and load `//services/mcp:load_local`.
-
-Build `//services/mcp:images`. The normal Compose configuration includes the
-read-only unprivileged MCP service through `infrastructure/docker/mcp.yaml`.
-The root URL exposes the combined catalog. The former `/workspace/mcp` and
-`/law/mcp` URLs keep their own OAuth audiences for existing integrations.
+Build `//services/mcp:images` on BuildBuddy. The normal Compose configuration
+includes the read-only unprivileged Workspace MCP service through
+`infrastructure/docker/mcp.yaml`. To serve Law, deploy its reviewed MCP image
+and the optional `infrastructure/docker/law-provider.yaml` overlay. Configure
+each enabled namespace with its existing path and registered OAuth audience.
+The `/law/mcp` namespace requires the Law provider and its authorization
+configuration.
 The existing API Envoy process owns the
 loopback MCP listener on port 8098, with an exact host match for
 `mcp.gravitalia.com`. No additional proxy or tunnel container is needed.
 
-Add a public hostname to the existing Cloudflare Tunnel configuration:
-`mcp.gravitalia.com` → `http://127.0.0.1:8098`, preserving the original Host
-header (or explicitly setting it to `mcp.gravitalia.com`). The existing Compose
+In the existing Cloudflare Tunnel configuration, direct
+`mcp.gravitalia.com` to `http://127.0.0.1:8098` and preserve that Host header. The existing Compose
 connector `tunnel` shares the API proxy network namespace. Its
-`tunnel` profile enables the connector independently of email tracking. An independently managed
+`tunnel` profile enables the connector. An independently managed
 connector can be reused if it can reach this loopback listener. Native Pengolo
 calls do not require Cloudflare. No host port is published for MCP, and the
 listener returns 404 for hosts or paths outside its public contract.
 
 Run `uv run infrastructure/dev/galadril.py mcp-keys` to select LibreJustice,
 PISTE OAuth or the PISTE API key. Prompts hide input and preserve existing files
-unless replacement is confirmed. The next `uv run infrastructure/dev/galadril.py up`
-mounts the available private files into MCP and refreshes the mounts after rotation.
+unless replacement is confirmed. Configure the optional Law provider and supply the reviewed credential
+mounts. Recreate the provider after rotating credentials that are read
+from deployment configuration.
 Each file is optional. Without usable legal credentials, legal tools report their
 availability and callers can continue with authorized Web research. When
 `.local/cloudflared-token` exists, it enables the existing connector and mounts
@@ -92,21 +94,16 @@ paths. Future providers use this registration contract and the shared verifier.
 
 The root resource requires `workspace:use` and a scope for each tool family.
 Add `documents:read`, `documents:write` or `data:read` for those tools.
-Native Pengolo operations use the
-same MCP transport with generation-scoped grants. Connected OAuth clients
-handle approval of an exact email draft revision by default. Users can require
-a separate review in Galadril from Account settings. See
-[the service guide](../../../services/mcp/README.md) for tools, scopes,
-private attachment handling and compilation workflow.
+Native Pengolo operations use the same MCP transport with generation-scoped
+grants. Use the existing document compiler and artifact publication contracts
+for document workflows. See the [service guide](../../../services/mcp/README.md).
 
 PISTE secrets are mounted only into the MCP service, never Scribe, the tunnel,
-Envoy or a model prompt. Default file mounts are `.local/piste-key` and
-`.local/piste-oauth-key`; they must be regular files with mode 0600, readable by
-the configured service UID. The API key authenticates Judilibre. When it is
+Envoy or a model prompt. The optional Law PISTE overlay mounts `.local/piste-key` and
+`.local/piste-oauth-key`. Use regular files with mode 0600, readable by the
+configured service UID. The API key authenticates Judilibre. When it is
 missing, Judilibre calls return `status: unavailable` without a network request.
-Légifrance uses
-the OAuth client ID and secret. `SECRET_KEY` in the API-key file is not the OAuth
-secret; use the separate OAuth file. JSON credential files are also supported.
+Légifrance uses the OAuth client ID and secret from its separate OAuth file. JSON credential files are also supported.
 Server deployments may instead provide `LAW_PISTE_API_KEY`,
 `LAW_PISTE_CLIENT_ID`, `LAW_PISTE_CLIENT_SECRET` and
 `LAW_PISTE_ENVIRONMENT=production|sandbox`. Never put these values in a plugin

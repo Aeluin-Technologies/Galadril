@@ -1,68 +1,53 @@
 # Official plugin runtime contract
 
-Official plugins are trusted, reviewed deployment code packaged from `plugins/`.
-Tenant pipeline definitions select capability IDs, never Python imports, service
-commands, credentials, or infrastructure endpoints. Discovery grants no authority
-to act on an external account. Third-party installation is outside this contract.
+Galadril's public contracts are shared by all plugins. The official Law and
+Utils implementations are independent Python distributions. Deploy each
+reviewed artifact only to the hosts that use it. Core Gateway, Registry,
+Intake, Vision, Scribe, Workspace MCP and Studio builds do not need either
+distribution.
 
-At startup an immutable registry discovers packaged manifests, checks ownership,
-versions, dependencies and execution bindings, and rejects inconsistent bundles.
-Pipeline bindings create one handler per published tenant/pipeline/revision/step.
-Models and algorithms use the same execution port as built-in steps. Scribe
-adapts toolset factories and packaged Skills to its existing approval and
-capability-selection contracts. Public discovery contains metadata only.
+| Distribution | Contents | Deployment |
+| --- | --- | --- |
+| `galadril-plugin-sdk` | Typed manifests, schemas, extension bindings and resource provenance contracts. | Shared dependency of plugins and hosts. |
+| `galadril-plugin-runtime` | Discovery and validation, factory loading, generic worker lifecycle and ingestion support. | Shared host infrastructure. An empty inventory is valid. |
+| `galadril-plugin-law` | Legal ontology packages, Skills and contexts, templates, legal MCP provider and ChatGPT client packaging. | Load the reviewed package in the chosen host. The separately published Law MCP image layers the provider on Workspace MCP. |
+| `galadril-plugin-utils` | Mail ingestion, mailbox management, mail record schema and GOL modules. Its manifest supplies declarative Studio settings. | Deploy the opt-in worker and its descriptor/schema mounts. Approve the frontend descriptor with the source release and activate it per tenant. |
 
-`algorithm` steps select `capability_id`. Inference may select a model capability
-instead of a built-in model name. Native `route` steps select `routing: regex` or
-`routing: slm` without `capability_id` and declare `branches`, mapping labels
-to immediate downstream step IDs. A handler returns `branch` alongside its
-payload. Only that branch advances. Unknown labels, empty branch maps, undeclared
-edges and destinations outside the immediate DAG are errors. The durable step
-result stores the decision; replays never ask a model to decide again.
+The runtime discovers installed manifests, validates namespaced ownership and
+exact versions, and resolves declared dependencies. Public discovery exposes
+metadata. Factory loading stays inside the declared package namespace. Set
+`GALADRIL_PLUGIN_ALLOWLIST` if a host should select a specific set of
+installed packages. Explicitly listing an absent package fails configuration.
 
-Ingestion remains tenant-bound. Source `group_id` and `content_types` are optional
-conjunctive filters applied to the storage event, in addition to `match_pattern`.
-They are independent of `source_kind` and MIME-derived modality. A mail connector
-writes `tenant/raw/email/...txt`; an email source can select group `email`, parser
-`text`, and source kind `email`, while the payload remains text. Different
-published pipelines may consume the same source. Ambiguous sources within one
-publication remain errors. Project identity is not inferred from event metadata.
+The pipeline editor reads the authenticated live catalogue and pins selected
+capability versions in sources and steps. Gateway validates normalized
+parameters and current activation on composition, creation, update and
+publication. An `algorithm` step selects a capability by ID. An inference
+step may select a registered model in place of a built-in model name.
+Scribe model factories provide a model and provider metadata. Their
+capability IDs serve as aliases for compatible operations.
 
-A plugin service is an independently deployed worker selected from its manifest,
-with a bounded cooperative shutdown lifecycle. Vision and Scribe never start arbitrary
-processes or receive a Docker socket. The deployment supplies account credentials,
-tenant, input group, storage permissions and OTLP settings. An IMAP worker must
-checkpoint only after confirmed ingestion, bound message size and poll batches,
-and use stable object identities for retries. Services are disabled unless
-explicitly deployed; discovering a plugin must not read or send emails.
+Native `route` steps select regex or SLM routing. The `branches` map connects
+declared labels to immediate downstream step IDs, and the durable step result
+stores the selected branch. A model cannot add a DAG edge or authorize an
+effect. See [native pipeline branch routing](pipeline_routing.md).
 
-Regex routing compiles expressions once and bounds evaluation time and input size.
-SLM routing uses Scribe model aliases, structured labels, bounded fallback and a
-shared deadline. See [Native pipeline branch routing](pipeline_routing.md). Model output cannot add graph edges or authorize external actions.
-All extension calls participate in existing OTLP traces; telemetry contains IDs,
-outcomes and duration, never message bodies, tool arguments or account secrets.
+Ingestion validates tenant ownership and source provenance. Selectors can
+combine group, MIME type and object-name pattern. The source schema and
+parser are versioned separately from MIME. One storage event can match
+sources in multiple authorized publications. Ambiguous source matches
+within one publication fail closed.
 
+A plugin worker is a separately deployed process with bounded cooperative
+shutdown. Its operator supplies workload identity, credential storage, group,
+network policy and resource budgets. The ingestion client obtains an
+owner-scoped staging upload and finalizes it through Gateway before
+acknowledging a durable checkpoint. Credentials for Gateway stay off
+presigned storage uploads. A worker should reconcile ambiguous mutation
+outcomes before retrying.
 
-The editor reads the authenticated live capability catalog and pins selected
-plugin versions in sources and steps. Gateway validates parameters and deployed
-versions on composition, creation, update and publication; unavailable versions
-fail closed. JSON Schema validation uses normalized source defaults consistently
-before and after Vision loads a published revision. Ordinary parameter schemas
-apply to plugin parameters, excluding engine-owned scheduling/retry fields.
-
-Scribe model factories return native PydanticAI models with provider metadata.
-Their capability IDs become Scribe aliases, selectable in conversations,
-document extraction and native SLM routes. A removed alias follows the route's
-configured fallback policy. Model capabilities are distinct from selectable
-tools and Skills.
-
-The plugin package provides an authorized ingestion client and an explicit
-worker deployment renderer for Kubernetes and Compose. Ingestion obtains a
-scoped staging upload and finalizes through Gateway before returning a receipt.
-Shared HTTP credentials never accompany a presigned storage upload. Delivery has
-bounded payload/response sizes and a total deadline; it does not automatically
-retry mutations with an uncertain outcome. Image publication includes an amd64
-and arm64 plugin worker, while services remain opt-in. The
-[utils email service](../operations/utils_email.md) supplies authorized mail
-collection, Scribe drafts and controlled delivery. `law` business features remain
-deferred.
+[Utils installation](../operations/utils_email.md) documents read-only mailbox
+collection and the authorized configuration UI. Historical mail resources
+continue to follow their existing access and retention rules. The
+[Plugin API](galadril_plugin_api.md) documents release activation, application
+extension contracts and declarative Studio contributions.
