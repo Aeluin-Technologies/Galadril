@@ -39,6 +39,24 @@ def test_builtin_catalog_covers_native_pipeline_categories() -> None:
     )
 
 
+def test_entity_embedding_selects_the_shared_model_and_requires_transfer() -> (
+    None
+):
+    (entry,) = (
+        item
+        for item in builtin_catalog().capabilities
+        if item.id == "core.model.entity_embedding"
+    )
+    assert entry.model_class == (
+        "galadril_scribe.retrieval_models.ProfiledEmbeddings"
+    )
+    assert entry.kind == "model" and entry.step_type == "inference"
+    assert entry.parameters_schema["required"] == [
+        "embedding_space_id",
+        "gol_transfer_symbol_key",
+    ]
+
+
 def test_native_metadata_and_pipeline_transfer_are_discoverable() -> None:
     catalog = builtin_catalog()
     assert {"core.route.metadata", "core.pipeline.transfer"} <= {

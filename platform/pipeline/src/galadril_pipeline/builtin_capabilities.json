@@ -334,6 +334,46 @@
       "model_class": "galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel"
     },
     {
+      "id": "core.model.entity_embedding",
+      "plugin_id": "core",
+      "plugin_version": "1.0.0",
+      "kind": "model",
+      "targets": [
+        "pipeline"
+      ],
+      "name": "Profiled entity embeddings",
+      "description": "Index authorized text in a Registry-approved space through Scribe. Requires an ontology-bound inference step.",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "embedding_space_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Approved retrieval space in the current tenant registry."
+          },
+          "gol_transfer_symbol_key": {
+            "type": "string",
+            "description": "GOL symbol authorizing the transfer of text to Scribe for this embedding space."
+          },
+          "gol_state_symbol_key": {
+            "type": "string",
+            "description": "GOL contract for shared state reads and native state effects."
+          },
+          "gol_derived_symbol_key": {
+            "type": "string",
+            "description": "GOL contract for exact derived values persisted by this step."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "embedding_space_id",
+          "gol_transfer_symbol_key"
+        ]
+      },
+      "step_type": "inference",
+      "model_class": "galadril_scribe.retrieval_models.ProfiledEmbeddings"
+    },
+    {
       "id": "core.model.siglip",
       "plugin_id": "core",
       "plugin_version": "1.0.0",
