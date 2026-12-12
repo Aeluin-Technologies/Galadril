@@ -16,9 +16,14 @@ pub mod domain {
     pub mod authoring;
     pub mod capabilities;
     pub mod composition;
+    pub mod frontend;
     pub mod gol;
     pub mod identity;
+    mod installation;
+    pub mod marketplace;
     pub(crate) mod mcp_capability;
+    pub(crate) mod plugin_archive;
+    pub(crate) mod plugin_manifest;
     pub(crate) mod resource_capability;
     pub mod semantics;
     pub mod source_release;

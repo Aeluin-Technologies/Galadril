@@ -588,36 +588,44 @@ class ResourceResolverBinding(_message.Message):
     def __init__(self, artifact_sha256: _Optional[str] = ..., workload_alias: _Optional[str] = ..., transfer_symbol: _Optional[str] = ..., projection_version: _Optional[int] = ...) -> None: ...
 
 class ExecutableCapabilityRelease(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source", "mcp_tool", "resource_resolver")
+    __slots__ = ("capability_id", "capability_version", "algorithm_proposal", "source", "mcp_tool", "resource_resolver", "frontend_json")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     ALGORITHM_PROPOSAL_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     MCP_TOOL_FIELD_NUMBER: _ClassVar[int]
     RESOURCE_RESOLVER_FIELD_NUMBER: _ClassVar[int]
+    FRONTEND_JSON_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     algorithm_proposal: AlgorithmProposalBinding
     source: SourceReleaseBinding
     mcp_tool: McpToolBinding
     resource_resolver: ResourceResolverBinding
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ..., resource_resolver: _Optional[_Union[ResourceResolverBinding, _Mapping]] = ...) -> None: ...
+    frontend_json: str
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ..., resource_resolver: _Optional[_Union[ResourceResolverBinding, _Mapping]] = ..., frontend_json: _Optional[str] = ...) -> None: ...
 
 class ExecutableCapabilityResolution(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision", "kind")
+    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision", "kind", "marketplace_json", "installation_json", "release_sha256")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     RELEASE_FIELD_NUMBER: _ClassVar[int]
     ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
+    MARKETPLACE_JSON_FIELD_NUMBER: _ClassVar[int]
+    INSTALLATION_JSON_FIELD_NUMBER: _ClassVar[int]
+    RELEASE_SHA256_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     state: ExecutableCapabilityState
     release: ExecutableCapabilityRelease
     activation_revision: str
     kind: ExecutableCapabilityKind
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ...) -> None: ...
+    marketplace_json: str
+    installation_json: str
+    release_sha256: str
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ..., marketplace_json: _Optional[str] = ..., installation_json: _Optional[str] = ..., release_sha256: _Optional[str] = ...) -> None: ...
 
 class ListExecutableCapabilitiesRequest(_message.Message):
     __slots__ = ("tenant_id", "limit", "page_token")
@@ -630,12 +638,14 @@ class ListExecutableCapabilitiesRequest(_message.Message):
     def __init__(self, tenant_id: _Optional[str] = ..., limit: _Optional[int] = ..., page_token: _Optional[str] = ...) -> None: ...
 
 class ListExecutableCapabilitiesResponse(_message.Message):
-    __slots__ = ("capabilities", "next_page_token")
+    __slots__ = ("capabilities", "next_page_token", "pending_archives")
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     NEXT_PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    PENDING_ARCHIVES_FIELD_NUMBER: _ClassVar[int]
     capabilities: _containers.RepeatedCompositeFieldContainer[ExecutableCapabilityResolution]
     next_page_token: str
-    def __init__(self, capabilities: _Optional[_Iterable[_Union[ExecutableCapabilityResolution, _Mapping]]] = ..., next_page_token: _Optional[str] = ...) -> None: ...
+    pending_archives: _containers.RepeatedCompositeFieldContainer[PluginArchiveReceipt]
+    def __init__(self, capabilities: _Optional[_Iterable[_Union[ExecutableCapabilityResolution, _Mapping]]] = ..., next_page_token: _Optional[str] = ..., pending_archives: _Optional[_Iterable[_Union[PluginArchiveReceipt, _Mapping]]] = ...) -> None: ...
 
 class ResolveExecutableCapabilityRequest(_message.Message):
     __slots__ = ("tenant_id", "capability_id", "capability_version")
@@ -648,17 +658,47 @@ class ResolveExecutableCapabilityRequest(_message.Message):
     def __init__(self, tenant_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ...) -> None: ...
 
 class SetExecutableCapabilityActivationRequest(_message.Message):
-    __slots__ = ("tenant_id", "capability_id", "capability_version", "desired_state", "expected_activation_revision", "actor_id")
+    __slots__ = ("tenant_id", "capability_id", "capability_version", "desired_state", "expected_activation_revision", "actor_id", "installation_json", "replaces_version", "replaces_revision", "expected_release_sha256")
     TENANT_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     DESIRED_STATE_FIELD_NUMBER: _ClassVar[int]
     EXPECTED_ACTIVATION_REVISION_FIELD_NUMBER: _ClassVar[int]
     ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTALLATION_JSON_FIELD_NUMBER: _ClassVar[int]
+    REPLACES_VERSION_FIELD_NUMBER: _ClassVar[int]
+    REPLACES_REVISION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_RELEASE_SHA256_FIELD_NUMBER: _ClassVar[int]
     tenant_id: str
     capability_id: str
     capability_version: str
     desired_state: ExecutableCapabilityState
     expected_activation_revision: str
     actor_id: str
-    def __init__(self, tenant_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., desired_state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., expected_activation_revision: _Optional[str] = ..., actor_id: _Optional[str] = ...) -> None: ...
+    installation_json: str
+    replaces_version: str
+    replaces_revision: str
+    expected_release_sha256: str
+    def __init__(self, tenant_id: _Optional[str] = ..., capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., desired_state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., expected_activation_revision: _Optional[str] = ..., actor_id: _Optional[str] = ..., installation_json: _Optional[str] = ..., replaces_version: _Optional[str] = ..., replaces_revision: _Optional[str] = ..., expected_release_sha256: _Optional[str] = ...) -> None: ...
+
+class ImportPluginArchiveRequest(_message.Message):
+    __slots__ = ("tenant_id", "actor_id", "archive")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVE_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    actor_id: str
+    archive: bytes
+    def __init__(self, tenant_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., archive: _Optional[bytes] = ...) -> None: ...
+
+class PluginArchiveReceipt(_message.Message):
+    __slots__ = ("plugin_id", "version", "sha256", "files")
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    SHA256_FIELD_NUMBER: _ClassVar[int]
+    FILES_FIELD_NUMBER: _ClassVar[int]
+    plugin_id: str
+    version: str
+    sha256: str
+    files: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, plugin_id: _Optional[str] = ..., version: _Optional[str] = ..., sha256: _Optional[str] = ..., files: _Optional[_Iterable[str]] = ...) -> None: ...

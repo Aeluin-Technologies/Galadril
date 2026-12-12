@@ -1,13 +1,17 @@
 //! Operator-approved executable releases and immutable source pins.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::domain::frontend::FrontendDescriptor;
+use crate::domain::marketplace::{InstallationSchema, MarketplaceDescriptor};
 use crate::domain::mcp_capability::McpToolBinding;
+use crate::domain::plugin_archive::PluginArchiveReceipt;
 use crate::domain::resource_capability::{
     ResourceResolverBinding, ResourceResolverSelection,
 };
@@ -22,7 +26,17 @@ const MAX_CAPABILITIES: usize = 256;
 /// configuration can populate this catalog.
 #[derive(Default)]
 pub struct ExecutableCapabilityCatalog {
-    pub(crate) approvals: BTreeMap<String, BTreeMap<String, ApprovedRelease>>,
+    global: ReleaseSet,
+    tenants: BTreeMap<String, ReleaseSet>,
+}
+
+type Versions = BTreeMap<String, Arc<ApprovedRelease>>;
+
+/// One tenant's approved releases. Immutable global artifacts are shared,
+/// while the tenant indexes and activation state remain separate.
+#[derive(Clone, Default)]
+pub(crate) struct ReleaseSet {
+    pub(crate) approvals: BTreeMap<String, Versions>,
     pub(crate) legacy: BTreeMap<String, BTreeSet<Option<String>>>,
 }
 
@@ -37,12 +51,22 @@ struct CatalogDocument {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
+    tenant_archive: Option<TenantArchive>,
     capability_id: String,
     capability_version: String,
     capability_binding: Option<CapabilityBinding>,
     source_binding: Option<SourceRelease>,
     mcp_binding: Option<McpToolBinding>,
     resource_resolver_binding: Option<ResourceResolverBinding>,
+    frontend: Option<FrontendDescriptor>,
+    marketplace: Option<MarketplaceDescriptor>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TenantArchive {
+    tenant_id: String,
+    sha256: String,
 }
 
 pub(crate) type ReleaseDigest = [u8; 32];
@@ -77,18 +101,103 @@ impl ExecutableBinding {
 }
 
 pub(crate) struct ApprovedRelease {
+    archive_sha256: Option<String>,
     pub(crate) binding: ExecutableBinding,
     pub(crate) digest: ReleaseDigest,
+    pub(crate) digest_hex: String,
+    pub(crate) frontend_json: Option<String>,
+    pub(crate) marketplace_json: Option<String>,
+    pub(crate) installation: Option<InstallationSchema>,
 }
 
 impl ApprovedRelease {
-    fn new(binding: ExecutableBinding) -> Result<Self> {
+    pub(crate) fn submitted(
+        &self,
+        id: &str,
+        version: &str,
+        state: &crate::domain::state::TenantState,
+    ) -> bool {
+        self.archive_sha256.as_ref().is_none_or(|digest| {
+            let namespace = capability_namespace(id);
+            state.plugin_archives.get(digest).is_some_and(|record| {
+                record.receipt.sha256 == *digest &&
+                    record.receipt.plugin_id == namespace &&
+                    record.receipt.version == version &&
+                    record.receipt.capabilities.contains(id)
+            }) && state.plugin_archives.values().all(|record| {
+                record.receipt.plugin_id != namespace ||
+                    record.receipt.version != version ||
+                    record.receipt.sha256 == *digest
+            })
+        })
+    }
+
+    fn new(
+        id: &str,
+        version: &str,
+        binding: ExecutableBinding,
+        archive: Option<&TenantArchive>,
+        frontend: Option<FrontendDescriptor>,
+        marketplace: Option<MarketplaceDescriptor>,
+    ) -> Result<Self> {
         let mut digest = Sha256::new();
         digest.update(b"galadril.executable.release.v1\0");
         digest.update(serde_json::to_vec(&binding)?);
+        if let Some(source) = archive {
+            ensure!(
+                crate::domain::identity::valid_tenant(&source.tenant_id) &&
+                    crate::domain::source_schema::valid_sha256(
+                        &source.sha256
+                    ) &&
+                    marketplace
+                        .as_ref()
+                        .is_some_and(|card| !card.official()),
+                "Invalid private plugin approval"
+            );
+            digest.update(b"\0galadril.tenant_archive.v1\0");
+            digest.update(serde_json::to_vec(source)?);
+        } else {
+            ensure!(
+                marketplace
+                    .as_ref()
+                    .is_none_or(MarketplaceDescriptor::official),
+                "A non-official listing requires a tenant archive"
+            );
+        }
+        let frontend_json =
+            frontend.map(FrontendDescriptor::into_json).transpose()?;
+        if let Some(frontend) = &frontend_json {
+            // Releases without a descriptor keep their historical fingerprint.
+            digest.update(b"\0galadril.frontend.v1\0");
+            digest.update(frontend.as_bytes());
+        }
+        let installation = marketplace
+            .as_ref()
+            .and_then(MarketplaceDescriptor::installation)
+            .cloned();
+        let marketplace_json = marketplace
+            .map(MarketplaceDescriptor::into_json)
+            .transpose()?;
+        if let Some(marketplace) = &marketplace_json {
+            digest.update(b"\0galadril.marketplace.v1\0");
+            digest.update(marketplace.as_bytes());
+        }
+        if installation.is_some() || archive.is_some() {
+            digest.update(b"\0galadril.installation.release.v1\0");
+            digest.update(id.as_bytes());
+            digest.update(b"\0");
+            digest.update(version.as_bytes());
+        }
+        let digest = digest.finalize();
+        let digest_hex = format!("{digest:x}");
         Ok(Self {
+            archive_sha256: archive.map(|source| source.sha256.clone()),
             binding,
-            digest: digest.finalize().into(),
+            digest: digest.into(),
+            digest_hex,
+            frontend_json,
+            marketplace_json,
+            installation,
         })
     }
 
@@ -196,6 +305,10 @@ pub(crate) fn valid_capability_version(version: &str) -> bool {
         })
 }
 
+fn capability_namespace(id: &str) -> &str {
+    id.split_once('.').map_or(id, |(namespace, _)| namespace)
+}
+
 impl ExecutableCapabilityCatalog {
     /// Parses the deployment's bounded, explicit executable approvals.
     ///
@@ -222,6 +335,16 @@ impl ExecutableCapabilityCatalog {
                     valid_capability_version(&entry.capability_version),
                 "Invalid executable capability identity"
             );
+            ensure!(
+                entry
+                    .marketplace
+                    .as_ref()
+                    .and_then(MarketplaceDescriptor::installation)
+                    .is_none_or(|schema| schema
+                        .dependencies()
+                        .all(|(id, _)| id != entry.capability_id)),
+                "A release cannot require another version of its own capability"
+            );
             let binding = match (
                 entry.capability_binding,
                 entry.source_binding,
@@ -247,21 +370,32 @@ impl ExecutableCapabilityCatalog {
                     "One approved capability binding is required"
                 ),
             };
+            let approved = ApprovedRelease::new(
+                &entry.capability_id,
+                &entry.capability_version,
+                binding,
+                entry.tenant_archive.as_ref(),
+                entry.frontend,
+                entry.marketplace,
+            )?;
+            let scope = match entry.tenant_archive {
+                Some(archive) => {
+                    catalog.tenants.entry(archive.tenant_id).or_default()
+                },
+                None => &mut catalog.global,
+            };
             let versions =
-                catalog.approvals.entry(entry.capability_id).or_default();
+                scope.approvals.entry(entry.capability_id).or_default();
             ensure!(
                 versions.values().next().is_none_or(|entry| {
                     std::mem::discriminant(&entry.binding) ==
-                        std::mem::discriminant(&binding)
+                        std::mem::discriminant(&approved.binding)
                 }),
                 "An executable capability cannot change kinds"
             );
             ensure!(
                 versions
-                    .insert(
-                        entry.capability_version,
-                        ApprovedRelease::new(binding)?
-                    )
+                    .insert(entry.capability_version, Arc::new(approved))
                     .is_none(),
                 "Repeated executable capability approval"
             );
@@ -273,11 +407,15 @@ impl ExecutableCapabilityCatalog {
                         .capability_version
                         .as_deref()
                         .is_none_or(valid_capability_version) &&
-                    !catalog.approvals.contains_key(&entry.capability_id),
+                    !catalog
+                        .global
+                        .approvals
+                        .contains_key(&entry.capability_id),
                 "Invalid or ambiguous legacy capability approval"
             );
             ensure!(
                 catalog
+                    .global
                     .legacy
                     .entry(entry.capability_id)
                     .or_default()
@@ -285,7 +423,66 @@ impl ExecutableCapabilityCatalog {
                 "Repeated legacy capability approval"
             );
         }
+        for local in catalog.tenants.values_mut() {
+            let mut archive_pins = BTreeMap::new();
+            for (id, versions) in &local.approvals {
+                let namespace = capability_namespace(id);
+                ensure!(
+                    !catalog.global.reserves_namespace(namespace),
+                    "A tenant approval cannot claim a global plugin namespace"
+                );
+                for (version, approval) in versions {
+                    let digest = approval.archive_sha256.as_deref().context(
+                        "Tenant plugin approval lacks an archive pin",
+                    )?;
+                    ensure!(
+                        archive_pins
+                            .insert((namespace, version.as_str()), digest)
+                            .is_none_or(|previous| previous == digest),
+                        "A tenant plugin release cannot bind different archives"
+                    );
+                }
+            }
+            local.approvals.extend(catalog.global.approvals.clone());
+            local.legacy.clone_from(&catalog.global.legacy);
+        }
         Ok(catalog)
+    }
+
+    pub(crate) fn for_tenant(&self, tenant: &str) -> &ReleaseSet {
+        self.tenants.get(tenant).unwrap_or(&self.global)
+    }
+
+    /// Validate a submission against operator reservations and tenant-local
+    /// archive pins before any quarantined state can be written.
+    pub(crate) fn permits_archive(
+        &self,
+        tenant: &str,
+        receipt: &PluginArchiveReceipt,
+    ) -> bool {
+        !self.global.reserves_namespace(&receipt.plugin_id) &&
+            self.tenants.get(tenant).is_none_or(|local| {
+                local
+                    .approvals
+                    .iter()
+                    .filter(|(id, _)| {
+                        capability_namespace(id) == receipt.plugin_id
+                    })
+                    .filter_map(|(_, versions)| versions.get(&receipt.version))
+                    .all(|approval| {
+                        approval.archive_sha256.as_deref() ==
+                            Some(receipt.sha256.as_str())
+                    })
+            })
+    }
+}
+
+impl ReleaseSet {
+    fn reserves_namespace(&self, namespace: &str) -> bool {
+        self.approvals
+            .keys()
+            .chain(self.legacy.keys())
+            .any(|id| capability_namespace(id) == namespace)
     }
 
     pub(crate) fn materialize(&self, definition: &mut Value) -> Result<()> {
@@ -317,10 +514,7 @@ impl ExecutableCapabilityCatalog {
         Ok(())
     }
 
-    fn approved_versions(
-        &self,
-        step: &Value,
-    ) -> Option<&BTreeMap<String, ApprovedRelease>> {
+    fn approved_versions(&self, step: &Value) -> Option<&Versions> {
         self.approvals.get(step.get("capability_id")?.as_str()?)
     }
 
@@ -428,7 +622,7 @@ impl ExecutableCapabilityCatalog {
 
 fn approved_binding<'a>(
     step: &Value,
-    versions: &'a BTreeMap<String, ApprovedRelease>,
+    versions: &'a Versions,
 ) -> Result<&'a CapabilityBinding> {
     ensure!(
         step.get("model").is_none_or(Value::is_null) &&
@@ -440,7 +634,7 @@ fn approved_binding<'a>(
 
 fn approved_release<'a>(
     step: &Value,
-    versions: &'a BTreeMap<String, ApprovedRelease>,
+    versions: &'a Versions,
 ) -> Result<&'a ApprovedRelease> {
     let version = step
         .get("capability_version")
@@ -448,6 +642,7 @@ fn approved_release<'a>(
         .context("Executable capability version is required")?;
     versions
         .get(version)
+        .map(Arc::as_ref)
         .context("Executable capability version is not approved")
 }
 

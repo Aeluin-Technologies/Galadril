@@ -482,16 +482,21 @@ pub fn validate_executable(definition: &Value) -> Result<()> {
             );
             for condition in conditions {
                 ensure!(
-                    matches!(
-                        condition.get("field").and_then(Value::as_str),
-                        Some(
-                            "sender" |
-                                "recipient" |
-                                "subject" |
-                                "body" |
-                                "account"
-                        )
-                    ),
+                    condition
+                        .get("field")
+                        .and_then(Value::as_str)
+                        .is_some_and(|field| {
+                            field.len() <= 64 &&
+                                field
+                                    .as_bytes()
+                                    .first()
+                                    .is_some_and(u8::is_ascii_lowercase) &&
+                                field.bytes().all(|c| {
+                                    c.is_ascii_lowercase() ||
+                                        c.is_ascii_digit() ||
+                                        c == b'_'
+                                })
+                        }),
                     "pipeline condition field invalid"
                 );
                 ensure!(

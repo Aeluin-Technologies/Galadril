@@ -155,6 +155,7 @@ impl<S: RevisionStore> Registry<S> {
                     .context("Resource resolver requires an exact GOL block binding")?;
                 let release = self
                     .executable_capabilities
+                    .for_tenant(tenant)
                     .resource_resolver(&selected)?;
                 self.check_resource_resolver_transfer(
                     tenant, binding, release,
@@ -355,10 +356,14 @@ impl<S: RevisionStore> Registry<S> {
         let resource_resolver = if let Some(selected) =
             ResourceResolverSelection::from_step(step)?
         {
-            let release =
-                self.executable_capabilities.resource_resolver(&selected)?;
-            let activation_revision =
-                self.executable_capabilities.resource_resolver_epoch(
+            let release = self
+                .executable_capabilities
+                .for_tenant(tenant)
+                .resource_resolver(&selected)?;
+            let activation_revision = self
+                .executable_capabilities
+                .for_tenant(tenant)
+                .resource_resolver_epoch(
                     &selected,
                     &snapshot.state.capability_activations,
                 )?;

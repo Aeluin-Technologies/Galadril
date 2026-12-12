@@ -42,6 +42,15 @@ rust_test(
 )
 
 rust_test(
+    name = "utils_approval_test",
+    srcs = ["tests/support/memory.rs", "tests/utils_approval.rs"],
+    data = ["//plugins/tests:utils_approval_fixture"],
+    crate_root = "tests/utils_approval.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
+)
+
+rust_test(
     name = "gol_test",
     srcs = ["tests/gol.rs", "tests/support/memory.rs"],
     crate_root = "tests/gol.rs",
