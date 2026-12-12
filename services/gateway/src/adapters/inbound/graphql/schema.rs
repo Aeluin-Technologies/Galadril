@@ -33,7 +33,7 @@ use crate::application::usecases::iam_admin::{
 };
 use crate::application::usecases::identity::IdentityUnavailable;
 use crate::application::usecases::search::{
-    GlobalSearchHit, StructuredSearchQuery,
+    EmbeddingSearch, GlobalSearchHit, StructuredSearchQuery,
 };
 use crate::application::usecases::uploads::UploadDestination;
 
@@ -162,6 +162,7 @@ impl GqlSearchHit {
 /// “single table” results). The client can branch on `kind`.
 pub struct GqlGlobalSearchHit {
     kind: String,
+    embedding_profile: Option<String>,
 
     entity_id: Option<String>,
 
@@ -229,6 +230,11 @@ impl GqlGlobalSearchHit {
     /// Returns the event type for event hits.
     fn event_type(&self) -> Option<&str> {
         self.event_type.as_deref()
+    }
+
+    /// Returns the Registry space within which the distance is meaningful.
+    fn embedding_profile(&self) -> Option<&str> {
+        self.embedding_profile.as_deref()
     }
 
     /// Returns the embedding modality for embedding hits.
@@ -1346,6 +1352,7 @@ fn global_hit_to_gql(hit: GlobalSearchHit) -> GqlGlobalSearchHit {
         GlobalSearchHit::EntityState {
             entity_id, state, ..
         } => GqlGlobalSearchHit {
+            embedding_profile: None,
             kind: "entity_state".to_string(),
             entity_id: Some(entity_id),
             event_id: None,
@@ -1362,6 +1369,7 @@ fn global_hit_to_gql(hit: GlobalSearchHit) -> GqlGlobalSearchHit {
             event_time_ms,
             properties,
         } => GqlGlobalSearchHit {
+            embedding_profile: None,
             kind: "event".to_string(),
             entity_id: None,
             event_id: Some(event_id),
@@ -1373,12 +1381,14 @@ fn global_hit_to_gql(hit: GlobalSearchHit) -> GqlGlobalSearchHit {
             payload: properties,
         },
         GlobalSearchHit::Embedding {
+            profile_id,
             entity_id,
             modality,
             created_at_ms,
             metadata,
             score,
         } => GqlGlobalSearchHit {
+            embedding_profile: Some(profile_id),
             kind: "embedding".to_string(),
             entity_id: Some(entity_id),
             event_id: None,
@@ -2095,6 +2105,7 @@ impl Query {
     async fn search_embeddings(
         #[graphql(context)] ctx: &AppContext,
         query_text: String,
+        embedding_profile: Option<String>,
         modality: Option<String>,
         k: Option<i32>,
     ) -> FieldResult<Vec<GqlGlobalSearchHit>> {
@@ -2111,9 +2122,12 @@ impl Query {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                &query_text,
-                modality.as_deref(),
-                kk,
+                EmbeddingSearch {
+                    text: &query_text,
+                    modality: modality.as_deref(),
+                    space_id: embedding_profile.as_deref(),
+                    limit: kk,
+                },
             )
             .await
             .map_err(FieldError::from)?;
@@ -2122,6 +2136,7 @@ impl Query {
             .into_iter()
             .map(|row| {
                 global_hit_to_gql(GlobalSearchHit::Embedding {
+                    profile_id: row.profile_id,
                     entity_id: row.entity_id,
                     modality: row.modality,
                     created_at_ms: row.created_at_ms,

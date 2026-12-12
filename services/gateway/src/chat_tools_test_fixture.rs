@@ -45,7 +45,6 @@ pub(crate) async fn tool_fixture(
     use crate::adapters::outbound::database::iam::PgIamStore;
     use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
     use crate::adapters::outbound::database::search::PgSearchStore;
-    use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
     use crate::application::usecases::gol::GolService;
 
     let role = "CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;";
@@ -87,7 +86,7 @@ pub(crate) async fn tool_fixture(
         Arc::new(SearchService::new(
             states.clone(),
             Arc::new(PgSearchStore::new(database.clone())),
-            Arc::new(FakeEmbeddingGenerator::new()),
+            Arc::new(registry_client("http://127.0.0.1:1")?),
             authorization.clone(),
         )),
         Arc::new(ExploreService::new(

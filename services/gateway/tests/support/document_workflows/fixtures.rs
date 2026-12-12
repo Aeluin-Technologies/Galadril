@@ -12,6 +12,7 @@ use crate::application::ports::pengolo_store::{FileChunks, StagedFile};
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization,
 };
+use crate::application::usecases::embedding::tests::fixture_profile;
 use crate::domain::document_retrieval::Fact;
 use crate::domain::pengolo::Record;
 
@@ -22,7 +23,7 @@ const SEARCH_QUERY: &str = "appeal";
 const SOURCE: &[u8] = b"source passage";
 const KEY: &str = "tenant-index/documents/source";
 const PROFILE: &str =
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    "6f8ca4caf0eca95d87a7024a6057c53c0e21d31d39e302579a2bc3443fb75ec3";
 
 #[derive(Debug, PartialEq)]
 enum Call {
@@ -116,6 +117,14 @@ impl Journal {
     }
 }
 
+#[async_trait::async_trait]
+impl EmbeddingProfiles for Journal {
+    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+        ensure!(matches!(tenant, TENANT | SEARCH_TENANT), "Invalid tenant");
+        Ok(vec![fixture_profile(1, "r1")?])
+    }
+}
+
 fn unit_ids(units: &[Unit]) -> Vec<String> {
     units.iter().map(|unit| unit.id.clone()).collect()
 }
@@ -142,7 +151,7 @@ impl DocumentIndex for Arc<Journal> {
         job: &IndexJob,
         units: &[Unit],
         features: &[Feature],
-        profile: Option<&str>,
+        profile: Option<&EmbeddingProfile>,
     ) -> Result<()> {
         self.index_write(
             tenant,
@@ -150,7 +159,7 @@ impl DocumentIndex for Arc<Journal> {
             Call::Stage(
                 unit_ids(units),
                 features.iter().map(|feature| feature.ordinal).collect(),
-                profile.map(str::to_owned),
+                profile.map(|p| p.space_id().to_owned()),
             ),
         )
     }
@@ -169,6 +178,7 @@ impl DocumentIndex for Arc<Journal> {
         tenant: &str,
         job: &IndexJob,
         units: &[Unit],
+        _profiles: &[EmbeddingProfile],
     ) -> Result<()> {
         self.index_write(tenant, job, Call::Complete(unit_ids(units)))
     }
@@ -301,14 +311,15 @@ impl DocumentIndex for Arc<Journal> {
         &self,
         scope: IndexScope<'_>,
         vector: Option<&[f32]>,
-        profile: Option<&str>,
+        profile: Option<&EmbeddingProfile>,
     ) -> Result<Candidates> {
         let search = self
             .search
             .context("Indexing must not read search candidates")?;
         SearchScope::check(scope)?;
         ensure!(
-            vector == Some([1.0].as_slice()) && profile == Some(PROFILE),
+            vector == Some([1.0].as_slice()) &&
+                profile.map(EmbeddingProfile::space_id) == Some(PROFILE),
             "Search must use the verified query embedding"
         );
         if matches!(search, SearchScope::OversizedCandidates) {
@@ -474,8 +485,29 @@ impl ConversationAgent for Agent {
                 let profile = self
                     .embedding_profile
                     .context("Embedding temporarily unavailable")?;
+                let configured = fixture_profile(1, "r1")?;
+                ensure!(
+                    profile == configured.space_id(),
+                    "Unexpected fixture space"
+                );
+                let encoder = if request
+                    .get("query")
+                    .and_then(Value::as_bool)
+                    .context("Missing direction")?
+                {
+                    configured.query()
+                } else {
+                    configured.index()
+                };
+                ensure!(
+                    request.get("execution_id").and_then(Value::as_str) ==
+                        Some(encoder.execution_id()) &&
+                        request.get("purpose").and_then(Value::as_str) ==
+                            Some("document"),
+                    "Wrong execution request"
+                );
                 Ok(
-                    json!({"profile_id": profile, "vectors": vec![vec![1.0]; count]}),
+                    json!({"profile_id":encoder.execution_id(),"encoder":encoder,"vectors": vec![vec![1.0];count]}),
                 )
             },
             DocumentOperation::Recognize if self.journal.search.is_some() => {
@@ -514,8 +546,12 @@ impl ConversationAgent for Agent {
             },
             DocumentOperation::Rank if self.journal.search.is_some() => {
                 ensure!(
-                    request.pointer("/recognized/indices") ==
-                        Some(&json!([0])) &&
+                    request.get("embedding_profile") ==
+                        Some(&serde_json::to_value(fixture_profile(
+                            1, "r1"
+                        )?)?) &&
+                        request.pointer("/recognized/indices") ==
+                            Some(&json!([0])) &&
                         request.pointer("/passages/0/id") ==
                             Some(&json!("seed")) &&
                         request.pointer("/passages/1/id") ==
@@ -594,132 +630,6 @@ pub(super) fn graph_link(
     }
 }
 
-async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
-    let journal = Arc::new(Journal {
-        search: Some(scope),
-        ..Journal::default()
-    });
-    let agent = Arc::new(Agent {
-        journal: journal.clone(),
-        parse_revision: "",
-        parse_warnings: Vec::new(),
-        extraction_issue: None,
-        embedding_profile: Some(PROFILE),
-    });
-    let retrieval = DocumentRetrieval::new(
-        Box::new(Arc::clone(&journal)),
-        agent,
-        journal.clone(),
-        TestAuthorization::new(AuthorizationDecision::Allow),
-    );
-    let input = SearchInput::parse(json!({
-        "query": SEARCH_QUERY,
-        "mode": "hipporag2",
-        "includeEskg": !matches!(scope, SearchScope::OversizedCandidates),
-    }))?;
-
-    let page = retrieval
-        .search(SEARCH_TENANT, OWNER, &input, &QueryContext::default())
-        .await?;
-
-    let mut expected =
-        vec![Call::Embed(vec![SEARCH_QUERY.into()], Vec::new())];
-    if matches!(scope, SearchScope::OversizedCandidates) {
-        expected.push(Call::RankSearch);
-    } else {
-        expected.extend([
-            Call::ReadSearchLinks(vec!["seed".into()]),
-            Call::ReadSearchLinks(vec!["expanded".into()]),
-            Call::RankSearch,
-            Call::ReadSearchLinks(vec!["seed".into(), "expanded".into()]),
-        ]);
-    }
-
-    assert_eq!(journal.drain()?, expected);
-    Ok(page)
-}
-
-#[tokio::test]
-async fn document_search_publishes_only_revalidated_graph_ranking()
--> Result<()> {
-    let page = search_fixture(SearchScope::Stable).await?;
-
-    assert_eq!(page.engine, "hipporag2");
-    assert!(page.warnings.is_empty());
-    let mut hits = page.hits.iter();
-    let expanded = hits.next().context("Search omitted graph evidence")?;
-    assert_eq!(expanded.unit_id, "expanded");
-    assert_eq!(expanded.graph_score, Some(0.9));
-    assert_eq!(
-        expanded
-            .eskg_refs
-            .first()
-            .map(|link| link.event_id.as_str()),
-        Some("event-b")
-    );
-    assert_eq!(hits.next().map(|hit| hit.unit_id.as_str()), Some("seed"));
-    assert!(hits.next().is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn document_search_discards_graph_ranking_after_policy_context_changes()
--> Result<()> {
-    let page = search_fixture(SearchScope::Changed).await?;
-
-    assert_eq!(page.engine, "first-stage");
-    assert_eq!(page.warnings, ["eskg_scope_changed", "ranking_unavailable"]);
-    let mut hits = page.hits.iter();
-    let seed = hits
-        .next()
-        .context("Search lost its first-stage evidence")?;
-    assert_eq!(seed.unit_id, "seed");
-    assert!(seed.graph_score.is_none());
-    assert!(seed.eskg_refs.is_empty());
-    assert!(hits.next().is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn document_search_retains_authorized_expansion_if_the_ranker_is_unavailable()
--> Result<()> {
-    let page = search_fixture(SearchScope::RankUnavailable).await?;
-
-    assert_eq!(page.engine, "first-stage");
-    assert_eq!(page.warnings, ["ranking_unavailable"]);
-    let mut hits = page.hits.iter();
-    assert_eq!(hits.next().map(|hit| hit.unit_id.as_str()), Some("seed"));
-    let expanded = hits
-        .next()
-        .context("Search lost authorized graph evidence")?;
-    assert_eq!(expanded.unit_id, "expanded");
-    assert!(expanded.graph_score.is_none());
-    assert_eq!(
-        expanded
-            .eskg_refs
-            .first()
-            .map(|link| link.event_id.as_str()),
-        Some("event-b")
-    );
-    assert!(hits.next().is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn document_search_rejects_ranking_evidence_outside_the_sent_window()
--> Result<()> {
-    let page = search_fixture(SearchScope::OversizedCandidates).await?;
-
-    assert_eq!(page.engine, "first-stage");
-    assert_eq!(page.warnings, ["ranking_unavailable"]);
-    assert_eq!(page.hits.len(), 8);
-    assert_eq!(
-        page.hits.first().map(|hit| hit.unit_id.as_str()),
-        Some("bounded-000")
-    );
-    Ok(())
-}
-
 fn job(private: bool, mime: &str) -> IndexJob {
     IndexJob {
         source_id: "fixture-document".into(),
@@ -728,7 +638,7 @@ fn job(private: bool, mime: &str) -> IndexJob {
         lease: "fixture-lease".into(),
         revision: "fixture-revision".into(),
         completed: HashSet::new(),
-        profile: None,
+        profiles: Vec::new(),
         units: None,
         file: Record {
             id: "fixture-document".into(),
@@ -775,399 +685,18 @@ fn fixture(
             index,
             agent,
             objects,
-            TestAuthorization::new(AuthorizationDecision::Deny),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            journal.clone(),
         ),
         journal,
     )
 }
 
-#[tokio::test]
-async fn warning_budget_preserves_retry_and_denial_signals() -> Result<()> {
-    for (extraction, embedding, expected) in [
-        (
-            Some(ExtractionIssue::Unavailable),
-            Some(PROFILE),
-            vec!["extraction_unavailable"],
-        ),
-        (None, None, vec!["embeddings_unavailable"]),
-        (
-            Some(ExtractionIssue::Warning("graph_extraction_unauthorized")),
-            None,
-            vec!["graph_extraction_unauthorized", "embeddings_unavailable"],
-        ),
-    ] {
-        let (retrieval, journal) = fixture(
-            "parser-v1",
-            (0..8)
-                .map(|index| format!("parser_warning_{index}"))
-                .collect(),
-            extraction,
-            embedding,
-        );
-        retrieval
-            .index_job(TENANT, &job(false, "text/plain"), None)
-            .await?;
-        let calls = journal.drain()?;
-        let (Some(checkpoint), Some(extract)) = (
-            calls.iter().position(|call| matches!(call, Call::Checkpoint(warnings) if warnings.iter().any(|warning| warning == "enrichment_pending"))),
-            calls.iter().position(|call| matches!(call, Call::Extract(_))),
-        ) else {
-            anyhow::bail!("Indexing should checkpoint before requesting enrichment");
-        };
-        assert!(checkpoint < extract);
-        assert!(!calls.iter().any(|call| matches!(call, Call::Complete(_))));
-        let Some(Call::Publish(_, warnings)) = calls.last() else {
-            anyhow::bail!("Indexing should publish its available evidence");
-        };
-        assert_eq!(warnings.len(), 8);
-        for warning in expected {
-            assert!(
-                warnings.iter().any(|actual| actual == warning),
-                "Publication discarded {warning}"
-            );
-        }
-    }
-    Ok(())
-}
-
-async fn run_extraction_issue(issue: ExtractionIssue) -> Result<Vec<Call>> {
-    let (retrieval, journal) =
-        fixture("parser-v1", Vec::new(), Some(issue), Some(PROFILE));
-    journal.schedule([Ok(Some(job(false, "text/plain"))), Ok(None)])?;
-
-    retrieval.tick().await?;
-
-    let calls = journal.drain()?;
-    assert!(calls.iter().any(|call| matches!(
-        call,
-        Call::Checkpoint(warnings) if warnings == &["enrichment_pending"]
-    )));
-    Ok(calls)
-}
-
-#[tokio::test]
-async fn indexing_extraction_response_missing_passage_retains_retry()
--> Result<()> {
-    let calls = run_extraction_issue(ExtractionIssue::Missing).await?;
-
-    assert!(!calls.iter().any(|call| matches!(call, Call::Complete(_))));
-    assert_eq!(
-        calls.last(),
-        Some(&Call::Publish(
-            Some(PROFILE.into()),
-            vec!["extraction_unavailable".into()]
-        ))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn indexing_extraction_response_refusal_is_not_completed() -> Result<()>
-{
-    let calls = run_extraction_issue(ExtractionIssue::Warning(
-        "graph_extraction_unauthorized",
-    ))
-    .await?;
-
-    assert!(!calls.iter().any(|call| matches!(call, Call::Complete(_))));
-    assert_eq!(
-        calls.last(),
-        Some(&Call::Publish(
-            Some(PROFILE.into()),
-            vec!["graph_extraction_unauthorized".into()]
-        ))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn indexing_extraction_response_with_no_accepted_facts_can_complete()
--> Result<()> {
-    let calls = run_extraction_issue(ExtractionIssue::Warning(
-        "graph_relations_rejected",
-    ))
-    .await?;
-
-    assert!(calls.iter().any(|call| matches!(call, Call::Complete(_))));
-    assert_eq!(
-        calls.last(),
-        Some(&Call::Publish(
-            Some(PROFILE.into()),
-            vec!["graph_relations_rejected".into()]
-        ))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn resumed_indexing_only_enriches_incomplete_passages() -> Result<()> {
-    let (retrieval, journal) =
-        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
-    let mut job = job(false, "text/plain");
-    job.completed.insert("complete".into());
-    job.profile = Some(PROFILE.into());
-    retrieval
-        .index_job(
-            TENANT,
-            &job,
-            Some(vec![unit("complete", 0), unit("pending", 1)]),
-        )
-        .await?;
-
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Stage(vec!["pending".into()], Vec::new(), None),
-            Call::Checkpoint(vec!["enrichment_pending".into()]),
-            Call::Progress(json!("extracting"), 55),
-            Call::Extract("pending".into()),
-            Call::Progress(json!("embedding"), 75),
-            Call::Embed(
-                vec!["pending".into(), "Alice submitted an appeal".into()],
-                Vec::new(),
-            ),
-            Call::Stage(
-                vec!["pending".into()],
-                vec![-1, 0],
-                Some(PROFILE.into())
-            ),
-            Call::Complete(vec!["pending".into()]),
-            Call::Progress(json!("publishing"), 95),
-            Call::Publish(Some(PROFILE.into()), Vec::new()),
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn private_indexing_reparses_and_publishes_only_projected_lexical_evidence()
--> Result<()> {
-    let (retrieval, journal) =
-        fixture("private-v1", vec!["pseudonymized_text".into()], None, None);
-    let job = job(true, "text/plain");
-    retrieval
-        .index_job(TENANT, &job, Some(vec![unit("stale", 0)]))
-        .await?;
-    let projected =
-        unit_id(&job.source_id, &job.checksum, 0, 0, "parsed passage");
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Progress(json!("reading"), 2),
-            Call::Read,
-            Call::Progress(json!("parsing"), 10),
-            Call::Parse { private: true },
-            Call::Stage(vec![projected], Vec::new(), None),
-            Call::Progress(json!("publishing"), 95),
-            Call::Publish(None, vec!["pseudonymized_text".into()]),
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn private_indexing_rejects_an_unprojected_parse() -> Result<()> {
-    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
-
-    let result = retrieval
-        .index_job(TENANT, &job(true, "text/plain"), None)
-        .await;
-
-    assert_eq!(
-        result.err().map(|error| error.to_string()).as_deref(),
-        Some("Private indexing requires a projected document")
-    );
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Progress(json!("reading"), 2),
-            Call::Read,
-            Call::Progress(json!("parsing"), 10),
-            Call::Parse { private: true },
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn resumed_image_enrichment_reads_the_pinned_source_without_reparsing()
--> Result<()> {
-    let (retrieval, journal) =
-        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
-
-    retrieval
-        .index_job(
-            TENANT,
-            &job(false, "image/png"),
-            Some(vec![unit("image-passage", 0)]),
-        )
-        .await?;
-
-    let calls = journal.drain()?;
-    assert_eq!(calls.first(), Some(&Call::Read));
-    assert!(!calls.iter().any(|call| matches!(call, Call::Parse { .. })));
-    assert!(calls.contains(&Call::Embed(
-        vec!["image-passage".into(), "Alice submitted an appeal".into()],
-        vec![Some("c291cmNlIHBhc3NhZ2U=".into()), None],
-    )));
-    assert_eq!(
-        calls.last(),
-        Some(&Call::Publish(Some(PROFILE.into()), Vec::new()))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn profile_change_cannot_publish_or_complete_resumed_enrichment()
--> Result<()> {
-    let (retrieval, journal) =
-        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
-    let mut job = job(false, "text/plain");
-    job.profile = Some("b".repeat(64));
-
-    let result = retrieval
-        .index_job(TENANT, &job, Some(vec![unit("pending", 0)]))
-        .await;
-
-    assert_eq!(
-        result.err().map(|error| error.to_string()).as_deref(),
-        Some("Embedding profile changed during indexing")
-    );
-    let calls = journal.drain()?;
-    assert!(
-        calls.contains(&Call::Checkpoint(vec!["enrichment_pending".into()]))
-    );
-    assert!(
-        !calls
-            .iter()
-            .any(|call| matches!(call, Call::Complete(_) | Call::Publish(..)))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn stale_source_content_never_reaches_parser_or_checkpoint() -> Result<()>
-{
-    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
-    let mut job = job(false, "text/plain");
-    job.checksum = base64::engine::general_purpose::STANDARD
-        .encode(Sha256::digest(b"previous source"));
-    let result = retrieval.index_job(TENANT, &job, None).await;
-    assert_eq!(
-        result.err().map(|error| error.to_string()).as_deref(),
-        Some("Source checksum mismatch")
-    );
-    assert_eq!(
-        journal.drain()?,
-        [Call::Progress(json!("reading"), 2), Call::Read]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn malformed_privacy_flags_stop_indexing_before_source_access()
--> Result<()> {
-    for value in [Value::Null, json!("true"), json!(1)] {
-        let (retrieval, journal) =
-            fixture("parser-v1", Vec::new(), None, None);
-        let mut job = job(false, "text/plain");
-        job.file
-            .data
-            .as_object_mut()
-            .context("File fixture needs metadata")?
-            .insert("privateContext".to_owned(), value);
-
-        let result = retrieval.index_job(TENANT, &job, None).await;
-        assert_eq!(
-            result.err().map(|error| error.to_string()).as_deref(),
-            Some("Invalid source privacy flag")
-        );
-        assert!(journal.drain()?.is_empty());
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn missing_privacy_flag_preserves_indexing_for_legacy_public_sources()
--> Result<()> {
-    let (retrieval, journal) =
-        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
-    let mut job = job(false, "text/plain");
-    job.file
-        .data
-        .as_object_mut()
-        .context("File fixture needs metadata")?
-        .remove("privateContext");
-
-    retrieval.index_job(TENANT, &job, None).await?;
-    let calls = journal.drain()?;
-    assert!(calls.contains(&Call::Parse { private: false }));
-    assert_eq!(
-        calls.last(),
-        Some(&Call::Publish(Some(PROFILE.to_owned()), Vec::new()))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn invalid_checksum_length_never_reads_objects() -> Result<()> {
-    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
-    let mut job = job(false, "text/plain");
-    job.checksum = base64::engine::general_purpose::STANDARD.encode(b"short");
-
-    let result = retrieval.index_job(TENANT, &job, None).await;
-    assert_eq!(
-        result.err().map(|error| error.to_string()).as_deref(),
-        Some("Invalid source checksum length")
-    );
-    assert_eq!(journal.drain()?, [Call::Progress(json!("reading"), 2)]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn failed_claim_does_not_strand_the_other_indexing_slot() -> Result<()> {
-    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
-    let mut stale = job(false, "text/plain");
-    stale.checksum = base64::engine::general_purpose::STANDARD
-        .encode(Sha256::digest(b"previous source"));
-    journal.schedule([
-        Err(anyhow::anyhow!("Claim unavailable")),
-        Ok(Some(stale)),
-    ])?;
-
-    let result = retrieval.tick().await;
-    assert_eq!(
-        result.err().map(|error| error.to_string()).as_deref(),
-        Some("Claim unavailable")
-    );
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Progress(json!("reading"), 2),
-            Call::Read,
-            Call::Failed("unavailable".into())
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn empty_claim_slot_does_not_prevent_a_resumed_job_from_publishing()
--> Result<()> {
-    let (retrieval, journal) = fixture("parser-v1", Vec::new(), None, None);
-    let mut resumed = job(false, "text/plain");
-    resumed.units = Some(vec![unit("completed", 0)]);
-    resumed.completed.insert("completed".into());
-    resumed.profile = Some(PROFILE.into());
-    journal.schedule([Ok(None), Ok(Some(resumed))])?;
-
-    retrieval.tick().await?;
-    assert_eq!(
-        journal.drain()?,
-        [
-            Call::Progress(json!("publishing"), 95),
-            Call::Publish(Some(PROFILE.into()), Vec::new())
-        ]
-    );
-    Ok(())
-}
+#[path = "indexing.rs"]
+mod indexing;
+#[path = "scheduling.rs"]
+mod scheduling;
+#[path = "search.rs"]
+mod search;
+#[path = "source.rs"]
+mod source;

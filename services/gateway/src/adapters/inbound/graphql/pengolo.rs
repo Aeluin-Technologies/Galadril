@@ -325,6 +325,7 @@ choice!(DocumentSearchMode, Hybrid => "hybrid", Lexical => "lexical", Semantic =
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSearchInput {
     pub query: String,
+    pub embedding_profile: Option<String>,
     pub project_id: Option<String>,
     pub file_ids: Option<Vec<String>>,
     pub mime_types: Option<Vec<String>>,

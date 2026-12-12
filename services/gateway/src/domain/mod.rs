@@ -13,6 +13,7 @@ pub mod federation;
 pub mod mcp_workspace;
 pub mod navigation;
 pub mod pengolo;
+pub mod profiled_embedding;
 pub mod redaction;
 pub mod sso;
 mod storage;

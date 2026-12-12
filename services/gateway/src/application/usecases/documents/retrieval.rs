@@ -17,6 +17,9 @@ use crate::application::ports::conversation_agent::{
 use crate::application::ports::document_index::{
     Candidates, DocumentIndex, FactHit, GraphLink, IndexJob, IndexScope,
 };
+use crate::application::ports::embedding_profiles::{
+    EmbeddingProfile, EmbeddingProfiles,
+};
 use crate::application::ports::pengolo_store::PengoloObjects;
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
@@ -77,10 +80,21 @@ fn image_slots(fact_count: usize, image: Option<&str>) -> Vec<Option<&str>> {
     }
 }
 
+/// A changed space set invalidates this checkpoint, not the live source.
+#[derive(Debug)]
+struct ProfileChange;
+
+impl std::fmt::Display for ProfileChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Embedding profile changed during indexing")
+    }
+}
+
 pub struct DocumentRetrieval {
     /// Index owned by this service and borrowed for scheduling and retrieval.
     pub index: Box<dyn DocumentIndex>,
-    agent: Arc<dyn ConversationAgent>,
+    pub(super) agent: Arc<dyn ConversationAgent>,
+    pub(super) profiles: Arc<dyn EmbeddingProfiles>,
     objects: Arc<dyn PengoloObjects>,
     authorization: Arc<dyn Authorization>,
 }
@@ -139,13 +153,6 @@ struct ParsedUnit {
     start: i64,
     end: i64,
     page: Option<i32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Embedded {
-    profile_id: String,
-    vectors: Vec<Vec<f32>>,
 }
 
 #[derive(Deserialize)]
@@ -261,12 +268,13 @@ impl AppliedRanking {
 }
 
 /// Authorized graph links and the boundary of the first-stage candidates.
-struct SearchGraph {
+struct SearchGraph<'a> {
+    profile: Option<&'a EmbeddingProfile>,
     first_stage_count: usize,
     links: Vec<GraphLink>,
 }
 
-impl SearchGraph {
+impl SearchGraph<'_> {
     fn invalidate(&mut self, hits: &mut Vec<SearchHit>) {
         self.links.clear();
         hits.truncate(self.first_stage_count);
@@ -557,6 +565,34 @@ fn extend_graph_view(
 }
 
 impl DocumentRetrieval {
+    /// A queued lease cannot preserve access after the owner loses the source
+    /// scope.
+    async fn authorize_index(
+        &self,
+        tenant: &str,
+        job: &IndexJob,
+    ) -> Result<()> {
+        let context = QueryContext::default();
+        for (kind, id) in std::iter::once(("tenant", tenant))
+            .chain(job.file.project_id.as_deref().map(|id| ("project", id)))
+        {
+            ensure!(
+                self.authorization
+                    .is_authorized(
+                        &job.file.owner_id,
+                        tenant,
+                        Permission::View,
+                        kind,
+                        id,
+                        Some(&context)
+                    )
+                    .await?,
+                "Document indexing access denied"
+            );
+        }
+        Ok(())
+    }
+
     async fn graph_view(
         &self,
         scope: IndexScope<'_>,
@@ -609,53 +645,15 @@ impl DocumentRetrieval {
         agent: Arc<dyn ConversationAgent>,
         objects: Arc<dyn PengoloObjects>,
         authorization: Arc<dyn Authorization>,
+        profiles: Arc<dyn EmbeddingProfiles>,
     ) -> Self {
         Self {
             index,
             agent,
             objects,
             authorization,
+            profiles,
         }
-    }
-
-    async fn embeddings(
-        &self,
-        texts: Vec<&str>,
-        query: bool,
-        images: Vec<Option<&str>>,
-    ) -> Result<Embedded> {
-        let expected = texts.len();
-        let value = self
-            .agent
-            .document_operation(
-                DocumentOperation::Embed,
-                json!({"texts":texts,"query":query,"images":images}),
-            )
-            .await?;
-        let result: Embedded = serde_json::from_value(value)?;
-        ensure!(
-            result.profile_id.len() == 64 &&
-                result
-                    .profile_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit()) &&
-                result.vectors.len() == expected,
-            "Invalid embedding profile or batch"
-        );
-        let dimension = result.vectors.first().map_or(0, Vec::len);
-        ensure!(
-            (1..=4096).contains(&dimension) &&
-                result.vectors.iter().all(|vector| vector.len() ==
-                    dimension &&
-                    vector.iter().all(|value| value.is_finite()) &&
-                    vector
-                        .iter()
-                        .map(|value| f64::from(*value).powi(2))
-                        .sum::<f64>() >
-                        1e-12),
-            "Invalid embedding vectors"
-        );
-        Ok(result)
     }
 
     /// Retrieves and ranks evidence within the caller's validated document
@@ -683,7 +681,11 @@ impl DocumentRetrieval {
             None
         } else {
             match self
-                .embeddings(vec![&parameters.query], true, Vec::new())
+                .query_embedding(
+                    tenant,
+                    &parameters.query,
+                    parameters.embedding_profile.as_deref(),
+                )
                 .await
             {
                 Ok(value) => Some(value),
@@ -693,13 +695,8 @@ impl DocumentRetrieval {
                 },
             }
         };
-        let profile = embedding
-            .as_ref()
-            .map(|embedding| embedding.profile_id.as_str());
-        let vector = embedding
-            .as_ref()
-            .and_then(|embedding| embedding.vectors.first())
-            .map(Vec::as_slice);
+        let profile = embedding.as_ref().map(|(p, _)| p);
+        let vector = embedding.as_ref().map(|(_, v)| v.as_slice());
         let effective = input.for_index(vector.is_some());
         let scope = IndexScope {
             tenant,
@@ -730,6 +727,7 @@ impl DocumentRetrieval {
         });
 
         let mut graph = SearchGraph {
+            profile,
             first_stage_count: candidates.hits.len(),
             links: Vec::new(),
         };
@@ -783,11 +781,15 @@ impl DocumentRetrieval {
                 .collect();
         }
 
+        if let Some(space) = profile {
+            self.ensure_approved(tenant, std::slice::from_ref(space))
+                .await?;
+        }
         Ok(SearchPage {
             hits: candidates.hits,
             warnings,
             lexical_backend: candidates.lexical_backend,
-            embedding_profile: profile.map(str::to_owned),
+            embedding_profile: profile.map(|p| p.space_id().to_owned()),
             reranker_profile: ranking.profile,
             engine: ranking.engine,
         })
@@ -845,7 +847,7 @@ impl DocumentRetrieval {
         context: &QueryContext,
         candidates: &mut Candidates,
         recognized: &[usize],
-        graph: &mut SearchGraph,
+        graph: &mut SearchGraph<'_>,
         warnings: &mut Vec<String>,
     ) -> Result<AppliedRanking> {
         let parameters = scope.input.parameters();
@@ -863,7 +865,13 @@ impl DocumentRetrieval {
                 })
             })
             .collect();
-        let strategy = if parameters.mode == SearchMode::Hipporag2 {
+        if let Some(profile) = graph.profile {
+            self.ensure_approved(scope.tenant, std::slice::from_ref(profile))
+                .await?;
+        }
+        let strategy = if graph.profile.is_some() &&
+            parameters.mode == SearchMode::Hipporag2
+        {
             "hipporag2"
         } else {
             "hybrid"
@@ -877,6 +885,7 @@ impl DocumentRetrieval {
                     "passages": passages,
                     "facts": candidates.facts,
                     "strategy": strategy,
+                    "embedding_profile":graph.profile,
                     "min_relevance": parameters.min_relevance,
                     "recognized": { "indices": recognized },
                     "eskg_links": graph.links,
@@ -1147,6 +1156,7 @@ impl DocumentRetrieval {
         job: &IndexJob,
         resumed: Option<Vec<Unit>>,
     ) -> Result<()> {
+        self.authorize_index(tenant, job).await?;
         let PreparedEvidence {
             units: mut indexed_units,
             mut warnings,
@@ -1162,8 +1172,6 @@ impl DocumentRetrieval {
             return self.index.publish(tenant, job, None, &warnings).await;
         };
 
-        let mut profile = job.profile.clone();
-        let mut lexical_only = false;
         let total_units = indexed_units.len().max(1);
         indexed_units.retain(|unit| !job.completed.contains(&unit.id));
         let resumed_units = total_units.saturating_sub(indexed_units.len());
@@ -1183,6 +1191,19 @@ impl DocumentRetrieval {
             pending.push("enrichment_pending".into());
             self.index.checkpoint(tenant, job, &pending).await?;
         }
+        let profiles = self.document_profiles(tenant, image.is_some()).await?;
+        if !job.profiles.is_empty() {
+            let mut spaces: Vec<_> =
+                profiles.iter().map(EmbeddingProfile::space_id).collect();
+            spaces.sort_unstable();
+            if spaces != job.profiles {
+                return Err(anyhow::Error::msg(ProfileChange));
+            }
+        }
+        let mut failed = HashSet::new();
+        if profiles.is_empty() {
+            warnings.push("embeddings_unavailable".into());
+        }
         // Integer estimates bound progress writes independently of chunk
         // count.
         let mut reported = 10;
@@ -1198,8 +1219,8 @@ impl DocumentRetrieval {
             let extraction_complete =
                 self.extract_passage(unit, &mut warnings).await?;
             let units = std::slice::from_ref(unit);
-            let mut features = Vec::new();
-            if !lexical_only {
+            let mut staged = false;
+            if failed.len() < profiles.len() {
                 let percent =
                     u8::try_from(15 + (80 * ordinal + 40) / total_units)?;
                 if percent > reported {
@@ -1218,54 +1239,62 @@ impl DocumentRetrieval {
                         )
                     })
                     .collect();
-                let texts = std::iter::once(unit.text.as_str())
-                    .chain(facts.iter().map(String::as_str))
-                    .collect();
-                match self
-                    .embeddings(
-                        texts,
-                        false,
-                        image_slots(facts.len(), image.as_deref()),
-                    )
-                    .await
-                {
-                    Ok(embedded) => {
-                        ensure!(
-                            profile.as_ref().is_none_or(
-                                |profile| profile == &embedded.profile_id
-                            ),
-                            "Embedding profile changed during indexing"
-                        );
-                        profile = Some(embedded.profile_id);
-                        features = (-1..)
-                            .zip(embedded.vectors)
-                            .map(|(ordinal, embedding)| Feature {
-                                unit_id: unit.id.clone(),
-                                ordinal,
-                                embedding,
-                            })
-                            .collect();
-                    },
-                    Err(_) => {
-                        lexical_only = true;
-                        warnings.push("embeddings_unavailable".into());
-                    },
+                for profile in &profiles {
+                    if failed.contains(profile.space_id()) {
+                        continue;
+                    }
+                    let texts = std::iter::once(unit.text.as_str())
+                        .chain(facts.iter().map(String::as_str))
+                        .collect();
+                    self.authorize_index(tenant, job).await?;
+                    self.index.renew(tenant, job).await?;
+                    let Ok(vectors) = self
+                        .embeddings(
+                            tenant,
+                            profile,
+                            texts,
+                            false,
+                            image_slots(facts.len(), image.as_deref()),
+                        )
+                        .await
+                    else {
+                        if failed.is_empty() {
+                            warnings.push("embeddings_unavailable".into());
+                        }
+                        failed.insert(profile.space_id());
+                        continue;
+                    };
+                    let features: Vec<_> = (-1..)
+                        .zip(vectors)
+                        .map(|(ordinal, embedding)| Feature {
+                            unit_id: unit.id.clone(),
+                            ordinal,
+                            embedding,
+                        })
+                        .collect();
+                    self.index
+                        .stage(tenant, job, units, &features, Some(profile))
+                        .await?;
+                    staged = true;
                 }
             }
-            self.index
-                .stage(tenant, job, units, &features, profile.as_deref())
-                .await?;
-            if extraction_complete && !lexical_only {
-                self.index.complete(tenant, job, units).await?;
+            if !staged {
+                self.index.stage(tenant, job, units, &[], None).await?;
+            } else if extraction_complete && failed.is_empty() {
+                self.index.complete(tenant, job, units, &profiles).await?;
             }
         }
+        self.authorize_index(tenant, job).await?;
+        self.ensure_approved(tenant, &profiles).await?;
+        let primary = profiles
+            .iter()
+            .map(EmbeddingProfile::space_id)
+            .find(|id| !failed.contains(id));
         bound_index_warnings(&mut warnings);
         self.index
             .progress(tenant, job, IndexStage::Publishing, 95)
             .await?;
-        self.index
-            .publish(tenant, job, profile.as_deref(), &warnings)
-            .await
+        self.index.publish(tenant, job, primary, &warnings).await
     }
 
     /// Polls each tenant's eligible sources in bounded slots and renews the
@@ -1277,7 +1306,9 @@ impl DocumentRetrieval {
     /// its failure fails. Claimed work handles its own outcome before the
     /// sibling slots' errors are returned.
     pub async fn tick(&self) -> Result<()> {
-        use super::document_scheduling::{BATCH_SIZE, run};
+        use crate::application::usecases::document_scheduling::{
+            BATCH_SIZE, run,
+        };
 
         let mut first_failure = None;
         for tenant in self.index.tenants_with_work().await? {
@@ -1304,7 +1335,13 @@ impl DocumentRetrieval {
                         event.name = "document.index.interrupted",
                         timeout = result.is_err()
                     );
-                    self.index.fail(tenant, &job, "unavailable").await?;
+                    let code = match result {
+                        Ok(Err(error)) if error.is::<ProfileChange>() => {
+                            "profile_changed"
+                        },
+                        _ => "unavailable",
+                    };
+                    self.index.fail(tenant, &job, code).await?;
                 }
                 Ok(())
             });
@@ -1322,402 +1359,18 @@ impl DocumentRetrieval {
 }
 
 #[cfg(test)]
-#[path = "documents/workflow_tests.rs"]
+#[path = "../../../../tests/support/document_workflows/fixtures.rs"]
 mod workflow_tests;
 
 #[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn lease_renewal_failure_cancels_indexing_and_releases_its_lock()
-    -> anyhow::Result<()> {
-        let lock = tokio::sync::Mutex::new(());
-        let locked = tokio::sync::Notify::new();
-        let operation = async {
-            let _guard = lock.lock().await;
-            locked.notify_one();
-            std::future::pending::<anyhow::Result<()>>().await
-        };
-        let renew = || async {
-            locked.notified().await;
-            anyhow::bail!("Lease revoked")
-        };
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            super::with_lease_renewal(operation, renew),
-        )
-        .await?;
-        assert_eq!(
-            result.err().map(|error| error.to_string()).as_deref(),
-            Some("Lease revoked")
-        );
-        assert!(lock.try_lock().is_ok());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn lease_renewal_keeps_polling_the_transaction_that_owns_its_lock()
-    -> anyhow::Result<()> {
-        let lock = tokio::sync::Mutex::new(());
-        let locked = tokio::sync::Notify::new();
-        let renewing = tokio::sync::Notify::new();
-        let operation = async {
-            let guard = lock.lock().await;
-            locked.notify_one();
-            renewing.notified().await;
-            tokio::task::yield_now().await;
-            drop(guard);
-            Ok(())
-        };
-        let renew = || async {
-            locked.notified().await;
-            renewing.notify_one();
-            let _guard = lock.lock().await;
-            Ok(())
-        };
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            super::with_lease_renewal(operation, renew),
-        )
-        .await??;
-        Ok(())
-    }
-
-    #[derive(Default)]
-    struct RestrictedGraph {
-        calls: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::application::usecases::authorization::Authorization
-        for RestrictedGraph
-    {
-        async fn upsert_relationship(
-            &self,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: &str,
-        ) -> anyhow::Result<()> {
-            anyhow::bail!("Writes are not expected")
-        }
-
-        async fn delete_relationship(
-            &self,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: &str,
-        ) -> anyhow::Result<()> {
-            anyhow::bail!("Writes are not expected")
-        }
-
-        async fn is_authorized(
-            &self,
-            _: &str,
-            _: &str,
-            _: crate::application::usecases::authorization::Permission,
-            resource: &str,
-            id: &str,
-            context: Option<
-                &crate::application::usecases::authorization::QueryContext,
-            >,
-        ) -> anyhow::Result<bool> {
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let context = context
-                .ok_or_else(|| anyhow::anyhow!("Missing policy context"))?;
-            Ok(context.state_type.as_deref() == Some("legal") &&
-                (resource == "entity_state" && id == "visible" ||
-                    resource == "event" && id == "allowed"))
-        }
-
-        async fn invalidate_tenant_cache(&self, _: &str) {}
-    }
-
-    #[tokio::test]
-    async fn graph_links_require_independent_entity_and_event_authorization()
-    -> anyhow::Result<()> {
-        use crate::application::ports::document_index::GraphLink;
-        use crate::application::usecases::authorization::QueryContext;
-        let links = vec![
-            GraphLink {
-                passage_id: "a".repeat(64),
-                entity_id: "visible".into(),
-                event_id: "allowed".into(),
-                state_type: Some("legal".into()),
-            },
-            GraphLink {
-                passage_id: "b".repeat(64),
-                entity_id: "visible".into(),
-                event_id: "forbidden".into(),
-                state_type: Some("legal".into()),
-            },
-            GraphLink {
-                passage_id: "c".repeat(64),
-                entity_id: "hidden".into(),
-                event_id: "allowed".into(),
-                state_type: Some("legal".into()),
-            },
-        ];
-        let selected = super::authorized_graph_links(
-            &RestrictedGraph::default(),
-            "tenant",
-            "reader",
-            &QueryContext::default(),
-            links,
-        )
-        .await?;
-        assert_eq!(selected.len(), 1);
-        assert_eq!(
-            selected.first().map(|link| link.passage_id.as_str()),
-            Some("a".repeat(64).as_str())
-        );
-        Ok(())
-    }
-    #[tokio::test]
-    async fn graph_authorization_deduplicates_identical_policy_context_only()
-    -> anyhow::Result<()> {
-        let auth = RestrictedGraph::default();
-        let link = GraphLink {
-            passage_id: "first".into(),
-            entity_id: "visible".into(),
-            event_id: "allowed".into(),
-            state_type: Some("legal".into()),
-        };
-        let mut second = link.clone();
-        second.passage_id = "second".into();
-        let mut restricted = second.clone();
-        restricted.state_type = Some("restricted".into());
-        let selected = authorized_graph_links(
-            &auth,
-            "tenant",
-            "reader",
-            &QueryContext::default(),
-            vec![link.clone(), second.clone(), restricted],
-        )
-        .await?;
-        assert_eq!(selected.len(), 2);
-        assert_eq!(auth.calls.load(std::sync::atomic::Ordering::Relaxed), 3);
-        authorized_graph_links(
-            &auth,
-            "tenant",
-            "reader",
-            &QueryContext::default(),
-            vec![link, second],
-        )
-        .await?;
-        assert_eq!(auth.calls.load(std::sync::atomic::Ordering::Relaxed), 5);
-        Ok(())
-    }
-    use super::workflow_tests::{graph_hit, graph_link};
-    use super::*;
-
-    #[test]
-    fn graph_view_appends_linked_passages_once_in_expansion_order()
-    -> Result<()> {
-        let mut hits = vec![graph_hit("seed")];
-        let seed = graph_link("seed", "entity-a", "event-a");
-        let entity_match = graph_link("entity-match", "entity-a", "event-b");
-        let event_match = graph_link("event-match", "entity-b", "event-a");
-        let unrelated = graph_link("unrelated", "entity-b", "event-b");
-
-        let view = extend_graph_view(
-            &mut hits,
-            vec![seed.clone()],
-            vec![
-                graph_hit("event-match"),
-                graph_hit("seed"),
-                graph_hit("unrelated"),
-                graph_hit("entity-match"),
-                graph_hit("entity-match"),
-            ],
-            vec![
-                unrelated,
-                entity_match.clone(),
-                event_match,
-                seed,
-                entity_match,
-            ],
-        )?;
-
-        let ids = hits
-            .iter()
-            .map(|hit| hit.unit_id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["seed", "event-match", "entity-match"]);
-        let links = view
-            .iter()
-            .map(|link| link.passage_id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(links, ["seed", "entity-match", "event-match"]);
-        Ok(())
-    }
-
-    #[test]
-    fn graph_view_rejects_candidate_overflow_without_adding_passages() {
-        let mut hits = vec![graph_hit("seed"); 256];
-        let result = extend_graph_view(
-            &mut hits,
-            vec![graph_link("seed", "entity-a", "event-a")],
-            vec![graph_hit("expanded")],
-            vec![graph_link("expanded", "entity-a", "event-b")],
-        );
-
-        assert!(result.is_err());
-        assert_eq!(hits.len(), 256);
-        assert!(hits.iter().all(|hit| hit.unit_id == "seed"));
-    }
-
-    #[test]
-    fn graph_invalidation_keeps_only_first_stage_passages() {
-        let mut hits = vec![graph_hit("seed"), graph_hit("expanded")];
-        let mut graph = SearchGraph {
-            first_stage_count: 1,
-            links: vec![graph_link("seed", "entity-a", "event-a")],
-        };
-
-        graph.invalidate(&mut hits);
-
-        assert!(graph.links.is_empty());
-        let ids = hits
-            .iter()
-            .map(|hit| hit.unit_id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["seed"]);
-    }
-
-    #[test]
-    fn ranker_preserves_selected_order_and_publishes_scores() -> Result<()> {
-        let mut hits = vec![graph_hit("a"), graph_hit("b"), graph_hit("c")];
-        let ranked: Ranked = serde_json::from_value(json!({
-            "passages": [
-                { "id": "c", "score": 0.75, "graph_score": 0.5 },
-                { "id": "a", "score": 0.25, "graph_score": null },
-            ],
-            "warnings": ["fixture-warning"],
-            "reranker_profile": "fixture-profile",
-            "engine": "fixture-engine",
-        }))?;
-        assert!(valid_ranking(&ranked, &hits));
-        let mut warnings = Vec::new();
-
-        let ranking = ranked.apply_to(&mut hits, &mut warnings)?;
-
-        let scores = hits
-            .iter()
-            .map(|hit| (hit.unit_id.as_str(), hit.relevance, hit.graph_score))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            scores,
-            [("c", Some(0.75), Some(0.5)), ("a", Some(0.25), None)]
-        );
-        assert_eq!(ranking.profile.as_deref(), Some("fixture-profile"));
-        assert_eq!(ranking.engine, "fixture-engine");
-        assert_eq!(warnings, ["fixture-warning"]);
-        Ok(())
-    }
-
-    #[test]
-    fn ranking_rejects_a_candidate_outside_the_request_window() -> Result<()> {
-        let hits = (0..=256)
-            .map(|index| graph_hit(&format!("bounded-{index:03}")))
-            .collect::<Vec<_>>();
-        let ranked: Ranked = serde_json::from_value(json!({
-            "passages": [{ "id": "bounded-256", "score": 0.75 }],
-            "warnings": [],
-            "reranker_profile": "fixture",
-        }))?;
-
-        assert!(!valid_ranking(&ranked, &hits));
-        Ok(())
-    }
-
-    #[test]
-    fn ranking_applies_the_submitted_instance_of_a_passage() -> Result<()> {
-        let mut hits = (0..256)
-            .map(|index| graph_hit(&format!("bounded-{index:03}")))
-            .collect::<Vec<_>>();
-        let mut duplicate = graph_hit("bounded-000");
-        duplicate.text = "outside the window".into();
-        hits.push(duplicate);
-        let ranked: Ranked = serde_json::from_value(json!({
-            "passages": [{ "id": "bounded-000", "score": 0.75 }],
-            "warnings": [],
-            "reranker_profile": "fixture",
-        }))?;
-        assert!(valid_ranking(&ranked, &hits));
-
-        ranked.apply_to(&mut hits, &mut Vec::new())?;
-
-        assert_eq!(hits.len(), 1);
-        assert_eq!(
-            hits.first().map(|hit| hit.text.as_str()),
-            Some("bounded-000")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn graph_scope_revalidation_preserves_policy_context() {
-        let original = GraphLink {
-            passage_id: "passage".into(),
-            entity_id: "entity".into(),
-            event_id: "event".into(),
-            state_type: Some("legal".into()),
-        };
-        assert!(graph_scope_matches(
-            std::slice::from_ref(&original),
-            std::slice::from_ref(&original)
-        ));
-        let mut changed = original.clone();
-        changed.state_type = Some("restricted".into());
-        assert!(!graph_scope_matches(
-            std::slice::from_ref(&original),
-            &[changed]
-        ));
-        assert!(!graph_scope_matches(&[original], &[]));
-    }
-
-    #[test]
-    fn fusion_uses_ranks_instead_of_incompatible_backend_scores() {
-        let fused = fuse(&["a".into(), "b".into()], &["b".into(), "c".into()]);
-        assert!(fused.get("b") > fused.get("a"));
-        assert_eq!(fused.len(), 3);
-    }
-
-    #[test]
-    fn evidence_identity_tracks_the_source_revision_and_location() {
-        assert_ne!(
-            unit_id("file", "checksum-a", 0, 10, "proof"),
-            unit_id("file", "checksum-b", 0, 10, "proof")
-        );
-        assert_ne!(
-            unit_id("file", "checksum-a", 0, 10, "proof"),
-            unit_id("file", "checksum-a", 1, 11, "proof")
-        );
-        assert_ne!(
-            unit_id("file", "checksum", 1, 0, "first"),
-            unit_id("file", "checksum", 1, 0, "other")
-        );
-    }
-}
-#[test]
-fn unknown_ranked_evidence_is_rejected_before_mutating_candidates()
--> Result<()> {
-    let ranked: Ranked = serde_json::from_value(
-        json!({"passages":[{"id":"invented","score":0.8,"graph_score":null}],"warnings":[],"reranker_profile":null}),
-    )?;
-    assert!(!valid_ranking(&ranked, &[]));
-    Ok(())
-}
-
-#[test]
-fn visual_inputs_follow_passages_but_not_extracted_facts() {
-    assert_eq!(
-        image_slots(2, Some("pixels")),
-        vec![Some("pixels"), None, None]
-    );
-    assert!(image_slots(2, None).is_empty());
-}
+#[path = "../../../../tests/support/document_workflows/authorization.rs"]
+mod authorization_tests;
+#[cfg(test)]
+#[path = "../../../../tests/support/document_workflows/graph_view.rs"]
+mod graph_view_tests;
+#[cfg(test)]
+#[path = "../../../../tests/support/document_workflows/lease_renewal.rs"]
+mod lease_renewal_tests;
+#[cfg(test)]
+#[path = "../../../../tests/support/document_workflows/ranking.rs"]
+mod ranking_tests;

@@ -1265,13 +1265,14 @@ fn evidence(hit: GlobalSearchHit) -> Value {
             json!({"kind": "event", "event_id": event_id, "event_type": event_type, "event_time_ms": event_time_ms, "properties": properties})
         },
         GlobalSearchHit::Embedding {
+            profile_id,
             entity_id,
             modality,
             created_at_ms,
             metadata,
             score,
         } => {
-            json!({"kind": "embedding", "entity_id": entity_id, "modality": modality, "created_at_ms": created_at_ms, "metadata": metadata, "score": score})
+            json!({"kind": "embedding", "embedding_profile":profile_id, "entity_id": entity_id, "modality": modality, "created_at_ms": created_at_ms, "metadata": metadata, "score": score})
         },
     }
 }

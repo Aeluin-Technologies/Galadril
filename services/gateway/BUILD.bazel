@@ -237,8 +237,8 @@ rust_binary(
 rust_test(
     name = "gateway_test",
     size = "large",
-    compile_data = [
-        "tests/support/gol_upload.rs",
+    compile_data = glob(["tests/support/**/*.rs"]) + [
+        "//platform/pipeline/tests:fixtures/embedding_profile.json",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",
         "//front/dashboard:administration_graphql_contract",

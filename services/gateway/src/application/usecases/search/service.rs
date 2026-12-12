@@ -1,9 +1,4 @@
-//! Cross-domain search use cases.
-//!
-//! Security model:
-//! - DB queries are tenant_id constrained.
-//! - Entity evidence is visible only when both its identity and originating
-//!   event are authorized through SpiceDB/Loth.
+//! Bounded state and event selection with live per-hit authorization.
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock, Weak};
@@ -14,17 +9,15 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::gol::redact_worker_provenance;
-use crate::application::ports::embedding_generator::EmbeddingGenerator;
+use crate::application::ports::embedding_profiles::EmbeddingProfiles;
 use crate::application::ports::entity_state_store::EntityStateStore;
-use crate::application::ports::search_store::{
-    EmbeddingRow, EventRow, SearchStore,
-};
+use crate::application::ports::search_store::{EventRow, SearchStore};
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
+use crate::application::usecases::gol::redact_worker_provenance;
 
-const HARD_LIMIT: usize = 50;
+pub(super) const HARD_LIMIT: usize = 50;
 const SEARCH_BATCH: usize = 32;
 const SEARCH_SCAN_LIMIT: usize = 1024;
 
@@ -72,6 +65,8 @@ struct SearchCursor {
     scope: String,
     phase: SearchPhase,
     offset: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +83,7 @@ pub enum GlobalSearchHit {
         properties: Value,
     },
     Embedding {
+        profile_id: String,
         entity_id: String,
         modality: String,
         created_at_ms: i64,
@@ -200,12 +196,21 @@ fn parse_global_query(q: &str) -> ParsedQuery<'_> {
     out
 }
 
+/// One requested vector space. Omitting the selector uses the first active
+/// compatible space with indexed observations in the tenant.
+pub struct EmbeddingSearch<'a> {
+    pub text: &'a str,
+    pub modality: Option<&'a str>,
+    pub space_id: Option<&'a str>,
+    pub limit: usize,
+}
+
 pub struct SearchService {
+    pub(super) profiles: Arc<dyn EmbeddingProfiles>,
     states: Arc<dyn EntityStateStore>,
-    pub(super) store: Arc<dyn SearchStore>,
-    embed: Arc<dyn EmbeddingGenerator>,
-    pub(super) auth: Arc<dyn Authorization>,
-    pub(super) memory: OnceLock<Weak<dyn crate::application::ports::conversation_agent::ConversationAgent>>,
+    pub(in crate::application::usecases) store: Arc<dyn SearchStore>,
+    pub(in crate::application::usecases) auth: Arc<dyn Authorization>,
+    pub(in crate::application::usecases) memory: OnceLock<Weak<dyn crate::application::ports::conversation_agent::ConversationAgent>>,
 }
 
 impl SearchService {
@@ -244,14 +249,14 @@ impl SearchService {
     pub fn new(
         states: Arc<dyn EntityStateStore>,
         store: Arc<dyn SearchStore>,
-        embed: Arc<dyn EmbeddingGenerator>,
+        profiles: Arc<dyn EmbeddingProfiles>,
         auth: Arc<dyn Authorization>,
     ) -> Self {
         Self {
             memory: OnceLock::new(),
             states,
+            profiles,
             store,
-            embed,
             auth,
         }
     }
@@ -337,6 +342,7 @@ impl SearchService {
                 scope,
                 phase: SearchPhase::States,
                 offset: 0,
+                profile: None,
             }
         };
         let limit = limit.clamp(1, HARD_LIMIT);
@@ -405,15 +411,32 @@ impl SearchService {
                 },
                 SearchPhase::Embeddings if query.text.is_some() => {
                     if embedding.is_none() {
-                        embedding = Some(
-                            self.embed
-                                .embed_text(
-                                    query
-                                        .text
-                                        .context("Missing search text")?,
-                                )
-                                .await?,
+                        let Some(value) = self
+                            .optional_embedding(
+                                tenant,
+                                user,
+                                context,
+                                query.text.context("Missing search text")?,
+                                query.modality,
+                            )
+                            .await
+                        else {
+                            anyhow::ensure!(
+                                cursor.profile.is_none(),
+                                "Search profile unavailable"
+                            );
+                            break None;
+                        };
+                        anyhow::ensure!(
+                            cursor
+                                .profile
+                                .as_deref()
+                                .map_or(cursor.offset == 0, |pin| pin ==
+                                    value.profile()),
+                            "Search profile changed"
                         );
+                        cursor.profile = Some(value.profile().to_owned());
+                        embedding = Some(value);
                     }
                     self.store
                         .search_embeddings_page(
@@ -428,6 +451,7 @@ impl SearchService {
                         .await?
                         .into_iter()
                         .map(|row| GlobalSearchHit::Embedding {
+                            profile_id: row.profile_id,
                             entity_id: row.entity_id,
                             modality: row.modality,
                             created_at_ms: row.created_at_ms,
@@ -442,6 +466,15 @@ impl SearchService {
             for hit in rows {
                 if self.hit_visible(tenant, user, context, &hit).await? {
                     if items.len() == limit {
+                        if let Some(operand) = &embedding {
+                            self.approved(
+                                tenant,
+                                user,
+                                context,
+                                operand.contract(),
+                            )
+                            .await?;
+                        }
                         return Ok(
                             crate::application::ports::pagination::Page {
                                 items,
@@ -472,6 +505,10 @@ impl SearchService {
                 cursor.offset = 0;
             }
         };
+        if let Some(operand) = &embedding {
+            self.approved(tenant, user, context, operand.contract())
+                .await?;
+        }
         tracing::debug!(
             returned = items.len(),
             scanned,
@@ -659,13 +696,17 @@ impl SearchService {
         }
 
         if let Some(text) = query.text &&
-            out.len() < lim
-        {
-            let embedding = self
-                .embed
-                .embed_text(text)
+            out.len() < lim &&
+            let Some(embedding) = self
+                .optional_embedding(
+                    tenant_id,
+                    user_id,
+                    policy_context,
+                    text,
+                    query.modality,
+                )
                 .await
-                .context("Failed to embed structured search text")?;
+        {
             let rows = self
                 .store
                 .search_embeddings_top_k(
@@ -685,102 +726,15 @@ impl SearchService {
                 lim,
             )
             .await?;
+            self.approved(
+                tenant_id,
+                user_id,
+                policy_context,
+                embedding.contract(),
+            )
+            .await?;
         }
         out.truncate(lim);
-        Ok(out)
-    }
-
-    /// Appends embedding hits only after per-entity authorization succeeds.
-    async fn push_authorized_embeddings(
-        &self,
-        tenant_id: &str,
-        user_id: &str,
-        policy_context: &QueryContext,
-        rows: Vec<EmbeddingRow>,
-        out: &mut Vec<GlobalSearchHit>,
-        lim: usize,
-    ) -> Result<()> {
-        for r in rows {
-            if out.len() >= lim {
-                break;
-            }
-
-            let ctx = QueryContext {
-                entity_id: Some(r.entity_id.clone()),
-                modality: Some(r.modality.clone()),
-                state_type: None,
-                gis_zone: None,
-                ..policy_context.clone()
-            };
-
-            let ok = self
-                .evidence_visible(
-                    tenant_id,
-                    user_id,
-                    &ctx,
-                    &r.entity_id,
-                    &r.metadata,
-                )
-                .await?;
-
-            if ok {
-                out.push(GlobalSearchHit::Embedding {
-                    entity_id: r.entity_id,
-                    modality: r.modality,
-                    created_at_ms: r.created_at_ms,
-                    metadata: redact_worker_provenance(r.metadata),
-                    score: r.score,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns visible embeddings with private worker provenance removed.
-    pub async fn search_embeddings_explicit(
-        &self,
-        tenant_id: &str,
-        user_id: &str,
-        policy_context: &QueryContext,
-        query_text: &str,
-        modality: Option<&str>,
-        k: usize,
-    ) -> Result<Vec<EmbeddingRow>> {
-        let q = query_text.trim();
-        if q.is_empty() {
-            bail!("query_text is empty");
-        }
-
-        let emb = self.embed.embed_text(q).await?;
-        let rows = self
-            .store
-            .search_embeddings_top_k(tenant_id, modality, &emb, k)
-            .await?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        for mut row in rows {
-            let ctx = QueryContext {
-                entity_id: Some(row.entity_id.clone()),
-                modality: Some(row.modality.clone()),
-                state_type: None,
-                gis_zone: None,
-                ..policy_context.clone()
-            };
-            let ok = self
-                .evidence_visible(
-                    tenant_id,
-                    user_id,
-                    &ctx,
-                    &row.entity_id,
-                    &row.metadata,
-                )
-                .await?;
-            if ok {
-                row.metadata = redact_worker_provenance(row.metadata);
-                out.push(row);
-            }
-        }
-
         Ok(out)
     }
 
@@ -821,7 +775,7 @@ impl SearchService {
 
     /// Requires evidence provenance to be readable independently of a shared
     /// identity.
-    async fn evidence_visible(
+    pub(super) async fn evidence_visible(
         &self,
         tenant_id: &str,
         user_id: &str,
@@ -866,534 +820,5 @@ impl SearchService {
 }
 
 #[cfg(test)]
-mod tests {
-    use anyhow::{Result, ensure};
-
-    use super::*;
-    use crate::application::ports::embedding_generator::Embedding1024;
-    use crate::application::ports::entity_state_store::EntityStateRow;
-    use crate::application::test_support::{
-        AuthorizationDecision, TestAuthorization,
-    };
-
-    struct EntityOnlyAuthorization;
-
-    #[async_trait::async_trait]
-    impl Authorization for EntityOnlyAuthorization {
-        async fn upsert_relationship(
-            &self,
-            _resource_type: &str,
-            _resource_id: &str,
-            _relation: &str,
-            _subject_type: &str,
-            _subject_id: &str,
-        ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn delete_relationship(
-            &self,
-            _resource_type: &str,
-            _resource_id: &str,
-            _relation: &str,
-            _subject_type: &str,
-            _subject_id: &str,
-        ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn is_authorized(
-            &self,
-            _user_id: &str,
-            _tenant_id: &str,
-            _permission: Permission,
-            resource_type: &str,
-            _resource_id: &str,
-            _context: Option<&QueryContext>,
-        ) -> Result<bool> {
-            Ok(resource_type != "event")
-        }
-
-        async fn invalidate_tenant_cache(&self, _tenant_id: &str) {}
-    }
-
-    struct MemoryStates;
-
-    #[async_trait::async_trait]
-    impl EntityStateStore for MemoryStates {
-        async fn search_by_name(
-            &self,
-            tenant_id: &str,
-            _: &str,
-            _: usize,
-        ) -> Result<Vec<EntityStateRow>> {
-            ensure!(tenant_id == "tenant_a");
-            Ok(vec![EntityStateRow {
-                entity_id: "state-1".to_owned(),
-                metadata: serde_json::json!({"name": "alpha", "event_id": "event-1"}),
-                state_type: Some("asset".to_owned()),
-                created_at_ms: Some(1),
-            }])
-        }
-
-        async fn latest_states_for_entity(
-            &self,
-            tenant_id: &str,
-            entity_id: &str,
-            _: usize,
-        ) -> Result<Vec<EntityStateRow>> {
-            ensure!(tenant_id == "tenant_a");
-            Ok(vec![EntityStateRow {
-                entity_id: entity_id.to_owned(),
-                metadata: serde_json::json!({"name": "exact", "event_id": "event-1"}),
-                state_type: Some("asset".to_owned()),
-                created_at_ms: Some(1),
-            }])
-        }
-    }
-
-    struct MemorySearch;
-
-    #[async_trait::async_trait]
-    impl SearchStore for MemorySearch {
-        async fn evidence_page(
-            &self,
-            tenant: &str,
-            _: &crate::domain::evidence::ValidatedEvidenceFilter,
-            _: Option<&str>,
-            offset: u32,
-            _: usize,
-        ) -> Result<Vec<crate::domain::evidence::EvidenceRow>> {
-            ensure!(tenant == "tenant_a");
-            Ok(if offset == 0 {
-                vec![crate::domain::evidence::EvidenceRow {
-                    source_id: "mail-1".into(),
-                    event_id: "event-1".into(),
-                    event_time_ms: 2,
-                    unit_id: "a".repeat(64),
-                    title: "Correspondence".into(),
-                    text: "Authorized evidence".into(),
-                    metadata: serde_json::json!({}),
-                    facts: vec![],
-                    score: 0.,
-                }]
-            } else {
-                vec![]
-            })
-        }
-
-        async fn search_events(
-            &self,
-            tenant_id: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-            _: usize,
-        ) -> Result<Vec<EventRow>> {
-            ensure!(tenant_id == "tenant_a");
-            Ok(vec![EventRow {
-                event_id: "event-1".to_owned(),
-                event_type: "changed".to_owned(),
-                event_time_ms: 2,
-                properties: serde_json::json!({"value": 2, "gol_receipt": "private"}),
-            }])
-        }
-
-        async fn search_embeddings_top_k(
-            &self,
-            tenant_id: &str,
-            _: Option<&str>,
-            _: &[f32; 1024],
-            _: usize,
-        ) -> Result<Vec<EmbeddingRow>> {
-            ensure!(tenant_id == "tenant_a");
-            Ok(vec![EmbeddingRow {
-                id: Some("embedding-1".to_owned()),
-                entity_id: "embedding-entity-1".to_owned(),
-                modality: "text".to_owned(),
-                created_at_ms: 3,
-                metadata: serde_json::json!({"source": "verified", "event_id": "event-1", "gol_state_value": "private"}),
-                score: 0.25,
-            }])
-        }
-    }
-
-    struct MemoryEmbedding;
-
-    #[async_trait::async_trait]
-    impl EmbeddingGenerator for MemoryEmbedding {
-        async fn embed_text(&self, text: &str) -> Result<Embedding1024> {
-            ensure!(!text.trim().is_empty());
-            Ok([0.0; 1024])
-        }
-    }
-
-    fn service(decision: AuthorizationDecision) -> SearchService {
-        SearchService::new(
-            Arc::new(MemoryStates),
-            Arc::new(MemorySearch),
-            Arc::new(MemoryEmbedding),
-            TestAuthorization::new(decision),
-        )
-    }
-
-    #[tokio::test]
-    async fn chronology_never_returns_denied_or_cross_scope_evidence()
-    -> Result<()> {
-        let filter = crate::domain::evidence::EvidenceFilter {
-            from_ms: 0,
-            until_ms: 1000,
-            originator: None,
-            participant: None,
-            correlation_id: None,
-            document_id: None,
-            ontology_id: None,
-        };
-        let context = QueryContext::default();
-        let allowed = service(AuthorizationDecision::Allow);
-        let page = allowed
-            .evidence(
-                "tenant_a",
-                "user_a",
-                &context,
-                crate::application::usecases::evidence::EvidenceRequest {
-                    filter: filter.clone(),
-                    query: None,
-                    limit: 1,
-                    after: None,
-                },
-            )
-            .await?;
-        ensure!(page.items.len() == 1);
-        ensure!(
-            page.items
-                .first()
-                .is_some_and(|row| row.event_id == "event-1")
-        );
-        let denied = service(AuthorizationDecision::Deny)
-            .evidence(
-                "tenant_a",
-                "user_a",
-                &context,
-                crate::application::usecases::evidence::EvidenceRequest {
-                    filter: filter.clone(),
-                    query: None,
-                    limit: 10,
-                    after: None,
-                },
-            )
-            .await?;
-        ensure!(denied.items.is_empty());
-        ensure!(
-            service(AuthorizationDecision::Fail)
-                .evidence(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    crate::application::usecases::evidence::EvidenceRequest {
-                        filter: filter.clone(),
-                        query: None,
-                        limit: 10,
-                        after: None
-                    }
-                )
-                .await
-                .is_err()
-        );
-        if let Some(cursor) = page.after {
-            ensure!(
-                allowed
-                    .evidence("tenant_a", "other", &context, crate::application::usecases::evidence::EvidenceRequest { filter, query: None, limit: 1, after: Some(&cursor) })
-                    .await
-                    .is_err()
-            );
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn navigation_rechecks_administrator_authority_and_never_caches_an_allow()
-    -> Result<()> {
-        let context = QueryContext::default();
-        let allowed = service(AuthorizationDecision::Allow);
-        ensure!(
-            !allowed
-                .navigation("tenant_a", "user_a", &context, "role")
-                .await?
-                .is_empty()
-        );
-        let denied = service(AuthorizationDecision::Deny);
-        ensure!(
-            denied
-                .navigation("tenant_a", "user_a", &context, "role")
-                .await?
-                .is_empty()
-        );
-        ensure!(
-            !denied
-                .navigation("tenant_a", "user_a", &context, "documents")
-                .await?
-                .is_empty()
-        );
-        let unavailable = service(AuthorizationDecision::Fail);
-        ensure!(
-            unavailable
-                .navigation("tenant_a", "user_a", &context, "role")
-                .await
-                .is_err()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn search_pages_resume_across_sources_and_reauthorize() -> Result<()>
-    {
-        let allowed = service(AuthorizationDecision::Allow);
-        let context = QueryContext::default();
-        let first = allowed
-            .global_search_page(
-                "tenant_a", "user_a", &context, "alpha", 1, None,
-            )
-            .await?;
-        ensure!(first.items.len() == 1);
-        ensure!(matches!(
-            first.items.first(),
-            Some(GlobalSearchHit::EntityState { .. })
-        ));
-        let cursor =
-            first.after.as_deref().context("Missing next search page")?;
-        let decoded: serde_json::Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor)?)?;
-        assert_eq!(decoded.get("phase"), Some(&serde_json::json!(1)));
-        let invalid = serde_json::json!({
-            "scope": decoded.get("scope").context("Missing cursor scope")?,
-            "phase": 3,
-            "offset": 0,
-        });
-        assert!(serde_json::from_value::<SearchCursor>(invalid).is_err());
-        let second = allowed
-            .global_search_page(
-                "tenant_a",
-                "user_a",
-                &context,
-                "alpha",
-                1,
-                Some(cursor),
-            )
-            .await?;
-        ensure!(matches!(
-            second.items.first(),
-            Some(GlobalSearchHit::Event { .. })
-        ));
-        let third = allowed
-            .global_search_page(
-                "tenant_a",
-                "user_a",
-                &context,
-                "alpha",
-                1,
-                second.after.as_deref(),
-            )
-            .await?;
-        ensure!(matches!(
-            third.items.first(),
-            Some(GlobalSearchHit::Embedding { .. })
-        ));
-        ensure!(third.after.is_none());
-        ensure!(
-            allowed
-                .global_search_page(
-                    "tenant_a",
-                    "other",
-                    &context,
-                    "alpha",
-                    1,
-                    Some(cursor)
-                )
-                .await
-                .is_err()
-        );
-        ensure!(
-            allowed
-                .global_search_page(
-                    "tenant_a",
-                    "user_a",
-                    &context,
-                    "changed",
-                    1,
-                    Some(cursor)
-                )
-                .await
-                .is_err()
-        );
-        let denied = service(AuthorizationDecision::Deny)
-            .global_search_page(
-                "tenant_a",
-                "user_a",
-                &context,
-                "alpha",
-                1,
-                Some(cursor),
-            )
-            .await?;
-        ensure!(denied.items.is_empty());
-        ensure!(denied.after.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn parse_global_query_extracts_tokens_conservatively() {
-        let p = parse_global_query(
-            "entity_id:e1 event:trigger modality:vision hello world",
-        );
-        assert_eq!(p.entity_id, Some("e1"));
-        assert_eq!(p.event_type, Some("trigger"));
-        assert_eq!(p.modality, Some("vision"));
-        assert_eq!(p.free_text, "hello world");
-    }
-
-    #[test]
-    fn parse_global_query_plain_text() {
-        let p = parse_global_query("hello");
-        assert_eq!(p.free_text, "hello");
-        assert_eq!(p.entity_id, None);
-    }
-
-    #[test]
-    fn structured_search_requires_a_retrieval_constraint() {
-        assert!(StructuredSearchQuery::default().normalized().is_err());
-        assert!(
-            StructuredSearchQuery {
-                modality: Some("vision"),
-                ..StructuredSearchQuery::default()
-            }
-            .normalized()
-            .is_err()
-        );
-        let query = StructuredSearchQuery {
-            entity_id: Some(" entity-1 "),
-            ..StructuredSearchQuery::default()
-        }
-        .normalized();
-        assert!(matches!(
-            query,
-            Ok(StructuredSearchQuery {
-                entity_id: Some("entity-1"),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn token_only_global_query_does_not_embed_filter_syntax() {
-        let parsed = parse_global_query("event:trigger modality:vision");
-        assert_eq!(parsed.free_text, "");
-        assert_eq!(parsed.event_type, Some("trigger"));
-        assert_eq!(parsed.modality, Some("vision"));
-    }
-
-    #[test]
-    fn parse_global_query_removes_filters_after_free_text() {
-        let p = parse_global_query(
-            "hello world entity_id:e1 event:trigger modality:vision",
-        );
-        assert_eq!(p.entity_id, Some("e1"));
-        assert_eq!(p.event_type, Some("trigger"));
-        assert_eq!(p.modality, Some("vision"));
-        assert_eq!(p.free_text, "hello world");
-    }
-
-    #[tokio::test]
-    async fn structured_and_explicit_search_filter_every_result() -> Result<()>
-    {
-        let context = QueryContext::default();
-        let allowed = service(AuthorizationDecision::Allow);
-        let hits = allowed
-            .structured_search(
-                "tenant_a",
-                "user_a",
-                &context,
-                StructuredSearchQuery {
-                    text: Some("alpha"),
-                    ..StructuredSearchQuery::default()
-                },
-                10,
-            )
-            .await?;
-        ensure!(hits.len() == 3);
-        let embeddings = allowed
-            .search_embeddings_explicit(
-                "tenant_a",
-                "user_a",
-                &context,
-                "alpha",
-                Some("text"),
-                10,
-            )
-            .await?;
-        ensure!(matches!(embeddings.as_slice(), [embedding]
-                if embedding.metadata == serde_json::json!({"source": "verified", "event_id": "event-1"})));
-
-        let events = allowed
-            .search_events_explicit(
-                "tenant_a",
-                "user_a",
-                &context,
-                Some("changed"),
-                None,
-                10,
-            )
-            .await?;
-        ensure!(matches!(events.as_slice(), [event]
-                if event.properties == serde_json::json!({"value": 2})));
-
-        let denied = service(AuthorizationDecision::Deny);
-        ensure!(
-            denied
-                .global_search("tenant_a", "user_a", &context, "alpha", 10)
-                .await?
-                .is_empty()
-        );
-        let unavailable = service(AuthorizationDecision::Fail);
-        ensure!(
-            unavailable
-                .global_search("tenant_a", "user_a", &context, "alpha", 10)
-                .await
-                .is_err()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn shared_entity_visibility_never_exposes_foreign_event_evidence()
-    -> Result<()> {
-        let service = SearchService::new(
-            Arc::new(MemoryStates),
-            Arc::new(MemorySearch),
-            Arc::new(MemoryEmbedding),
-            Arc::new(EntityOnlyAuthorization),
-        );
-        let context = QueryContext::default();
-        let hits = service
-            .structured_search(
-                "tenant_a",
-                "steward",
-                &context,
-                StructuredSearchQuery {
-                    text: Some("alpha"),
-                    ..StructuredSearchQuery::default()
-                },
-                10,
-            )
-            .await?;
-        ensure!(hits.is_empty(), "foreign event evidence leaked in search");
-        ensure!(
-            service
-                .search_embeddings_explicit(
-                    "tenant_a", "steward", &context, "alpha", None, 10,
-                )
-                .await?
-                .is_empty()
-        );
-        Ok(())
-    }
-}
+#[path = "../../../../tests/support/search/fixtures.rs"]
+mod tests;

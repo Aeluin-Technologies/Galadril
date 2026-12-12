@@ -117,10 +117,19 @@ impl SearchService {
                 query.is_none_or(|text| text.len() <= 2048),
             "Invalid evidence bounds"
         );
+        let profile = if query.is_some() {
+            self.evidence_profile(tenant, user, context).await?
+        } else {
+            None
+        };
         let scope = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
-                tenant, user, &filter, query
+                tenant,
+                user,
+                &filter,
+                query,
+                profile.as_ref().map(|p| p.space_id())
             ))?)
         );
         let mut offset = match after {
@@ -202,7 +211,10 @@ impl SearchService {
         }
         let mut engine = "chronology".to_owned();
         let mut warnings = Vec::new();
-        if let Some(query) = query &&
+        if query.is_some() && profile.is_none() {
+            warnings.push("embeddings_unavailable".into());
+        }
+        if let (Some(query), Some(profile)) = (query, profile.as_ref()) &&
             !items.is_empty()
         {
             let agent = self
@@ -240,6 +252,7 @@ impl SearchService {
                 "passages": passages,
                 "facts": facts,
                 "strategy": "hipporag2",
+                "embedding_profile": profile,
                 "min_relevance": 0,
             });
             let ranked: Ranking = serde_json::from_value(
@@ -267,13 +280,14 @@ impl SearchService {
                     current.push(row);
                 }
             }
+            self.approved(tenant, user, context, profile).await?;
             items = current;
         }
         tracing::debug!(
             event.name = "evidence.query.completed",
             returned = items.len(),
             scanned,
-            ranked = query.is_some()
+            ranked = profile.is_some()
         );
         let after = if exhausted || offset > 1_000_000 {
             None

@@ -50,7 +50,6 @@ use crate::adapters::outbound::database::search::PgSearchStore;
 use crate::adapters::outbound::database::sso::PgSsoStore;
 use crate::adapters::outbound::database::user_directory::PgUserDirectory;
 use crate::adapters::outbound::document_compiler::CompilerClient;
-use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
 use crate::adapters::outbound::polis::PolisBroker;
 use crate::adapters::outbound::registry::RegistryStore;
 use crate::adapters::outbound::scribe::ScribeAgent;
@@ -539,6 +538,9 @@ async fn build_services(
         )),
     );
     let executable_catalog = Arc::new(registry_client.clone());
+    let profiles: Arc<
+        dyn crate::application::ports::embedding_profiles::EmbeddingProfiles,
+    > = Arc::new(registry_client.clone());
     let mcp_authority = startup.registry_mcp_enabled.then(|| {
         Arc::new(
             crate::adapters::outbound::registry_mcp::RegistryMcpAuthority::new(
@@ -559,11 +561,10 @@ async fn build_services(
     );
 
     let search_store = Arc::new(PgSearchStore::new(database.clone()));
-    let embedder = Arc::new(FakeEmbeddingGenerator::new());
     let search = Arc::new(SearchService::new(
         state_store,
         search_store,
-        embedder,
+        Arc::clone(&profiles),
         Arc::clone(&authorization),
     ));
 
@@ -647,6 +648,7 @@ async fn build_services(
             Arc::clone(&scribe),
             s3.clone(),
             Arc::clone(&authorization),
+            Arc::clone(&profiles),
         ),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));

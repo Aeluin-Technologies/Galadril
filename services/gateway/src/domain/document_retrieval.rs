@@ -30,6 +30,10 @@ pub enum SearchMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchParameters {
     pub query: String,
+    /// Optional exact Registry space selector. The selection grants no
+    /// access.
+    #[serde(default)]
+    pub embedding_profile: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
@@ -119,6 +123,13 @@ impl TryFrom<SearchParameters> for SearchInput {
                 input.file_ids.len() <= 128 &&
                 input.mime_types.len() <= 16,
             "Document query exceeds limit"
+        );
+        ensure!(
+            input
+                .embedding_profile
+                .as_deref()
+                .is_none_or(|id| identifier(id, 64)),
+            "Invalid document embedding profile"
         );
         ensure!(
             input
@@ -413,6 +424,8 @@ mod tests {
         assert_eq!(valid.parameters().limit, 8);
         for invalid in [
             json!({"query":"x","tenant":"another"}),
+            json!({"query":"x","embeddingProfile":"not-a-profile"}),
+            json!({"query":"x","embeddingProfile":"F".repeat(64)}),
             json!({"query":"x","limit":1000}),
             json!({"query":"x","fileIds":["../secret"]}),
             json!({"query":"x","minSimilarity":2.0}),

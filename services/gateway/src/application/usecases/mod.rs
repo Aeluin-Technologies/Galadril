@@ -9,6 +9,7 @@ pub mod control_plane;
 pub mod conversations;
 mod document_scheduling;
 pub mod documents;
+pub(crate) mod embedding;
 pub mod evidence;
 pub(crate) mod executable_capabilities;
 pub mod explore;

@@ -10,7 +10,7 @@ pub mod conversation_agent;
 pub mod conversation_store;
 pub mod document_compiler;
 pub mod document_index;
-pub mod embedding_generator;
+pub mod embedding_profiles;
 pub mod entity_state_store;
 pub mod extension;
 pub mod federation;
