@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Semaphore;
 
-use super::{Artifact, DiskCache, Generation, ReadMetrics};
+use super::contract::Artifact;
+use super::{DiskCache, Generation, ReadMetrics};
 use crate::archive::RangeRequest;
 
 // Keep a complete supported range batch eligible for I/O while bounding the

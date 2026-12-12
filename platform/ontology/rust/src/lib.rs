@@ -55,6 +55,8 @@ pub mod authorization;
 pub mod export;
 
 pub mod checked;
+#[cfg(feature = "archive")]
+pub mod instance;
 #[forbid(clippy::missing_safety_doc)]
 pub mod validation;
 

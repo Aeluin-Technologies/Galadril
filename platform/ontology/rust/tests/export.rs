@@ -252,9 +252,19 @@ async fn archived_descriptions_only_release_roles_with_named_type_approval()
         ["message"]
     );
 
+    assert_eq!(
+        reader
+            .describe_instance_checked(&projection, &runtime, &authority)
+            .await,
+        Err(ExportError::Unavailable)
+    );
     projection
         .definitions
         .insert(base::symbol(&project, "Document")?, selection("Document")?);
+    let complete = reader
+        .describe_instance_checked(&projection, &runtime, &authority)
+        .await?;
+    assert_eq!(complete.roles.len(), 2);
     let description = reader
         .describe_checked(&projection, &runtime, &authority)
         .await?;
@@ -384,6 +394,16 @@ async fn trusted_descriptions_distinguish_authority_outages_from_hidden_fields()
         )
         .await?;
     assert_eq!(visible.properties.len(), 1);
+    assert_eq!(
+        reader
+            .describe_instance_checked(
+                &projection,
+                &runtime,
+                &Rebac(AtomicBool::new(false))
+            )
+            .await,
+        Err(ExportError::Unavailable)
+    );
     assert!(
         visible
             .properties

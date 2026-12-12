@@ -30,4 +30,34 @@ fn independent_clearance_is_not_a_source(maximum: u8, destination: u8) {
     proof! { assert(low == Some(0)); assert(allowed); }
 }
 
+/// For a relation and its endpoint, even an independently authorized edge
+/// cannot release an endpoint above the sink or with a revoked obligation.
+#[verus_verify]
+fn relation_disclosure(
+    edge: u8,
+    endpoint: u8,
+    sink: u8,
+    edge_relationship: bool,
+    edge_policy: bool,
+    endpoint_relationship: bool,
+    endpoint_policy: bool,
+) {
+    let edge_flow = kernel::write_level(edge, sink);
+    let endpoint_flow = kernel::write_level(endpoint, sink);
+    let edge_ok =
+        kernel::obligations(edge_relationship, edge_policy, edge_flow);
+    let endpoint_ok = kernel::obligations(
+        endpoint_relationship,
+        endpoint_policy,
+        endpoint_flow,
+    );
+    let joined = kernel::join_level(edge, endpoint);
+    let release = edge_ok && endpoint_ok;
+    proof! {
+        assert(release ==> joined <= sink);
+        assert(release ==> edge_relationship && endpoint_relationship);
+        assert(release ==> edge_policy && endpoint_policy);
+    }
+}
+
 fn main() {}

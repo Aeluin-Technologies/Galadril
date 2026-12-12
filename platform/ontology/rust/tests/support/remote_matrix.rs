@@ -937,3 +937,62 @@ fn print_row(
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "starts pinned RustFS to verify immutable instance uploads"]
+async fn docker_instance_archive_retries_verify_the_entire_object()
+-> TestResult {
+    use galadril_ontology::archive::instances::{
+        ArchiveScope, InstanceArchive,
+    };
+    use galadril_ontology::archive::remote::instances::InstanceObjects;
+    use galadril_ontology::instance::{DefinitionPin, Instance, InstanceBody};
+
+    let storage = rustfs::start().await?;
+    let objects =
+        InstanceObjects::connect(storage.client.clone(), rustfs::BUCKET)
+            .await?;
+    let id = "e2c31fa8-0061-4419-aa21-ccb13c009bff".parse()?;
+    let scope = ArchiveScope {
+        tenant: TENANT.into(),
+        workspace: "workspace".into(),
+        installation: "installation".into(),
+        owner_id: "owner".into(),
+        capability_id: STREAM.into(),
+    };
+    let mut revision = Instance {
+        tenant_id: scope.tenant.clone(),
+        workspace_id: scope.workspace.clone(),
+        installation_id: scope.installation.clone(),
+        instance_id: "00000000-0000-4000-8000-000000000001".into(),
+        revision: 1,
+        definition: DefinitionPin {
+            ontology_id: STREAM.into(),
+            module_version: "1.0.0".into(),
+            source_revision: "a".repeat(40),
+            generation: "c".repeat(32),
+            sha256: "b".repeat(64),
+            symbol: "Item".into(),
+            kind: "entity".into(),
+        },
+        actor_id: scope.owner_id.clone(),
+        state: "active".into(),
+        body: InstanceBody::default(),
+    };
+
+    let first = InstanceArchive::revision(&scope, &revision)?;
+    objects.publish(id, &first).await?;
+    objects.publish(id, &first).await?;
+    assert_eq!(rustfs::object_keys(&storage.client).await?.len(), 1);
+    revision.revision += 1;
+    let other = InstanceArchive::revision(&scope, &revision)?;
+    assert!(matches!(
+        objects.publish(id, &other).await,
+        Err(RemoteError::Integrity)
+    ));
+    objects.publish(id, &first).await?;
+    objects.remove(id).await?;
+    objects.remove(id).await?;
+    assert!(rustfs::object_keys(&storage.client).await?.is_empty());
+    Ok(())
+}

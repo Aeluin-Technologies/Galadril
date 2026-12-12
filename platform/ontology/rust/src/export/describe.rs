@@ -91,7 +91,23 @@ impl<R: crate::archive::RangeReader + Sync> crate::archive::ArchiveReader<R> {
         runtime: &(impl TrustedRuntime + Sync),
         provider: &(impl PermissionProvider + Sync),
     ) -> Result<SymbolDescription, ExportError> {
-        describe(self, projection, runtime, provider).await
+        describe(self, projection, runtime, provider, false).await
+    }
+
+    /// Requires an entire entity or relation including every field and role.
+    /// Use for whole-record writes to prevent a filtered schema from silently
+    /// weakening constraints. Value permissions remain independent.
+    ///
+    /// # Errors
+    ///
+    /// Fails if any member is unavailable or the selection is incomplete.
+    pub async fn describe_instance_checked(
+        &self,
+        projection: &Projection,
+        runtime: &(impl TrustedRuntime + Sync),
+        provider: &(impl PermissionProvider + Sync),
+    ) -> Result<SymbolDescription, ExportError> {
+        describe(self, projection, runtime, provider, true).await
     }
 }
 
@@ -100,6 +116,7 @@ async fn describe(
     projection: &Projection,
     runtime: &(impl TrustedRuntime + Sync),
     provider: &(impl PermissionProvider + Sync),
+    complete: bool,
 ) -> Result<SymbolDescription, ExportError> {
     if projection.definitions.len() > MAX_DESCRIPTION_MEMBERS ||
         projection.root.fields.len() > MAX_DESCRIPTION_MEMBERS
@@ -118,7 +135,22 @@ async fn describe(
         },
     }
     let target = &projection.root.access.route.target;
-    match source.definition(owner_of(target)).await? {
+    let definition = source.definition(owner_of(target)).await?;
+    let counts = if complete {
+        if !matches!(target, Reference::Symbol(_)) {
+            return Err(ExportError::Unavailable);
+        }
+        Some(match &definition {
+            Definition::Entity { fields } => (fields.len(), 0),
+            Definition::Relation { fields, roles } => {
+                (fields.len(), roles.len())
+            },
+            _ => return Err(ExportError::Unsupported),
+        })
+    } else {
+        None
+    };
+    let description = match definition {
         Definition::Entity { fields } => {
             describe_record(
                 source,
@@ -196,7 +228,13 @@ async fn describe(
             .await
         },
         Definition::Unsupported => Err(ExportError::Unsupported),
+    }?;
+    if counts.is_some_and(|expected| {
+        expected != (description.properties.len(), description.roles.len())
+    }) {
+        return Err(ExportError::Unavailable);
     }
+    Ok(description)
 }
 
 fn owner_of(reference: &Reference) -> &SymbolRef {

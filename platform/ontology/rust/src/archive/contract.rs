@@ -1,20 +1,8 @@
-//! Authenticated local GOLC archives and permission-checked sparse lookup.
-
-mod container;
-mod reader;
-#[cfg(feature = "remote")]
-pub mod remote;
-#[cfg(feature = "parser")]
-mod writer;
+//! Shared GOLC identity, disclosure and serialization contracts.
 
 use std::{fmt, io};
 
-pub use reader::{ArchiveReader, LocalFile, RangeReader, RangeRequest};
-use serde::Deserialize;
-#[cfg(feature = "parser")]
-use serde::Serialize;
-#[cfg(feature = "parser")]
-pub use writer::{CompiledArchive, compile_archive};
+use serde::{Deserialize, Serialize};
 
 use crate::{Primitive, Reference, SymbolKind};
 
@@ -112,7 +100,6 @@ pub enum Direction {
     Dependency,
 }
 
-#[cfg(feature = "parser")]
 pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>, ArchiveError> {
     serde_json::to_vec(value).map_err(|_| ArchiveError::Encoding)
 }
