@@ -10,7 +10,6 @@ dependencies = [
     "galadril-inference",
     "galadril-ontology",
     "galadril-pipeline",
-    "galadril-plugins",
     "galadril-registry-api",
     "httpx>=0.28,<1",
     "regex>=2026.9.3",

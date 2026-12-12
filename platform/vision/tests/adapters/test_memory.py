@@ -89,8 +89,10 @@ def _memory_command(
                 "raw_payload": {
                     "content": content,
                     "metadata": {
-                        "sender": "alice@example.org",
-                        "subject": "Meeting",
+                        "evidence_v1": {
+                            "originator": "alice@example.org",
+                            "title": "Meeting",
+                        },
                     },
                 },
             }
@@ -293,12 +295,15 @@ def test_units_are_bounded_stable_and_tenant_qualified() -> None:
     raw: dict[str, JsonValue] = {
         "content": "Résumé " * 1000,
         "metadata": {
-            "subject": "Meeting",
-            "sender": "alice@example.org",
+            "evidence_v1": {
+                "title": "Meeting",
+                "originator": "alice@example.org",
+            },
             "password": "hidden",
         },
     }
     first = evidence_units("tenant_a", "record", raw)
+    assert "Meeting" in first[0]["text"] and "hidden" not in first[0]["text"]
     assert first == evidence_units("tenant_a", "record", raw)
     assert first[0]["id"] != evidence_units("tenant_b", "record", raw)[0]["id"]
     assert all(len(unit["text"]) <= 2048 for unit in first)

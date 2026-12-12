@@ -394,6 +394,7 @@ class TestTasksDatabasePipelines:
                 decision: ResolutionDecision,
                 observation_key: str,
                 spatial: SpatialEvidence | None = None,
+                effects: list[GolEffect] | None = None,
             ) -> None:
                 assert connection is not None
                 assert tenant_id == "acme"
@@ -694,9 +695,11 @@ class TestTasksDatabasePipelines:
                 },
                 "metadata": {
                     "source_kind": "email",
-                    "sender": "alice@example.org",
-                    "subject": "Meeting",
-                    "message_id": "<one@example.org>",
+                    "evidence_v1": {
+                        "originator": "alice@example.org",
+                        "title": "Meeting",
+                        "correlation_id": "<one@example.org>",
+                    },
                     "password": "must-never-index",
                 },
             }
@@ -789,7 +792,7 @@ class TestTasksDatabasePipelines:
             (vertex,) = vertices
             source_metadata = event.properties["source_metadata"]
             assert isinstance(source_metadata, dict)
-            assert source_metadata["sender"] == "alice@example.org"
+            assert source_metadata["originator"] == "alice@example.org"
             assert "password" not in source_metadata
 
             assert vertex.label == "Entity"

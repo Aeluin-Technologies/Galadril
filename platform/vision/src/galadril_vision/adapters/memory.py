@@ -135,7 +135,7 @@ def evidence_units(
     metadata = source_metadata(raw)
     headers = "\n".join(
         f"{key}: {metadata[key]}"
-        for key in ("subject", "sender", "recipients", "date")
+        for key in ("title", "originator", "participants", "occurred_at")
         if key in metadata
     )
     text = (headers + "\n\n" + content) if headers else content

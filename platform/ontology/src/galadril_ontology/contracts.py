@@ -168,9 +168,10 @@ class GolHandoff(Transport):
     command_id: UUID = Field(alias="commandId")
 
 
-class GolMailAttachment(Transport):
-    """Select one immutable attachment already bound into the admitted mail."""
+class GolRelatedResource(Transport):
+    """Select one immutable resource bound into the admitted primary."""
 
+    symbol: str = Field(min_length=1, max_length=512)
     index: int = Field(strict=True, ge=0, le=31)
     source_key: str = Field(
         alias="sourceKey", min_length=1, max_length=1024, repr=False
@@ -195,16 +196,16 @@ class GolEffect(Transport):
         default=None, alias="readFields", min_length=1, max_length=128
     )
 
-    mail_attachment: GolMailAttachment | None = Field(
-        default=None, alias="mailAttachment", repr=False
+    related_resource: GolRelatedResource | None = Field(
+        default=None, alias="relatedResource", repr=False
     )
 
     @model_validator(mode="after")
-    def mail_attachment_transfer(self) -> GolEffect:
+    def related_resource_transfer(self) -> GolEffect:
         """This selector cannot add authority to another kind of effect."""
-        if self.mail_attachment is not None and (
+        if self.related_resource is not None and (
             self.operation != "transfer"
-            or self.target != "documents.attachments::Attachment"
+            or self.target != self.related_resource.symbol
             or self.destination != "llm"
             or self.purpose != "extraction"
             or self.instance_id is not None
@@ -213,7 +214,7 @@ class GolEffect(Transport):
             or self.handoff is not None
             or self.read_fields is not None
         ):
-            raise ValueError("Invalid mail attachment transfer")
+            raise ValueError("Invalid related resource transfer")
         return self
 
     @field_validator("target")

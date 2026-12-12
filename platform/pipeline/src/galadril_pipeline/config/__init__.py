@@ -11,7 +11,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     StringConstraints,
+    TypeAdapter,
     model_validator,
 )
 
@@ -153,17 +155,19 @@ class StepParams(BaseModel):
         return self
 
 
+_SOURCE_PARAMETERS = TypeAdapter(dict[str, JsonValue])
+
+
 class Source(BaseModel):
     """Schema validation for data ingestion sources."""
 
     model_config = ConfigDict(
         strict=False,
         frozen=True,
-        extra="ignore",
+        extra="allow",
     )
 
     id: CleanStr = Field(description="Unique identifier for the data source.")
-    account_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
     topic: CleanStr = Field(
         description="Target Kafka topic to listen for incoming events.",
         default="raw",
@@ -186,6 +190,13 @@ class Source(BaseModel):
     content_types: tuple[
         Annotated[str, Field(min_length=3, max_length=128)], ...
     ] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def validate_source_parameters(self) -> Source:
+        """Limit capability-specific source parameters to JSON values."""
+        if self.model_extra:
+            _SOURCE_PARAMETERS.validate_python(self.model_extra, strict=True)
+        return self
 
 
 class PipelineStep(BaseModel):

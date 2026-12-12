@@ -137,7 +137,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.worker_key_path = Path(directory.name) / "worker-key"
         self.worker_key_path.write_bytes(b"t" * 32)
 
-    async def test_mail_attachment_uses_its_exact_private_transfer_wire(
+    async def test_related_resource_uses_its_exact_private_transfer_wire(
         self,
     ) -> None:
         sent: list[dict[str, JsonValue]] = []
@@ -150,16 +150,17 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             )
 
         reference: dict[str, JsonValue] = {
+            "symbol": "samples.files::Report",
             "index": 1,
             "sourceKey": "tenant-a/raw/email/immutable/attachment",
             "sha256": "a" * 64,
         }
         wire: dict[str, JsonValue] = {
             "operation": "transfer",
-            "target": "documents.attachments::Attachment",
+            "target": "samples.files::Report",
             "destination": "llm",
             "purpose": "extraction",
-            "mailAttachment": reference,
+            "relatedResource": reference,
         }
         effect = GolEffect.model_validate(wire)
         remote = RemoteEffect()
@@ -200,8 +201,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             {**wire, "destination": "kafka"},
             {**wire, "purpose": "pipeline_dispatch"},
             {**wire, "receipt": "some-other-value"},
-            {**wire, "mailAttachment": {**reference, "index": True}},
-            {**wire, "mailAttachment": {**reference, "sha256": "f" * 63}},
+            {**wire, "relatedResource": {**reference, "index": True}},
+            {**wire, "relatedResource": {**reference, "sha256": "f" * 63}},
         ):
             with self.assertRaises(ValidationError):
                 GolEffect.model_validate(invalid)

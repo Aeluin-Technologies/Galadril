@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
@@ -210,11 +211,14 @@ class ConnectorsConfig(BaseModel):
         return value.rstrip("/")
 
 
+_SOURCE_PARAMETERS = TypeAdapter(dict[str, JsonValue])
+
+
 class SourceConfig(BaseModel):
     """Metadata configurations referencing processing ingress channels."""
 
     id: str
-    account_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    model_config = ConfigDict(extra="allow")
     topic: str
     match_pattern: str
     schema_path: str
@@ -224,6 +228,13 @@ class SourceConfig(BaseModel):
     source_kind: str = "object_store"
     group_id: str | None = None
     content_types: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_source_parameters(self) -> SourceConfig:
+        """Limit capability-specific source parameters to JSON values."""
+        if self.model_extra:
+            _SOURCE_PARAMETERS.validate_python(self.model_extra, strict=True)
+        return self
 
 
 class PipelineStepConfig(BaseModel):

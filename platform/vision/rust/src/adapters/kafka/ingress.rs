@@ -51,7 +51,6 @@ const SCHEMA_TIMEOUT: Duration = Duration::from_secs(5);
 const PACKAGED_AVRO: &[&str] = &[
     "audio.avsc",
     "document.avsc",
-    "email.avsc",
     "image.avsc",
     "sensor.avsc",
     "text.avsc",

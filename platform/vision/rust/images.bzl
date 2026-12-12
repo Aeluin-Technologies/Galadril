@@ -76,6 +76,7 @@ def vision_images():
 
         oci_image(
             name = profile + "_linux",
+            visibility = ["//tests/architecture:__pkg__"],
             base = "@distroless_cc" if child == None else "@bristroless_python",
             cmd = ["/etc/galadril/vision.json"],
             entrypoint = ["/usr/local/bin/worker"],
