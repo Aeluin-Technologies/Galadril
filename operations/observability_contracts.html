@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-411b7699.js";
+            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-ac4a09cc.js"></script>
+        <script src="../toc-6c991cad.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -294,7 +294,7 @@ test stages and validates one such registry and rejects a conflicting name.</p>
 <tr><td>Registry and GOL</td><td>Registry uses hand-authored tracing around compilation and publication in <code>platform/registry/src/gol_service.rs</code> and <code>composition.rs</code>. Private GOL HTTP responses previously dropped occurrence identity. The private adapter now returns an explicit code and UUID. Public GraphQL administration and pipeline adapters still classify some legacy errors by message.</td></tr>
 <tr><td>Vision, Kafka and Ray</td><td>FastStream extracts context and dispatch injects it into Ray. Actor status and logs previously attached raw exception text and dispatcher errors lost the identity. Actor, dispatcher and dead letter now carry structured failures. Workflow-configured names were removed from the migrated metric labels.</td></tr>
 <tr><td>IFC, LI-ESKG, Amarth and Scribe</td><td>The registry defines initial operation names. The database, causal and agent instrumentation has independent names today. Scribe uses both business spans and provider-specific metrics in <code>machine-learning/scribe/python/galadril_scribe</code>. Exact IFC classification and the wider adapter migration remain separate work.</td></tr>
-<tr><td>Plugins</td><td><code>plugins/src/galadril_plugins/telemetry.py</code> has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters.</td></tr>
+<tr><td>Plugins</td><td><code>platform/plugin_runtime/src/galadril_plugin_runtime/telemetry.py</code> has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters.</td></tr>
 <tr><td>TypeScript Studio</td><td>The server intentionally exports opt-in aggregate metrics. Generated operation/outcome values and the Collector allowlist remain bounded. Browser traces and identities stay outside that export.</td></tr>
 <tr><td>Audit and correlation</td><td>Existing authorization audit storage is separate from OTLP. Full IFC label and GOLC version capture is not wired across all services. The registry defines fields for subsequent audited integrations and the ordinary Collector excludes protected fields.</td></tr>
 </tbody>

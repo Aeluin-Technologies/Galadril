@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-411b7699.js";
+            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-ac4a09cc.js"></script>
+        <script src="../toc-6c991cad.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,63 +181,57 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="official-plugin-runtime-contract"><a class="header" href="#official-plugin-runtime-contract">Official plugin runtime contract</a></h1>
-<p>Official plugins are trusted, reviewed deployment code packaged from <code>plugins/</code>.
-Tenant pipeline definitions select capability IDs, never Python imports, service
-commands, credentials, or infrastructure endpoints. Discovery grants no authority
-to act on an external account. Third-party installation is outside this contract.</p>
-<p>At startup an immutable registry discovers packaged manifests, checks ownership,
-versions, dependencies and execution bindings, and rejects inconsistent bundles.
-Pipeline bindings create one handler per published tenant/pipeline/revision/step.
-Models and algorithms use the same execution port as built-in steps. Scribe
-adapts toolset factories and packaged Skills to its existing approval and
-capability-selection contracts. Public discovery contains metadata only.</p>
-<p><code>algorithm</code> steps select <code>capability_id</code>. Inference may select a model capability
-instead of a built-in model name. Native <code>route</code> steps select <code>routing: regex</code> or
-<code>routing: slm</code> without <code>capability_id</code> and declare <code>branches</code>, mapping labels
-to immediate downstream step IDs. A handler returns <code>branch</code> alongside its
-payload. Only that branch advances. Unknown labels, empty branch maps, undeclared
-edges and destinations outside the immediate DAG are errors. The durable step
-result stores the decision; replays never ask a model to decide again.</p>
-<p>Ingestion remains tenant-bound. Source <code>group_id</code> and <code>content_types</code> are optional
-conjunctive filters applied to the storage event, in addition to <code>match_pattern</code>.
-They are independent of <code>source_kind</code> and MIME-derived modality. A mail connector
-writes <code>tenant/raw/email/...txt</code>; an email source can select group <code>email</code>, parser
-<code>text</code>, and source kind <code>email</code>, while the payload remains text. Different
-published pipelines may consume the same source. Ambiguous sources within one
-publication remain errors. Project identity is not inferred from event metadata.</p>
-<p>A plugin service is an independently deployed worker selected from its manifest,
-with a bounded cooperative shutdown lifecycle. Vision and Scribe never start arbitrary
-processes or receive a Docker socket. The deployment supplies account credentials,
-tenant, input group, storage permissions and OTLP settings. An IMAP worker must
-checkpoint only after confirmed ingestion, bound message size and poll batches,
-and use stable object identities for retries. Services are disabled unless
-explicitly deployed; discovering a plugin must not read or send emails.</p>
-<p>Regex routing compiles expressions once and bounds evaluation time and input size.
-SLM routing uses Scribe model aliases, structured labels, bounded fallback and a
-shared deadline. See <a href="pipeline_routing.html">Native pipeline branch routing</a>. Model output cannot add graph edges or authorize external actions.
-All extension calls participate in existing OTLP traces; telemetry contains IDs,
-outcomes and duration, never message bodies, tool arguments or account secrets.</p>
-<p>The editor reads the authenticated live capability catalog and pins selected
-plugin versions in sources and steps. Gateway validates parameters and deployed
-versions on composition, creation, update and publication; unavailable versions
-fail closed. JSON Schema validation uses normalized source defaults consistently
-before and after Vision loads a published revision. Ordinary parameter schemas
-apply to plugin parameters, excluding engine-owned scheduling/retry fields.</p>
-<p>Scribe model factories return native PydanticAI models with provider metadata.
-Their capability IDs become Scribe aliases, selectable in conversations,
-document extraction and native SLM routes. A removed alias follows the route’s
-configured fallback policy. Model capabilities are distinct from selectable
-tools and Skills.</p>
-<p>The plugin package provides an authorized ingestion client and an explicit
-worker deployment renderer for Kubernetes and Compose. Ingestion obtains a
-scoped staging upload and finalizes through Gateway before returning a receipt.
-Shared HTTP credentials never accompany a presigned storage upload. Delivery has
-bounded payload/response sizes and a total deadline; it does not automatically
-retry mutations with an uncertain outcome. Image publication includes an amd64
-and arm64 plugin worker, while services remain opt-in. The
-<a href="../operations/utils_email.html">utils email service</a> supplies authorized mail
-collection, Scribe drafts and controlled delivery. <code>law</code> business features remain
-deferred.</p>
+<p>Galadril’s public contracts are shared by all plugins. The official Law and
+Utils implementations are independent Python distributions. Deploy each
+reviewed artifact only to the hosts that use it. Core Gateway, Registry,
+Intake, Vision, Scribe, Workspace MCP and Studio builds do not need either
+distribution.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Distribution</th><th>Contents</th><th>Deployment</th></tr>
+</thead>
+<tbody>
+<tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
+<tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
+<tr><td><code>galadril-plugin-law</code></td><td>Legal ontology packages, Skills and contexts, templates, legal MCP provider and ChatGPT client packaging.</td><td>Load the reviewed package in the chosen host. The separately published Law MCP image layers the provider on Workspace MCP.</td></tr>
+<tr><td><code>galadril-plugin-utils</code></td><td>Mail ingestion, mailbox management, mail record schema and GOL modules. Its manifest supplies declarative Studio settings.</td><td>Deploy the opt-in worker and its descriptor/schema mounts. Approve the frontend descriptor with the source release and activate it per tenant.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The runtime discovers installed manifests, validates namespaced ownership and
+exact versions, and resolves declared dependencies. Public discovery exposes
+metadata. Factory loading stays inside the declared package namespace. Set
+<code>GALADRIL_PLUGIN_ALLOWLIST</code> if a host should select a specific set of
+installed packages. Explicitly listing an absent package fails configuration.</p>
+<p>The pipeline editor reads the authenticated live catalogue and pins selected
+capability versions in sources and steps. Gateway validates normalized
+parameters and current activation on composition, creation, update and
+publication. An <code>algorithm</code> step selects a capability by ID. An inference
+step may select a registered model in place of a built-in model name.
+Scribe model factories provide a model and provider metadata. Their
+capability IDs serve as aliases for compatible operations.</p>
+<p>Native <code>route</code> steps select regex or SLM routing. The <code>branches</code> map connects
+declared labels to immediate downstream step IDs, and the durable step result
+stores the selected branch. A model cannot add a DAG edge or authorize an
+effect. See <a href="pipeline_routing.html">native pipeline branch routing</a>.</p>
+<p>Ingestion validates tenant ownership and source provenance. Selectors can
+combine group, MIME type and object-name pattern. The source schema and
+parser are versioned separately from MIME. One storage event can match
+sources in multiple authorized publications. Ambiguous source matches
+within one publication fail closed.</p>
+<p>A plugin worker is a separately deployed process with bounded cooperative
+shutdown. Its operator supplies workload identity, credential storage, group,
+network policy and resource budgets. The ingestion client obtains an
+owner-scoped staging upload and finalizes it through Gateway before
+acknowledging a durable checkpoint. Credentials for Gateway stay off
+presigned storage uploads. A worker should reconcile ambiguous mutation
+outcomes before retrying.</p>
+<p><a href="../operations/utils_email.html">Utils installation</a> documents read-only mailbox
+collection and the authorized configuration UI. Historical mail resources
+continue to follow their existing access and retention rules. The
+<a href="galadril_plugin_api.html">Plugin API</a> documents release activation, application
+extension contracts and declarative Studio contributions.</p>
 
                     </main>
 
@@ -247,7 +241,7 @@ deferred.</p>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../architecture/pipeline_routing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../architecture/plugin_extensibility.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -261,7 +255,7 @@ deferred.</p>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../architecture/pipeline_routing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../architecture/plugin_extensibility.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

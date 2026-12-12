@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-411b7699.js";
+            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-ac4a09cc.js"></script>
+        <script src="../toc-6c991cad.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,56 +181,121 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="read-only-mail-ingestion"><a class="header" href="#read-only-mail-ingestion">Read-only Mail ingestion</a></h1>
-<p>The Utils plugin collects messages and attachments from IMAP mailboxes. It
-publishes the <code>communication.mail</code> ontology package and the
-<code>utils.input.email</code> pipeline source. Thread analysis, reply generation, SMTP
-sending, tracking and interactive Mail tools are deferred. Historical data and
-ontology revisions remain subject to the existing access rules.</p>
-<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
+<p>The optional Utils plugin collects messages and attachments from IMAP.
+Its <code>utils.input.email</code> release owns the <code>communication.mail</code> ontology,
+the versioned email record and the declarative mailbox settings. The
+standard Studio image serves every tenant. The mailbox interface appears
+when Gateway authorizes the active release for the current user.</p>
+<h2 id="approve-and-install"><a class="header" href="#approve-and-install">Approve and install</a></h2>
 <ol>
-<li>In <strong>User settings → Email</strong> (<code>/settings/user#email</code>), add an account. Use
-a provider-supported password, app password or OAuth consent. SMTP settings
-are optional. The connection test verifies IMAP access.</li>
-<li>Select the folders to collect and choose either all available messages or
-new messages only. The IMAP worker opens folders read-only and uses <code>BODY.PEEK</code>
-so that collection leaves message flags unchanged. Removing a local
-connection leaves the provider’s messages in place.</li>
-<li>In Pipelines, add <strong>Read incoming emails</strong>, select the connection and publish
-the pipeline. The connector uses the JSON parser with the versioned
-<code>schemas/avro/email.avsc</code> schema. Enable ingestion for the mailbox.</li>
+<li>Build the Utils worker image on BuildBuddy. Pin the reviewed image by digest.</li>
+<li>Generate and review the Registry catalogue. The release includes the source
+artifact digest, its self-contained Avro schema, the declarative Studio
+descriptor and the operator-reviewed marketplace metadata.</li>
+<li>Apply the Utils deployment overlay and reload the operator catalogue in
+Registry. A tenant administrator reviews the marketplace entry and confirms
+activation of the exact approved release. The activation uses the existing
+<code>setExecutableCapabilityActivation</code> operation. Subsequent changes use the
+current activation revision.</li>
+<li>Verify the mailbox panel from an authorized user session. Deactivation
+withdraws discovery and denies new operations without changing historical
+records or deleting connections.</li>
 </ol>
-<p>The first observed UID boundary determines which messages are historical. A
-change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
-historical ingestion to include messages collected before the initial boundary.
-The worker finalizes any authorized attachment uploads before publishing the
-canonical message envelope. Use the Intake and pipeline status to verify Kafka
-delivery and downstream persistence separately from mailbox synchronization.</p>
-<h2 id="access-and-credentials"><a class="header" href="#access-and-credentials">Access and credentials</a></h2>
-<p>Pipeline visibility grants no access to a mailbox. The connection owner grants
-access to active users of the same tenant. Gateway checks live identity and
-source authorization before accepting uploads. Stored mailbox credentials are
-write-only and do not enter pipeline definitions. Only the worker receives its
-mailbox encryption keyring. Gateway and Scribe use the private service key for
-requests that require it, including Scribe’s authenticated ingestion parser.</p>
-<p>IMAP requires verified TLS and validates the endpoint against the operator’s
-network policy before connecting. Google OAuth uses the provider’s IMAP mail
-scope. Microsoft uses delegated IMAP and offline access. Configure a confidential
-provider application with the exact public redirect URI
-<code>https://&lt;dashboard-host&gt;/settings/email</code>. The deployment stores <code>client_id</code>,
-<code>client_secret</code> and <code>redirect_uri</code> in a private <code>UTILS_OAUTH_CLIENTS_FILE</code>.
-Gmail without an OAuth application may require an app password, subject to the
-account and organization policies.</p>
-<h2 id="provision-the-worker"><a class="header" href="#provision-the-worker">Provision the worker</a></h2>
-<p>Generate private worker configuration once.</p>
-<pre><code class="language-sh">bazel run //plugins:utils_init -- /absolute/private/utils-email
+<p>Generate the full Registry catalogue from the reviewed image digest. Set
+<code>UTILS_WORKER_DIGEST</code> to the OCI manifest digest including its <code>sha256:</code>
+prefix. Omit <code>--existing-catalog</code> when provisioning an empty catalogue.</p>
+<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/approval.py \
+  --image-digest "$UTILS_WORKER_DIGEST" \
+  --existing-catalog &lt; /operator/executable-capabilities.json \
+  &gt; /release/executable-capabilities.json
 </code></pre>
-<p>Keep the service key and encryption keyring private, owned by worker UID/GID
-1000 and mounted read-only. Configure a separate persistent data directory for
-the mailbox database. The standard Compose setup includes the Utils worker on
-loopback with no public port. See the <a href="../../../infrastructure/dev/README.html">local CLI guide</a>.</p>
-<p>The Kubernetes base expects <code>utils-email-private</code> for worker secrets and
-<code>utils-email-service-key</code> for the scoped service key. Bind the reviewed image by
-digest. Place non-secret configuration in the <code>utils-email-settings</code> ConfigMap.</p>
+<p>Review the generated JSON before installation. If an already approved version
+needs a different artifact or descriptor, publish a new release. Saved pipeline
+and ontology revisions retain their history. To move a pipeline from an
+unmanaged source to the approved Utils release, save and explicitly publish
+a new revision with the active source selected. An older publication keeps
+its original release reference and may fail current admission checks.</p>
+<p>The Compose overlay is <code>infrastructure/docker/utils-email.yaml</code>. Set
+<code>GALADRIL_EXECUTABLE_CAPABILITY_CATALOG</code> to the approved Registry catalogue,
+<code>GALADRIL_EXTENSION_SERVICES_FILE</code> to the operator-owned Gateway bridge
+file and <code>GALADRIL_UTILS_IMAGE</code> to the worker image reference.</p>
+<p>For Kubernetes, use <code>plugins/utils/deploy</code>. Supply the
+<code>galadril-executable-capabilities</code> ConfigMap with the
+<code>executable-capabilities.json</code> key and the <code>galadril-extension-services</code>
+ConfigMap with the <code>extension-services.json</code> key. The plugin descriptor and
+Avro schema mounts belong to the overlay. Keep the worker disabled until its
+credentials and activation are in place. Recreate or roll Registry and
+Gateway after replacing their startup configuration.</p>
+<h2 id="scope-the-callback-identity"><a class="header" href="#scope-the-callback-identity">Scope the callback identity</a></h2>
+<p>The bridge file is a versioned operator allowlist. Gateway reads it from
+<code>EXTENSION_SERVICES_FILE</code>. Each entry pins the endpoint, credential file,
+capability, version, resource, input group, issuer and callback actor.
+An empty services list leaves the private bridge disabled. Review every
+action when deploying a new version. Studio can request only the subset
+in <code>read_actions</code> automatically when mounting a view. A missing grant
+hides the affected release. The service must still check the authenticated
+caller’s rights for each account and operation.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "services": [
+    {
+      "url": "http://127.0.0.1:8095",
+      "key_slot": 0,
+      "binding": {
+        "protocol": 1,
+        "capability": "utils.input.email",
+        "version": "1.0.0",
+        "resource": "mailbox",
+        "group": "email",
+        "issuer": "service:utils",
+        "read_actions": ["consent_providers", "resource_options", "settings_accounts", "settings_account_grants"],
+        "allowed_actions": [
+          "consent_providers",
+          "consent_begin",
+          "consent_complete",
+          "resource_options",
+          "settings_accounts",
+          "settings_discover",
+          "settings_validate",
+          "settings_create",
+          "settings_update_identity",
+          "settings_update_servers",
+          "settings_update_collection",
+          "settings_rotate",
+          "settings_test",
+          "settings_sync",
+          "settings_reveal_login",
+          "settings_account_grants",
+          "settings_grant",
+          "settings_delete"
+        ],
+        "actor": { "tenant": "configured-tenant", "user": "configured-user" }
+      }
+    }
+  ]
+}
+</code></pre>
+<p>This example uses the Compose endpoint and mount path. The Kubernetes overlay
+uses the service URL <code>http://utils-email:8095</code>. Replace each former <code>key_file</code>
+with a numeric <code>key_slot</code> from 0 through 31. Mount its key read-only at
+<code>/run/galadril-extension-keys/&lt;slot&gt;/service-key</code> in Gateway and set
+<code>EXTENSION_SERVICE_ORIGIN_&lt;slot&gt;</code> independently to the exact approved URL.
+Both overlays provision slot 0. Keep the parent directories operator-owned. The bridge credential selects a single
+configured callback identity. The actor must be a live tenant member with
+the intended ingestion permissions. Align the worker’s ingestion configuration
+with that actor. Gateway rejects a callback for any other principal. Studio
+actions use the authenticated user and the bridge selected for the exact
+tenant and release. The worker checks account permissions.</p>
+<p>Generate the private worker configuration once with <code>//plugins:utils_init</code>
+in an authorized environment. Keep the service key and encryption keyring
+private and mount them read-only with access limited to the intended service
+identity. Give mailbox SQLite a separate persistent data directory.</p>
+<p>The Kubernetes overlay uses <code>utils-email-private</code> for worker secrets and
+<code>utils-email-service-key</code> for the scoped service key. Gateway and Scribe
+receive the service key for the private bridge callbacks and document parser.
+Only the worker receives its mailbox encryption keyring. The current secret
+store remains in the worker. A future vault integration can preserve the
+credential input and authorization boundaries defined here.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -241,7 +306,7 @@ digest. Place non-secret configuration in the <code>utils-email-settings</code> 
 <tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
 <tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
 <tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
-<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe ingestion parser</td></tr>
+<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe document parser</td></tr>
 <tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application settings</td></tr>
 <tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private tenant ingestion configuration</td></tr>
 <tr><td><code>UTILS_INGESTION_STORAGE_ORIGINS</code></td><td>Allowed origins for Gateway-issued storage uploads</td></tr>
@@ -249,8 +314,60 @@ digest. Place non-secret configuration in the <code>utils-email-settings</code> 
 </tbody>
 </table>
 </div>
-<p>See the <a href="../../plugins/email-pipelines.html">pipeline source contract</a> for mailbox
-selection, source publication and attachment provenance.</p>
+<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
+<ol>
+<li>Open <strong>Plugin catalog → Installed plugins → Utils → Open configuration</strong> and select <strong>Connect an email account</strong>.
+The wizard discovers candidate servers from the address, then lets you
+confirm the IMAP endpoint and optional SMTP settings. It validates the
+endpoints before the credential step. Enter a provider-supported password
+or app password in the Studio credential prompt, or use an OAuth consent
+option when the operator has configured it.</li>
+<li>Select the connection to configure identity, rotate credentials, test
+the connection or grant account access. Studio shows the actions allowed
+for that account. The worker rechecks those rights on every request.
+SMTP endpoint configuration supports connection settings. This release
+collects mail and attachments over IMAP.</li>
+<li>Select folders and choose either all available messages or new messages
+only. The worker opens folders read-only and uses <code>BODY.PEEK</code>. Removing a
+local connection leaves the provider’s messages in place.</li>
+<li>In Pipelines add <strong>Read incoming emails</strong>, select the connection, publish
+the pipeline and enable pipeline collection in the mailbox settings.</li>
+</ol>
+<p>Passwords and refresh tokens are write-only. The account audit records
+access to the username and authentication method. Pipeline definitions
+carry only the non-secret connection identifier. OAuth
+provider configuration stays in <code>UTILS_OAUTH_CLIENTS_FILE</code>. In Compose,
+set <code>GALADRIL_UTILS_OAUTH_CLIENTS_FILE</code> to the mounted container path, such as
+<code>/run/galadril-utils/oauth-clients.json</code>. In Kubernetes, mount the file in
+<code>utils-email-private</code> and set <code>UTILS_OAUTH_CLIENTS_FILE</code> in
+<code>utils-email-settings</code>, for example to <code>/run/utils-private/oauth-clients.json</code>.
+Register the exact redirect URI <code>https://&lt;dashboard-host&gt;/settings/email</code>
+on the provider application. To enable the trusted consent controls,
+set the public Studio runtime variable <code>NUXT_PUBLIC_EXTENSION_CONSENT</code>
+(in Kubernetes, the optional <code>galadril-studio-runtime</code> ConfigMap).
+Use the exact provider client ID and scope registered on the worker.</p>
+<pre><code class="language-json">[{"capabilityId":"utils.input.email","version":"1.0.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
+</code></pre>
+<p>Never include the private client secret. Without a matching pin Studio
+suppresses the provider controls. For Microsoft use <code>microsoft</code> and
+<code>offline_access https://outlook.office.com/IMAP.AccessAsUser.All</code>.
+Studio reconstructs the provider request, checks the single-use return
+against the tenant, user, entry and activation, and clears the query
+before submitting the code. IMAP requires verified TLS and validates the endpoint against
+the operator’s network policy. Google OAuth uses its IMAP mail scope.
+Microsoft uses delegated IMAP and offline access. Verify provider and
+organization requirements before adding an account.</p>
+<p>The first observed UID boundary determines which messages are historical.
+A change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
+historical ingestion to include messages collected before the initial boundary.
+The worker finalizes each authorized attachment before publishing the primary
+message envelope. Use Intake and pipeline status to verify Kafka delivery and
+downstream persistence separately from mailbox synchronization.</p>
+<p>When authorizing secondary document extraction, the operator must populate
+<code>related_resource_bindings</code> and <code>ingress_floors</code> in the Gateway GOL runtime
+profile for the exact tenant and group. The binding selects the trusted issuer
+<code>service:utils</code> and the approved target <code>documents.attachments::Attachment</code>.
+An absent binding fails closed. See the <a href="../../plugins/email-pipelines.html">pipeline source contract</a>.</p>
 
                     </main>
 

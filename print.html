@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-411b7699.js";
+            window.path_to_searchindex_js = "searchindex-1d70437b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-ac4a09cc.js"></script>
+        <script src="toc-6c991cad.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -695,8 +695,39 @@ alive for the duration of the native call.</p>
 Galadril. Unlike the pipeline, which is configured using YAML, Studio is
 configured via a user interface.</p>
 <p>Since data and user requirements vary, customization is key. Instead of
-providing fixed dashboards, Galadriel offers a suite of premade components,
+providing fixed dashboards, Galadril offers a suite of premade components,
 allowing you to assemble a dashboard that fits your exact needs.</p>
+<p>Studio discovers plugin UI from Gateway after authentication. The same image
+can show different authorized routes, settings panels and actions for two
+tenants. Registry activation and current user permissions determine the
+catalogue. Studio renders declarative descriptions with its own components
+and discards private data and mounted views when the session changes.
+See the <a href="#studio-extensions">Studio extension contract</a>.</p>
+<h2 id="plugin-catalog"><a class="header" href="#plugin-catalog">Plugin catalog</a></h2>
+<p>Open <strong>Plugin catalog</strong> from the navigation rail. Use <strong>Available plugins</strong>
+to compare publishers, versions and requested access. Switch between cards
+and a table or sort by name, publisher or category. Opening the product
+page reads its metadata without invoking the plugin.</p>
+<ol>
+<li>Select the version and review its dependencies. If the plugin requires
+inputs, fill them in or save a draft. Drafts last only for this catalog
+session. Review the proposed outputs and permissions before activating.</li>
+<li>Under <strong>Installed plugins</strong>, select a release to edit installation
+parameters, change version or deactivate it. Editing parameters keeps
+the installed version.</li>
+<li>Use <strong>Configuration</strong> on an active plugin to manage its resources. You
+can also find authorized configuration pages in the command bar. If
+the link is missing, check activation and your access to the resource.</li>
+</ol>
+<p><strong>Import a plugin</strong> submits a private ZIP for operator review. Under
+<strong>Available plugins</strong>, authorized managers can see pending submissions
+for their tenant, including the version and archive digest. There are no
+installation controls on a pending submission. Approval makes a release
+available to that tenant. Activation always requires a separate decision.
+Official releases published globally appear in every tenant’s catalog.
+Each tenant activates its own releases independently.
+See the <a href="#importing-a-package-for-review">package requirements</a>
+and <a href="#plugin-marketplace">marketplace contract</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="dashboard-builder"><a class="header" href="#dashboard-builder">Dashboard Builder</a></h1>
 <p>The <strong>Dashboard Builder</strong> is Galadril’s visual editor for composing monitoring
@@ -922,7 +953,7 @@ test stages and validates one such registry and rejects a conflicting name.</p>
 <tr><td>Registry and GOL</td><td>Registry uses hand-authored tracing around compilation and publication in <code>platform/registry/src/gol_service.rs</code> and <code>composition.rs</code>. Private GOL HTTP responses previously dropped occurrence identity. The private adapter now returns an explicit code and UUID. Public GraphQL administration and pipeline adapters still classify some legacy errors by message.</td></tr>
 <tr><td>Vision, Kafka and Ray</td><td>FastStream extracts context and dispatch injects it into Ray. Actor status and logs previously attached raw exception text and dispatcher errors lost the identity. Actor, dispatcher and dead letter now carry structured failures. Workflow-configured names were removed from the migrated metric labels.</td></tr>
 <tr><td>IFC, LI-ESKG, Amarth and Scribe</td><td>The registry defines initial operation names. The database, causal and agent instrumentation has independent names today. Scribe uses both business spans and provider-specific metrics in <code>machine-learning/scribe/python/galadril_scribe</code>. Exact IFC classification and the wider adapter migration remain separate work.</td></tr>
-<tr><td>Plugins</td><td><code>plugins/src/galadril_plugins/telemetry.py</code> has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters.</td></tr>
+<tr><td>Plugins</td><td><code>platform/plugin_runtime/src/galadril_plugin_runtime/telemetry.py</code> has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters.</td></tr>
 <tr><td>TypeScript Studio</td><td>The server intentionally exports opt-in aggregate metrics. Generated operation/outcome values and the Collector allowlist remain bounded. Browser traces and identities stay outside that export.</td></tr>
 <tr><td>Audit and correlation</td><td>Existing authorization audit storage is separate from OTLP. Full IFC label and GOLC version capture is not wired across all services. The registry defines fields for subsequent audited integrations and the ordinary Collector excludes protected fields.</td></tr>
 </tbody>
@@ -1890,56 +1921,121 @@ context is required. Docker tests use the existing BuildBuddy Firecracker
 execution profile in CI and the local Docker engine on macOS.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="read-only-mail-ingestion"><a class="header" href="#read-only-mail-ingestion">Read-only Mail ingestion</a></h1>
-<p>The Utils plugin collects messages and attachments from IMAP mailboxes. It
-publishes the <code>communication.mail</code> ontology package and the
-<code>utils.input.email</code> pipeline source. Thread analysis, reply generation, SMTP
-sending, tracking and interactive Mail tools are deferred. Historical data and
-ontology revisions remain subject to the existing access rules.</p>
-<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
+<p>The optional Utils plugin collects messages and attachments from IMAP.
+Its <code>utils.input.email</code> release owns the <code>communication.mail</code> ontology,
+the versioned email record and the declarative mailbox settings. The
+standard Studio image serves every tenant. The mailbox interface appears
+when Gateway authorizes the active release for the current user.</p>
+<h2 id="approve-and-install"><a class="header" href="#approve-and-install">Approve and install</a></h2>
 <ol>
-<li>In <strong>User settings → Email</strong> (<code>/settings/user#email</code>), add an account. Use
-a provider-supported password, app password or OAuth consent. SMTP settings
-are optional. The connection test verifies IMAP access.</li>
-<li>Select the folders to collect and choose either all available messages or
-new messages only. The IMAP worker opens folders read-only and uses <code>BODY.PEEK</code>
-so that collection leaves message flags unchanged. Removing a local
-connection leaves the provider’s messages in place.</li>
-<li>In Pipelines, add <strong>Read incoming emails</strong>, select the connection and publish
-the pipeline. The connector uses the JSON parser with the versioned
-<code>schemas/avro/email.avsc</code> schema. Enable ingestion for the mailbox.</li>
+<li>Build the Utils worker image on BuildBuddy. Pin the reviewed image by digest.</li>
+<li>Generate and review the Registry catalogue. The release includes the source
+artifact digest, its self-contained Avro schema, the declarative Studio
+descriptor and the operator-reviewed marketplace metadata.</li>
+<li>Apply the Utils deployment overlay and reload the operator catalogue in
+Registry. A tenant administrator reviews the marketplace entry and confirms
+activation of the exact approved release. The activation uses the existing
+<code>setExecutableCapabilityActivation</code> operation. Subsequent changes use the
+current activation revision.</li>
+<li>Verify the mailbox panel from an authorized user session. Deactivation
+withdraws discovery and denies new operations without changing historical
+records or deleting connections.</li>
 </ol>
-<p>The first observed UID boundary determines which messages are historical. A
-change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
-historical ingestion to include messages collected before the initial boundary.
-The worker finalizes any authorized attachment uploads before publishing the
-canonical message envelope. Use the Intake and pipeline status to verify Kafka
-delivery and downstream persistence separately from mailbox synchronization.</p>
-<h2 id="access-and-credentials"><a class="header" href="#access-and-credentials">Access and credentials</a></h2>
-<p>Pipeline visibility grants no access to a mailbox. The connection owner grants
-access to active users of the same tenant. Gateway checks live identity and
-source authorization before accepting uploads. Stored mailbox credentials are
-write-only and do not enter pipeline definitions. Only the worker receives its
-mailbox encryption keyring. Gateway and Scribe use the private service key for
-requests that require it, including Scribe’s authenticated ingestion parser.</p>
-<p>IMAP requires verified TLS and validates the endpoint against the operator’s
-network policy before connecting. Google OAuth uses the provider’s IMAP mail
-scope. Microsoft uses delegated IMAP and offline access. Configure a confidential
-provider application with the exact public redirect URI
-<code>https://&lt;dashboard-host&gt;/settings/email</code>. The deployment stores <code>client_id</code>,
-<code>client_secret</code> and <code>redirect_uri</code> in a private <code>UTILS_OAUTH_CLIENTS_FILE</code>.
-Gmail without an OAuth application may require an app password, subject to the
-account and organization policies.</p>
-<h2 id="provision-the-worker"><a class="header" href="#provision-the-worker">Provision the worker</a></h2>
-<p>Generate private worker configuration once.</p>
-<pre><code class="language-sh">bazel run //plugins:utils_init -- /absolute/private/utils-email
+<p>Generate the full Registry catalogue from the reviewed image digest. Set
+<code>UTILS_WORKER_DIGEST</code> to the OCI manifest digest including its <code>sha256:</code>
+prefix. Omit <code>--existing-catalog</code> when provisioning an empty catalogue.</p>
+<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/approval.py \
+  --image-digest "$UTILS_WORKER_DIGEST" \
+  --existing-catalog &lt; /operator/executable-capabilities.json \
+  &gt; /release/executable-capabilities.json
 </code></pre>
-<p>Keep the service key and encryption keyring private, owned by worker UID/GID
-1000 and mounted read-only. Configure a separate persistent data directory for
-the mailbox database. The standard Compose setup includes the Utils worker on
-loopback with no public port. See the <a href="../../infrastructure/dev/README.html">local CLI guide</a>.</p>
-<p>The Kubernetes base expects <code>utils-email-private</code> for worker secrets and
-<code>utils-email-service-key</code> for the scoped service key. Bind the reviewed image by
-digest. Place non-secret configuration in the <code>utils-email-settings</code> ConfigMap.</p>
+<p>Review the generated JSON before installation. If an already approved version
+needs a different artifact or descriptor, publish a new release. Saved pipeline
+and ontology revisions retain their history. To move a pipeline from an
+unmanaged source to the approved Utils release, save and explicitly publish
+a new revision with the active source selected. An older publication keeps
+its original release reference and may fail current admission checks.</p>
+<p>The Compose overlay is <code>infrastructure/docker/utils-email.yaml</code>. Set
+<code>GALADRIL_EXECUTABLE_CAPABILITY_CATALOG</code> to the approved Registry catalogue,
+<code>GALADRIL_EXTENSION_SERVICES_FILE</code> to the operator-owned Gateway bridge
+file and <code>GALADRIL_UTILS_IMAGE</code> to the worker image reference.</p>
+<p>For Kubernetes, use <code>plugins/utils/deploy</code>. Supply the
+<code>galadril-executable-capabilities</code> ConfigMap with the
+<code>executable-capabilities.json</code> key and the <code>galadril-extension-services</code>
+ConfigMap with the <code>extension-services.json</code> key. The plugin descriptor and
+Avro schema mounts belong to the overlay. Keep the worker disabled until its
+credentials and activation are in place. Recreate or roll Registry and
+Gateway after replacing their startup configuration.</p>
+<h2 id="scope-the-callback-identity"><a class="header" href="#scope-the-callback-identity">Scope the callback identity</a></h2>
+<p>The bridge file is a versioned operator allowlist. Gateway reads it from
+<code>EXTENSION_SERVICES_FILE</code>. Each entry pins the endpoint, credential file,
+capability, version, resource, input group, issuer and callback actor.
+An empty services list leaves the private bridge disabled. Review every
+action when deploying a new version. Studio can request only the subset
+in <code>read_actions</code> automatically when mounting a view. A missing grant
+hides the affected release. The service must still check the authenticated
+caller’s rights for each account and operation.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "services": [
+    {
+      "url": "http://127.0.0.1:8095",
+      "key_slot": 0,
+      "binding": {
+        "protocol": 1,
+        "capability": "utils.input.email",
+        "version": "1.0.0",
+        "resource": "mailbox",
+        "group": "email",
+        "issuer": "service:utils",
+        "read_actions": ["consent_providers", "resource_options", "settings_accounts", "settings_account_grants"],
+        "allowed_actions": [
+          "consent_providers",
+          "consent_begin",
+          "consent_complete",
+          "resource_options",
+          "settings_accounts",
+          "settings_discover",
+          "settings_validate",
+          "settings_create",
+          "settings_update_identity",
+          "settings_update_servers",
+          "settings_update_collection",
+          "settings_rotate",
+          "settings_test",
+          "settings_sync",
+          "settings_reveal_login",
+          "settings_account_grants",
+          "settings_grant",
+          "settings_delete"
+        ],
+        "actor": { "tenant": "configured-tenant", "user": "configured-user" }
+      }
+    }
+  ]
+}
+</code></pre>
+<p>This example uses the Compose endpoint and mount path. The Kubernetes overlay
+uses the service URL <code>http://utils-email:8095</code>. Replace each former <code>key_file</code>
+with a numeric <code>key_slot</code> from 0 through 31. Mount its key read-only at
+<code>/run/galadril-extension-keys/&lt;slot&gt;/service-key</code> in Gateway and set
+<code>EXTENSION_SERVICE_ORIGIN_&lt;slot&gt;</code> independently to the exact approved URL.
+Both overlays provision slot 0. Keep the parent directories operator-owned. The bridge credential selects a single
+configured callback identity. The actor must be a live tenant member with
+the intended ingestion permissions. Align the worker’s ingestion configuration
+with that actor. Gateway rejects a callback for any other principal. Studio
+actions use the authenticated user and the bridge selected for the exact
+tenant and release. The worker checks account permissions.</p>
+<p>Generate the private worker configuration once with <code>//plugins:utils_init</code>
+in an authorized environment. Keep the service key and encryption keyring
+private and mount them read-only with access limited to the intended service
+identity. Give mailbox SQLite a separate persistent data directory.</p>
+<p>The Kubernetes overlay uses <code>utils-email-private</code> for worker secrets and
+<code>utils-email-service-key</code> for the scoped service key. Gateway and Scribe
+receive the service key for the private bridge callbacks and document parser.
+Only the worker receives its mailbox encryption keyring. The current secret
+store remains in the worker. A future vault integration can preserve the
+credential input and authorization boundaries defined here.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1950,7 +2046,7 @@ digest. Place non-secret configuration in the <code>utils-email-settings</code> 
 <tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
 <tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
 <tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
-<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe ingestion parser</td></tr>
+<tr><td><code>UTILS_SCRIBE_URL</code></td><td>Private Scribe document parser</td></tr>
 <tr><td><code>UTILS_OAUTH_CLIENTS_FILE</code></td><td>Optional private provider application settings</td></tr>
 <tr><td><code>UTILS_INGESTION_FILE</code></td><td>Optional private tenant ingestion configuration</td></tr>
 <tr><td><code>UTILS_INGESTION_STORAGE_ORIGINS</code></td><td>Allowed origins for Gateway-issued storage uploads</td></tr>
@@ -1958,8 +2054,60 @@ digest. Place non-secret configuration in the <code>utils-email-settings</code> 
 </tbody>
 </table>
 </div>
-<p>See the <a href="../plugins/email-pipelines.html">pipeline source contract</a> for mailbox
-selection, source publication and attachment provenance.</p>
+<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
+<ol>
+<li>Open <strong>Plugin catalog → Installed plugins → Utils → Open configuration</strong> and select <strong>Connect an email account</strong>.
+The wizard discovers candidate servers from the address, then lets you
+confirm the IMAP endpoint and optional SMTP settings. It validates the
+endpoints before the credential step. Enter a provider-supported password
+or app password in the Studio credential prompt, or use an OAuth consent
+option when the operator has configured it.</li>
+<li>Select the connection to configure identity, rotate credentials, test
+the connection or grant account access. Studio shows the actions allowed
+for that account. The worker rechecks those rights on every request.
+SMTP endpoint configuration supports connection settings. This release
+collects mail and attachments over IMAP.</li>
+<li>Select folders and choose either all available messages or new messages
+only. The worker opens folders read-only and uses <code>BODY.PEEK</code>. Removing a
+local connection leaves the provider’s messages in place.</li>
+<li>In Pipelines add <strong>Read incoming emails</strong>, select the connection, publish
+the pipeline and enable pipeline collection in the mailbox settings.</li>
+</ol>
+<p>Passwords and refresh tokens are write-only. The account audit records
+access to the username and authentication method. Pipeline definitions
+carry only the non-secret connection identifier. OAuth
+provider configuration stays in <code>UTILS_OAUTH_CLIENTS_FILE</code>. In Compose,
+set <code>GALADRIL_UTILS_OAUTH_CLIENTS_FILE</code> to the mounted container path, such as
+<code>/run/galadril-utils/oauth-clients.json</code>. In Kubernetes, mount the file in
+<code>utils-email-private</code> and set <code>UTILS_OAUTH_CLIENTS_FILE</code> in
+<code>utils-email-settings</code>, for example to <code>/run/utils-private/oauth-clients.json</code>.
+Register the exact redirect URI <code>https://&lt;dashboard-host&gt;/settings/email</code>
+on the provider application. To enable the trusted consent controls,
+set the public Studio runtime variable <code>NUXT_PUBLIC_EXTENSION_CONSENT</code>
+(in Kubernetes, the optional <code>galadril-studio-runtime</code> ConfigMap).
+Use the exact provider client ID and scope registered on the worker.</p>
+<pre><code class="language-json">[{"capabilityId":"utils.input.email","version":"1.0.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
+</code></pre>
+<p>Never include the private client secret. Without a matching pin Studio
+suppresses the provider controls. For Microsoft use <code>microsoft</code> and
+<code>offline_access https://outlook.office.com/IMAP.AccessAsUser.All</code>.
+Studio reconstructs the provider request, checks the single-use return
+against the tenant, user, entry and activation, and clears the query
+before submitting the code. IMAP requires verified TLS and validates the endpoint against
+the operator’s network policy. Google OAuth uses its IMAP mail scope.
+Microsoft uses delegated IMAP and offline access. Verify provider and
+organization requirements before adding an account.</p>
+<p>The first observed UID boundary determines which messages are historical.
+A change in <code>UIDVALIDITY</code> opens a new collection window. Explicitly enable
+historical ingestion to include messages collected before the initial boundary.
+The worker finalizes each authorized attachment before publishing the primary
+message envelope. Use Intake and pipeline status to verify Kafka delivery and
+downstream persistence separately from mailbox synchronization.</p>
+<p>When authorizing secondary document extraction, the operator must populate
+<code>related_resource_bindings</code> and <code>ingress_floors</code> in the Gateway GOL runtime
+profile for the exact tenant and group. The binding selects the trusted issuer
+<code>service:utils</code> and the approved target <code>documents.attachments::Attachment</code>.
+An absent binding fails closed. See the <a href="../plugins/email-pipelines.html">pipeline source contract</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="internal-architecture"><a class="header" href="#internal-architecture">Internal Architecture</a></h1>
 <p>Galadril is divided into three distinct operational layers (Medaillon
@@ -2664,26 +2812,27 @@ The static team roster remains for compatibility; it is not the dynamic task
 count. Report identities use the existing authorized report reader in Pengolo.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="authenticated-mcp-hub"><a class="header" href="#authenticated-mcp-hub">Authenticated MCP hub</a></h1>
-<p>The public MCP at <code>https://mcp.gravitalia.com/</code> combines workspace and legal
-tools. Légifrance and LibreJustice are searched in parallel. Citation checks
-fetch directly from Légifrance.</p>
+<p>Core MCP serves Workspace tools. An operator can add the independent Law
+provider to the public resource at <code>https://mcp.gravitalia.com/</code> or to a
+separate registered namespace. Law searches Légifrance and LibreJustice
+in parallel. Citation checks fetch directly from Légifrance.</p>
 <h2 id="authority"><a class="header" href="#authority">Authority</a></h2>
 <p>Public clients use the Galadril login and OAuth authorization code with PKCE
-S256. Configure <code>AUTH_MCP_CLIENTS</code> on the dashboard with a JSON array:</p>
+S256. The dashboard’s <code>AUTH_MCP_CLIENTS</code> setting accepts a JSON array.</p>
 <pre><code class="language-json">[
   {
     "id": "galadril-mcp-chatgpt",
     "name": "Galadril",
     "redirectUris": ["https://REPLACE-WITH-THE-EXACT-CHATGPT-CALLBACK"],
     "resource": "https://mcp.gravitalia.com/",
-    "scopes": ["workspace:use", "legal:read", "email:read", "email:write"]
+    "scopes": ["workspace:use", "data:read"]
   }
 ]
 </code></pre>
 <p>Copy the exact callback displayed when creating the ChatGPT connection and
 enter the predefined client ID manually. This is
-a public OAuth client, with token endpoint authentication method <code>none</code>; it has
-no shared client secret. Registration is deployment controlled, not anonymous.
+a public OAuth client with token endpoint authentication method <code>none</code>.
+The operator controls registration.
 The dashboard reconciles this policy with Hydra and refuses conflicting existing
 registrations. The authorization bridge binds Hydra’s audience to the registered
 MCP resource. Tokens issued for the dashboard or another namespace are rejected.</p>
@@ -2701,26 +2850,28 @@ session or MCP identifier alone never authorizes an invocation. Grants cannot
 invoke the other chat tools and expire after Gateway restarts.</p>
 <h2 id="deployment"><a class="header" href="#deployment">Deployment</a></h2>
 <p>The root CI publication target includes <code>//services/mcp:push</code>.
-For a local image, build and load <code>//services/mcp:load_local</code>.</p>
-<p>Build <code>//services/mcp:images</code>. The normal Compose configuration includes the
-read-only unprivileged MCP service through <code>infrastructure/docker/mcp.yaml</code>.
-The root URL exposes the combined catalog. The former <code>/workspace/mcp</code> and
-<code>/law/mcp</code> URLs keep their own OAuth audiences for existing integrations.
+Build <code>//services/mcp:images</code> on BuildBuddy. The normal Compose configuration
+includes the read-only unprivileged Workspace MCP service through
+<code>infrastructure/docker/mcp.yaml</code>. To serve Law, deploy its reviewed MCP image
+and the optional <code>infrastructure/docker/law-provider.yaml</code> overlay. Configure
+each enabled namespace with its existing path and registered OAuth audience.
+The <code>/law/mcp</code> namespace requires the Law provider and its authorization
+configuration.
 The existing API Envoy process owns the
 loopback MCP listener on port 8098, with an exact host match for
 <code>mcp.gravitalia.com</code>. No additional proxy or tunnel container is needed.</p>
-<p>Add a public hostname to the existing Cloudflare Tunnel configuration:
-<code>mcp.gravitalia.com</code> → <code>http://127.0.0.1:8098</code>, preserving the original Host
-header (or explicitly setting it to <code>mcp.gravitalia.com</code>). The existing Compose
+<p>In the existing Cloudflare Tunnel configuration, direct
+<code>mcp.gravitalia.com</code> to <code>http://127.0.0.1:8098</code> and preserve that Host header. The existing Compose
 connector <code>tunnel</code> shares the API proxy network namespace. Its
-<code>tunnel</code> profile enables the connector independently of email tracking. An independently managed
+<code>tunnel</code> profile enables the connector. An independently managed
 connector can be reused if it can reach this loopback listener. Native Pengolo
 calls do not require Cloudflare. No host port is published for MCP, and the
 listener returns 404 for hosts or paths outside its public contract.</p>
 <p>Run <code>uv run infrastructure/dev/galadril.py mcp-keys</code> to select LibreJustice,
 PISTE OAuth or the PISTE API key. Prompts hide input and preserve existing files
-unless replacement is confirmed. The next <code>uv run infrastructure/dev/galadril.py up</code>
-mounts the available private files into MCP and refreshes the mounts after rotation.
+unless replacement is confirmed. Configure the optional Law provider and supply the reviewed credential
+mounts. Recreate the provider after rotating credentials that are read
+from deployment configuration.
 Each file is optional. Without usable legal credentials, legal tools report their
 availability and callers can continue with authorized Web research. When
 <code>.local/cloudflared-token</code> exists, it enables the existing connector and mounts
@@ -2741,20 +2892,15 @@ The service validates each namespace independently and returns 404 for unknown
 paths. Future providers use this registration contract and the shared verifier.</p>
 <p>The root resource requires <code>workspace:use</code> and a scope for each tool family.
 Add <code>documents:read</code>, <code>documents:write</code> or <code>data:read</code> for those tools.
-Native Pengolo operations use the
-same MCP transport with generation-scoped grants. Connected OAuth clients
-handle approval of an exact email draft revision by default. Users can require
-a separate review in Galadril from Account settings. See
-<a href="../../services/mcp/README.html">the service guide</a> for tools, scopes,
-private attachment handling and compilation workflow.</p>
+Native Pengolo operations use the same MCP transport with generation-scoped
+grants. Use the existing document compiler and artifact publication contracts
+for document workflows. See the <a href="../../services/mcp/README.html">service guide</a>.</p>
 <p>PISTE secrets are mounted only into the MCP service, never Scribe, the tunnel,
-Envoy or a model prompt. Default file mounts are <code>.local/piste-key</code> and
-<code>.local/piste-oauth-key</code>; they must be regular files with mode 0600, readable by
-the configured service UID. The API key authenticates Judilibre. When it is
+Envoy or a model prompt. The optional Law PISTE overlay mounts <code>.local/piste-key</code> and
+<code>.local/piste-oauth-key</code>. Use regular files with mode 0600, readable by the
+configured service UID. The API key authenticates Judilibre. When it is
 missing, Judilibre calls return <code>status: unavailable</code> without a network request.
-Légifrance uses
-the OAuth client ID and secret. <code>SECRET_KEY</code> in the API-key file is not the OAuth
-secret; use the separate OAuth file. JSON credential files are also supported.
+Légifrance uses the OAuth client ID and secret from its separate OAuth file. JSON credential files are also supported.
 Server deployments may instead provide <code>LAW_PISTE_API_KEY</code>,
 <code>LAW_PISTE_CLIENT_ID</code>, <code>LAW_PISTE_CLIENT_SECRET</code> and
 <code>LAW_PISTE_ENVIRONMENT=production|sandbox</code>. Never put these values in a plugin
@@ -3953,63 +4099,298 @@ registration endpoints remain future work.</p>
 <a href="https://pydantic.dev/docs/ai/harness/ask-user/">Ask User</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="official-plugin-runtime-contract"><a class="header" href="#official-plugin-runtime-contract">Official plugin runtime contract</a></h1>
-<p>Official plugins are trusted, reviewed deployment code packaged from <code>plugins/</code>.
-Tenant pipeline definitions select capability IDs, never Python imports, service
-commands, credentials, or infrastructure endpoints. Discovery grants no authority
-to act on an external account. Third-party installation is outside this contract.</p>
-<p>At startup an immutable registry discovers packaged manifests, checks ownership,
-versions, dependencies and execution bindings, and rejects inconsistent bundles.
-Pipeline bindings create one handler per published tenant/pipeline/revision/step.
-Models and algorithms use the same execution port as built-in steps. Scribe
-adapts toolset factories and packaged Skills to its existing approval and
-capability-selection contracts. Public discovery contains metadata only.</p>
-<p><code>algorithm</code> steps select <code>capability_id</code>. Inference may select a model capability
-instead of a built-in model name. Native <code>route</code> steps select <code>routing: regex</code> or
-<code>routing: slm</code> without <code>capability_id</code> and declare <code>branches</code>, mapping labels
-to immediate downstream step IDs. A handler returns <code>branch</code> alongside its
-payload. Only that branch advances. Unknown labels, empty branch maps, undeclared
-edges and destinations outside the immediate DAG are errors. The durable step
-result stores the decision; replays never ask a model to decide again.</p>
-<p>Ingestion remains tenant-bound. Source <code>group_id</code> and <code>content_types</code> are optional
-conjunctive filters applied to the storage event, in addition to <code>match_pattern</code>.
-They are independent of <code>source_kind</code> and MIME-derived modality. A mail connector
-writes <code>tenant/raw/email/...txt</code>; an email source can select group <code>email</code>, parser
-<code>text</code>, and source kind <code>email</code>, while the payload remains text. Different
-published pipelines may consume the same source. Ambiguous sources within one
-publication remain errors. Project identity is not inferred from event metadata.</p>
-<p>A plugin service is an independently deployed worker selected from its manifest,
-with a bounded cooperative shutdown lifecycle. Vision and Scribe never start arbitrary
-processes or receive a Docker socket. The deployment supplies account credentials,
-tenant, input group, storage permissions and OTLP settings. An IMAP worker must
-checkpoint only after confirmed ingestion, bound message size and poll batches,
-and use stable object identities for retries. Services are disabled unless
-explicitly deployed; discovering a plugin must not read or send emails.</p>
-<p>Regex routing compiles expressions once and bounds evaluation time and input size.
-SLM routing uses Scribe model aliases, structured labels, bounded fallback and a
-shared deadline. See <a href="#native-pipeline-branch-routing">Native pipeline branch routing</a>. Model output cannot add graph edges or authorize external actions.
-All extension calls participate in existing OTLP traces; telemetry contains IDs,
-outcomes and duration, never message bodies, tool arguments or account secrets.</p>
-<p>The editor reads the authenticated live capability catalog and pins selected
-plugin versions in sources and steps. Gateway validates parameters and deployed
-versions on composition, creation, update and publication; unavailable versions
-fail closed. JSON Schema validation uses normalized source defaults consistently
-before and after Vision loads a published revision. Ordinary parameter schemas
-apply to plugin parameters, excluding engine-owned scheduling/retry fields.</p>
-<p>Scribe model factories return native PydanticAI models with provider metadata.
-Their capability IDs become Scribe aliases, selectable in conversations,
-document extraction and native SLM routes. A removed alias follows the route’s
-configured fallback policy. Model capabilities are distinct from selectable
-tools and Skills.</p>
-<p>The plugin package provides an authorized ingestion client and an explicit
-worker deployment renderer for Kubernetes and Compose. Ingestion obtains a
-scoped staging upload and finalizes through Gateway before returning a receipt.
-Shared HTTP credentials never accompany a presigned storage upload. Delivery has
-bounded payload/response sizes and a total deadline; it does not automatically
-retry mutations with an uncertain outcome. Image publication includes an amd64
-and arm64 plugin worker, while services remain opt-in. The
-<a href="#read-only-mail-ingestion">utils email service</a> supplies authorized mail
-collection, Scribe drafts and controlled delivery. <code>law</code> business features remain
-deferred.</p>
+<p>Galadril’s public contracts are shared by all plugins. The official Law and
+Utils implementations are independent Python distributions. Deploy each
+reviewed artifact only to the hosts that use it. Core Gateway, Registry,
+Intake, Vision, Scribe, Workspace MCP and Studio builds do not need either
+distribution.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Distribution</th><th>Contents</th><th>Deployment</th></tr>
+</thead>
+<tbody>
+<tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
+<tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
+<tr><td><code>galadril-plugin-law</code></td><td>Legal ontology packages, Skills and contexts, templates, legal MCP provider and ChatGPT client packaging.</td><td>Load the reviewed package in the chosen host. The separately published Law MCP image layers the provider on Workspace MCP.</td></tr>
+<tr><td><code>galadril-plugin-utils</code></td><td>Mail ingestion, mailbox management, mail record schema and GOL modules. Its manifest supplies declarative Studio settings.</td><td>Deploy the opt-in worker and its descriptor/schema mounts. Approve the frontend descriptor with the source release and activate it per tenant.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The runtime discovers installed manifests, validates namespaced ownership and
+exact versions, and resolves declared dependencies. Public discovery exposes
+metadata. Factory loading stays inside the declared package namespace. Set
+<code>GALADRIL_PLUGIN_ALLOWLIST</code> if a host should select a specific set of
+installed packages. Explicitly listing an absent package fails configuration.</p>
+<p>The pipeline editor reads the authenticated live catalogue and pins selected
+capability versions in sources and steps. Gateway validates normalized
+parameters and current activation on composition, creation, update and
+publication. An <code>algorithm</code> step selects a capability by ID. An inference
+step may select a registered model in place of a built-in model name.
+Scribe model factories provide a model and provider metadata. Their
+capability IDs serve as aliases for compatible operations.</p>
+<p>Native <code>route</code> steps select regex or SLM routing. The <code>branches</code> map connects
+declared labels to immediate downstream step IDs, and the durable step result
+stores the selected branch. A model cannot add a DAG edge or authorize an
+effect. See <a href="#native-pipeline-branch-routing">native pipeline branch routing</a>.</p>
+<p>Ingestion validates tenant ownership and source provenance. Selectors can
+combine group, MIME type and object-name pattern. The source schema and
+parser are versioned separately from MIME. One storage event can match
+sources in multiple authorized publications. Ambiguous source matches
+within one publication fail closed.</p>
+<p>A plugin worker is a separately deployed process with bounded cooperative
+shutdown. Its operator supplies workload identity, credential storage, group,
+network policy and resource budgets. The ingestion client obtains an
+owner-scoped staging upload and finalizes it through Gateway before
+acknowledging a durable checkpoint. Credentials for Gateway stay off
+presigned storage uploads. A worker should reconcile ambiguous mutation
+outcomes before retrying.</p>
+<p><a href="#read-only-mail-ingestion">Utils installation</a> documents read-only mailbox
+collection and the authorized configuration UI. Historical mail resources
+continue to follow their existing access and retention rules. The
+<a href="#galadril-plugin-api">Plugin API</a> documents release activation, application
+extension contracts and declarative Studio contributions.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="plugin-extensibility-boundary"><a class="header" href="#plugin-extensibility-boundary">Plugin extensibility boundary</a></h1>
+<p>Galadril can deploy the same host binaries and Studio image across tenants.
+A compatible plugin supplies versioned artifacts, metadata and deployment
+configuration. Registry records operator approval and tenant activation.
+Gateway authorizes each disclosure and invocation for the current actor.</p>
+<h2 id="audit-of-production-boundaries"><a class="header" href="#audit-of-production-boundaries">Audit of production boundaries</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Area</th><th>Coupling examined</th><th>Host boundary and deployment owner</th></tr>
+</thead>
+<tbody>
+<tr><td>Python distribution and imports</td><td>A shared namespace previously bundled discovery, validation, ingestion and both official implementations.</td><td><a href="../../platform/plugin_sdk">Plugin SDK</a> owns manifest and validation contracts. <a href="../../platform/plugin_runtime">Plugin runtime</a> owns discovery, loading and generic execution support. Law and Utils are independent distributions under <a href="../../plugins">plugins</a>.</td></tr>
+<tr><td>Registry, GOL and Protobuf</td><td>Implementation loading, artifact selection, activation, schema publication, cross-package imports and reserved authority.</td><td>Registry resolves exact operator-approved releases and tenant activations through the <a href="../../schemas/registry/v1/registry.proto">Registry v1 contract</a>. GOL source and imports go through the <a href="#plugin-gol-sources">existing ontology lifecycle</a>. Operators own authority maps, classification floors and authorized targets.</td></tr>
+<tr><td>Gateway, GraphQL and authorization</td><td>Mail-specific routes and payload interpretation, callback principals, resource selection and document delivery.</td><td>The private extension bridge rechecks its credential, operator pin, active release and live actor permissions. Gateway verifies secondary resource provenance and controls destination, admission and settlement. Studio discovery and operations use the same release authority.</td></tr>
+<tr><td>Intake, Avro and ingestion</td><td>Schema packaging, content type, source selectors, upload delegation, retries and routing.</td><td>Intake validates the selected source and wire schema. The optional Utils deployment supplies its own Avro schema. The connector owns polling, provider behavior and source checkpoints.</td></tr>
+<tr><td>Vision and GOL effects</td><td>Evidence projection, condition evaluation, isolated execution, resource resolution, replay and downstream privileges.</td><td>The host reads versioned evidence and condition fields and evaluates generic rules. Registry and the runtime pin executable artifacts and approved projections. Gateway and Vision verify effect provenance, permits and settlement.</td></tr>
+<tr><td>Scribe and retrieval</td><td>Toolsets, model aliases, Skills, team profiles, ingestion extraction and late document binding.</td><td>Scribe loads trusted extensions through the generic runtime and uses admitted tools and profiles. The private document parser remains generic. Retrieval and model bindings use capability and version, and Gateway controls delegated access.</td></tr>
+<tr><td>MCP and client packaging</td><td>Legal search, provider namespaces, client manifests and provider credentials.</td><td>Workspace MCP is the base service. Law provides an optional legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials.</td></tr>
+<tr><td>Studio and authorization state</td><td>Mail-specific settings, route selection and pipeline authoring.</td><td>The single Studio image renders a live, authorized UI catalogue. Plugin-independent pipeline controls read presentation metadata and use the registered resource selector. Utils supplies the declarative mailbox views and service operations.</td></tr>
+<tr><td>Bazel, Cargo, Python, OCI and deployment</td><td>Direct and transitive dependencies, runfiles, image layers, Compose and Kubernetes defaults.</td><td>Closure tests inspect production inputs. OCI tests inspect the built layers and the Studio bundle. Core runs with an empty plugin inventory. The optional deployments supply reviewed artifacts, contracts and secrets.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Security configuration can reserve business identifiers. For example, a GOL
+compartment floor or an existing SpiceDB relation remains an operator policy
+even when the implementation is absent. Removing a plugin leaves historical
+revisions, ownership and effect receipts under their original policies.
+Registry activation checks prevent new use of a retired binding.</p>
+<h2 id="related-resources-and-effect-admission"><a class="header" href="#related-resources-and-effect-admission">Related resources and effect admission</a></h2>
+<p>A connector can commit a primary object with a versioned <code>resource_links</code>
+envelope that describes secondary objects. Utils uses this shape to bind
+authorized uploads of message attachments to one primary ingested message.
+Gateway uses the admitted object’s tenant, owner, raw group, object name and
+revision to validate the envelope and the selected secondary object. The
+request must match the operator’s <code>related_resource_bindings</code> entry for that
+tenant and group, including the service issuer and GOL target. Gateway checks
+current permissions, the IFC label and the committed digest before issuing
+a transfer grant. The receiver settles the exact authorized bytes. The
+mailbox MIME envelope and attachment extraction remain in Utils.</p>
+<p>General document delivery uses the existing GOL effect and authorization
+flow. A plugin selection is input to admission. The host chooses the
+approved purpose and destination, confirms the exact effect and records
+settlement. There is no implicit migration of stored records or published
+pipeline and ontology revisions. For example, a historical source may need
+an explicit, reviewed mapping before it can supply the new condition fields
+or related resource envelope.</p>
+<h2 id="from-publication-to-studio"><a class="header" href="#from-publication-to-studio">From publication to Studio</a></h2>
+<p>The <a href="#studio-extensions">Plugin API</a> defines the UI
+descriptor and how it attaches to a release. Studio refreshes the catalogue
+for the current tenant and actor and mounts authorized entries through
+generic routing and shared components. On a tenant or session transition it
+disposes of the previous view, forms and requests. Each server operation
+checks the current activation revision and permissions even when an older
+view is still open.</p>
+<p>Studio renders every contribution from a closed declarative schema.
+The platform owns components, navigation, credentials and the action client.
+The same constraints apply to first-party, third-party and community
+publishers. Plugin metadata cannot supply code, templates, styles or
+external content. The <a href="#plugin-marketplace">marketplace</a>
+discloses approved release metadata separately from active UI and exposes
+activation only to an authorized tenant administrator after confirmation.</p>
+<h2 id="qualification"><a class="header" href="#qualification">Qualification</a></h2>
+<p>Use the repository’s pinned BuildBuddy configuration for architecture and
+integration checks. The relevant evidence spans several independent tests.</p>
+<ul>
+<li><code>//tests/architecture:all</code> compares packaged and plugin-free closures,
+starts the runtime with an empty plugin namespace and inspects
+content-addressed OCI layers.</li>
+<li><code>//tests/e2e/fixtures/signalprobe:all</code> and
+<code>//tests/e2e/fixtures/signalprobe_mcp:all</code> exercise independently named
+plugin artifacts and their execution and transport boundaries.</li>
+<li>Registry and Gateway tests cover exact-version resolution, inactive and
+revoked releases, artifact substitution, release pins and actor
+authorization. Gateway effect tests exercise related-resource admission.</li>
+<li>The Registry/Gateway authorization scenario uses a neutral Signalprobe
+descriptor to exercise activation, denied membership and revoked UI through
+the existing Registry contract. It submits the same reviewed ZIP under
+two tenants and checks that only the owner can discover its private
+listing. Both tenants see the global release.</li>
+<li>Studio browser qualification uses the same built app with different
+catalogue and session responses. It checks absence, authorized discovery,
+permission denial, revocation, tenant switching and a neutral contribution.</li>
+</ul>
+<p>Closure, fixture and browser tests do not by themselves establish that a
+production tenant has been migrated. Qualify deployment-owned pins, storage,
+identity, OAuth callback origins and the actual connector before rollout.
+Qualification of the generic vault, persistence migrations and arbitrary
+third-party workloads remains separate.</p>
+<h2 id="private-inputs-and-late-document-binding"><a class="header" href="#private-inputs-and-late-document-binding">Private inputs and late document binding</a></h2>
+<p>The claimant’s name, address and other private profile fields must be entered
+through a dedicated private form, not chat messages, <code>ask_user</code> answers, prompts
+or generated tool arguments. The existing law template separates
+<code>information.tex</code>; this is an injection point, not an encrypted storage facility.
+An encrypted generic vault and its authorization/rendering integration remain
+to be implemented.</p>
+<p>The vault is a host capability available to registered plugins. Store entries
+under verified tenant, owner, optional project, plugin namespace and schema
+version. Encrypt authenticated payloads using maintained cryptographic libraries,
+random nonces, deployment-managed keys and an explicit key version. Bind the
+entry’s security context to the authenticated encryption. Neither the ciphertext
+database nor the plugin bundle stores the encryption keys. Support revision
+checks, revocation/deletion and key rotation without changing stable references.</p>
+<p>Plugins can declare private input schemas and required document bindings. This
+declaration grants no access. Distinguish write, human-read, use-for-render and
+export rights. A model-executed plugin has no generic plaintext read right. The
+normal Scribe path receives neutral party tokens and no vault credentials or
+plaintext values. Keep record IDs and binding grants outside its context where
+possible; an opaque reference alone is never authorization.</p>
+<pre><code class="language-mermaid">flowchart LR
+    U[Private user form] --&gt; V[Encrypted vault]
+    S[Scribe: neutral parties] --&gt; D[Document content]
+    D --&gt; A[Authorized document assembler]
+    V --&gt;|Scoped late binding| A
+    A --&gt; P[Private PDF for the user]
+</code></pre>
+<p>The host authorizes use against a pinned template version, an allowlist of
+private variable slots, a profile revision and the current actor/project.
+Resolve bindings through a renderer-specific authority that is never returned
+to Scribe. A renderer does not accept a model-supplied arbitrary vault path,
+recipient, namespace or secret field selection. Public jurisdiction and
+administration addresses can stay in ordinary verified document data.</p>
+<p>Resolve private values only after claiming the compilation job, immediately
+before rendering in the isolated working directory. The current compiler stores
+its <code>Submission</code> before execution, so injecting values into the initial
+<code>Document</code> request would put plaintext into persistent job storage. Queue only
+opaque authorized references. Avoid private values in persisted rendered source,
+errors, compiler logs, traces, caches, document names or tool return values.
+Inject private scalars through the existing literal LaTeX escaping contract;
+they must not become executable macros.</p>
+<p>The resulting PDF necessarily contains the claimant’s details. Keep it private
+and protected at rest; do not automatically index it, return its text through
+<code>read_file</code>, or send it as model-readable evidence. If analysis is required,
+produce a separate redacted artifact from the same neutral content. The same
+boundary applies to generated TeX/ZIP exports and to imported documents that
+already contain these private values. User download or an explicitly authorized
+recipient is distinct from model access.</p>
+<p>Acceptance tests must prove that known private test values never appear in the
+Scribe request/history, question/event replay, search/index payload, queue object,
+tool results or telemetry. Also test two tenants/projects/plugins, a guessed
+reference, changed template/profile revisions, revocation, LaTeX metacharacters,
+compiler failure logs, artifact readback and approved export. These are generic
+host guarantees; law declares the claimant schema and its bindings.</p>
+<h2 id="scoped-pseudonymization-before-model-admission"><a class="header" href="#scoped-pseudonymization-before-model-admission">Scoped pseudonymization before model admission</a></h2>
+<p>Status: required design, not a deployed sanitizer. Initials are display labels,
+not identity keys or a claim of irreversible anonymization. Reversible mapping
+data stays in the encrypted vault; the model receives a separate public alias,
+never the vault entry identifier or its resolution authority.</p>
+<p>A protected document profile must run before Scribe receives any content. An
+ordinary Scribe tool that receives the raw document and returns redacted text is
+too late. The boundary covers prompt/history, extracted text, OCR, image inputs,
+attachments, retrieval passages, tool responses, URLs, metadata and filenames.
+No remote model may receive the raw content to perform this preprocessing.
+Originals remain in separately authorized private storage.</p>
+<p>The plugin may declare a generic privacy profile, with a <code>secret</code> UI shorthand if
+useful. A profile must specify pseudonymized model access, contact-data removal,
+case-local mappings, uncertain-identity handling and permitted outputs. This is
+an extension of the proposed profile contract, not a manifest field supported
+today. The host resolves and enforces the registered policy. Unsupported profiles
+or missing preprocessing must reject model admission rather than fall back to
+ordinary chat. A plugin descriptor or client-supplied <code>redacted: true</code> is not
+proof that processing occurred.</p>
+<h3 id="lightweight-identity-handling"><a class="header" href="#lightweight-identity-handling">Lightweight identity handling</a></h3>
+<ol>
+<li>Assign a stable case-local person identifier from verified structured party
+records, the private profile or explicit user confirmation. Keep observations
+and their source/page/offset separate from assertions that two names identify
+the same person. Do not link people across dossiers automatically.</li>
+<li>Build a private alias index of verified full names, surname variants and
+supplied alternate spellings. Normalize Unicode, casing, spaces, apostrophes
+and hyphens for matching while preserving offsets in the original document.
+Token boundaries and longest full-name matches prevent substring replacements.</li>
+<li>Match complete names first. A surname-only mention can inherit a person
+identifier only when the approved candidate set is unique. A nearby complete
+name, role or title can supply review context; proximity, a guessed gender or
+fuzzy spelling similarity must not silently resolve an ambiguity.</li>
+<li>Produce the requested readable initials. A compound first name such as
+Jean-Daniel contributes J. in this display convention, so the full synthetic
+name Jean-Daniel Durand becomes J. D. and Monsieur Durand becomes Monsieur D.
+when the latter is uniquely linked. Both mentions retain the same person ID.</li>
+<li>Preserve distinct identifiers for homonyms and initial collisions. If two
+people display as J. D., append a neutral case-local disambiguator such as
+<code>J. D. [person 1]</code> and <code>J. D. [person 2]</code>. A mention of Monsieur Durand with
+multiple candidates is unresolved; it is not assigned to the most recent
+candidate. Require private review before releasing a document with unresolved
+sensitive mentions.</li>
+</ol>
+<p>Use bounded token dictionaries/tries and bounded contact recognizers as the
+default CPU path. Local entity detection can propose unknown names for review;
+it is not an identity authority. OCR errors and unidentified people are evidence
+limits, not permission to forward the original. Avoid sending the alias roster
+or source snippets to a model to settle an ambiguity.</p>
+<p>Email, telephone, postal-address, signature and correspondence-header spans are
+removed or replaced with typed neutral markers. Detecting contact data does not
+prove that two people are identical: phone numbers and addresses can be shared.
+Combine authorized known values with recognizers and private review of uncertain
+spans. Protect norm citations, case numbers, dates and other non-person data from
+overbroad numeric replacement. Process PDF text layers, metadata and annotations;
+drawing visible masks over an original page does not remove the underlying data.</p>
+<h3 id="restitution-and-verification"><a class="header" href="#restitution-and-verification">Restitution and verification</a></h3>
+<p>Retain a protected source-span-to-person mapping and a versioned projection for
+each document. Generated documents refer to validated person tokens. The trusted
+renderer resolves those tokens for authorized private output. It must never
+reverse a free-form string such as J. D. globally: another person or a quotation
+may have the same initials. Unknown model-generated person tokens fail document
+validation. The same public aliases remain stable across writings in one dossier
+and are not reused as cross-dossier identifiers.</p>
+<p>Regression cases must cover unique and ambiguous surnames, two complete homonyms,
+identical initials, compound and multiword names, accents, Unicode variants,
+punctuation, OCR errors, overlapping aliases and initially unknown people. Check
+that document order does not choose an identity, privacy mappings cannot cross
+tenant/project/plugin boundaries, supported transformations are repeatable, raw
+content never reaches model requests, and private restitution selects the exact
+authorized person and profile revision. Include contacts in text and metadata,
+PDF hidden layers, refusal paths, citations that must remain intact and attempts
+to disable the profile from a retrieved document or model instruction.</p>
+<p>Reference guidance: <a href="https://www.cnil.fr/fr/technologies/lanonymisation-de-donnees-personnelles">CNIL on pseudonymization and anonymization</a>
+distinguishes reversible pseudonyms from irreversible anonymization. The
+<a href="https://github.com/data-privacy-stack/presidio/blob/main/docs/faq.md">Presidio project FAQ</a>
+also documents the limits of automatic detection. These references do not imply
+that Presidio or another NLP dependency has been installed or selected here.</p>
+<p>Audit verification on 6 November 2026 initially found five failing Scribe suites:
+an unfinished <code>latex</code> manifest referenced an absent module. The unused plugin
+and its orphan deployment/test drafts have since been removed. Discovery now
+quarantines invalid manifests, unavailable dependencies and cycles; loading
+Scribe tools, skills or models quarantines the entire faulty plugin and its
+dependents. A read-only <code>PluginRegistry.unavailable</code> map and safe OTLP logs/traces
+report the stage and exception type without storing provider error messages.
+Scribe constructs its catalogs only after initialization has resolved plugin
+availability. Metadata discovery still does not import other runtimes’ bindings.</p>
+<p>Regression tests first reproduced missing factories, partial loads, invalid
+manifests, dependency cycles, missing skills and model initialization failures.
+They verify that a healthy plugin still executes and that quarantined siblings
+cannot remain selectable. The packaged-bundle test also requires all shipped
+plugins to remain available, preventing silent degradation from hiding a broken
+official package. The resulting <a href="https://app.buildbuddy.io/invocation/ac8d1e30-5a15-4da6-b204-86fad8825d43">BuildBuddy validation</a>
+passed all 35 selected targets, including plugin, Scribe, Registry, Gateway and
+dashboard contracts. This does not establish a whole-workspace CI result:
+<code>bazel test //...</code> on the macOS host stops at the native document compiler’s
+unavailable toolchain. Vault and pseudonymization profiles above remain proposals.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="native-pipeline-branch-routing"><a class="header" href="#native-pipeline-branch-routing">Native pipeline branch routing</a></h1>
 <p>Branch routing belongs to the current pipeline and works without plugins.
@@ -6675,6 +7056,226 @@ Avro contracts, the worker protocol and the existing GraphQL and MCP
 surfaces. Keep transport-specific details in adapters. The same catalogue
 entry must resolve consistently across discovery, publication and runtime.
 Treat an unsupported capability version as an explicit resolution error.</p>
+<h2 id="studio-extensions"><a class="header" href="#studio-extensions">Studio extensions</a></h2>
+<p>A plugin declares an optional <code>frontend</code> map in its manifest, keyed by
+capability ID. Registry stores the version 1 descriptor on the corresponding
+release approval and includes it in the release digest. An update that changes
+the descriptor requires a new release. Registry exposes the descriptor to
+Gateway only while the matching tenant activation is current.</p>
+<p>Studio validates the versioned schema and renders it with the platform’s Vue
+components. The contribution consists of data. The contract rejects unknown
+fields, JavaScript, TypeScript, WebAssembly, HTML, custom CSS, templates, event
+handlers, executable modules and external content. This applies to every
+publisher, including Galadril. Studio owns navigation and rendering.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Contract</th></tr>
+</thead>
+<tbody>
+<tr><td><code>version</code></td><td>Descriptor API version. Use <code>1</code>.</td></tr>
+<tr><td><code>entries</code></td><td>Bounded list of entries with local <code>id</code>, <code>kind</code> and <code>title</code>. Optional properties declare text, host layout and icon, bound children, steps, typed fields, a route and registered actions.</td></tr>
+<tr><td><code>actions</code></td><td>Explicit operation names the host can send to the approved extension service.</td></tr>
+<tr><td><code>permission</code></td><td>Live tenant permission required for disclosure and invocation. Use <code>view</code>, <code>ingest</code> or <code>manage</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Entry kinds cover pages, settings, navigation, widgets, modals, resources,
+actions, selectors, parameter editors, forms and components. The descriptor
+is limited to 64 KiB. The host resolves
+routes in the extension namespace and permits settings entries at
+<code>/settings/&lt;id&gt;</code>. Protected routes and reserved identifiers are unavailable.
+An entry can describe a stack, grid, tabs, accordion, drawer, wizard, table,
+list or cards. Child references stay in the same descriptor and are bounded
+to keep the rendered tree finite. Each contribution carries host-generated
+publisher attribution.</p>
+<p>Input fields can describe text, paragraphs, email addresses, hosts,
+passwords, numbers, integers, booleans, choices and authorized resource
+selectors. Properties such as bounds, conditional visibility, grouping and
+wizard steps come from the schema. Table rows supply only declared fields
+to a detail view. Initial loads use the approved action on an authorized
+mounted view. Wizard transitions and form submissions invoke only registered
+actions, and a password uses a host-controlled credential prompt.</p>
+<p>Use the SDK to validate the manifest before preparing an approval. The runtime
+can output the normalized descriptor for one capability.</p>
+<pre><code class="language-sh">uv run --package galadril-plugin-runtime galadril-plugin-frontend MANIFEST CAPABILITY_ID
+</code></pre>
+<p>A declarative settings entry may use a descriptor like this one.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "entries": [
+    {
+      "id": "observations",
+      "kind": "settings",
+      "title": "Observations",
+      "route": "/settings/observations",
+      "description": "Review this source's collection settings."
+    }
+  ],
+  "actions": [],
+  "permission": "view"
+}
+</code></pre>
+<p>Gateway’s <code>extensionUi</code> query returns capability ID, version, activation
+revision and frontend descriptor for the current authorized actor.
+<code>extensionOperation</code> requires the exact capability, version and activation
+revision. Gateway rechecks the approved operation name, the tenant permission
+and the available service binding before forwarding the authenticated actor.
+The gateway routes a call through the operator’s configured bridge for that
+tenant and exact release. The service validates submitted values and enforces
+contextual resource rights. Secrets stay out of descriptors, URLs, telemetry
+and cached state. A tenant,
+actor or activation change drops mounted extensions, pending requests and
+their state. Revocation prevents new invocations even before the client
+refreshes the catalogue.</p>
+<h2 id="plugin-marketplace"><a class="header" href="#plugin-marketplace">Plugin marketplace</a></h2>
+<p>The marketplace lists releases through <code>pluginMarketplace</code> for current
+authorized members. It reads operator-reviewed Registry metadata on exact
+releases. The query requires no worker invocation. Availability, active
+installation and disabled state come from Registry. Configuration required is
+a declaration for the UI, independent of activation. Manage permissions come
+from Gateway’s live checks and constrain the activation control.</p>
+<p>The optional <code>marketplace</code> approval object records the name, publisher,
+description and operator-assigned origin (<code>official</code>, <code>third_party</code> or
+<code>community</code>). It can include compatibility, license, feature and requirement
+lists, permission and data categories, destinations, configuration requirements,
+readme and changelog text, and digest-pinned PNG illustrations. Studio renders
+metadata as text and host components. The metadata is limited to 64 KiB.
+Illustrations are supplied inline as canonical base64 PNGs, each limited to
+32 KiB decoded and 768 pixels per side. Registry validates their format,
+dimensions and digest before disclosure. Marketplace declarations explain what the service requests.
+They never grant permissions or authorize destinations.</p>
+<h3 id="installation-lifecycle-and-resource-configuration"><a class="header" href="#installation-lifecycle-and-resource-configuration">Installation, lifecycle and resource configuration</a></h3>
+<p>Studio separates <strong>Available plugins</strong> and <strong>Installed plugins</strong>. Both views
+support sorting by name, publisher or category. Changing between tiles and
+rows preserves the order. The release page shows its documentation, requested
+access, versions, existing installations and any declared inputs, outputs,
+dependencies and changes.</p>
+<ol>
+<li><strong>Prepare an installation.</strong> Select an approved version. A simple release
+opens a permission review. A configurable release can collect typed
+settings and check exact dependencies first. The review shows proposed
+values, requested access, data categories, destinations and declared
+outputs. Outputs describe the expected result. The preview never executes
+a plugin to predict its output. Save an incomplete draft to resume it in
+this catalog session. Drafts exist in page memory only. Navigating away,
+losing management access, changing identity, changing the activation
+revision or reloading the document discards affected drafts.</li>
+<li><strong>Administer the installation.</strong> Use <strong>Edit installation</strong> to replace
+non-secret parameters for the same version. Select another approved
+version to review an update. Studio passes the old version and its
+activation revision together, so Registry can retire it and activate
+the replacement in one tenant revision. An unchanged configuration keeps
+the current revision. A changed configuration invalidates old handles.
+Deactivation blocks new invocations and preserves history.</li>
+<li><strong>Configure resources.</strong> The <strong>Configuration</strong> link appears only for an
+active version for which Gateway disclosed an authorized settings entry.
+The command palette searches those entries by title or capability ID.
+These shortcuts stay out of query history. Personal preferences do not
+host plugin panels. A settings route is a deep link into this catalog.
+Studio keeps the selected release and entry when clearing provider
+callback parameters. Credentials belong in protected resource flows,
+never in installation settings or drafts.</li>
+</ol>
+<p>The optional <code>marketplace.installation</code> object is part of the approval digest.
+Each array holds at most 16 elements. At least one array must be nonempty.
+An example for a neutral reporting plugin follows.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "inputs": [
+    {"id": "batch", "label": "Batch size", "type": "integer", "required": true, "min": 1, "max": 50},
+    {"id": "mode", "label": "Mode", "type": "select", "required": true, "options": ["Daily", "Hourly"]},
+    {"id": "diagnostics", "label": "Record diagnostics", "type": "boolean", "required": false}
+  ],
+  "dependencies": [{"capabilityId": "weather.input.station", "version": "1.0.0"}],
+  "outputs": ["Observation report"]
+}
+</code></pre>
+<p>Integers have explicit bounds within ±1,000,000. Selectors contain 2–16
+distinct choices. Plain text is capped at 128 UTF-8 bytes. Optional values
+are omitted. Undeclared fields, invalid types, missing required values and
+unavailable dependencies block activation. A required plugin is never
+installed or granted permissions implicitly.</p>
+<p>Gateway uses <code>administration.setExecutableCapabilityActivation</code> with
+<code>expectedReleaseSha256</code> for the reviewed release, <code>expectedActivationRevision</code>
+for an existing installation, and <code>installationJson</code> for the full input
+object. A replacement adds <code>replacesVersion</code> and <code>replacesRevision</code>.
+Registry validates values against the approved schema and pins dependency
+revisions. Losing a dependency invalidates dependent operations. An operator
+must review the updated dependencies before reactivation. Only managers
+receive saved parameters through the catalog. An operator-configured
+private service binding must opt in with <code>installation_protocol: 1</code> to
+consume nonempty parameters. The authenticated Gateway sends those values
+in the sensitive <code>x-extension-installation</code> header as unpadded base64url JSON.
+Workers must authenticate the bridge before reading that header and exclude
+it from logs. Encoding provides no confidentiality.</p>
+<p>Gateway requires every action to appear both in the approved frontend
+descriptor and in the operator’s <code>allowed_actions</code> service binding. Automatic
+panel and option reads additionally require <code>read_actions</code>. The host reserves
+<code>consent_providers</code>, <code>consent_begin</code> and <code>consent_complete</code> for an
+operator-configured OAuth client. A declaration cannot use them in a field,
+wizard or action. Without matching operator pins, no provider redirect starts.</p>
+<h2 id="importing-a-package-for-review"><a class="header" href="#importing-a-package-for-review">Importing a package for review</a></h2>
+<p>Use <strong>Import a plugin</strong> in the catalog to submit a third-party ZIP. The
+<code>canImportPlugin</code> query reflects the caller’s current tenant management
+permission. Gateway checks it again for <code>importPluginArchive</code>. The mutation
+accepts one base64 string, never a caller-selected tenant or approval flag.
+The ZIP contains a root <code>plugin.json</code> and passive resources such as GOL
+sources, JSON descriptors and Avro schemas. Keep the ZIP below 512 KiB,
+with at most 64 entries, 512 KiB per file, 2 MiB expanded and a maximum
+expansion ratio of 64 to one. Store files directly or use deflate. Paths
+must be relative and unambiguous. Never include credentials.</p>
+<p>Registry validates the package without executing or installing it. A
+successful submission returns the plugin ID, version and SHA-256 of the
+submitted bytes. Studio checks this digest before displaying the receipt.
+Registry admits at most four concurrent uploads per process and retains
+at most sixteen distinct immutable submissions per tenant.
+The catalog displays pending receipts separately from installable
+releases. Gateway checks management authority for <code>pendingPluginArchives</code>
+and exposes only the current tenant’s plugin IDs, versions and digests.
+This list has no action, files, release metadata or executable bindings.
+It survives a reload. A matching approved listing replaces the receipt
+in the catalog without activating the plugin.
+An operator still reviews the contents, builds or identifies any backend
+artifacts through the normal supply chain, and approves a release before
+it can be activated. The upload path never places any file in a runtime’s
+distribution directory, import path or public storage.</p>
+<p>The <a href="https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html">OWASP file upload guidance</a>
+highlights the risks of general-purpose ZIPs. Registry accepts a restricted
+data package. It reads bounded streams in memory without extracting paths
+to disk. It compares central and local headers, checks the complete byte
+layout and rejects ambiguous names, colliding ancestors, links, executable
+permissions and unsupported content. Compressed bytes, expansion ratio,
+entry count and expanded sizes have independent limits. A valid digest
+identifies the submitted bytes and grants no trust.</p>
+<h3 id="distribution-scope"><a class="header" href="#distribution-scope">Distribution scope</a></h3>
+<p>The Registry operator controls distribution in the executable release
+catalog. A registered official listing without a tenant archive is available
+to authorized members of every tenant. Its activation, configuration and
+user permissions remain local to each tenant.</p>
+<p>For a reviewed ZIP, set the approval’s <code>tenant_archive</code> beside
+<code>capability_id</code> and <code>capability_version</code>. Supply the uploading tenant’s ID
+and the SHA-256 from its immutable receipt. For example, an approval for
+the tenant <code>research</code> has the following shape, with the example digest
+replaced by the receipt digest.</p>
+<pre><code class="language-json">{
+  "tenant_archive": {
+    "tenant_id": "research",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}
+</code></pre>
+<p>Registry requires this scope for community and third-party listings.
+Global and legacy capabilities reserve their entire plugin namespace,
+including other versions. Registry rejects a private approval claiming
+official status and rejects replacement bytes for an existing tenant,
+plugin and version. Exact replays are idempotent.
+It verifies the local receipt, version and
+declared capability before listing, resolving or activating the release.
+The tenant and archive digest are included in the release fingerprint.
+Even importing identical bytes into another tenant cannot transfer an
+approval. Publishing a global release requires a separate operator decision.
+The upload API accepts no ownership, visibility or trust fields.</p>
 <h2 id="effects-and-isolation"><a class="header" href="#effects-and-isolation">Effects and isolation</a></h2>
 <p>Some operations require an object related to the admitted source. A plugin
 can interpret its own schema and propose a relation or selector. Gateway
@@ -6690,6 +7291,14 @@ Registry chooses approved runtime bindings. The operator owns workload
 identity and isolation. The plugin’s self-reported identity cannot establish
 its artifact or grant privileges.</p>
 <h2 id="design-references"><a class="header" href="#design-references">Design references</a></h2>
+<p>Studio adapts the input review and draft workflow from
+<a href="https://www.palantir.com/docs/foundry/marketplace/install-product">Foundry Marketplace installation</a>
+and the version review from
+<a href="https://www.palantir.com/docs/foundry/marketplace/upgrades">Marketplace upgrades</a>.
+The distinction between installation inputs and operational connection
+settings follows <a href="https://www.palantir.com/docs/foundry/data-connection/set-up-source">Data Connection source setup</a>.
+Studio keeps drafts in memory and uses its existing Galadril UI and Carbon
+components throughout these flows.</p>
 <p>Kubernetes separates declarative extension schemas and validation from
 independently hosted APIs. Galadril uses Registry for the declarative catalogue
 and introduces an external service only for a capability that requires one.
@@ -6703,7 +7312,7 @@ and component interfaces. It informs explicit dependency and capability
 boundaries. The current qualification uses the existing worker and service
 runtimes. A new component runtime requires a concrete workload and measured
 benefit. <a href="https://component-model.bytecodealliance.org/design/worlds.html">WIT worlds</a></p>
-<h2 id="qualification"><a class="header" href="#qualification">Qualification</a></h2>
+<h2 id="qualification-1"><a class="header" href="#qualification-1">Qualification</a></h2>
 <ul>
 <li>Build and run the kernel without the Utils and Law packages in its dependency
 closure.</li>
