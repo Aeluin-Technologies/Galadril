@@ -216,17 +216,18 @@ async function download(file: FileRecord) {
 
 <template>
   <section class="p-library" aria-label="File library">
-    <p v-if="progressUnavailable" class="p-muted" role="status">
+    <UiAlert v-if="progressUnavailable" tone="warning" class="mb-4">
       {{ $t("documents.liveUpdatesUnavailable") }}
-    </p>
+    </UiAlert>
     <div class="p-library-toolbar">
-      <label class="p-search"
-        ><span class="sr-only">Search library</span
-        ><UiInput
-          v-model="search"
-          type="search"
-          placeholder="Search your files…" /></label
-      ><UiButton
+      <UiSearch
+        v-model="search"
+        class="p-search"
+        :label="$t('documents.search')"
+        :placeholder="$t('documents.searchPlaceholder')"
+        :clear-label="$t('documents.clearSearch')"
+      />
+      <UiButton
         v-if="!picker"
         variant="secondary"
         type="button"
@@ -347,14 +348,15 @@ async function download(file: FileRecord) {
         </li>
       </ul>
     </div>
-    <div v-else-if="!library.items.length" class="p-empty">
-      <FolderOpenIcon
-        class="mx-auto mb-3 size-10 text-muted"
-        aria-hidden="true"
-      />
-      <h3>{{ $t("documents.noFiles") }}</h3>
-      <p>{{ $t("documents.emptyHelp") }}</p>
-    </div>
+    <UiEmptyState
+      v-else-if="!library.items.length"
+      :title="$t('documents.noFiles')"
+      :description="$t('documents.emptyHelp')"
+    >
+      <template #illustration>
+        <FolderOpenIcon class="size-8 text-primary" aria-hidden="true" />
+      </template>
+    </UiEmptyState>
     <div v-else>
       <div
         v-if="!picker"

@@ -2019,6 +2019,9 @@
     "referenceUnavailable": "This message could not be opened in the available mailboxes. Check your access or try again."
   },
   "documents": {
+    "search": "Search library",
+    "searchPlaceholder": "Search your files…",
+    "clearSearch": "Clear library search",
     "liveUpdatesUnavailable": "Live library updates are temporarily unavailable. The last confirmed state is shown.",
     "preview": "Preview",
     "download": "Download",

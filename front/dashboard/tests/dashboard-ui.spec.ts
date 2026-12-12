@@ -3054,9 +3054,11 @@ test("Pengolo keeps the project and conversation mode visible and returns to the
   await expect(
     header.getByRole("button", { name: "Temporary with library" }),
   ).toBeVisible();
-  await expect(page.locator(".p-temporary-banner")).toContainText(
-    "Your personal library is available",
-  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Your personal library is available" }),
+  ).toBeVisible();
 });
 
 test("saved conversations restore their own model after navigation and reload", async ({

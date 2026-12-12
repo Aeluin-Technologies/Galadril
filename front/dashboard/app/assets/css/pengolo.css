@@ -273,12 +273,6 @@
   align-items: center;
   justify-content: space-between;
 }
-.p-temporary-banner {
-  padding: 8px 20px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--p-muted);
-}
 .p-conversation {
   flex: 1;
   min-height: 0;
@@ -911,23 +905,6 @@
 .p-file-info small {
   font-size: 12px;
   color: var(--p-muted);
-}
-.p-empty {
-  text-align: center;
-  padding: 56px 18px;
-  margin-top: 24px;
-}
-.p-empty > span {
-  font-size: 36px;
-  color: var(--p-muted);
-}
-.p-empty h3 {
-  font-size: 18px;
-  margin: 12px 0 6px;
-}
-.p-empty p {
-  color: var(--p-muted);
-  font-size: 14px;
 }
 .p-load-more {
   font-size: 13px;

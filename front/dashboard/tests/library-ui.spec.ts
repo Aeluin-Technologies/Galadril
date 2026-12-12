@@ -115,6 +115,8 @@ test("library selection groups actions, hides completed progress and starts an a
         pengoloProjects: [project],
         pengoloChats: { items: [], after: null },
       };
+    else if (query.includes("query DocumentSearch"))
+      data = { documentSearch: { hits: [], warnings: [] } };
     else if (query.includes("pengoloLibrary"))
       data = { pengoloLibrary: { items: files, after: null } };
     else if (query.includes("pengoloDownload"))
@@ -165,6 +167,14 @@ test("library selection groups actions, hides completed progress and starts an a
     library.getByText("Document indexed", { exact: true }),
   ).toHaveCount(2);
   await expect(library.getByRole("progressbar")).toHaveCount(0);
+  const search = library.getByRole("searchbox", { name: "Search library" });
+  await search.fill("Evidence");
+  await expect(library.getByText("No matching passages.")).toBeVisible();
+  await library.getByRole("button", { name: "Clear library search" }).click();
+  await expect(search).toHaveValue("");
+  await expect(
+    library.getByText("Document indexed", { exact: true }),
+  ).toHaveCount(2);
   await expect.poll(() => typeof invalidate).toBe("function");
   const original = files.at(0);
   expect(original).toBeDefined();

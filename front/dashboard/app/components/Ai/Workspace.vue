@@ -759,7 +759,7 @@ onUnmounted(() => {
         />
       </section>
       <template v-else>
-        <div v-if="ui.temporary" class="p-temporary-banner" role="status">
+        <UiAlert v-if="ui.temporary" tone="info" class="mx-4 my-2">
           {{ $t("pengolo.copy.temporary_chat_2") }}
           {{
             ui.withLibrary
@@ -767,7 +767,7 @@ onUnmounted(() => {
               : $t("pengolo.copy.no_library_documents_are_reused")
           }}
           {{ $t("pengolo.copy.not_saved_in_history") }}
-        </div>
+        </UiAlert>
         <div
           ref="scroller"
           class="p-conversation"

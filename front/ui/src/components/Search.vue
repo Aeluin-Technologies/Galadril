@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
 
-defineProps<{ label: string; placeholder?: string }>();
+withDefaults(
+  defineProps<{ label: string; placeholder?: string; clearLabel?: string }>(),
+  { clearLabel: "Clear search" },
+);
 const value = defineModel<string>({ default: "" });
 
 onMounted(
@@ -25,6 +28,7 @@ const update = (event: Event) => {
   <component
     :is="'cds-search'"
     :label-text="label"
+    :close-button-label-text="clearLabel"
     :placeholder="placeholder"
     :value="value"
     type="search"
