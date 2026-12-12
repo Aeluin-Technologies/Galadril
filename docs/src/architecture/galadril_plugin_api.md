@@ -81,6 +81,7 @@ publisher, including Galadril. Studio owns navigation and rendering.
 | `entries` | Bounded list of entries with local `id`, `kind` and `title`. Optional properties declare text, host layout and icon, bound children, steps, typed fields, a route and registered actions. |
 | `actions` | Explicit operation names the host can send to the approved extension service. |
 | `permission` | Live tenant permission required for disclosure and invocation. Use `view`, `ingest` or `manage`. |
+| `business_context` | Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release. |
 
 Entry kinds cover pages, settings, navigation, widgets, modals, resources,
 actions, selectors, parameter editors, forms and components. The descriptor
@@ -138,6 +139,51 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.
+
+### Declaring a business context
+
+Set `frontend[capability_id].business_context` on an owned capability. The SDK
+exports `BusinessContext` and `VaultRequirement` for authors who construct a
+manifest in Python. The following JSON is the value of `business_context`.
+
+```json
+{
+  "version": 1,
+  "ontology_id": "fixture.assets",
+  "roots": ["Asset", "Location"],
+  "relations": ["Assignment"],
+  "documents": true,
+  "max_nodes": 12,
+  "vault": [
+    {
+      "slot": "annotation",
+      "kind": "private",
+      "purposes": ["create", "update", "human_read"],
+      "retention_days": 7
+    }
+  ]
+}
+```
+
+The manifest must package exactly one ontology with that ID. Use a qualified
+lowercase module name of at most 128 characters. Declare 1–64 root entities
+and up to 64 traversable relations by case-sensitive local GOL name. Each
+name can appear once across both lists and is limited to 128 characters.
+`documents` is a required boolean. The required `max_nodes` bounds one
+projection to 1–64 nodes. Both `relations` and `vault` default to empty lists.
+
+Declare up to 32 slots with distinct frontend identifiers. Each requires a
+kind (`secret`, `credential`, `private` or `restricted`) and a nonempty list of
+distinct [vault purposes](plugin-vault.md). Retention ranges from 1 to 365
+days and defaults to 30. Include only metadata. A reserved purpose has no
+effect until the host provides an authorized implementation.
+
+Registry includes the normalized declaration in the release digest. Changing
+a purpose, traversal limit or other effective setting invalidates the old
+activation. Omitting the context preserves existing descriptor fingerprints.
+The host resolves the exact published generation and checks live
+[instance authorization](gol-instance-authorization.md) for each operation.
+An approved descriptor cannot grant access to data or provision a resource.
 
 ## Plugin marketplace
 

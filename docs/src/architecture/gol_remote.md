@@ -55,6 +55,45 @@ is required when the existing window expires. There is no automatic cleanup
 worker in the library. The backend holding the namespace must schedule the
 observer and sweeper.
 
+## Instance archive publication
+
+The Gateway projects committed revisions into the same private
+`GOL_ARTIFACT_BUCKET` under `gol/instances/v1/`. It uses the internal
+S3 client. Keep this prefix outside upload, notification and document
+download routes. Only the trusted host needs object access. The
+[instance codec](gol_archive.md) also accepts consistent multi-row
+snapshots. The background worker publishes individual ledger revisions.
+
+PostgreSQL owns the authoritative revision, the archive identity and the
+verified header pin. A trigger reserves a unique random UUID and enqueues it
+in the revision transaction. Tenant, owner, workspace, capability,
+installation, instance and revision select a single active reservation.
+Clients cannot choose the bucket, UUID or path. The maintenance inventory
+can inspect due scheduling envelopes only. A live lease within a tenant
+resolves the corresponding scope. Reading the revision and settling its
+pin both require the complete transaction-local RLS context.
+
+Each Gateway polls up to 32 tenants in deadline order and works on at most
+four concurrently. It releases SQL connections before S3 I/O. Failed or
+interrupted 45-second attempts are eligible for retry after a 60-second
+lease. Each attempt writes directly to the reserved key with
+`If-None-Match: *` and verifies the entire response by reading it back.
+An interrupted attempt leaves a tracked reservation. A replay accepts
+identical bytes and never overwrites a conflict. Only the current lease
+can commit the pin and dequeue the job in one transaction. Business reads
+always use current PostgreSQL state and authorization.
+
+Retiring an instance retains its immutable history. An authorized future
+physical purge of a revision fences publication and queues its object for
+deletion after five minutes. This assumes outstanding S3 operations finish
+within that interval. An interrupted deletion keeps its durable job.
+Keep object versioning disabled and use transactional row deletion for
+purges. The worker does not sweep out-of-band bucket writes or database
+restores. Investigate repeated `gol.instance.archive.deferred` events by
+checking storage health and conditional-write support. For a byte conflict,
+compare the reserved object privately with the authoritative revision.
+Never replace the ledger from an unverified object.
+
 ## Sparse access
 
 The adapter sends an exact HTTP range and `If-Match` pinned to the manifest
@@ -83,6 +122,8 @@ and projections apply equally to the remote reader.
 ```sh
 cargo test --locked -p galadril-ontology --features remote --test remote -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_rustfs_spicedb -- --ignored
+cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_instance_archive -- --ignored
+cargo test --locked -p gateway transactions_isolate_revisions_and_recheck_authority
 cargo test --locked -p galadril-ontology --features remote --lib http_incomplete_or_non_range -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_rustfs_benchmark -- --ignored --nocapture
 bazel test //platform/ontology/rust:all

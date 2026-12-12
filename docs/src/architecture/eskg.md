@@ -4,6 +4,9 @@ The instance graph records evidence, identities, and temporal structure.
 Registry owns ontology definitions and their immutable revisions. An ontology
 resource is never an instance-graph vertex label or an authorization namespace.
 
+See [embedding profiles](embedding-profiles.md) for role compatibility,
+provenance, revocation and reindexing.
+
 ## Vertices
 
 Every vertex has one structural kind, a non-empty opaque `id`, and a `tenant_id`.
@@ -83,9 +86,12 @@ Unknown relation names and invalid endpoint pairs are rejected before mutation.
 | `METRIC_INFLUENCE` | Metric → Metric |
 
 The last five rows are Galadril extensions. In particular, metric influence is
-distinct from the base ESKG's Event → Entity influence. A business link type
-does not become an AGE relation label; adding business-link instances requires
-a separate versioned-reference contract and is not supported by v1.
+distinct from the base ESKG's Event → Entity influence. Gateway stores a GOL
+business relation as its own revisioned instance with named roles, bound to
+one compiled definition. Its endpoints use the tenant, owner, installation
+and workspace of that instance. Such a relation adds no AGE label and confers
+no ESKG access. [Associative lookup](library_retrieval.md#associative-lookup-of-gol-instances)
+keeps role bindings separate from observations, extracted triples and causal edges.
 
 ## Reads and authorization
 

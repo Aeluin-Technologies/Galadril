@@ -10,9 +10,13 @@ or pending security compilation before writing any artifact.
 
 The 64-byte little-endian header contains the `GOLC` magic, format revision
 (`u32`), archive length (`u64`), root offset (`u64`), root length (`u32`),
-reserved zero word, and SHA-256 of the root. The publisher supplies the SHA-256
+content word (`u32`), and SHA-256 of the root. The publisher supplies the SHA-256
 of this header independently of the bytes to open. A caller that computes an
 `ArchivePin` solely from an untrusted file has established no provenance.
+Existing compiled definitions retain the zero content word and their original
+byte layout. Content 1 denotes one committed instance revision and content 2
+denotes a snapshot. All readers reject unknown content. The definition reader
+only accepts zero, so uploading instance bytes cannot activate a definition.
 
 The root is the last block. Every independent FlatBuffer has the `GOLB` file
 identifier and the schema in `platform/ontology/rust/wire/block.fbs`. Directory
@@ -42,7 +46,41 @@ rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml 
   platform/ontology/rust/wire/src/block_generated.rs
 ```
 
-## Local reader boundary
+## Instance revisions and snapshots
+
+The `archive` feature includes `archive::instances` without the source parser.
+The host selects an `ArchiveScope` from authenticated tenant, workspace,
+installation, owner and capability. The storage adapter can encode one
+`InstanceArchive::revision(&scope, &row)` or an
+`InstanceArchive::snapshot(&scope, &rows)` from a consistent database read.
+As in the revision ledger, each row's actor must match the selected owner.
+The host validates against the pinned GOL definition before committing.
+PostgreSQL owns concurrency and the committed history. The caller selects
+rows, verifies references and retains the independent publication pin.
+GOLC is a derived copy with no mutable pointer to business state.
+
+Both content types reuse the FlatBuffer directory, verifier and sparse range
+reader. The module block at `instance-manifest` binds scope, ontology,
+module version, source revision, generation and definition header digest.
+Each definition block in this namespace holds one canonical instance record
+including the declaration identity, actor, state, values, evidence and links.
+Its lookup key is `i/` followed by lowercase SHA-256 hex of the canonical
+UUID text and big-endian `u64` revision. Directory pages contain no field
+values. Snapshots contain one revision per identity, sorted by identity,
+from exactly one compiled generation. Each artifact contains 1–4096 rows,
+fits within 64 MiB and retains the 8 MiB block limit. Split larger exports
+using a consistent database snapshot and distinct trusted pins.
+
+Use `InstanceReader::open(source, pin, &scope).await` inside the trusted
+storage adapter. Verify `is_snapshot()` against the requested operation.
+`read(id, revision).await` checks the exact identity, revision and generation
+on the authenticated path. Neither a digest nor a historical row authorizes
+disclosure. Enforce current permissions and IFC at each use, including a
+cache hit or a later import. Keep these unencrypted bytes, their pins and
+raw errors inaccessible to plugins. Store only opaque vault references in
+instance values.
+
+## Local definition reader boundary
 
 A trusted host opens `ArchiveReader::open(LocalFile::open(path)?, pin)`, using
 the immutable pin selected for its deployment. `RangeReader` also allows an
@@ -91,6 +129,7 @@ after the index cache warms. Run it with:
 
 ```sh
 cargo test --locked -p galadril-ontology --test archive -- --nocapture
+cargo test --locked -p galadril-ontology --lib archive::instance_tests
 ```
 
 The Docker suite uses Testcontainers with SpiceDB `v1.56.2` and

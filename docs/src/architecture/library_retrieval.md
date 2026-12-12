@@ -52,13 +52,13 @@ numbers and serializes native calls. Structural chunking prefers paragraph,
 line and sentence boundaries with bounded overlap. A missing parser or model
 produces a visible warning.
 
-Document embeddings use pinned local **Qwen3-VL-Embedding-2B**, with 1024-dimensional
-MRL vectors normalized after trained last-token pooling. The repository revision,
-precision, instructions, dimensions and preprocessing bounds identify the profile.
-Queries, text passages and image-plus-OCR inputs share this profile. Inference uses
-the Transformers backbone directly, without remote Python or a generative head.
-Inputs exceeding the 8192-token runtime budget are rejected instead of truncated.
-Standalone images retain a searchable visual unit even when OCR finds no text.
+Document workers index each compatible [Registry space](embedding-profiles.md).
+An approved space pairs a text query encoder with a passage encoder.
+Image indexing additionally requires support for image input. Scribe's
+built-in Qwen3-VL-Embedding-2B adapter uses the Transformers backbone,
+last-token pooling and normalized MRL vectors. The adapter rejects inputs
+exceeding its 8192-token budget. Standalone images retain a searchable
+visual unit even when OCR finds no text.
 
 Native PDFium extraction retains PDF page numbers and source spans. Pages without
 extractable text and PNG/JPEG/WebP images use RapidOCR with ONNX Runtime on CPU.
@@ -121,14 +121,12 @@ and an explicit cosine threshold. Hybrid mode fuses lexical and dense ranks befo
 local reranking. Scores retain distinct meanings: cosine similarity, reranker
 relevance and graph score are not calibrated probabilities of correctness.
 
-StreamingDiskANN supports 1024, 2048, 2560 and 4096 dimensions. Queries order directly
-by the distance operator. The installed extension failed at execution on expression
-indexes (`attnum > 0`), so nullable typed generated columns provide physical index
-attributes, with dimension-specific partial indexes. Only the matching column is
-populated. This currently stores one additional vector representation per feature;
-measure its storage cost when scaling. Unsupported dimensions use exact cosine.
-The database regression executes `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` and checks
-for the expected `Index Scan` for every supported dimension.
+The optional `embeddingProfile` selects one approved space. Without it
+Gateway follows Registry preference order. Only features with the matching
+space, index execution, dimension and authorized source revision participate.
+Typed pgvector columns support exact cosine ranking at widths 1024, 2048,
+2560 and 4096. Other widths use the exact SQL cosine function. Dimension-wide
+DiskANN indexes are retired because their construction crosses spaces.
 
 Associative mode runs the pinned official HippoRAG indexing and retrieval engine
 with Galadril's grounded facts, local embeddings and recognition adapters. It uses
@@ -145,6 +143,77 @@ provenance retains those permissions for later replay. Phrase strings remain
 retrieval hypotheses, separate from canonical ESKG identities. Temporal propagation
 and whole-corpus persistent HippoRAG indexing are outside this bounded integration.
 See [the retrieval audit](retrieval_audit.md) for the exact scope and benchmarks.
+
+## Associative lookup of GOL instances
+
+### Explicit multi-space ranking
+
+The `pluginContext` GraphQL query accepts a JSON request with
+`operation: "graph_search"`, an entity `instance_id`, a `query` of up to
+2048 UTF-8 bytes, one or two distinct `space_ids`, and an optional `limit`
+within the installation's node budget. Each ID must select a current
+tenant-approved Registry space with 1024 dimensions and text support in
+both encoders. Unknown or revoked spaces invalidate the whole request.
+The host SDK exposes this operation as `graph_search(InstanceGraphSearch(...))`.
+
+Gateway builds a fresh model-authorized projection. An entity label combines
+its symbol with its incident relation symbols and roles. A relation label
+combines its symbol with each role and the corresponding entity symbols.
+Gateway sends the question to the pinned query encoder with purpose
+`entity`. It sends distinct labels in batches of up to 32 to the pinned
+index encoder with purpose `document`. Both use Scribe's authenticated
+`/documents/embed` route. No images, durable IDs, field values, document
+contents or cached vectors participate. The host checks both the exact graph
+and the approved profiles before and after each call, then checks again
+before releasing results.
+Each response must match the requested encoder's execution identity, profile,
+dimension, count and unit norm.
+
+Gateway ranks by cosine distance or squared L2 within each space and sums
+reciprocal ranks with constant 60. Equal distances share a position. UUIDs
+break final ties deterministically. Each hit carries the same four reference
+fields as the delegated lookup below. At most 64 labels require two batches
+and one query call per space. A missing vector in any batch, a revocation or
+expiry of the 30-second budget discards the entire ranking. The exact
+`search` operation and ordinary context reads do not trigger inference.
+
+### Delegated HippoRAG lookup
+
+Gateway chooses the first eligible 1024-dimensional cosine profile in the
+tenant's Registry order. Both encoders must accept text. The delegated
+context binds the complete profile together with the graph so changing
+either invalidates a prior selection.
+
+Scribe's `DocumentRuntime.rank_instances` accepts a question, a root instance ID
+and a host-owned loader for Gateway's `model_context` operation. The loader
+must request the same delegated installation, workspace and root on every
+call. A browser projection or a stored context cannot substitute for this call.
+The SDK checks that up to 64 distinct instances share the actor, tenant,
+installation, workspace and exact compiled ontology. Scribe requires an active
+entity root and active participants for every projected relation role.
+
+The local embedding model receives the query and synthetic text made from
+symbol names, role names and temporary node numbers. The projection omits
+business values, durable IDs and files. Each relation has its own node.
+Role bindings join it to the corresponding entity nodes. The projection
+allows eight triples per passage and 256 passages per request. Exceeding
+either the graph budget or the 30-second operation deadline fails closed.
+Local native work drains before the next request can use the engine.
+
+After embedding, Scribe requests the live context again before building
+the upstream HippoRAG graph and running personalized PageRank. The index
+uses a fresh temporary directory and the operation bypasses both shared
+document caches. A final live read must still match the whole projection.
+Denial, revision drift, missing graph seeds or an incomplete ranking
+discard the entire result. A hit contains only `instance_id`, `revision`,
+`rank` and the marker `source: gol_association`. Ranking neither writes
+GOL instances nor creates [ESKG events or structural edges](eskg.md).
+Exact field queries and subsequent reads go back through Gateway.
+
+The target `//machine-learning/scribe/tests:instance_retrieval_test` runs
+the pinned graph implementation with synthetic local vectors and exercises
+revocation at each admission point. It checks isolation and provenance.
+It does not measure semantic relevance with deployed weights.
 
 ## Configuration and validation
 
@@ -171,15 +240,11 @@ Interactive embedding and ranking requests take priority between native calls.
 The HTTP admission limit reserves capacity for interactive work while accepting
 up to two background operations. This bounds resident weights at the cost of
 checkpoint reloads when work alternates between OCR, embedding and ranking.
-`SCRIBE_DOCUMENT_EMBEDDING_COMPUTE_TYPE=bf16` preserves the existing vector profile.
-`int8` enables CPU weight-only quantization through TorchAO during checkpoint
-loading, with FP32 activation arithmetic to avoid slow BF16 vision kernels on
-ARM CPUs without BF16 acceleration. Quantized and reference
-profiles are distinct: remove and reupload documents when changing this setting;
-no automatic reindex or data migration is performed. Never merge their vectors.
-The model keeps at most 128 cached embeddings, keyed by
-hashes of the complete text, query flag and image bytes, to avoid repeated native
-inference during retries without retaining image payloads.
+The [Scribe execution map](../../../machine-learning/scribe/README.md#provisioning)
+defines the effective precision and instruction for each approved execution.
+Quantization changes the execution fingerprint. Use `indexDocument` to
+populate a new space for an existing file. Shared model workers retain no
+text or image vector cache across requests.
 
 The local Compose envelope defaults to 5 GiB without swap and three CPUs. Configure
 `SCRIBE_MEMORY_LIMIT`, `SCRIBE_CPUS` and `SCRIBE_INFERENCE_THREADS` to fit the host;
