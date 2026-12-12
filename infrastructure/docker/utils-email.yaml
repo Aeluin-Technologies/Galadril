@@ -1,7 +1,16 @@
 services:
+  registry:
+    environment:
+      REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH: /etc/galadril/executable-capabilities.json
+    volumes:
+      - type: bind
+        source: ${GALADRIL_EXECUTABLE_CAPABILITY_CATALOG:-../../.local/dev/utils-email/executable-capabilities.json}
+        target: /etc/galadril/executable-capabilities.json
+        read_only: true
+        bind: {create_host_path: false}
   utils-email:
     container_name: utils-email
-    image: ${GALADRIL_PLUGINS_IMAGE:-ghcr.io/aeluin-technologies/galadril-plugins:latest}
+    image: ${GALADRIL_UTILS_IMAGE:-ghcr.io/aeluin-technologies/galadril-plugin-utils:latest}
     command: [utils, email]
     network_mode: service:api-proxy
     user: "${GALADRIL_UTILS_UID:-1000}:${GALADRIL_UTILS_GID:-1000}"
@@ -18,6 +27,7 @@ services:
       UTILS_KEYRING_FILE: /run/galadril-utils/keyring.json
       UTILS_SERVICE_KEY_FILE: /run/galadril-utils/service-key
       UTILS_HOST: 127.0.0.1
+      UTILS_OAUTH_CLIENTS_FILE: ${GALADRIL_UTILS_OAUTH_CLIENTS_FILE:-}
       UTILS_GATEWAY_URL: http://127.0.0.1:8082
       UTILS_INGESTION_STORAGE_ORIGINS: ${GALADRIL_UTILS_INGESTION_STORAGE_ORIGINS:-http://rustfs:9000}
       UTILS_SCRIBE_URL: http://127.0.0.1:8092
@@ -43,3 +53,57 @@ services:
         condition: service_started
       scribe:
         condition: service_started
+  gateway:
+    environment:
+      EXTENSION_SERVICES_FILE: /etc/galadril/extension-services.json
+    volumes:
+      - type: bind
+        source: ${GALADRIL_UTILS_PRIVATE_DIR:-../../.local/utils-email/private}/service-key
+        target: /run/galadril-utils/service-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GALADRIL_EXTENSION_SERVICES_FILE:-../../.local/dev/utils-email/extension-services.json}
+        target: /etc/galadril/extension-services.json
+        read_only: true
+        bind: {create_host_path: false}
+  scribe:
+    environment:
+      EXTENSION_SERVICE_KEY_FILE: /run/galadril-utils/service-key
+    volumes:
+      - type: bind
+        source: ${GALADRIL_UTILS_PRIVATE_DIR:-../../.local/utils-email/private}/service-key
+        target: /run/galadril-utils/service-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../../plugins/utils/src/galadril_plugins/utils/plugin.json
+        target: /site-packages/galadril_plugins/utils/plugin.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../../plugins/utils/src/galadril_plugins/utils/mail.gol
+        target: /site-packages/galadril_plugins/utils/mail.gol
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../../plugins/utils/src/galadril_plugins/utils/delivery.gol
+        target: /site-packages/galadril_plugins/utils/delivery.gol
+        read_only: true
+        bind: {create_host_path: false}
+  intake:
+    volumes:
+      - type: bind
+        source: ../../plugins/utils/src/galadril_plugins/utils/email.avsc
+        target: /schemas/avro/email.avsc
+        read_only: true
+        bind: {create_host_path: false}
+  vision:
+    volumes:
+      - type: bind
+        source: ../../plugins/utils/src/galadril_plugins/utils/email.avsc
+        target: /schemas/avro/email.avsc
+        read_only: true
+        bind: {create_host_path: false}

@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision
+spec:
+  template:
+    spec:
+      containers:
+        - name: ingress
+          volumeMounts:
+            - name: utils-source
+              mountPath: /schemas/avro/email.avsc
+              subPath: email.avsc
+              readOnly: true
+      volumes:
+        - name: utils-source
+          configMap:
+            name: utils-source-schema

@@ -42,7 +42,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: utils-email
-          image: ghcr.io/aeluin-technologies/galadril-plugins:latest
+          image: ghcr.io/aeluin-technologies/galadril-plugin-utils:latest
           command: [/app]
           args: [utils, email]
           securityContext:

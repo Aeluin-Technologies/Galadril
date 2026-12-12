@@ -327,7 +327,8 @@ class Bootstrap:
             private_directory(signer)
             read(signer / "signing-key.pem")
             read(signer / "jwks.json")
-        self._utils(env, preserved)
+        if env.get("GALADRIL_DEV_UTILS") == "1":
+            self._utils(env, preserved)
         self._connectors(env)
         self._envoy(env)
         self._compose(env)
@@ -399,6 +400,26 @@ class Bootstrap:
             "-f",
             str(self.root / "infrastructure/docker/document-compiler.yaml"),
             *(
+                (
+                    "-f",
+                    str(self.root / "infrastructure/docker/law-provider.yaml"),
+                )
+                if any(
+                    private_file(self.root / ".local" / credential.filename)
+                    is not None
+                    for credential in CREDENTIALS.values()
+                )
+                else ()
+            ),
+            *(
+                (
+                    "-f",
+                    str(self.root / "infrastructure/docker/utils-email.yaml"),
+                )
+                if self.environment().get("GALADRIL_DEV_UTILS") == "1"
+                else ()
+            ),
+            *(
                 ("--profile", "tunnel")
                 if (self.root / ".local/cloudflared-token").is_file()
                 else ()
@@ -450,6 +471,12 @@ class Bootstrap:
         root = self.state / "utils-email"
         for name in ("private", "data"):
             private_directory(root / name)
+        catalog = root / "executable-capabilities.json"
+        if not catalog.exists():
+            write(catalog, b'{"capabilities":[]}\n', public=True)
+        services = root / "extension-services.json"
+        if not services.exists():
+            write(services, b'{"version":1,"services":[]}\n', public=True)
         for name in ("service-key", "tracking-key"):
             target = root / "private" / name
             if not target.exists():
@@ -483,6 +510,8 @@ class Bootstrap:
             "GALADRIL_UTILS_DATA_DIR": str(root / "data"),
             "GALADRIL_UTILS_UID": str(uid),
             "GALADRIL_UTILS_GID": str(gid),
+            "GALADRIL_EXECUTABLE_CAPABILITY_CATALOG": str(catalog),
+            "GALADRIL_EXTENSION_SERVICES_FILE": str(services),
         }.items():
             env[key] = preserved.get(key) or value
 

@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intake
+spec:
+  template:
+    spec:
+      containers:
+        - name: intake
+          volumeMounts:
+            - name: utils-source
+              mountPath: /schemas/avro/email.avsc
+              subPath: email.avsc
+              readOnly: true
+      volumes:
+        - name: utils-source
+          configMap:
+            name: utils-source-schema

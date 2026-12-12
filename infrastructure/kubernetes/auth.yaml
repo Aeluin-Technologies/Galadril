@@ -146,6 +146,12 @@ spec:
           valueFrom:
             secretKeyRef: {name: polis-runtime, key: JACKSON_API_KEYS}
         - {name: AUTH_JWKS_URL, value: 'https://aeluin.gravitalia.com/.well-known/jwks.json'}
+        - name: NUXT_PUBLIC_EXTENSION_CONSENT
+          valueFrom:
+            configMapKeyRef:
+              name: galadril-studio-runtime
+              key: NUXT_PUBLIC_EXTENSION_CONSENT
+              optional: true
         - {name: NUXT_AGGREGATE_METRICS_ENABLED, value: 'false'}
         - {name: NUXT_METRICS_OTLP_ENDPOINT, value: 'http://otel-collector.observability.svc.cluster.local:4318/v1/metrics'}
         ports:

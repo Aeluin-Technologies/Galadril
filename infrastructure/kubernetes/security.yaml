@@ -159,6 +159,7 @@ spec:
         - /galadril.registry.v1.Registry/ListExecutableCapabilities
         - /galadril.registry.v1.Registry/ResolveExecutableCapability
         - /galadril.registry.v1.Registry/SetExecutableCapabilityActivation
+        - /galadril.registry.v1.Registry/ImportPluginArchive
         - /galadril.registry.v1.Registry/ValidateGolOntology
         - /galadril.registry.v1.Registry/PreviewGolDependencies
         - /grpc.health.v1.Health/Check
@@ -265,32 +266,3 @@ spec:
         methods: [GET, POST, PATCH]
         ports: ['5225']
         paths: [/api/v1/sso]
-  - from:
-    - source:
-        principals: [cluster.local/ns/galadril/sa/utils]
-    to:
-    - operation:
-        methods: [POST]
-        paths: [/internal/utils/authorize, /internal/utils/ingestion]
-        ports: ['8081']
-    - operation:
-        methods: [POST]
-        paths: [/utils/draft, /utils/parse]
-        ports: ['8091']
-  - from:
-    - source:
-        principals: [cluster.local/ns/galadril/sa/gateway]
-    to:
-    - operation:
-        methods: [POST]
-        paths: [/operation]
-        ports: ['8095']
-
-  - from:
-    - source:
-        principals: [cluster.local/ns/galadril/sa/vision]
-    to:
-    - operation:
-        methods: [POST]
-        paths: [/pipeline/reply, /pipeline/compose, /pipeline/context, /pipeline/decide]
-        ports: ['8095']

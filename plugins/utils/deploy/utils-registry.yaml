@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+spec:
+  template:
+    spec:
+      containers:
+        - name: registry
+          env:
+            - name: REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH
+              value: /etc/galadril/executable-capabilities.json
+          volumeMounts:
+            - name: executable-capabilities
+              mountPath: /etc/galadril/executable-capabilities.json
+              subPath: executable-capabilities.json
+              readOnly: true
+      volumes:
+        - name: executable-capabilities
+          configMap:
+            name: galadril-executable-capabilities

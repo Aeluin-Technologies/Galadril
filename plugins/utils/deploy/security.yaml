@@ -1,0 +1,40 @@
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: utils-requests
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: api-waypoint
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals: [cluster.local/ns/galadril/sa/utils]
+    to:
+    - operation:
+        methods: [POST]
+        paths: [/internal/extensions/v1/authorize, /internal/extensions/v1/ingestion]
+        ports: ['8081']
+    - operation:
+        methods: [POST]
+        paths: [/internal/extensions/v1/parse]
+        ports: ['8091']
+  - from:
+    - source:
+        principals: [cluster.local/ns/galadril/sa/gateway]
+    to:
+    - operation:
+        methods: [POST]
+        paths: [/operation]
+        ports: ['8095']
+
+  - from:
+    - source:
+        principals: [cluster.local/ns/galadril/sa/vision]
+    to:
+    - operation:
+        methods: [POST]
+        paths: [/pipeline/reply, /pipeline/compose, /pipeline/context, /pipeline/decide]
+        ports: ['8095']
