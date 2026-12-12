@@ -551,3 +551,58 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
     compile_archive(&project, &environment)?;
     Ok(())
 }
+
+#[test]
+fn instance_keys_have_explicit_compiled_access_routes() -> Result<()> {
+    use galadril_ontology::FieldRef;
+    use galadril_ontology::authorization::{Operation, Route};
+
+    let types = registered_external_types()?;
+    let files = [GolFile {
+        path: "samples.gol".into(),
+        text: include_str!(
+            "../../../tests/e2e/fixtures/prism/galadril_plugins/prism/samples.gol"
+        )
+        .into(),
+    }];
+    let project = analyze_files(&files, &Environment::new(&types))
+        .map_err(|_| anyhow::anyhow!("invalid key fixture"))?;
+    let authority: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let environment = authority.environment(&project)?;
+    let result = compile(&project, &environment);
+    let contract = result
+        .publishable()
+        .ok_or_else(|| anyhow::anyhow!("{:?}", result.issues()))?;
+    let lookup = |name: &str| {
+        project
+            .symbols()
+            .keys()
+            .find(|member| member.key().name().as_str() == name)
+            .cloned()
+            .context("missing Prism declaration")
+    };
+    let entry = lookup("Sample")?;
+    let relation = lookup("Pair")?;
+    for target in [&entry, &relation] {
+        assert!(
+            contract
+                .descriptor(&Route::new(target.clone(), Operation::Write))
+                .is_some()
+        );
+    }
+    let key = FieldRef::new(entry, "code".parse()?);
+    assert!(
+        contract
+            .descriptor(&Route::new(key.clone(), Operation::Write))
+            .is_none()
+    );
+    for operation in [Operation::Read, Operation::Transfer] {
+        assert!(
+            contract
+                .descriptor(&Route::new(key.clone(), operation))
+                .is_some()
+        );
+    }
+    compile_archive(&project, &environment)?;
+    Ok(())
+}

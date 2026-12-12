@@ -223,6 +223,14 @@ impl Manifest {
             // Deserialization is closed. Round-trip through the same admission
             // gate used by an operator's declarative frontend approval.
             FrontendDescriptor::parse(&serde_json::to_string(frontend)?)?;
+            if let Some(context) = frontend.business_context() {
+                ensure!(
+                    self.ontologies
+                        .iter()
+                        .any(|package| package.id == context.ontology_id),
+                    "Business context requires a packaged ontology"
+                );
+            }
         }
         let factory_prefix = format!("galadril_plugins.{}.", self.id);
         for (alias, factory) in &self.services {

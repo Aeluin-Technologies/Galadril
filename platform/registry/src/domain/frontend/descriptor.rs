@@ -1,10 +1,15 @@
-//! Versioned declarative frontend metadata for an operator-approved release.
+//! Approved presentation entries, actions and bounded form expansion.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
+
+use super::BusinessContext;
+use super::vocabulary::{
+    optional_label, unique_identifiers, valid_identifier, valid_label,
+};
 
 pub(crate) const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 64;
@@ -20,6 +25,8 @@ pub struct FrontendDescriptor {
     #[serde(default)]
     actions: Vec<String>,
     permission: FrontendPermission,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    business_context: Option<BusinessContext>,
 }
 
 /// Host permission checked before disclosing or invoking a frontend release.
@@ -225,6 +232,11 @@ impl FrontendDescriptor {
         self.permission
     }
 
+    /// Return the approved limits for this release, never a permission grant.
+    pub const fn business_context(&self) -> Option<&BusinessContext> {
+        self.business_context.as_ref()
+    }
+
     /// Check whether this release declares any frontend operations.
     pub fn has_actions(&self) -> bool {
         !self.actions.is_empty()
@@ -286,6 +298,9 @@ impl FrontendDescriptor {
                 ),
             "Invalid frontend descriptor version, identifiers, or size"
         );
+        if let Some(context) = self.business_context() {
+            context.validate()?;
+        }
         let mut routes = BTreeSet::new();
         for entry in &self.entries {
             entry.validate(self, &mut routes)?;
@@ -575,76 +590,6 @@ impl FrontendField {
                 .zip(self.max.as_ref().and_then(Number::as_f64))
                 .is_none_or(|(min, max)| min <= max)
     }
-}
-
-fn unique_identifiers<'a>(values: impl Iterator<Item = &'a str>) -> bool {
-    let mut ids = BTreeSet::new();
-    values
-        .into_iter()
-        .all(|id| valid_identifier(id) && ids.insert(id))
-}
-
-fn valid_identifier(value: &str) -> bool {
-    value.len() <= 64 &&
-        value.as_bytes().first().is_some_and(u8::is_ascii_lowercase) &&
-        value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() ||
-                byte.is_ascii_digit() ||
-                matches!(byte, b'_' | b'-')
-        }) &&
-        !matches!(
-            value,
-            "constructor" |
-                "prototype" |
-                "activation_revision" |
-                "activationrevision" |
-                "capability" |
-                "capability_id" |
-                "capabilityid" |
-                "issuer" |
-                "operation" |
-                "revision" |
-                "tenant" |
-                "tenant_id" |
-                "tenantid" |
-                "user" |
-                "user_id" |
-                "userid" |
-                "version"
-        )
-}
-
-pub(crate) fn plain_text(
-    value: &str,
-    max_bytes: usize,
-    multiline: bool,
-) -> bool {
-    let lowercase = value.to_ascii_lowercase();
-    !value.trim().is_empty() &&
-        value.len() <= max_bytes &&
-        !value.chars().any(|ch| {
-            ch.is_control() && !(multiline && matches!(ch, '\n' | '\r' | '\t'))
-        }) &&
-        !value.contains(['<', '>']) &&
-        (if multiline {
-            lowercase.match_indices("://").all(|(index, _)| {
-                lowercase
-                    .get(..index)
-                    .is_some_and(|prefix| prefix.ends_with("https"))
-            })
-        } else {
-            !value.contains("://")
-        }) &&
-        !lowercase.contains("javascript:") &&
-        !lowercase.contains("data:")
-}
-
-fn valid_label(value: &str, max_bytes: usize) -> bool {
-    plain_text(value, max_bytes, false)
-}
-
-fn optional_label(value: Option<&str>, max_bytes: usize) -> bool {
-    value.is_none_or(|value| valid_label(value, max_bytes))
 }
 
 fn route_pattern(entry: &FrontendEntry, route: &str) -> Option<String> {
