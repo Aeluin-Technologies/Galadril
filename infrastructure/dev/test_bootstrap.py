@@ -21,7 +21,7 @@ import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr
 from rich.console import Console
 
 from infrastructure.dev.galadril_dev.bootstrap import (
@@ -34,6 +34,14 @@ from infrastructure.dev.galadril_dev.cli import Arguments, execute, parser
 from infrastructure.dev.galadril_dev.identity import certificates
 
 SOURCE = Path(__file__).resolve().parents[2]
+
+
+class _VaultKeyring(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", strict=True, hide_input_in_errors=True
+    )
+    active: str
+    keys: dict[str, SecretStr]
 
 
 def _yaml_mapping(path: Path) -> dict[str, object]:
@@ -178,13 +186,23 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         await self.bootstrap.initialize()
         environment = self.bootstrap.environment()
+        keyring = _VaultKeyring.model_validate_json(
+            environment["GALADRIL_VAULT_KEYS"]
+        )
+        key = keyring.keys[keyring.active].get_secret_value()
+        self.assertEqual(len(base64.b64decode(key, validate=True)), 32)
         vault = environment["PENGOLO_DOCUMENT_VAULT_KEY"]
+        self.assertNotEqual(SecretStr(key), SecretStr(vault))
         binding = environment["DOCUMENT_COMPILER_BINDING_KEY"]
         self.assertEqual(len(base64.b64decode(vault, validate=True)), 32)
         self.assertEqual(len(bytes.fromhex(binding)), 32)
         self.assertNotEqual(vault, binding)
         await self.bootstrap.initialize()
         repeated = self.bootstrap.environment()
+        self.assertEqual(
+            _VaultKeyring.model_validate_json(repeated["GALADRIL_VAULT_KEYS"]),
+            keyring,
+        )
         self.assertEqual(repeated["PENGOLO_DOCUMENT_VAULT_KEY"], vault)
         self.assertEqual(repeated["DOCUMENT_COMPILER_BINDING_KEY"], binding)
 

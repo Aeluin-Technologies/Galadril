@@ -60,6 +60,7 @@ services:
     init: true
     network_mode: service:api-proxy
     environment:
+      GALADRIL_VAULT_KEYS: ${GALADRIL_VAULT_KEYS:-}
       REGISTRY_GATEWAY_KEY_PATH: /run/registry-secrets/gateway-key
       GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
       GOL_ARTIFACT_BUCKET: ontology-artifacts
@@ -160,6 +161,7 @@ services:
       SCRIBE_RESEARCH_COST_LIMIT_USD: ${SCRIBE_RESEARCH_COST_LIMIT_USD:-}
       SCRIBE_PRIVATE_MODEL_DIR: /run/galadril-private-model
       SCRIBE_DOCUMENT_MODEL_CACHE: /var/lib/galadril/models
+      SCRIBE_EMBEDDING_ENCODERS: ${SCRIBE_EMBEDDING_ENCODERS:-}
       SCRIBE_DOCUMENT_EMBEDDING_COMPUTE_TYPE: ${SCRIBE_DOCUMENT_EMBEDDING_COMPUTE_TYPE:-bf16}
       OMP_NUM_THREADS: ${SCRIBE_INFERENCE_THREADS:-2}
       MKL_NUM_THREADS: ${SCRIBE_INFERENCE_THREADS:-2}

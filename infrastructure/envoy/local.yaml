@@ -79,6 +79,11 @@ static_resources:
                 request_headers_to_remove: [cookie, authorization, traceparent, tracestate]
                 tracing: {overall_sampling: {numerator: 0, denominator: HUNDRED}}
                 route: {cluster: pengolo_staging, timeout: 120s}
+              - match:
+                  path: /plugin-vault/v1
+                  headers: [{name: ':method', string_match: {exact: POST}}]
+                request_headers_to_remove: [cookie]
+                route: {cluster: application, timeout: 15s}
               - match: {prefix: /pengolo/files/}
                 request_headers_to_remove: [cookie]
                 route: {cluster: application, timeout: 60s}
@@ -171,10 +176,10 @@ static_resources:
                 function envoy_on_request(handle)
                   local headers = handle:headers()
                   local path = headers:get(":path") or ""
-                  if path:match("^/graphql") or path:match("^/auth/") or path:match("^/media/") or path:match("^/pengolo/files/") then
+                  if path:match("^/plugin%-vault/v1") or path:match("^/graphql") or path:match("^/auth/") or path:match("^/media/") or path:match("^/pengolo/files/") then
                     handle:streamInfo():dynamicMetadata():set("galadril.cache", "private", true)
                   end
-                  if path:match("^/graphql[?]?") then
+                  if path:match("^/graphql[?]?") or path:match("^/plugin%-vault/v1") then
                     local cookies = headers:get("cookie") or ""
                     local browser = cookies:find("__Host%-galadril%-token=") or headers:get("upgrade")
                     if browser and headers:get("origin") ~= "https://" .. (headers:get(":authority") or "") then
@@ -248,6 +253,8 @@ static_resources:
                   - header_name: x-galadril-mfa-generation
                     claim_name: mfa_generation
               rules:
+              - match: {path: /plugin-vault/v1}
+                requires: {provider_name: identity}
               - match: {prefix: /pengolo/files/}
                 requires: {provider_name: identity}
               - match:
@@ -262,7 +269,7 @@ static_resources:
                 function envoy_on_request(handle)
                   local headers = handle:headers()
                   local path = (headers:get(":path") or ""):match("^[^?]*")
-                  if path == "/graphql" or path:match("^/pengolo/files/") then
+                  if path == "/graphql" or path == "/plugin-vault/v1" or path:match("^/pengolo/files/") then
                     local expiration = tonumber(headers:get("x-galadril-exp"))
                     if not expiration or expiration <= os.time() then
                       handle:respond({[":status"] = "401"}, "Expired credential")
@@ -455,6 +462,9 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
@@ -690,6 +700,9 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListExecutableCapabilities

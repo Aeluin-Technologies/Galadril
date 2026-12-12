@@ -142,6 +142,9 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ListExecutableCapabilities
                             - url_path:
                                 path:

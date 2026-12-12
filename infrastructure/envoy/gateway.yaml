@@ -58,6 +58,11 @@ static_resources:
               domains:
               - '*'
               routes:
+              - match:
+                  path: /plugin-vault/v1
+                  headers: [{name: ':method', string_match: {exact: POST}}]
+                request_headers_to_remove: [cookie]
+                route: {cluster: application, timeout: 15s}
               - match: {prefix: /pengolo/files/}
                 request_headers_to_remove: [cookie]
                 route: {cluster: application, timeout: 60s}

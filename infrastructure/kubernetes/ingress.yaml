@@ -33,6 +33,8 @@ spec:
     - path:
         type: Exact
         value: /graphql
+    - path: {type: Exact, value: /plugin-vault/v1}
+      method: POST
     - path: {type: PathPrefix, value: /pengolo/files}
     backendRefs:
     - name: gateway
@@ -98,6 +100,7 @@ spec:
         methods: [GET, POST, PUT]
         paths:
         - /graphql
+        - /plugin-vault/v1
         - /pengolo/files/*
   - to:
     - operation:
@@ -137,10 +140,10 @@ spec:
             function envoy_on_request(handle)
               local headers = handle:headers()
               local path = (headers:get(":path") or ""):match("^[^?]*")
-              if path == "/graphql" or path:match("^/pengolo/files/") then
+              if path == "/graphql" or path == "/plugin-vault/v1" or path:match("^/pengolo/files/") then
                 local cookies = headers:get("cookie") or ""
                 local token = cookies:match("__Host%-galadril%-token=([^;]+)")
-                if (path == "/graphql" or headers:get(":method") == "PUT") and (token or headers:get("upgrade")) then
+                if (path == "/graphql" or path == "/plugin-vault/v1" or headers:get(":method") == "PUT") and (token or headers:get("upgrade")) then
                   if headers:get("origin") ~= "https://aeluin.gravitalia.com" then
                     handle:respond({[":status"] = "403"}, "Invalid origin")
                     return
@@ -246,7 +249,7 @@ spec:
             function envoy_on_request(handle)
               local headers = handle:headers()
               local path = (headers:get(":path") or ""):match("^[^?]*")
-              if path == "/graphql" or path:match("^/pengolo/files/") then
+              if path == "/graphql" or path == "/plugin-vault/v1" or path:match("^/pengolo/files/") then
                 local expiration = tonumber(headers:get("x-galadril-exp"))
                 if not expiration or expiration <= os.time() then
                   handle:respond({[":status"] = "401"}, "Expired credential")
