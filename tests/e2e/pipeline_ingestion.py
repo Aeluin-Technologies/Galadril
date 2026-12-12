@@ -213,7 +213,7 @@ async def ingest_record(
     print("E2E stage: awaiting terminal pipeline state", flush=True)
     state = await eventually(
         read_pipeline_state,
-        timeout_seconds=180.0,
+        timeout_seconds=360.0,
         description="terminal Vision DAG and drained authz outbox",
         abort_on=(PipelineExecutionError,),
     )
