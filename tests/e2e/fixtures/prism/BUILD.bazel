@@ -1,0 +1,48 @@
+# gazelle:ignore
+
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+filegroup(
+    name = "samples_gol",
+    testonly = True,
+    srcs = ["galadril_plugins/prism/samples.gol"],
+    visibility = ["//platform/registry:__pkg__", "//services/gateway:__pkg__"],
+)
+
+py_library(
+    name = "prism",
+    testonly = True,
+    srcs = glob(["galadril_plugins/prism/*.py"]),
+    data = glob(["galadril_plugins/prism/*.json", "galadril_plugins/prism/*.gol"]),
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_library(
+    name = "host",
+    testonly = True,
+    srcs = ["prism_host.py"],
+    imports = [".", ".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":prism",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
+        "//plugins:proposal_worker_lib",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "prism_test",
+    srcs = ["test_prism.py"],
+    main = "test_prism.py",
+    legacy_create_init = False,
+    deps = [
+        ":host",
+        "//platform/plugin_runtime",
+        "//platform/plugin_sdk",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)

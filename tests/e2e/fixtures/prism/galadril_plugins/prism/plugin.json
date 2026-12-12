@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "id": "prism",
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "prism.algorithm.sample",
+      "plugin_id": "prism",
+      "plugin_version": "1.0.0",
+      "kind": "algorithm",
+      "targets": ["pipeline"],
+      "step_type": "algorithm",
+      "name": "Normalize a sample",
+      "description": "Propose a sample using an approved observation.",
+      "parameters_schema": {"type": "object", "additionalProperties": false}
+    }
+  ],
+  "bindings": {
+    "prism.algorithm.sample": {
+      "proposal": "galadril_plugins.prism.samples.propose",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["symbol", "body"],
+        "properties": {
+          "symbol": {"const": "Sample"},
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fields", "documents", "assertions"],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["code", "title"],
+                "properties": {
+                  "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9]{0,15}$"},
+                  "title": {"type": "string", "minLength": 1, "maxLength": 128}
+                }
+              },
+              "documents": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": {"type": "string", "pattern": "^[a-f0-9]{32}$"}
+              },
+              "assertions": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["field", "document"],
+                  "properties": {
+                    "field": {"const": "title"},
+                    "document": {"type": "string", "pattern": "^[a-f0-9]{32}$"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "ontologies": [
+    {
+      "id": "prism.samples",
+      "name": "Sample collection",
+      "version": "1.0.0",
+      "files": ["samples.gol"],
+      "contracts": {
+        "prism.algorithm.sample": {"mode": "required", "targets": ["prism.samples::Sample"]}
+      }
+    }
+  ],
+  "frontend": {
+    "prism.algorithm.sample": {
+      "version": 1,
+      "permission": "manage",
+      "actions": [],
+      "entries": [
+        {"id": "prism-samples", "kind": "page", "title": "Samples", "route": "/extensions/prism"}
+      ],
+      "business_context": {
+        "version": 1,
+        "ontology_id": "prism.samples",
+        "roots": ["Sample"],
+        "relations": ["Pair"],
+        "documents": true,
+        "max_nodes": 8,
+        "vault": [
+          {
+            "slot": "annotation",
+            "kind": "private",
+            "purposes": ["create", "update", "human_read", "revoke", "delete"],
+            "retention_days": 7
+          },
+          {
+            "slot": "alias_key",
+            "kind": "secret",
+            "purposes": ["create", "service_use", "delete"],
+            "retention_days": 7
+          }
+        ]
+      }
+    }
+  }
+}

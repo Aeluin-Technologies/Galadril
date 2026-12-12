@@ -484,6 +484,65 @@ def _validate_composition(entries: dict[str, FrontendEntry]) -> None:
         entries[identifier].validate_visibility(projected)
 
 
+type VaultKind = Literal["secret", "credential", "private", "restricted"]
+type VaultPurpose = Literal[
+    "create",
+    "update",
+    "human_read",
+    "service_use",
+    "document_inject",
+    "export",
+    "transmit",
+    "model",
+    "revoke",
+    "delete",
+    "rotate",
+]
+type LocalSymbol = Annotated[
+    str, Field(max_length=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+]
+
+
+class VaultRequirement(PresentationContract):
+    """Request a host-managed slot without embedding secrets or credentials."""
+
+    slot: FrontendIdentifier
+    kind: VaultKind
+    purposes: tuple[VaultPurpose, ...] = Field(min_length=1, max_length=11)
+    retention_days: StrictInt = Field(default=30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def unique_purposes(self) -> VaultRequirement:
+        """Each purpose must be explicit and independently authorized."""
+        if len(set(self.purposes)) != len(self.purposes):
+            raise ValueError("Repeated vault purpose")
+        return self
+
+
+class BusinessContext(PresentationContract):
+    """Bound the requested projection of an independently authorized GOL package."""
+
+    version: StrictInt = Field(ge=1, le=1)
+    ontology_id: str = Field(
+        max_length=128, pattern=r"^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$"
+    )
+    roots: tuple[LocalSymbol, ...] = Field(min_length=1, max_length=64)
+    relations: tuple[LocalSymbol, ...] = Field(default=(), max_length=64)
+    documents: StrictBool
+    max_nodes: StrictInt = Field(ge=1, le=64)
+    vault: tuple[VaultRequirement, ...] = Field(default=(), max_length=32)
+
+    @model_validator(mode="after")
+    def unique_names(self) -> BusinessContext:
+        """Keep entity and relation names disjoint and vault slots unambiguous."""
+        symbols = self.roots + self.relations
+        if len(set(symbols)) != len(symbols):
+            raise ValueError("Repeated business context symbol")
+        if len({item.slot for item in self.vault}) != len(self.vault):
+            raise ValueError("Repeated vault slot")
+        return self
+
+
 class FrontendDescriptor(PresentationContract):
     """One capability's requested Studio contributions and action allowlist."""
 
@@ -491,6 +550,7 @@ class FrontendDescriptor(PresentationContract):
     entries: tuple[FrontendEntry, ...] = Field(min_length=1, max_length=64)
     actions: tuple[FrontendIdentifier, ...] = Field(max_length=64)
     permission: FrontendPermission
+    business_context: BusinessContext | None = None
 
     @field_validator("version", mode="before")
     @classmethod
