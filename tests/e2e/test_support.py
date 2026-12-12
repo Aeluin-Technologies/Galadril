@@ -2858,6 +2858,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "proxy/envoy.yaml",
         "proxy/error-page.lua",
         "application/connectors.yaml",
+        "application/executable-capabilities.json",
         "application/gol-authorities.json",
         "application/gol-runtime.json",
         "gol-secrets/gol-effect-key",
@@ -2868,13 +2869,15 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "observability/tempo.yaml",
         "application/site-packages/e2e_inference_model.py",
         "application/site-packages/sitecustomize.py",
-        "application/avro/email.avsc",
+        "application/avro/text.avsc",
         "application/spicedb/schema.zed",
         "database/003-install-extensions.sh",
         "database/004-create-galadril-app.sh",
         "database/010-init-spicedb.sh",
         "database/020-init-galadril-roles.sh",
     } <= names
+    assert "application/avro/email.avsc" not in names
+    assert not any(name.startswith("scribe-plugins/") for name in names)
 
 
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
@@ -3016,8 +3019,10 @@ def test_environment_tears_down_after_startup_failure(
         assert "startup failed" not in json.dumps(report)
         calls.append("close")
 
-    def initialize(_environment: ComposeEnvironment) -> None:
-        pass
+    def initialize(
+        _environment: ComposeEnvironment, *, scribe_plugins: tuple[str, ...]
+    ) -> None:
+        assert scribe_plugins == ()
 
     monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", load_images)
@@ -3059,8 +3064,10 @@ def test_environment_preserves_failure_when_teardown_fails(
     async def close(_environment: ComposeEnvironment) -> None:
         raise CommandFailure("cleanup failed")
 
-    def initialize(_environment: ComposeEnvironment) -> None:
-        pass
+    def initialize(
+        _environment: ComposeEnvironment, *, scribe_plugins: tuple[str, ...]
+    ) -> None:
+        assert scribe_plugins == ()
 
     monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", succeed)

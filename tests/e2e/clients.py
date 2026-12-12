@@ -1298,11 +1298,10 @@ async def read_s3_object(key: str) -> S3ObjectEvidence | None:
         if status == 404:
             return None
         raise
-    etag: object = head.get("ETag")
     return S3ObjectEvidence(
         metadata=head.get("Metadata", {}),
         tags={item["Key"]: item["Value"] for item in tagging.get("TagSet", [])},
-        etag=etag if isinstance(etag, str) else None,
+        etag=_optional_text(head, "ETag"),
     )
 
 

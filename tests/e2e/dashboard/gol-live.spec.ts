@@ -198,6 +198,12 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
       ]),
     );
 
+  const beforeInstallation = await graphql(
+    context,
+    "{golOntologies{ontologyId activeGeneration}}",
+  );
+  expect(beforeInstallation.golOntologies).toEqual([]);
+
   const memberContext = await browser.newContext();
   try {
     await memberContext.addCookies(cookies(fixture.memberCookies));

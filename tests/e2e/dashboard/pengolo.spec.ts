@@ -541,21 +541,26 @@ test("Pengolo drafts stay local and dynamic models survive reload without infere
       ),
   ).toBe(14);
   const modes = page.locator(".p-chat-mode");
+  const withoutLibrary = page.getByRole("status").filter({
+    hasText: "No library documents are reused",
+  });
+  const withLibrary = page.getByRole("status").filter({
+    hasText: "Your personal library is available",
+  });
   await expect(modes).toHaveText("Saved chat");
   await modes.click();
   await page.getByRole("menuitem", { name: /^Temporary chat/ }).click();
   await expect(modes).toHaveText("Temporary chat");
-  await expect(page.locator(".p-temporary-banner")).toContainText(
-    "No library documents are reused",
-  );
+  await expect(withoutLibrary).toBeVisible();
+  await expect(withLibrary).toHaveCount(0);
   await modes.click();
   await page.getByRole("menuitem", { name: /^Temporary with library/ }).click();
-  await expect(page.locator(".p-temporary-banner")).toContainText(
-    "Your personal library is available",
-  );
+  await expect(withLibrary).toBeVisible();
+  await expect(withoutLibrary).toHaveCount(0);
   await modes.click();
   await page.getByRole("menuitem", { name: /^Saved chat/ }).click();
-  await expect(page.locator(".p-temporary-banner")).toHaveCount(0);
+  await expect(withLibrary).toHaveCount(0);
+  await expect(withoutLibrary).toHaveCount(0);
   await page
     .getByRole("button", { name: "Add files and tools", exact: true })
     .focus();

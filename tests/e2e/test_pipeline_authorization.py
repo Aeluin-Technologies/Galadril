@@ -24,7 +24,9 @@ from authentication import (
 )
 from gateway_scenario import gateway_scenario, provision_fixture_administrator
 from pipeline_authorization import (
+    exercise_extension_ui_activation,
     exercise_gateway_authorization,
+    exercise_plugin_archive_import,
     exercise_revoked_administrator,
     require_staging_denial,
 )
@@ -282,6 +284,10 @@ async def test_gateway_authorization() -> None:
         tenant_aliases=("isolated_e2e_tenant",)
     ) as scenario:
         await exercise_gateway_authorization(scenario)
+        await exercise_extension_ui_activation(
+            scenario, isolated_tenant="isolated_e2e_tenant"
+        )
+        await exercise_plugin_archive_import(scenario)
         await provision_fixture_administrator(scenario, ADMIN)
         await exercise_revoked_administrator(scenario, ADMIN)
 

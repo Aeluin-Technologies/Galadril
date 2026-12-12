@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import base64
+import hashlib
+import io
+import json
+from collections.abc import Mapping, Sequence
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 from assertions import (
@@ -16,6 +21,7 @@ from clients import (
     UPLOADER_ID,
     GatewayClient,
     GraphQLOperationError,
+    RelationshipSpec,
     SpiceDBProbe,
     authenticated_token,
 )
@@ -225,6 +231,10 @@ async def _assert_public_api_inventory(
         )
 
     expected_queries = _QUERY_FIELDS | {
+        "canImportPlugin",
+        "extensionUi",
+        "pendingPluginArchives",
+        "pluginMarketplace",
         "pengoloIdentity",
         "pengoloModels",
         "pengoloOpenai",
@@ -244,7 +254,8 @@ async def _assert_public_api_inventory(
     }
     assert_fields(schema, "queryType", expected_queries)
     expected_mutations = _MUTATION_FIELDS | {
-        "emailOperation",
+        "extensionOperation",
+        "importPluginArchive",
         "updatePengoloOpenai",
         "updatePengoloPreferences",
         "savePengoloDocumentProfile",
@@ -719,6 +730,416 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
         """,
     )
     require_staging_denial(refused.status_code, refused.content)
+
+
+async def exercise_extension_ui_activation(
+    scenario: GatewayScenario, isolated_tenant: str
+) -> None:
+    """Checks marketplace visibility, configuration, consent and revocation."""
+    gateway = scenario.gateway
+    admin = scenario.uploader_token
+    capability = "signalprobe.algorithm.count"
+    await scenario.spicedb.touch(
+        RelationshipSpec(
+            "tenant", isolated_tenant, "member", "user", UPLOADER_ID
+        ),
+        RelationshipSpec(
+            "tenant", isolated_tenant, "administrator", "user", UPLOADER_ID
+        ),
+    )
+    isolated_admin = authenticated_token(UPLOADER_ID, tenant_id=isolated_tenant)
+    assert await scenario.spicedb.allowed(
+        resource_type="tenant",
+        resource_id=isolated_tenant,
+        permission="manage",
+        user_id=UPLOADER_ID,
+    )
+
+    def entries(data: Mapping[str, object], field: str) -> Sequence[object]:
+        payload = data.get(field)
+        if isinstance(payload, str):
+            payload = require_json_object(
+                '{"entries":' + payload + "}", field
+            ).get("entries")
+        return require_sequence(payload, field)
+
+    async def catalogs(
+        token: str,
+    ) -> tuple[Sequence[object], dict[str, object]]:
+        data = await gateway.execute(
+            token, "query { extensionUi pluginMarketplace }"
+        )
+        (listing,) = entries(data, "pluginMarketplace")
+        card = require_mapping(listing, "plugin marketplace listing")
+        assert card.get("capabilityId") == capability
+        assert card.get("version") == "7.2.1"
+        metadata = _object_field(card, "marketplace")
+        assert metadata.get("name") == "Signalprobe"
+        assert metadata.get("origin") == "official"
+        assert metadata.get("configurationRequired") is True
+        return entries(data, "extensionUi"), card
+
+    async def activate(
+        token: str,
+        state: str,
+        expected: str | None = None,
+        *,
+        digest: str | None = None,
+        parameters: Mapping[str, str | int | bool] | None = None,
+    ) -> str:
+        activation: dict[str, str | None] = {
+            "capabilityId": capability,
+            "capabilityVersion": "7.2.1",
+            "state": state,
+            "expectedActivationRevision": expected,
+            "expectedReleaseSha256": digest,
+        }
+        if parameters is not None:
+            activation["installationJson"] = json.dumps(parameters)
+        data = await gateway.execute(
+            token,
+            """
+            mutation Activate($input:ExecutableCapabilityActivationInput!) {
+              administration {
+                setExecutableCapabilityActivation(input:$input) {
+                  activationRevision state
+                }
+              }
+            }
+            """,
+            {"input": activation},
+        )
+        receipt = _object_field(
+            _object_field(data, "administration"),
+            "setExecutableCapabilityActivation",
+        )
+        assert receipt.get("state") == state
+        return _text_field(receipt, "activationRevision")
+
+    def require_activation_error(
+        error: GraphQLOperationError, code: str
+    ) -> None:
+        assert error.status_code == 200
+        (entry,) = error.errors
+        assert _object_field(entry, "extensions").get("code") == code
+        assert require_sequence(entry.get("path"), "GraphQL error path") == [
+            "administration",
+            "setExecutableCapabilityActivation",
+        ]
+
+    ui, available = await catalogs(admin)
+    assert not ui
+    assert available.get("state") == "available"
+    assert available.get("canManage") is True
+    assert available.get("revision") is None
+    release_digest = _text_field(available, "releaseSha256")
+    assert len(release_digest) == 64
+    assert all(char in "0123456789abcdef" for char in release_digest)
+    declared = _object_field(
+        _object_field(available, "marketplace"), "installation"
+    )
+    assert declared.get("version") == 1
+    assert declared.get("outputs") == ["Word count report"]
+
+    configuration = {"batch": 2, "mode": "Daily"}
+
+    ui, restricted = await catalogs(scenario.outsider_token)
+    assert not ui
+    assert restricted.get("state") == "available"
+    assert restricted.get("canManage") is False
+    with pytest.raises(GraphQLOperationError) as denied:
+        await activate(
+            scenario.outsider_token,
+            "ACTIVE",
+            digest=release_digest,
+            parameters=configuration,
+        )
+    denied.value.require_forbidden(
+        ("administration", "setExecutableCapabilityActivation")
+    )
+
+    with pytest.raises(GraphQLOperationError) as missing_digest:
+        await activate(admin, "ACTIVE", parameters=configuration)
+    require_activation_error(missing_digest.value, "BAD_USER_INPUT")
+    with pytest.raises(GraphQLOperationError) as stale_release:
+        await activate(
+            admin,
+            "ACTIVE",
+            digest=hashlib.sha256(b"outdated installation fixture").hexdigest(),
+            parameters=configuration,
+        )
+    require_activation_error(stale_release.value, "CONFLICT")
+    with pytest.raises(GraphQLOperationError) as missing_configuration:
+        await activate(admin, "ACTIVE", digest=release_digest)
+    require_activation_error(missing_configuration.value, "BAD_USER_INPUT")
+    with pytest.raises(GraphQLOperationError) as invalid_configuration:
+        await activate(
+            admin,
+            "ACTIVE",
+            digest=release_digest,
+            parameters={"batch": 51, "mode": "Weekly"},
+        )
+    require_activation_error(invalid_configuration.value, "BAD_USER_INPUT")
+    assert await catalogs(admin) == ([], available)
+
+    revision = await activate(
+        admin, "ACTIVE", digest=release_digest, parameters=configuration
+    )
+    ui, active = await catalogs(admin)
+    assert active.get("state") == "active"
+    assert active.get("revision") == revision
+    assert active.get("releaseSha256") == release_digest
+    assert active.get("parameters") == configuration
+    (item,) = ui
+    release = require_mapping(item, "active extension release")
+    assert release.get("capabilityId") == capability
+    assert release.get("version") == "7.2.1"
+    assert release.get("revision") == revision
+    frontend = _object_field(release, "frontend")
+    assert frontend.get("permission") == "manage"
+    (entry,) = require_sequence(frontend.get("entries"), "frontend entries")
+    assert require_mapping(entry, "settings entry").get("route") == (
+        "/extensions/signalprobe"
+    )
+
+    ui, restricted = await catalogs(scenario.outsider_token)
+    assert not ui
+    assert restricted.get("state") == "active"
+    assert restricted.get("canManage") is False
+    assert "parameters" not in restricted
+    ui, isolated = await catalogs(isolated_admin)
+    assert not ui
+    assert isolated.get("state") == "available"
+    assert isolated.get("revision") is None
+    assert "parameters" not in isolated
+
+    updated = {"batch": 15, "mode": "Hourly"}
+    updated_revision = await activate(
+        admin,
+        "ACTIVE",
+        revision,
+        digest=release_digest,
+        parameters=updated,
+    )
+    assert updated_revision != revision
+    ui, edited = await catalogs(admin)
+    assert edited.get("state") == "active"
+    assert edited.get("revision") == updated_revision
+    assert edited.get("parameters") == updated
+    (updated_entry,) = ui
+    assert (
+        require_mapping(updated_entry, "updated extension release").get(
+            "revision"
+        )
+        == updated_revision
+    )
+
+    with pytest.raises(GraphQLOperationError) as stale:
+        await activate(
+            admin,
+            "ACTIVE",
+            revision,
+            digest=release_digest,
+            parameters=configuration,
+        )
+    require_activation_error(stale.value, "CONFLICT")
+
+    async def require_operation_denial(token: str) -> None:
+        with pytest.raises(GraphQLOperationError) as rejected:
+            await gateway.execute(
+                token,
+                """
+                mutation Run($id:String!,$revision:String!,$request:JSON!) {
+                  extensionOperation(
+                    capabilityId:$id, version:"7.2.1", revision:$revision,
+                    request:$request
+                  )
+                }
+                """,
+                {
+                    "id": capability,
+                    "revision": updated_revision,
+                    "request": '{"operation":"inspect"}',
+                },
+            )
+        rejected.value.require_forbidden(("extensionOperation",))
+
+    await require_operation_denial(scenario.outsider_token)
+    revoked_revision = await activate(
+        admin, "REVOKED", updated_revision, digest=release_digest
+    )
+    assert revoked_revision != updated_revision
+    ui, disabled = await catalogs(admin)
+    assert not ui
+    assert disabled.get("state") == "disabled"
+    assert disabled.get("revision") == revoked_revision
+    assert disabled.get("parameters") == updated
+    await require_operation_denial(admin)
+
+
+def _reviewed_archive(*, indent: int | None = None) -> bytes:
+    """Reproduce the exact bytes pinned by the operator's private test approval."""
+    manifest = {
+        "schema_version": 1,
+        "id": "private_probe",
+        "version": "1.0.0",
+        "capabilities": [
+            {
+                "id": "private_probe.algorithm.count",
+                "plugin_id": "private_probe",
+                "plugin_version": "1.0.0",
+                "kind": "algorithm",
+                "targets": ["pipeline"],
+                "name": "Count",
+                "description": "Count records.",
+                "step_type": "algorithm",
+                "parameters_schema": {"type": "object"},
+            }
+        ],
+        "bindings": {
+            "private_probe.algorithm.count": {
+                "pipeline": "galadril_plugins.private_probe.factories.Count"
+            }
+        },
+    }
+    payload = io.BytesIO()
+    with ZipFile(payload, mode="w") as archive:
+        entry = ZipInfo("plugin.json")
+        entry.create_system = 3
+        archive.writestr(
+            entry, json.dumps(manifest, sort_keys=True, indent=indent)
+        )
+    return payload.getvalue()
+
+
+async def exercise_plugin_archive_import(scenario: GatewayScenario) -> None:
+    """Checks that importing declarative data leaves active capabilities alone."""
+    gateway = scenario.gateway
+    admin = scenario.uploader_token
+    outsider = scenario.outsider_token
+    isolated = authenticated_token(UPLOADER_ID, tenant_id="isolated_e2e_tenant")
+    catalog_query = "query { canImportPlugin extensionUi pluginMarketplace }"
+    prior = await gateway.execute(admin, catalog_query)
+    assert prior.get("canImportPlugin") is True
+    membership = await gateway.execute(outsider, "query { canImportPlugin }")
+    assert membership.get("canImportPlugin") is False
+
+    async def upload(token: str, archive: bytes) -> dict[str, object]:
+        data = await gateway.execute(
+            token,
+            "mutation Import($archive:String!) { importPluginArchive(archive:$archive) }",
+            {"archive": base64.b64encode(archive).decode("ascii")},
+        )
+        receipt = data.get("importPluginArchive")
+        if isinstance(receipt, str):
+            return require_json_object(receipt, "plugin import receipt")
+        return require_mapping(receipt, "plugin import receipt")
+
+    async def pending(token: str) -> Sequence[object]:
+        data = await gateway.execute(token, "query { pendingPluginArchives }")
+        listings = data.get("pendingPluginArchives")
+        if isinstance(listings, str):
+            listings = require_json_object(
+                '{"items":' + listings + "}", "pending plugin archives"
+            ).get("items")
+        return require_sequence(listings, "pending plugin archives")
+
+    assert not await pending(admin)
+    assert not await pending(isolated)
+    assert not await pending(outsider)
+
+    plugin_id = "archive-probe"
+    version = "1.0.0"
+    payload = io.BytesIO()
+    with ZipFile(payload, mode="w") as archive:
+        archive.writestr(
+            "plugin.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "id": plugin_id,
+                    "version": version,
+                    "capabilities": [],
+                    "bindings": {},
+                }
+            ),
+        )
+    valid = payload.getvalue()
+    with pytest.raises(GraphQLOperationError) as forbidden:
+        await upload(outsider, valid)
+    forbidden.value.require_forbidden(("importPluginArchive",))
+
+    with pytest.raises(GraphQLOperationError) as invalid:
+        await upload(admin, b"not-a-plugin-zip")
+    assert invalid.value.status_code == 200
+    (error,) = invalid.value.errors
+    assert _object_field(error, "extensions").get("code") == "BAD_USER_INPUT"
+    assert require_sequence(error.get("path"), "GraphQL error path") == [
+        "importPluginArchive"
+    ]
+    pending_receipt = await upload(admin, valid)
+    assert pending_receipt == {
+        "pluginId": plugin_id,
+        "version": version,
+        "sha256": hashlib.sha256(valid).hexdigest(),
+    }
+    assert await gateway.execute(admin, catalog_query) == prior
+    assert tuple(await pending(admin)) == (pending_receipt,)
+    assert not await pending(isolated)
+    assert not await pending(outsider)
+    with pytest.raises(GraphQLOperationError) as spoofed:
+        await gateway.execute(
+            isolated,
+            'query { pendingPluginArchives(tenantId:"another") }',
+        )
+    assert spoofed.value.status_code == 400
+
+    # An approval applies only to the exact archive bytes and tenant.
+    private = _reviewed_archive()
+    verified = await upload(admin, private)
+    assert verified.get("sha256") == hashlib.sha256(private).hexdigest()
+    assert tuple(await pending(admin)) == (pending_receipt,)
+    assert not await pending(isolated)
+    assert await upload(isolated, private) == verified
+    assert tuple(await pending(isolated)) == (verified,)
+
+    different_bytes = _reviewed_archive(indent=2)
+    assert hashlib.sha256(different_bytes).hexdigest() != verified.get("sha256")
+    for actor in (admin, isolated):
+        with pytest.raises(GraphQLOperationError) as collision:
+            await upload(actor, different_bytes)
+        assert collision.value.status_code == 200
+        (error,) = collision.value.errors
+        assert (
+            _object_field(error, "extensions").get("code") == "BAD_USER_INPUT"
+        )
+        assert require_sequence(error.get("path"), "GraphQL error path") == [
+            "importPluginArchive"
+        ]
+    assert tuple(await pending(admin)) == (pending_receipt,)
+    assert tuple(await pending(isolated)) == (verified,)
+    assert not await pending(outsider)
+
+    for actor, owner in ((admin, True), (isolated, False)):
+        data = await gateway.execute(actor, catalog_query)
+        assert data.get("extensionUi") == prior.get("extensionUi")
+        listings = data.get("pluginMarketplace")
+        if isinstance(listings, str):
+            listings = require_json_object(
+                '{"items":' + listings + "}", "catalog"
+            ).get("items")
+        cards = {
+            _text_field(card, "capabilityId"): card
+            for value in require_sequence(listings, "catalog")
+            if (card := require_mapping(value, "catalog listing"))
+        }
+        assert "signalprobe.algorithm.count" in cards
+        assert ("private_probe.algorithm.count" in cards) is owner
+        if owner:
+            assert (
+                cards["private_probe.algorithm.count"].get("state")
+                == "available"
+            )
 
 
 async def exercise_revoked_administrator(

@@ -7,6 +7,8 @@ export default defineConfig({
     "pengolo*.spec.ts",
     "email-profile.spec.ts",
     "email-ui.spec.ts",
+    "extension-ui.spec.ts",
+    "marketplace.spec.ts",
   ],
   workers: 1,
   retries: 0,

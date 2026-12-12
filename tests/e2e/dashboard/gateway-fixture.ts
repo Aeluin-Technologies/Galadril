@@ -65,6 +65,8 @@ async function respond(request: IncomingMessage, response: ServerResponse) {
       const search =
         variables.search == null ? "" : stringField(variables.search);
       data = {};
+      if (query.includes("extensionUi")) data.extensionUi = "[]";
+      if (query.includes("pluginMarketplace")) data.pluginMarketplace = "[]";
       if (query.includes("ssoSettings"))
         data.ssoSettings = query.includes("organization_name:")
           ? state.settings

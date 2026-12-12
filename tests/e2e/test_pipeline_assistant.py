@@ -29,7 +29,9 @@ def anyio_backend() -> str:
 async def test_pipeline_assistant() -> None:
     """Checks durable replay, scoped tool evidence, revocation and Chromium flows."""
     async with gateway_scenario(
-        tenant_aliases=PENGOLO_DENIAL_TENANTS, models=True
+        tenant_aliases=PENGOLO_DENIAL_TENANTS,
+        models=True,
+        scribe_plugins=("law",),
     ) as scenario:
         await start_streaming_pipeline(scenario)
         state, _, _ = await ingest_record(scenario)

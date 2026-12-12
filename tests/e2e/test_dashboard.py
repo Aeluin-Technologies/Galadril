@@ -23,12 +23,16 @@ WORKSPACE = Path(__file__).parents[2]
 FRONTEND_FIXTURES = (
     "front/dashboard/tests/email-profile.spec.ts",
     "front/dashboard/tests/email-ui.spec.ts",
+    "front/dashboard/tests/extension-fixture.ts",
+    "front/dashboard/tests/extension-ui.spec.ts",
     "front/dashboard/tests/graphql-fixture.ts",
+    "front/dashboard/tests/marketplace.spec.ts",
     "front/dashboard/shared/records.ts",
     "front/testing/browser-test.ts",
     "front/testing/coverage-report.ts",
     "front/testing/browser-profile.ts",
 )
+UTILS_MANIFEST = "plugins/utils/src/galadril_plugins/utils/plugin.json"
 ACTORS = (
     "auth",
     "pengolo",
@@ -161,6 +165,7 @@ class DashboardBrowserTest(SsoIntegrationTest):
                 "GALADRIL_TEST_ORIGIN": self.origin,
                 "NODE_EXTRA_CA_CERTS": "/tmp/test-ca.pem",
                 "CI": "true",
+                "GALADRIL_TEST_UI_MANIFEST": "/tmp/suite/" + UTILS_MANIFEST,
             },
         )
         _stage_fixture(
@@ -174,7 +179,7 @@ class DashboardBrowserTest(SsoIntegrationTest):
                 # Preserve the imports shared with the Bazel browser tests.
                 **{
                     "suite/" + path: (WORKSPACE / path).read_bytes()
-                    for path in FRONTEND_FIXTURES
+                    for path in (*FRONTEND_FIXTURES, UTILS_MANIFEST)
                 },
                 "test-ca.pem": self.files["identity/hydra/ca.pem"],
             },

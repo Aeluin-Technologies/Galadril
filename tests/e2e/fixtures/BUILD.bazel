@@ -88,6 +88,7 @@ filegroup(
     name = "runtime_configuration",
     srcs = [
         "connectors.yaml",
+        "executable-capabilities.json",
         "gol-authorities.json",
         "gol-runtime.json",
         "otel-collector.yaml",
