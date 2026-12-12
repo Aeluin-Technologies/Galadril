@@ -27,3 +27,4 @@ pub mod sso_admin;
 pub mod uploads;
 
 pub mod agent_interactions;
+pub(crate) mod vault;

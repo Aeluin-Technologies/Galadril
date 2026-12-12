@@ -8,5 +8,6 @@ mod extension_ui;
 mod gol;
 mod pengolo;
 mod plugin_archive;
+mod plugin_vault;
 pub mod schema;
 pub mod server;

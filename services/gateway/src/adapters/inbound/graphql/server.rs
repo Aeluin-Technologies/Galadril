@@ -79,6 +79,7 @@ static HTTP_METRICS: OnceLock<HttpMetrics> = OnceLock::new();
 
 /// Immutable service graph shared by every GraphQL request.
 pub struct GatewayServices {
+    pub(crate) vault: Arc<crate::application::usecases::vault::Vault>,
     pub gol: Arc<crate::application::usecases::gol::GolService>,
     pub authorization:
         Arc<dyn crate::application::usecases::authorization::Authorization>,
@@ -188,6 +189,7 @@ pub fn create_router(
             post(pengolo_redact),
         )
         .route("/pengolo/files/{id}", get(pengolo_file))
+        .route(super::plugin_vault::PATH, post(super::plugin_vault::owner))
         .route("/graphql", post(graphql_handler))
         .route("/graphql", get(graphql_ws))
         .layer(Extension(schema))
@@ -209,6 +211,7 @@ fn request_body_limit(
         return limits.max_body_bytes;
     }
     match request.uri().path() {
+        super::plugin_vault::PATH => super::plugin_vault::MAX_BYTES,
         crate::domain::redaction::NATIVE_REDACTION_PATH => {
             crate::domain::redaction::MAX_WIRE_BYTES
         },
@@ -352,7 +355,10 @@ async fn graphql_handler(
     response
 }
 
-fn request_context(services: &GatewayServices, claims: Claims) -> AppContext {
+pub(super) fn request_context(
+    services: &GatewayServices,
+    claims: Claims,
+) -> AppContext {
     let request_id = uuid::Uuid::new_v4().simple().to_string();
     let authz_context =
         policy_context(&claims, request_id, current_trace_id());
@@ -580,7 +586,7 @@ async fn pengolo_file(
 }
 
 /// Rechecks revocable account and passkey state after Envoy validates the JWT.
-async fn validate_session(
+pub(super) async fn validate_session(
     services: &GatewayServices,
     claims: &Claims,
 ) -> Result<(), StatusCode> {

@@ -1,9 +1,9 @@
 //! Personal handwritten marks.
-use ring::rand::SecureRandom as _;
-use ring::{aead, rand};
+use ring::aead;
 
 use super::*;
 use crate::application::ports::pengolo_store::SignatureMetadata;
+use crate::application::usecases::vault::envelope;
 
 const MAX_TRACE_BYTES: usize = 16_384;
 
@@ -135,43 +135,15 @@ fn aad(tenant: &str, owner: &str, id: &str) -> Result<Vec<u8>> {
 }
 
 fn seal(key: &aead::LessSafeKey, aad: &[u8], trace: &str) -> Result<Vec<u8>> {
-    let mut nonce = [0; 12];
-    rand::SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| anyhow::anyhow!("Document vault unavailable"))?;
-    let mut envelope =
-        Vec::with_capacity(12 + trace.len() + aead::AES_256_GCM.tag_len());
-    envelope.extend_from_slice(&nonce);
-    envelope.extend_from_slice(trace.as_bytes());
-    let (_, plaintext) = envelope.split_at_mut(12);
-    let tag = key
-        .seal_in_place_separate_tag(
-            aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(aad),
-            plaintext,
-        )
-        .map_err(|_| anyhow::anyhow!("Document vault unavailable"))?;
-    envelope.extend_from_slice(tag.as_ref());
-    Ok(envelope)
+    envelope::seal(key, aad, trace.as_bytes())
 }
 
 fn open(
     key: &aead::LessSafeKey,
     aad: &[u8],
-    mut envelope: Vec<u8>,
+    envelope: Vec<u8>,
 ) -> Result<String> {
-    let (nonce, ciphertext) = envelope
-        .split_at_mut_checked(12)
-        .context("Invalid signature vault entry")?;
-    let nonce = aead::Nonce::try_assume_unique_for_key(nonce)
-        .map_err(|_| anyhow::anyhow!("Invalid signature vault entry"))?;
-    let len = key
-        .open_in_place(nonce, aead::Aad::from(aad), ciphertext)
-        .map_err(|_| anyhow::anyhow!("Signature vault entry unavailable"))?
-        .len();
-    envelope.copy_within(12..12 + len, 0);
-    envelope.truncate(len);
-    String::from_utf8(envelope)
+    String::from_utf8(envelope::open(key, aad, envelope)?)
         .map_err(|_| anyhow::anyhow!("Invalid signature vault entry"))
 }
 

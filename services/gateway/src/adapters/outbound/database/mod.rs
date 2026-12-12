@@ -11,6 +11,7 @@ pub mod federation;
 pub(crate) mod gol_native_settlements;
 pub mod iam;
 pub mod pengolo;
+pub(crate) mod plugin_vault;
 pub mod relations_age;
 pub mod search;
 pub mod sso;

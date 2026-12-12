@@ -606,6 +606,19 @@ async fn build_services(
             database.clone(),
         ),
     );
+    let vault = Arc::new(crate::application::usecases::vault::Vault::new(
+        Box::new(crate::adapters::outbound::database::plugin_vault::PgVault(
+            database.clone(),
+        )),
+        match std::env::var("GALADRIL_VAULT_KEYS") {
+            Ok(value) if value.is_empty() => None,
+            Ok(value) => Some(SecretString::from(value)),
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => {
+                bail!("Invalid vault key configuration")
+            },
+        },
+    )?);
     let document_index = Box::new(PgDocumentIndex::new(database.clone()));
     let conversation_store = Arc::new(PgConversationStore::new(database));
     let chat_tools =
@@ -678,6 +691,7 @@ async fn build_services(
         chat_tools.set_document_compiler(Arc::new(compiler))?;
     }
     let maintenance = Maintenance {
+        vault: Arc::clone(&vault),
         indexing,
         pengolo: Arc::clone(&pengolo),
     };
@@ -694,6 +708,7 @@ async fn build_services(
     );
 
     let services = GatewayServices {
+        vault,
         gol: Arc::clone(&gol),
         authorization,
         extension,
@@ -746,15 +761,20 @@ impl HttpListeners {
 }
 
 struct Maintenance {
+    vault: Arc<crate::application::usecases::vault::Vault>,
     indexing: Option<Arc<DocumentRetrieval>>,
     pengolo: Arc<PengoloService>,
 }
 
 impl Maintenance {
-    /// Runs the schedulers in the host task so shutdown drops both
+    /// Runs the schedulers in the host task so shutdown drops all
     /// futures before draining active HTTP requests.
     async fn run(self) {
-        let Self { indexing, pengolo } = self;
+        let Self {
+            indexing,
+            pengolo,
+            vault,
+        } = self;
         let indexing = async {
             if let Some(indexing) = indexing {
                 let mut interval =
@@ -776,6 +796,11 @@ impl Maintenance {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
                 interval.tick().await;
+                if vault.cleanup().await.is_err() {
+                    tracing::warn!(
+                        event.name = "plugin_vault.cleanup.deferred"
+                    );
+                }
                 if pengolo.cleanup().await.is_err() {
                     tracing::warn!(event.name = "pengolo.cleanup.deferred");
                 }

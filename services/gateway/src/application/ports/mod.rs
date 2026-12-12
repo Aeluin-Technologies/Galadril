@@ -20,6 +20,7 @@ pub mod pagination;
 pub mod pengolo_store;
 pub mod pipeline_store;
 pub(crate) mod plugin_archive;
+pub(crate) mod plugin_vault;
 pub mod relations_store;
 pub mod search_store;
 pub mod sso;

@@ -2,9 +2,10 @@
 use std::collections::BTreeMap;
 
 use galadril_document_compiler::tools::{PluginTemplate, plugin_template_id};
-use ring::{aead, hmac, rand};
+use ring::{aead, hmac};
 
 use super::*;
+use crate::application::usecases::vault::envelope;
 
 pub type DocumentFields = BTreeMap<String, String>;
 
@@ -45,11 +46,7 @@ pub(super) fn vault_key() -> Result<aead::LessSafeKey> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(value)
         .context("Invalid document vault configuration")?;
-    Ok(aead::LessSafeKey::new(
-        aead::UnboundKey::new(&aead::AES_256_GCM, &bytes).map_err(|_| {
-            anyhow::anyhow!("Invalid document vault configuration")
-        })?,
-    ))
+    envelope::aes_key(&bytes)
 }
 
 fn vault_aad(actor: &Principal<'_>) -> Result<Vec<u8>> {
@@ -65,23 +62,8 @@ fn seal_profile(
     aad: &[u8],
     fields: &DocumentFields,
 ) -> Result<String> {
-    use ring::rand::SecureRandom as _;
-
-    let mut nonce = [0; 12];
-    rand::SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| anyhow::anyhow!("Document vault unavailable"))?;
-    let mut data = serde_json::to_vec(fields)?;
-    key.seal_in_place_append_tag(
-        aead::Nonce::assume_unique_for_key(nonce),
-        aead::Aad::from(aad),
-        &mut data,
-    )
-    .map_err(|_| anyhow::anyhow!("Document vault unavailable"))?;
-    let mut envelope = Vec::with_capacity(nonce.len() + data.len());
-    envelope.extend_from_slice(&nonce);
-    envelope.append(&mut data);
-    Ok(base64::engine::general_purpose::STANDARD.encode(envelope))
+    let bytes = envelope::seal(key, aad, &serde_json::to_vec(fields)?)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 fn open_profile(
@@ -89,21 +71,9 @@ fn open_profile(
     aad: &[u8],
     envelope: &str,
 ) -> Result<DocumentFields> {
-    let mut data =
-        base64::engine::general_purpose::STANDARD.decode(envelope)?;
-    let (nonce, ciphertext) = data
-        .split_at_mut_checked(12)
-        .context("Invalid document vault entry")?;
-    let text = key
-        .open_in_place(
-            aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| {
-                anyhow::anyhow!("Invalid document vault entry")
-            })?,
-            aead::Aad::from(aad),
-            ciphertext,
-        )
-        .map_err(|_| anyhow::anyhow!("Document vault entry unavailable"))?;
-    serde_json::from_slice(text).context("Invalid document vault entry")
+    let bytes = base64::engine::general_purpose::STANDARD.decode(envelope)?;
+    let text = envelope::open(key, aad, bytes)?;
+    serde_json::from_slice(&text).context("Invalid document vault entry")
 }
 
 fn profile_from_record(

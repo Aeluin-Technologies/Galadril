@@ -195,6 +195,33 @@ impl Database {
         Ok(tenants)
     }
 
+    /// Reclaims ciphertext through expired locators only. The maintenance
+    /// context cannot read vault values.
+    ///
+    /// # Errors
+    /// Returns storage errors so the maintenance scheduler can retry.
+    pub(super) async fn expire_vault_entries(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('app.vault_maintenance', 'on', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "WITH expired AS (
+               SELECT tenant_id, scope_id, reference FROM plugin_vault_retention
+               WHERE expires_at <= extract(epoch FROM statement_timestamp())
+               ORDER BY expires_at LIMIT 100
+             )
+             DELETE FROM plugin_vault_retention USING expired
+             WHERE plugin_vault_retention.tenant_id = expired.tenant_id
+               AND plugin_vault_retention.scope_id = expired.scope_id
+               AND plugin_vault_retention.reference = expired.reference",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Keeps lifecycle serialization across durable commits and native grants.
     ///
     /// The guard owns its pooled session and queues unlock when dropped.
