@@ -1,0 +1,134 @@
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use galadril_ontology::instance::{Instance, valid_instance_id};
+use sqlx::types::Json;
+use sqlx::{Postgres, Transaction};
+
+use super::super::connection::Database;
+use super::{ledger, links};
+use crate::application::ports::instances::{
+    CommitGuard, Conflict, InstanceCommit, InstanceQuery, InstanceScope,
+    InstanceStore,
+};
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/gol_instances/mod.rs"]
+mod tests;
+
+/// Gateway adapter over the shared tenant-aware PostgreSQL pool.
+pub struct PgInstanceStore {
+    database: Database,
+    writers: tokio::sync::Semaphore,
+}
+
+impl PgInstanceStore {
+    pub fn new(database: Database) -> Self {
+        // Admission may re-read endpoint permissions and Library records.
+        // Leave capacity in the ten-connection Gateway pool.
+        Self {
+            database,
+            writers: tokio::sync::Semaphore::new(4),
+        }
+    }
+}
+
+/// Install every RLS dimension locally, including for archive materialization.
+pub(crate) async fn scoped_transaction(
+    database: &Database,
+    scope: &InstanceScope,
+) -> Result<Transaction<'static, Postgres>> {
+    let mut tx = database.tenant(&scope.tenant_id).await?;
+    sqlx::query(
+        "SELECT set_config('app.gol_owner',$1,true),
+                set_config('app.gol_workspace',$2,true),
+                set_config('app.gol_capability',$3,true),
+                set_config('app.gol_installation',$4,true),
+                set_config('statement_timeout','5s',true)",
+    )
+    .bind(&scope.owner_id)
+    .bind(&scope.workspace_id)
+    .bind(&scope.capability_id)
+    .bind(&scope.installation_id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(tx)
+}
+
+#[async_trait::async_trait]
+impl InstanceStore for PgInstanceStore {
+    async fn get(
+        &self,
+        scope: &InstanceScope,
+        id: &str,
+    ) -> Result<Option<Instance>> {
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        let row: Option<Json<Instance>> = sqlx::query_scalar(
+            "SELECT payload FROM gol_instance_heads JOIN gol_instance_revisions
+             USING (tenant_id,owner_id,workspace_id,capability_id,installation_id,instance_id,revision)
+             WHERE instance_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(|Json(value)| value))
+    }
+
+    async fn search(
+        &self,
+        scope: &InstanceScope,
+        query: &InstanceQuery,
+    ) -> Result<Vec<Instance>> {
+        ensure!((1..=64).contains(&query.limit), "Invalid page size");
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        // JSON containment alone would accept subsets of arrays/objects.
+        let rows: Vec<Json<Instance>> = sqlx::query_scalar(
+            "SELECT payload FROM gol_instance_heads h JOIN gol_instance_revisions
+             USING (tenant_id,owner_id,workspace_id,capability_id,installation_id,instance_id,revision)
+             WHERE h.active AND h.symbol=$1 AND h.instance_id>$2
+               AND NOT EXISTS (SELECT FROM jsonb_each($3) AS filter
+                   WHERE payload->'body'->'fields'->filter.key IS DISTINCT FROM filter.value)
+               AND ($4::text IS NULL OR EXISTS (SELECT FROM gol_instance_links l
+                   WHERE l.instance_id=h.instance_id AND l.target_id=$4))
+               AND ($5::text IS NULL OR EXISTS (SELECT FROM gol_instance_documents d
+                   WHERE d.instance_id=h.instance_id AND d.document_id=$5))
+             ORDER BY h.instance_id LIMIT $6",
+        )
+        .bind(&query.symbol)
+        .bind(query.after.as_deref().unwrap_or_default())
+        .bind(Json(&query.fields))
+        .bind(&query.related_to)
+        .bind(&query.document_id)
+        .bind(i64::from(query.limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows.into_iter().map(|Json(value)| value).collect())
+    }
+
+    async fn commit(
+        &self,
+        scope: &InstanceScope,
+        command: &InstanceCommit,
+        guard: &dyn CommitGuard,
+    ) -> Result<Instance> {
+        ensure!(valid_instance_id(&command.request_id), "Invalid request ID");
+        let _writer = self.writers.try_acquire()?;
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        let fresh = ledger::append(&mut tx, scope, command).await?;
+        let prior =
+            ledger::lock_head(&mut tx, &command.instance.instance_id).await?;
+        if fresh {
+            ledger::advance(&mut tx, scope, command, prior.as_ref()).await?;
+            links::replace(&mut tx, scope, command).await?;
+        } else {
+            ensure!(prior.is_some(), Conflict);
+        }
+        let previous = prior.as_ref().map(|(Json(instance), _)| instance);
+        tokio::time::timeout(Duration::from_secs(5), guard.recheck(previous))
+            .await??;
+        tx.commit().await?;
+        Ok(command.instance.clone())
+    }
+}

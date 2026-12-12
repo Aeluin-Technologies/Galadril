@@ -16,6 +16,8 @@ pub mod extension;
 pub mod federation;
 pub(crate) mod gol_native_settlements;
 pub mod iam_store;
+pub(crate) mod instance_archives;
+pub mod instances;
 pub mod pagination;
 pub mod pengolo_store;
 pub mod pipeline_store;

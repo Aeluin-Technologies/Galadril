@@ -128,6 +128,26 @@ impl LibraryNotifications {
 }
 
 impl Database {
+    /// Enumerates only tenants with due private archive jobs. The inventory
+    /// policy cannot disclose scope, revision contents or publication pins.
+    pub(super) async fn archive_tenants(&self) -> Result<Vec<String>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT set_config('app.gol_archive_maintenance','on',true)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let tenants = sqlx::query_scalar(
+            "SELECT tenant_id FROM gol_instance_archive_schedule
+             WHERE due_at <= statement_timestamp()
+             GROUP BY tenant_id ORDER BY min(due_at), tenant_id LIMIT 32",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(tenants)
+    }
+
     /// Lists tenants by their oldest eligible indexing job.
     pub async fn document_index_tenants(&self) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await?;

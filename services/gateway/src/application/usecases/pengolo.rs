@@ -143,6 +143,7 @@ fn graph_sources(
 fn file_evidence_visible(result: Result<Record>) -> Result<bool> {
     match result {
         Ok(_) => Ok(true),
+        Err(error) if error.is::<UnavailableAttachment>() => Ok(false),
         Err(error)
             if matches!(
                 error.root_cause().to_string().as_str(),
@@ -198,7 +199,21 @@ pub struct Principal<'a> {
     pub context: &'a QueryContext,
 }
 
+/// A deleted or expired attachment cannot participate in a projection.
+#[derive(Debug)]
+pub(crate) struct UnavailableAttachment;
+
+impl std::fmt::Display for UnavailableAttachment {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Attachment unavailable")
+    }
+}
+
+impl std::error::Error for UnavailableAttachment {}
+
 pub struct PengoloService {
+    plugin_context:
+        OnceLock<std::sync::Weak<super::instances::InstanceService>>,
     pub store: Arc<dyn PengoloStore>,
     agent: Arc<dyn ConversationAgent>,
     objects: Arc<dyn PengoloObjects>,
@@ -662,6 +677,7 @@ impl PengoloService {
             causal: None,
             chatgpt_callback: None,
             mcp_authority: None,
+            plugin_context: OnceLock::new(),
         }
     }
 
@@ -1310,7 +1326,7 @@ impl PengoloService {
                 temporary_session.is_some(),
             )
             .await?
-            .context("File unavailable")?;
+            .ok_or(UnavailableAttachment)?;
         self.authorize_record(actor, &file).await?;
         ensure!(
             file.data.get("temporarySession").and_then(Value::as_str) ==
@@ -1324,10 +1340,36 @@ impl PengoloService {
                     file.expires_at.context("Missing file expiration")?,
                     now()
                 ),
-                "File unavailable"
+                UnavailableAttachment
             );
         }
         Ok(file)
+    }
+
+    /// Confirms an existing owner-scoped Library link without reading bytes.
+    /// A plugin link must never carry a confidential export or a temporary
+    /// file.
+    pub(crate) async fn require_instance_document(
+        &self,
+        actor: &Principal<'_>,
+        workspace: &str,
+        id: &str,
+    ) -> Result<()> {
+        let record = self.file(actor, id, None, true).await?;
+        ensure!(
+            record.owner_id == actor.user &&
+                record
+                    .data
+                    .get("compilerConfidential")
+                    .and_then(Value::as_bool) !=
+                    Some(true),
+            "Document unavailable"
+        );
+        if let Some(project) = &record.project_id {
+            ensure!(project == workspace, "Document outside workspace");
+            self.authorize_raw_project_read(actor, project).await?;
+        }
+        Ok(())
     }
 
     /// Revalidates subscription scopes without retrieving document bodies.
@@ -1732,6 +1774,16 @@ impl PengoloService {
             .await?
             .context("Conversation unavailable")?;
         self.authorize_record(actor, &chat).await?;
+        if chat.data.get("pluginGeneration").is_some() {
+            let id = string(&chat.data, "pluginGeneration")?;
+            let generation = self
+                .store
+                .get(actor.tenant, Collection::Generation, id, temporary)
+                .await?
+                .context("Plugin generation unavailable")?;
+            self.authorize_generation(actor, &generation, temporary)
+                .await?;
+        }
         let mut messages = history::take_messages(&mut chat.data)?;
         for message in &mut messages {
             let evidence = history::message_evidence(message)?;
@@ -2032,6 +2084,10 @@ impl PengoloService {
             None
         };
         if let Some(chat) = &existing {
+            ensure!(
+                chat.data.get("pluginGeneration").is_none(),
+                "Plugin conversations cannot be replayed"
+            );
             self.authorize_record(actor, chat).await?;
             ensure!(
                 chat.project_id == input.project_id,
@@ -2073,6 +2129,7 @@ impl PengoloService {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
+        let plugin_digest = self.plugin_digest(actor, &input).await?;
         let reservation = self
             .store
             .reserve(actor.tenant, actor.user, &input, &capability)
@@ -2105,6 +2162,10 @@ impl PengoloService {
                 "authorization".into(),
                 serde_json::to_value(actor.context)?,
             );
+            if let Some(digest) = plugin_digest {
+                stored_data
+                    .insert("pluginDigest".into(), Value::String(digest));
+            }
             let registered_mcp = if mcp_tools.registered.is_empty() {
                 None
             } else {
@@ -2144,6 +2205,13 @@ impl PengoloService {
             let payload = request
                 .as_object_mut()
                 .context("Invalid generation request")?;
+            if let Some(selection) = &input.plugin_context {
+                payload.insert(
+                    "plugin_root".into(),
+                    json!(selection.instance_id),
+                );
+                payload.insert("library_enabled".into(), Value::Bool(false));
+            }
             payload.insert("history".into(), Value::Array(history));
             payload.insert("attachments".into(), Value::Array(attachments));
             if let Some(descriptors) = registered_mcp {
@@ -2206,6 +2274,8 @@ impl PengoloService {
             chat.project_id == generation.project_id,
             "Generation scope changed"
         );
+        self.check_plugin_generation(actor, &chat, generation, temporary)
+            .await?;
         let sources: Vec<EvidenceSource> = parse(
             generation
                 .data
@@ -3114,6 +3184,7 @@ mod tests {
     #[test]
     fn file_evidence_dependency_errors_are_not_treated_as_revocation()
     -> Result<()> {
+        ensure!(!file_evidence_visible(Err(UnavailableAttachment.into()))?);
         let unavailable = anyhow::Error::from(sqlx::Error::PoolTimedOut)
             .context("temporary file lookup failure");
         let error = file_evidence_visible(Err(unavailable))
@@ -3633,6 +3704,7 @@ mod compiler;
 mod document_fields;
 mod history;
 mod mcp;
+mod plugin_context;
 pub(crate) use mcp::{
     AvailableMcpReleases, McpAuthority, McpAuthorityDecision, McpAvailability,
     McpBindingApproval, RegisteredMcpDescriptor, RegisteredMcpTool,

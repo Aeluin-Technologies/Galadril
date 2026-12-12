@@ -1778,6 +1778,25 @@ pub struct Query;
 
 #[graphql_object(context = AppContext)]
 impl Query {
+    /// Resolves a bounded plugin projection under current authority.
+    async fn plugin_context(
+        #[graphql(context)] ctx: &AppContext,
+        capability_id: String,
+        version: String,
+        revision: String,
+        workspace_id: String,
+        request: DynamicJson,
+    ) -> FieldResult<DynamicJson> {
+        let selection =
+            crate::application::usecases::instances::Installation {
+                capability_id,
+                version,
+                revision,
+                workspace_id,
+            };
+        super::instances::query(ctx, &selection, request.0).await
+    }
+
     /// Discovers the current tenant actor's approved frontend releases.
     async fn extension_ui(
         #[graphql(context)] ctx: &AppContext,
@@ -3440,6 +3459,25 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
+    /// Validates and conditionally replaces one pinned instance.
+    async fn commit_plugin_instance(
+        #[graphql(context)] ctx: &AppContext,
+        capability_id: String,
+        version: String,
+        revision: String,
+        workspace_id: String,
+        request: DynamicJson,
+    ) -> FieldResult<DynamicJson> {
+        let selection =
+            crate::application::usecases::instances::Installation {
+                capability_id,
+                version,
+                revision,
+                workspace_id,
+            };
+        super::instances::commit(ctx, &selection, request.0).await
+    }
+
     /// Submits one base64-encoded ZIP into the tenant's review quarantine.
     async fn import_plugin_archive(
         #[graphql(context)] ctx: &AppContext,

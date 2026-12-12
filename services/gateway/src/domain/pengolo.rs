@@ -60,6 +60,46 @@ impl GraphContext {
     }
 }
 
+/// A user-selected root. All coordinates remain subject to live authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelection {
+    pub capability_id: String,
+    pub version: String,
+    pub revision: String,
+    pub workspace_id: String,
+    pub instance_id: String,
+}
+
+impl PluginSelection {
+    /// Rejects unbounded coordinates and noncanonical UUIDs before storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed coordinates.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=128).contains(&self.capability_id.len()) &&
+                (1..=64).contains(&self.version.len()) &&
+                [&self.capability_id, &self.version].into_iter().all(
+                    |part| part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() ||
+                            b"._+-".contains(&c))
+                ),
+            "Invalid plugin release"
+        );
+        for value in [&self.revision, &self.workspace_id, &self.instance_id] {
+            let id = uuid::Uuid::parse_str(value)?;
+            ensure!(
+                !id.is_nil() && id.to_string() == *value,
+                "Invalid plugin coordinate"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SendInput {
@@ -77,6 +117,8 @@ pub struct SendInput {
     #[serde(default)]
     pub file_ids: Vec<String>,
     pub graph_context: Option<GraphContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_context: Option<PluginSelection>,
     pub web_query: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_search: bool,
@@ -134,6 +176,25 @@ impl SendInput {
             !input.temporary || input.project_id.is_none(),
             "Temporary chats cannot belong to projects"
         );
+        if let Some(selection) = &input.plugin_context {
+            selection.validate()?;
+            ensure!(
+                input.temporary &&
+                    input.chat_id.is_none() &&
+                    input.graph_context.is_none() &&
+                    input.web_query.is_none() &&
+                    !input.web_search &&
+                    !input.with_library &&
+                    input.agent_ids.is_empty() &&
+                    input.file_ids.is_empty() &&
+                    input.resume_source.is_none() &&
+                    input
+                        .execution_mode
+                        .as_deref()
+                        .is_none_or(|mode| mode == "chat"),
+                "Plugin context requires a fresh temporary chat"
+            );
+        }
         if let Some(context) = &input.graph_context {
             context.validate()?;
         }
@@ -609,6 +670,33 @@ mod tests {
     fn shared_projects_cannot_select_personal_context() {
         let value = serde_json::json!({"name":"Operations","icon":"📊","color":"#d97706","shared":true,"roles":["analyst"],"contextMode":"personal"});
         assert!(ProjectInput::parse(value).is_err());
+    }
+
+    #[test]
+    fn plugin_context_requires_an_isolated_generation() -> Result<()> {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let value = serde_json::json!({
+            "idempotencyKey":id, "prompt":"rank", "modelAlias":"local", "temporary":true,
+            "pluginContext":{"capability_id":"sample.catalog", "version":"1.0.0",
+                "revision":id, "workspace_id":id, "instance_id":id}
+        });
+        let input = SendInput::parse(value.clone())?;
+        assert!(input.plugin_context.is_some());
+        for (field, invalid) in [
+            ("temporary", serde_json::json!(false)),
+            ("webSearch", serde_json::json!(true)),
+            ("chatId", serde_json::json!("a".repeat(32))),
+            ("withLibrary", serde_json::json!(true)),
+            ("resumeSource", serde_json::json!("b".repeat(32))),
+        ] {
+            let mut denied = value.clone();
+            denied
+                .as_object_mut()
+                .context("missing input")?
+                .insert(field.into(), invalid);
+            assert!(SendInput::parse(denied).is_err());
+        }
+        Ok(())
     }
 
     #[test]

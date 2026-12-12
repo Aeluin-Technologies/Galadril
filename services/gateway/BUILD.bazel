@@ -251,6 +251,7 @@ rust_test(
         "//schemas/spicedb:cedar_contextual_constraints",
         "//schemas/spicedb:spicedb_contract",
         "//tests/e2e:administration_graphql_contract",
+        "//tests/e2e/fixtures/prism:samples_gol",
         "tests/fixtures/saml-metadata.xml",
     ],
     crate = ":gateway",

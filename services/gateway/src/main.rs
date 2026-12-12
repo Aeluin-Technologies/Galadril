@@ -45,6 +45,7 @@ use crate::adapters::outbound::database::document_index::PgDocumentIndex;
 use crate::adapters::outbound::database::entity_states::PgEntityStateStore;
 use crate::adapters::outbound::database::federation::PgFederationStore;
 use crate::adapters::outbound::database::iam::PgIamStore;
+use crate::adapters::outbound::database::instance_archives::PgArchiveQueue;
 use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
 use crate::adapters::outbound::database::search::PgSearchStore;
 use crate::adapters::outbound::database::sso::PgSsoStore;
@@ -66,6 +67,7 @@ use crate::application::usecases::documents::DocumentRetrieval;
 use crate::application::usecases::explore::ExploreService;
 use crate::application::usecases::iam_admin::IamAdminService;
 use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::instance_archives::ArchiveWorker;
 use crate::application::usecases::pengolo::PengoloService;
 use crate::application::usecases::pipelines::PipelineService;
 use crate::application::usecases::search::SearchService;
@@ -619,7 +621,16 @@ async fn build_services(
             },
         },
     )?);
+    let archives = gol.artifact_bucket().map(|bucket| {
+        ArchiveWorker::new(
+            Box::new(PgArchiveQueue(database.clone())),
+            s3.instance_archives(bucket.to_owned()),
+        )
+    });
     let document_index = Box::new(PgDocumentIndex::new(database.clone()));
+    let instance_store = Arc::new(
+        crate::adapters::outbound::database::gol_instances::PgInstanceStore::new(database.clone()),
+    );
     let conversation_store = Arc::new(PgConversationStore::new(database));
     let chat_tools =
         Arc::new(crate::application::usecases::chat_tools::ChatTools::new(
@@ -686,11 +697,22 @@ async fn build_services(
         Some(authority) => pengolo.with_mcp_authority(authority),
         None => pengolo,
     });
+    let instances = Arc::new(
+        crate::application::usecases::instances::InstanceService::new(
+            instance_store,
+            Arc::clone(&gol),
+            Arc::clone(&pipelines),
+            Arc::clone(&pengolo),
+        )
+        .with_embeddings(profiles, Arc::downgrade(&scribe)),
+    );
+    pengolo.set_plugin_context(Arc::downgrade(&instances))?;
     chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
     if let Some(compiler) = CompilerClient::from_environment()? {
         chat_tools.set_document_compiler(Arc::new(compiler))?;
     }
     let maintenance = Maintenance {
+        archives,
         vault: Arc::clone(&vault),
         indexing,
         pengolo: Arc::clone(&pengolo),
@@ -723,6 +745,7 @@ async fn build_services(
         control_plane,
         conversations,
         pengolo,
+        instances,
         pipelines,
         uploads,
     };
@@ -761,6 +784,7 @@ impl HttpListeners {
 }
 
 struct Maintenance {
+    archives: Option<ArchiveWorker>,
     vault: Arc<crate::application::usecases::vault::Vault>,
     indexing: Option<Arc<DocumentRetrieval>>,
     pengolo: Arc<PengoloService>,
@@ -771,10 +795,16 @@ impl Maintenance {
     /// futures before draining active HTTP requests.
     async fn run(self) {
         let Self {
+            archives,
             indexing,
             pengolo,
             vault,
         } = self;
+        let archives = async {
+            if let Some(worker) = archives {
+                worker.run().await;
+            }
+        };
         let indexing = async {
             if let Some(indexing) = indexing {
                 let mut interval =
@@ -807,7 +837,7 @@ impl Maintenance {
             }
         };
 
-        tokio::join!(indexing, cleanup);
+        tokio::join!(indexing, cleanup, archives);
     }
 }
 

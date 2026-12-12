@@ -97,6 +97,8 @@ pub struct GatewayServices {
     pub control_plane: Arc<ControlPlaneService>,
     pub conversations: Arc<ConversationService>,
     pub pengolo: Arc<crate::application::usecases::pengolo::PengoloService>,
+    pub(crate) instances:
+        Arc<crate::application::usecases::instances::InstanceService>,
     pub pipelines: Arc<PipelineService>,
     pub uploads: Arc<UploadService>,
 }
@@ -373,6 +375,7 @@ pub(super) fn request_context(
         control_plane: Arc::clone(&services.control_plane),
         conversations: Arc::clone(&services.conversations),
         pengolo: Arc::clone(&services.pengolo),
+        instances: Arc::clone(&services.instances),
         pipelines: Arc::clone(&services.pipelines),
         identity: Arc::clone(&services.identity),
         iam_admin: Arc::clone(&services.iam_admin),

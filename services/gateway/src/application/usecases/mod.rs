@@ -18,6 +18,8 @@ pub mod general_access;
 pub mod gol;
 pub mod iam_admin;
 pub mod identity;
+pub(crate) mod instance_archives;
+pub(crate) mod instances;
 pub mod mcp_delegation;
 pub mod pengolo;
 pub mod pipelines;

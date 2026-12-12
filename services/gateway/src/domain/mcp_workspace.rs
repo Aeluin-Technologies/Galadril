@@ -41,7 +41,9 @@ pub struct WorkspaceRequest {
 /// Exact operation allowlists limit the workspace tool surface.
 pub fn required_scope(request: &Value) -> Result<&'static str> {
     match request.get("operation").and_then(Value::as_str) {
-        Some("search" | "graph" | "causal" | "evidence") => Ok("data:read"),
+        Some(
+            "search" | "graph" | "causal" | "evidence" | "plugin_references",
+        ) => Ok("data:read"),
         Some("document_templates") => match request
             .pointer("/request/action")
             .and_then(Value::as_str)

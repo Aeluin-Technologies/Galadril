@@ -25,6 +25,14 @@ pub struct WorkspaceIdentity {
     pub lifetime: Duration,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum PluginRequest {
+    PluginReferences {
+        selection: crate::domain::pengolo::PluginSelection,
+    },
+}
+
 impl ChatTools {
     pub(super) async fn authorize_conversation_mcp(
         &self,
@@ -231,6 +239,17 @@ impl ChatTools {
             user: &identity.user,
             context: &identity.context,
         };
+        if input.request.get("operation").and_then(Value::as_str) ==
+            Some("plugin_references")
+        {
+            ensure!(input.project_id.is_none(), "Project override denied");
+            let PluginRequest::PluginReferences { selection } =
+                serde_json::from_value(input.request)?;
+            return self
+                .pengolo_service()?
+                .plugin_references(&actor, &selection)
+                .await;
+        }
         if input.request.get("operation").and_then(Value::as_str) ==
             Some("request_document_signature")
         {

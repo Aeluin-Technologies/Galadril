@@ -2744,6 +2744,7 @@ fn parse_worker_key(encoded: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/support/gol_effects/fixtures.rs"]
 mod live_effect_tests;
 
 #[cfg(test)]
