@@ -15,6 +15,32 @@
       "builder": "Tableaux de bord"
     }
   },
+  "instances": {
+    "provisioned": "Saisissez l’UUID pour lequel vous avez reçu les droits de création dans cet espace.",
+    "context": "Objets liés",
+    "more": "Page suivante",
+    "workspace": "Identifiant de l’espace",
+    "generate": "Générer un identifiant",
+    "type": "Objet ou relation",
+    "all": "Tous les enregistrements",
+    "field": "Filtrer par",
+    "exact": "Valeur exacte",
+    "load": "Charger les enregistrements",
+    "save": "Enregistrer",
+    "new": "Nouvel enregistrement",
+    "edit": "Modifier",
+    "record": "Identifiant de l’enregistrement",
+    "revision": "Modification de la révision {revision}",
+    "documents": "Documents liés",
+    "ids": "Saisissez les identifiants des fichiers de la bibliothèque, séparés par des virgules.",
+    "participants": "Saisissez les identifiants des enregistrements {target}, séparés par des virgules ({min}–{max}).",
+    "limit": "{count} enregistrements affichés, jusqu’à {max} par recherche.",
+    "download": "Télécharger le document {id}",
+    "saved": "Enregistrement effectué.",
+    "invalid": "Vérifiez les valeurs, les identifiants de documents et les enregistrements liés.",
+    "conflict": "Cette révision a changé. Annulez puis rechargez les enregistrements avant de les modifier.",
+    "unavailable": "Enregistrements indisponibles. Vérifiez vos droits et rechargez les données avant toute modification."
+  },
   "extensionUi": {
     "progress": "Étape {step} sur {total}",
     "plugin": "Extension",
@@ -361,6 +387,7 @@
     }
   },
   "actions": {
+    "cancel": "Annuler",
     "retry": "Réessayer"
   }
 }

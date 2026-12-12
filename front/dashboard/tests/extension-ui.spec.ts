@@ -487,3 +487,150 @@ test("Studio hides descriptors with active content, undeclared actions, or prote
   expect(operations).toEqual([]);
   expect(externalRequests).toEqual([]);
 });
+
+test("approved instance page edits a pinned record and discards links after revocation", async ({
+  page,
+}) => {
+  const path = "/extensions/weather/measurements";
+  await installExtensionShell(page, weatherRoutes);
+  const workspaceId = "bb0be128-ff11-40ad-9936-bfa370dcecec";
+  const provisioned = "be3272bf-c9c3-462b-a2f4-893c89b800a2";
+  const documentId = "e".repeat(32);
+  const release = {
+    ...weatherExtension,
+    frontend: {
+      version: 1,
+      permission: "ingest",
+      actions: [],
+      entries: [
+        {
+          id: "measurements",
+          kind: "page",
+          title: "Measurements",
+          route: path,
+        },
+      ],
+      business_context: {
+        version: 1,
+        ontology_id: "fixture.weather",
+        roots: ["Station"],
+        relations: [],
+        documents: true,
+        max_nodes: 12,
+        vault: [],
+      },
+    },
+  };
+  const definition = {
+    ontology_id: "fixture.weather",
+    module_version: "1.0.0",
+    generation: "a".repeat(32),
+    sha256: "f".repeat(64),
+    source_revision: "r1",
+    symbol: "Station",
+    kind: "entity",
+  };
+  const schema = {
+    name: "Station",
+    kind: "entity",
+    properties: [{ name: "serial", type_name: "U128" }],
+    roles: [],
+  };
+  const instance = {
+    tenant_id: "lab",
+    actor_id: "reader",
+    installation_id: release.revision,
+    workspace_id: workspaceId,
+    definition,
+    instance_id: "f7522106-eb73-4e16-bd50-9812ff071cce",
+    revision: 7,
+    state: "active",
+    body: {
+      fields: { serial: "9007199254740993" },
+      roles: {},
+      documents: [documentId],
+      assertions: [],
+    },
+  };
+  let approved = true;
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: extensionSession("lab", "reader") }),
+  );
+  await page.route("**/graphql", (route) => {
+    const input = graphQL(route.request().postDataJSON());
+    const discovery = extensionQuery(route, input, approved ? [release] : []);
+    if (discovery) return discovery;
+    const commit = input.query.includes("commitPluginInstance");
+    if (!commit && !input.query.includes("pluginContext"))
+      return route.fulfill({ json: { data: {} } });
+    expectExtensionOperation(input, release);
+    expect(input.variables.workspaceId).toBe(workspaceId);
+    const request = parseObject(input.variables.request);
+    if (commit && request.expected_revision === 0) {
+      expect(request.instance_id).toBe(provisioned);
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "INSTANCE_INVALID" } }] },
+      });
+    }
+    if (commit) {
+      expect(request).toMatchObject({
+        definition,
+        instance_id: instance.instance_id,
+        expected_revision: 7,
+        body: {
+          fields: { serial: "9007199254740994" },
+          documents: [documentId],
+        },
+      });
+      instance.body.fields.serial = "9007199254740994";
+      instance.revision++;
+      return route.fulfill({
+        json: { data: { commitPluginInstance: JSON.stringify(instance) } },
+      });
+    }
+    const response =
+      request.operation === "describe"
+        ? { definition, schema }
+        : request.operation === "context"
+          ? { version: 1, instances: [instance] }
+          : [instance];
+    return route.fulfill({
+      json: { data: { pluginContext: JSON.stringify(response) } },
+    });
+  });
+  await page.goto(path);
+  await page.getByRole("textbox", { name: "Workspace ID" }).fill(workspaceId);
+  await page.getByRole("button", { name: "Load records" }).click();
+  const table = page.getByRole("table", { name: "Station" });
+  await expect(table).toContainText("9007199254740993");
+  await expect(table.getByRole("link")).toHaveAttribute(
+    "href",
+    "/pengolo/files/" + documentId,
+  );
+  await page.setViewportSize({ width: 390, height: 820 });
+  await table.getByRole("button", { name: "Related records" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Related records" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "New record" }).click();
+  const id = page.getByRole("textbox", { name: "Record ID" });
+  await id.fill(provisioned);
+  await page.getByLabel("serial", { exact: true }).fill("45");
+  await page.getByRole("button", { name: "Save record" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(id).toHaveValue(provisioned);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await table.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("serial", { exact: true }).fill("9007199254740994");
+  await page.getByRole("button", { name: "Save record" }).click();
+  await expect(table).toContainText("9007199254740994");
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  approved = false;
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(table).toHaveCount(0);
+  await expect(page.getByText("9007199254740994")).toHaveCount(0);
+});

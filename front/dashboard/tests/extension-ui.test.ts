@@ -1,3 +1,12 @@
+import {
+  instanceContext,
+  parseInstanceSchema,
+  parseInstances,
+  instanceDraft,
+  instanceBody,
+  instanceValue,
+} from "../app/utils/plugin-instances.ts";
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -445,4 +454,262 @@ test("declarations cannot repurpose the consent broker", () => {
     release.frontend.actions = [...release.frontend.actions, action];
     assert.deepEqual(parseExtensionUi([release]), []);
   }
+});
+
+const context = {
+  version: 1,
+  ontology_id: "fixture.lab",
+  roots: ["Station"],
+  relations: ["Assigned"],
+  documents: true,
+  max_nodes: 12,
+  vault: [
+    {
+      slot: "token",
+      kind: "credential",
+      purposes: ["create", "service_use"],
+      retention_days: 7,
+    },
+  ],
+};
+
+test("only bounded, inert and unambiguous business contexts become Studio inputs", () => {
+  const catalog = (changes: Record<string, unknown>) =>
+    parseExtensionUi([
+      {
+        ...neutral,
+        frontend: {
+          ...neutral.frontend,
+          business_context: { ...context, ...changes },
+        },
+      },
+    ]);
+  assert.deepEqual(catalog({})[0]?.frontend.businessContext, {
+    ontologyId: "fixture.lab",
+    roots: ["Station"],
+    relations: ["Assigned"],
+    documents: true,
+    maxNodes: 12,
+  });
+  for (const invalid of [
+    { version: 2 },
+    { roots: [] },
+    { roots: ["Station", "Station"] },
+    { relations: ["Station"] },
+    { max_nodes: 65 },
+    { max_nodes: 1.5 },
+    { script: "execute" },
+    { vault: [{ ...context.vault[0], value: "not metadata" }] },
+  ])
+    assert.deepEqual(catalog(invalid), []);
+});
+
+const definition = {
+  ontology_id: context.ontology_id,
+  module_version: "1.0.0",
+  source_revision: "abc",
+  generation: "a".repeat(32),
+  sha256: "f".repeat(64),
+  symbol: "Assigned",
+  kind: "relation",
+};
+const schemaResponse = {
+  definition,
+  schema: {
+    name: "Assigned",
+    kind: "relation",
+    properties: [
+      { name: "serial", type_name: "U128" },
+      { name: "enabled", type_name: "Bool" },
+    ],
+    roles: [
+      {
+        name: "station",
+        target: "fixture.lab::Station",
+        minimum: 1,
+        maximum: 1,
+      },
+    ],
+  },
+};
+const pin = {
+  workspaceId: crypto.randomUUID(),
+  revision: neutral.revision,
+  tenant: "a",
+  subject: "user",
+  symbol: definition.symbol,
+};
+const documentId = "e".repeat(32);
+const existing = {
+  tenant_id: pin.tenant,
+  actor_id: pin.subject,
+  installation_id: pin.revision,
+  workspace_id: pin.workspaceId,
+  instance_id: crypto.randomUUID(),
+  revision: 3,
+  state: "active",
+  definition,
+  body: {
+    fields: {
+      serial: "340282366920938463463374607431768211455",
+      enabled: false,
+    },
+    roles: { station: [crypto.randomUUID()] },
+    documents: [documentId],
+    assertions: [{ field: "serial", document: documentId }],
+  },
+};
+
+test("editing preserves decimal precision, role identity and unchanged evidence only", () => {
+  const approved = parseExtensionUi([
+    {
+      ...neutral,
+      frontend: { ...neutral.frontend, business_context: context },
+    },
+  ])[0]?.frontend.businessContext;
+  assert.ok(approved);
+  const schema = parseInstanceSchema(schemaResponse, approved, pin.symbol);
+  const [row] = parseInstances([existing], approved, pin, schema);
+  assert.ok(row);
+  const draft = instanceDraft(schema, row);
+  assert.deepEqual(instanceBody(draft), existing.body);
+  const serial = draft.fields.find((field) => field.name === "serial");
+  assert.ok(serial);
+  serial.value = "42";
+  assert.deepEqual(instanceBody(draft).assertions, []);
+  draft.roles.forEach((role) => {
+    role.value = "";
+  });
+  assert.throws(() => instanceBody(draft));
+  assert.equal(instanceValue("Bool", "false"), false);
+  assert.throws(() => instanceValue("Bool", "off"));
+  assert.equal(instanceValue("F32", "12.5"), 12.5);
+  assert.equal(instanceValue("Option<Bool>", ""), null);
+  assert.deepEqual(instanceValue("List<U64>", '["9007199254740993"]'), [
+    "9007199254740993",
+  ]);
+});
+
+test("reject the whole projection on mismatched scope, pin, roles or unsafe document links", () => {
+  const approved = parseExtensionUi([
+    {
+      ...neutral,
+      frontend: { ...neutral.frontend, business_context: context },
+    },
+  ])[0]?.frontend.businessContext;
+  assert.ok(approved);
+  const schema = parseInstanceSchema(schemaResponse, approved, pin.symbol);
+  for (const changed of [
+    { actor_id: "other" },
+    { tenant_id: "other" },
+    { workspace_id: crypto.randomUUID() },
+    { installation_id: crypto.randomUUID() },
+    { definition: { ...definition, sha256: "a".repeat(64) } },
+    { body: { ...existing.body, documents: ["../private"] } },
+    { body: { ...existing.body, roles: { station: ["foreign"] } } },
+    { body: { ...existing.body, fields: { hidden: "secret" } } },
+  ])
+    assert.throws(() =>
+      parseInstances([{ ...existing, ...changed }], approved, pin, schema),
+    );
+  assert.throws(() =>
+    parseInstances([existing], { ...approved, documents: false }, pin, schema),
+  );
+  assert.throws(() =>
+    parseInstances([existing, existing], approved, pin, schema),
+  );
+  assert.throws(() => parseInstanceSchema(schemaResponse, approved, "Station"));
+});
+
+test("linked document labels come from a fresh bounded context containing the exact root", () => {
+  const approved = parseExtensionUi([
+    {
+      ...neutral,
+      frontend: { ...neutral.frontend, business_context: context },
+    },
+  ])[0]?.frontend.businessContext;
+  assert.ok(approved);
+  const root = {
+    ...existing,
+    instance_id: crypto.randomUUID(),
+    definition: { ...definition, symbol: "Station", kind: "entity" },
+  };
+  const scope = { ...pin, symbol: "Station" };
+  const projection = { version: 1, instances: [root, existing] };
+  const linked = instanceContext(projection, approved, scope, root.instance_id);
+  assert.deepEqual(
+    linked.map((item) => item.symbol),
+    ["Station", "Assigned"],
+  );
+  assert.deepEqual(linked[1]?.documents, [documentId]);
+  assert.throws(() =>
+    instanceContext(projection, approved, scope, crypto.randomUUID()),
+  );
+  assert.throws(() =>
+    instanceContext(
+      projection,
+      { ...approved, maxNodes: 1 },
+      scope,
+      root.instance_id,
+    ),
+  );
+  assert.throws(() =>
+    instanceContext(
+      { ...projection, instances: [root, { ...existing, actor_id: "other" }] },
+      approved,
+      scope,
+      root.instance_id,
+    ),
+  );
+  assert.throws(() =>
+    instanceContext(
+      {
+        ...projection,
+        instances: [
+          root,
+          { ...existing, definition: { ...definition, symbol: "Unknown" } },
+        ],
+      },
+      approved,
+      scope,
+      root.instance_id,
+    ),
+  );
+});
+
+test("untouched empty strings and omitted optional values retain distinct representations", () => {
+  const approved = parseExtensionUi([
+    {
+      ...neutral,
+      frontend: { ...neutral.frontend, business_context: context },
+    },
+  ])[0]?.frontend.businessContext;
+  assert.ok(approved);
+  const optional = ["missing", "empty", "none"].map((name) => ({
+    name,
+    type_name: "Option<String>",
+  }));
+  const schema = parseInstanceSchema(
+    {
+      ...schemaResponse,
+      schema: {
+        ...schemaResponse.schema,
+        properties: [
+          ...schemaResponse.schema.properties,
+          ...optional,
+          { name: "mode", type_name: "fixture.lab::Mode" },
+        ],
+      },
+    },
+    approved,
+    pin.symbol,
+  );
+  const body = {
+    ...existing.body,
+    fields: { ...existing.body.fields, empty: "", none: null, mode: "ready" },
+  };
+  const [row] = parseInstances([{ ...existing, body }], approved, pin, schema);
+  assert.ok(row);
+  const draft = instanceDraft(schema, row);
+  assert.deepEqual(instanceBody(draft), body);
 });
