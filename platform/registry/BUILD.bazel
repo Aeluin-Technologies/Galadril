@@ -53,6 +53,18 @@ rust_test(
 )
 
 rust_test(
+    name = "gol_publication_test",
+    srcs = ["tests/gol_publication.rs", "tests/support/memory.rs"],
+    compile_data = ["//infrastructure/gol:configuration"],
+    crate_root = "tests/gol_publication.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
     name = "gol_remote_test",
     size = "large",
     srcs = [
@@ -101,6 +113,12 @@ rust_test(
         normal = True,
         normal_dev = True,
     ),
+)
+
+rust_test(
+    name = "hexagonal_boundaries_test",
+    srcs = ["tests/hexagonal_boundaries.rs"],
+    data = glob(["src/**/*.rs"]),
 )
 
 rust_test(
