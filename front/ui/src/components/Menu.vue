@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onDeactivated, ref } from "vue";
+import { computed, onDeactivated, ref } from "vue";
 import {
   DropdownMenuRoot,
   DropdownMenuTrigger,
@@ -10,6 +10,7 @@ import {
 import { ChevronDownIcon } from "@heroicons/vue/20/solid";
 import type { Component } from "vue";
 import type { ButtonVariant, MenuItem } from "../types";
+import { overlayTarget } from "../internal/overlay";
 import Button from "./Button.vue";
 import IconButton from "./IconButton.vue";
 
@@ -27,6 +28,8 @@ withDefaults(
 );
 const emit = defineEmits<{ select: [id: string] }>();
 const open = ref(false);
+const anchor = ref<HTMLElement | null>(null);
+const portalTarget = computed(() => overlayTarget(anchor.value));
 onDeactivated(() => {
   open.value = false;
 });
@@ -34,22 +37,24 @@ onDeactivated(() => {
 
 <template>
   <DropdownMenuRoot v-model:open="open" :modal="false">
-    <DropdownMenuTrigger as-child>
-      <IconButton
-        v-bind="$attrs"
-        v-if="iconOnly && triggerIcon"
-        :label="label"
-        :icon="triggerIcon"
-        :variant="variant"
-        :disabled="disabled"
-      />
-      <Button v-else v-bind="$attrs" :variant="variant" :disabled="disabled">
-        <slot name="icon" />
-        {{ label }}
-        <ChevronDownIcon aria-hidden="true" />
-      </Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuPortal>
+    <span ref="anchor" class="contents">
+      <DropdownMenuTrigger as-child>
+        <IconButton
+          v-bind="$attrs"
+          v-if="iconOnly && triggerIcon"
+          :label="label"
+          :icon="triggerIcon"
+          :variant="variant"
+          :disabled="disabled"
+        />
+        <Button v-else v-bind="$attrs" :variant="variant" :disabled="disabled">
+          <slot name="icon" />
+          {{ label }}
+          <ChevronDownIcon aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+    </span>
+    <DropdownMenuPortal :to="portalTarget">
       <DropdownMenuContent
         :aria-label="label"
         align="start"

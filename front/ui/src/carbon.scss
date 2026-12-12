@@ -22,6 +22,12 @@
   notification;
 @use "@carbon/styles/scss/components/notification/tokens" as notification-tokens;
 @use "./galadril-theme";
+@use "./navigation";
+@use "./fields";
+@use "./marketplace";
+@use "./product";
+@use "./installation";
+@use "./extension";
 
 @include theme.add-component-tokens(notification-tokens.$notification-tokens);
 @include notification.inline-notification;
@@ -70,6 +76,7 @@
 }
 
 :root,
+.studio-extension-surface,
 .cds--layer-one,
 .cds--layer-two,
 .cds--layer-three {
@@ -77,6 +84,22 @@
   --ui-layer-hover: var(--cds-layer-hover);
   --ui-field: var(--cds-field);
   --ui-layer-border: var(--cds-border-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  .studio-extension-surface {
+    @include theme.theme(themes.$g100);
+
+    color-scheme: dark;
+    --ui-info: #{colors.$blue-40};
+    --ui-info-subtle: #{colors.$blue-90};
+    --ui-success: #{colors.$green-40};
+    --ui-success-subtle: #{colors.$green-90};
+    --ui-warning: #{colors.$yellow-30};
+    --ui-warning-subtle: #{colors.$yellow-90};
+    --ui-danger: #{colors.$red-40};
+    --ui-danger-subtle: #{colors.$red-90};
+  }
 }
 
 .ui-heading-page {
@@ -141,6 +164,12 @@ cds-button:is([kind="tertiary"], [kind="danger-tertiary"])::part(button) {
 
   :root[data-ui-theme="galadril"] [data-ui="shell-header"] {
     @include galadril-theme.dark();
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root[data-ui-theme="galadril"] .studio-extension-surface {
+      @include galadril-theme.dark();
+    }
   }
 
   // The bright primary fill uses dark ink. Carbon's inverse text stays in

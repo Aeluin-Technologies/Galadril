@@ -1,0 +1,91 @@
+@use "@carbon/styles/scss/components/ui-shell/side-nav";
+@use "@carbon/styles/scss/components/file-uploader";
+@use "@carbon/styles/scss/spacing";
+@use "@carbon/styles/scss/breakpoint";
+@use "@carbon/styles/scss/type";
+@use "@carbon/styles/scss/theme";
+
+.ui-studio-rail {
+  display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
+  color: var(--ui-shell-text);
+  background: var(--ui-shell);
+
+  a.cds--side-nav__link {
+    flex-shrink: 0;
+    min-block-size: spacing.$spacing-09;
+    gap: spacing.$spacing-03;
+    color: inherit;
+    &:hover,
+    &[aria-current] {
+      color: var(--ui-shell-text);
+      background: var(--ui-shell-hover);
+    }
+    &:focus-visible {
+      outline-color: var(--ui-shell-focus);
+    }
+    > .cds--side-nav__link-text {
+      color: inherit;
+    }
+  }
+
+  @include breakpoint.breakpoint(md) {
+    flex-direction: column;
+    padding-block: spacing.$spacing-03;
+    .cds--side-nav__link-text {
+      display: none;
+    }
+  }
+}
+.ui-studio-icon {
+  display: block;
+  inline-size: spacing.$spacing-05;
+  block-size: spacing.$spacing-05;
+  background: var(--ui-shell-text);
+  @each $page,
+    $icon
+      in (
+        marketplace: catalog,
+        registry: data--base,
+        library: book,
+        pipeline: flow,
+        builder: apps
+      )
+  {
+    &[data-workspace="#{$page}"] {
+      mask: url("@carbon/icons/svg/32/#{$icon}.svg") center / contain no-repeat;
+    }
+  }
+}
+
+.cds--side-nav__link.ui-extension-link {
+  flex-direction: column;
+  align-items: flex-start;
+  padding-block: spacing.$spacing-03;
+  overflow-wrap: anywhere;
+  &:hover {
+    background: theme.$layer-hover;
+  }
+  > * {
+    max-inline-size: 100%;
+  }
+}
+.ui-plugin-parameters,
+.ui-resource-field {
+  display: grid;
+  min-inline-size: 0;
+  gap: spacing.$spacing-04;
+}
+.ui-link-source {
+  @include type.type-style("label-01");
+  color: theme.$text-secondary;
+}
+.ui-settings-note {
+  @include type.type-style("body-compact-01");
+  color: theme.$text-secondary;
+}
+.ui-archive-receipt {
+  @include type.type-style("code-01");
+  overflow-wrap: anywhere;
+}

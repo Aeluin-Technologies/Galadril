@@ -1,0 +1,160 @@
+@use "@carbon/styles/scss/breakpoint";
+@use "@carbon/styles/scss/spacing";
+@use "@carbon/styles/scss/theme";
+@use "@carbon/styles/scss/type";
+@use "@carbon/styles/scss/components/accordion";
+
+.studio-extension-page {
+  block-size: 100%;
+  min-inline-size: 0;
+  overflow-y: auto;
+  padding: spacing.$spacing-05;
+
+  @include breakpoint.breakpoint(md) {
+    padding: spacing.$spacing-06;
+  }
+}
+
+.studio-extension-stack,
+.studio-extension-group,
+.studio-extension-records,
+.studio-extension-record,
+.studio-extension-choices,
+.studio-extension-credential,
+.studio-extension-progress {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.studio-extension-stack {
+  gap: spacing.$spacing-05;
+}
+
+.studio-extension-records {
+  gap: spacing.$spacing-04;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-extension-group,
+.studio-extension-record,
+.studio-extension-choices,
+.studio-extension-credential,
+.studio-extension-progress {
+  gap: spacing.$spacing-03;
+}
+
+.studio-extension-columns {
+  @include breakpoint.breakpoint(md) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.studio-extension-actions,
+.studio-extension-title {
+  display: flex;
+  gap: spacing.$spacing-03;
+}
+
+.studio-extension-actions {
+  flex-wrap: wrap;
+}
+
+.studio-extension-title {
+  align-items: center;
+}
+
+.studio-extension-description {
+  @include type.type-style("body-compact-01");
+
+  color: theme.$text-secondary;
+  overflow-wrap: anywhere;
+}
+
+.studio-extension-value {
+  color: theme.$text-primary;
+  overflow-wrap: anywhere;
+}
+
+.studio-extension-identity {
+  @include type.type-style("code-01");
+
+  overflow-wrap: anywhere;
+}
+
+.studio-extension-label {
+  @include type.type-style("heading-compact-01");
+}
+
+.studio-extension-credential {
+  padding: spacing.$spacing-04;
+  border: 1px solid theme.$border-subtle-02;
+}
+
+.studio-extension-table,
+.studio-extension-progress {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+
+.studio-extension-progress .cds--progress-label {
+  color: theme.$text-primary;
+}
+
+.studio-extension-icon,
+.studio-extension-step-icon,
+.studio-extension-chevron {
+  display: inline-block;
+  flex: none;
+  inline-size: spacing.$spacing-05;
+  block-size: spacing.$spacing-05;
+  background-color: currentColor;
+  mask: var(--studio-extension-icon) center / contain no-repeat;
+}
+
+.studio-extension-icon[data-icon="settings"] {
+  --studio-extension-icon: url("@carbon/icons/svg/32/settings.svg");
+}
+
+.studio-extension-icon[data-icon="document"] {
+  --studio-extension-icon: url("@carbon/icons/svg/32/document.svg");
+}
+
+.studio-extension-icon[data-icon="data"] {
+  --studio-extension-icon: url("@carbon/icons/svg/16/apps.svg");
+}
+
+.studio-extension-icon[data-icon="connection"] {
+  --studio-extension-icon: url("@carbon/icons/svg/32/link.svg");
+}
+
+.studio-extension-icon[data-icon="chart"] {
+  --studio-extension-icon: url("@carbon/icons/svg/32/chart--bar.svg");
+}
+
+.studio-extension-step-icon {
+  margin-block-start: calc(#{spacing.$spacing-03} + #{spacing.$spacing-01});
+  margin-inline-end: spacing.$spacing-03;
+  color: theme.$icon-secondary;
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.cds--progress-step--complete .studio-extension-step-icon {
+  --studio-extension-icon: url("@carbon/icons/svg/16/checkmark--filled.svg");
+
+  color: theme.$interactive;
+  background-color: currentColor;
+  border: 0;
+  border-radius: 0;
+}
+
+.cds--progress-step--current .studio-extension-step-icon {
+  color: theme.$interactive;
+  border-width: spacing.$spacing-02;
+}
+
+.studio-extension-chevron {
+  --studio-extension-icon: url("@carbon/icons/svg/16/chevron--down.svg");
+}

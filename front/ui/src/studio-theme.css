@@ -3,6 +3,19 @@
   --ui-font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --ui-font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --ui-ease-productive: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --ui-shadow-popover: 0 4px 12px rgb(from var(--ui-foreground) r g b / 0.1);
+  --ui-shadow-dialog: 0 16px 48px rgb(from var(--ui-foreground) r g b / 0.16);
+  --ui-radius-control: 0px;
+  --ui-radius-panel: 0px;
+  --ui-radius-dialog: 0px;
+  --ui-shadow-panel: 0 0 0 transparent;
+  --ui-duration-fast: 70ms;
+  --ui-duration: 110ms;
+  --ui-duration-dialog: 150ms;
+}
+
+:root,
+.studio-extension-surface {
   --ui-canvas: var(--cds-background, #f4f4f4);
   --ui-surface: var(--cds-layer-01, white);
   --ui-surface-muted: var(--cds-layer-02, #f4f4f4);
@@ -22,15 +35,6 @@
   --ui-primary-subtle: var(--ui-accent-selected, var(--cds-layer-selected-01));
   --ui-primary-foreground: var(--cds-link-primary-hover);
   --ui-focus: var(--cds-focus);
-  --ui-radius-control: 0px;
-  --ui-radius-panel: 0px;
-  --ui-radius-dialog: 0px;
-  --ui-shadow-panel: 0 0 0 transparent;
-  --ui-shadow-popover: 0 4px 12px rgb(from var(--ui-foreground) r g b / 0.1);
-  --ui-shadow-dialog: 0 16px 48px rgb(from var(--ui-foreground) r g b / 0.16);
-  --ui-duration-fast: 70ms;
-  --ui-duration: 110ms;
-  --ui-duration-dialog: 150ms;
 }
 
 html {
@@ -43,6 +47,9 @@ html:has(dialog[data-ui="dialog"][open]) {
 
 [data-ui="dialog"]::backdrop {
   background: rgb(from var(--ui-foreground) r g b / 0.35);
+}
+[data-ui="dialog"].studio-extension-surface::backdrop {
+  background: var(--cds-overlay);
 }
 [data-ui="dialog"][open] {
   animation: ui-enter var(--ui-duration-dialog) var(--ui-ease-productive);

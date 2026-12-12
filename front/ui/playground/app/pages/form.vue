@@ -3,10 +3,15 @@ const quantity = ref(2);
 const shared = ref(false);
 const notes = ref("");
 const approved = ref<string[]>([]);
+const route = useRoute();
+const preview = ref(false);
 </script>
 
 <template>
-  <main class="space-y-4 p-6">
+  <main
+    class="space-y-4 bg-canvas p-6 text-foreground"
+    :class="{ 'studio-extension-surface': route.query.surface === 'extension' }"
+  >
     <h1>Dashboard form contracts</h1>
     <form>
       <label for="quantity">Quantity</label>
@@ -36,5 +41,15 @@ const approved = ref<string[]>([]);
       }}</output>
       <output aria-label="Selected roles">{{ approved.join(",") }}</output>
     </form>
+    <template v-if="route.query.surface === 'extension'">
+      <UiButton @click="preview = true">Preview settings</UiButton>
+      <UiDialog
+        v-model:open="preview"
+        class="studio-extension-surface"
+        title="Settings preview"
+      >
+        <p>Review the proposed configuration.</p>
+      </UiDialog>
+    </template>
   </main>
 </template>

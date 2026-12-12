@@ -216,6 +216,12 @@ and Reka's menu and select behavior. The select uses the official Carbon
 chevron. `UiInspector` adapts the IBM Products Web Components side panel
 and loads its registration on mount.
 
+Use the `studio-extension-surface` class for marketplace and extension roots.
+The scope resolves the semantic tokens against Carbon Gray 100 when the browser
+prefers a dark color scheme. Select and menu popovers inherit the nearest
+surface or dialog. Apply the class to teleported `UiDialog` and `UiCarbonModal`
+components rendered for the same surface.
+
 The shared adapters load Core web components selectively. `UiCarbonModal`
 uses `cds-modal` and sends its confirmation through native form validation.
 Mark the first editable control with `data-modal-primary-focus`.

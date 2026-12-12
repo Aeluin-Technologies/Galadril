@@ -20,6 +20,39 @@ test.beforeEach(async ({ page }) => {
   ).toBeVisible();
 });
 
+test("extension surfaces use the preferred Carbon palette with themed overlays", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/form?surface=extension");
+  const surface = page.getByRole("main");
+  const root = page.locator("html");
+  const lightCanvas = await readThemeColor(root, "--ui-canvas");
+  const darkCanvas = await readThemeColor(surface, "--ui-canvas");
+  expect(darkCanvas).not.toEqual(lightCanvas);
+  await expectTokenColor(surface, "background-color", "--ui-canvas");
+  await expectTokenColor(surface, "color", "--ui-foreground");
+
+  await surface.getByRole("combobox", { name: "Access" }).click();
+  const options = surface.getByRole("listbox");
+  await expect(options).toBeVisible();
+  await expectTokenColor(options, "background-color", "--ui-surface");
+  expect(await readThemeColor(options, "--ui-canvas")).toEqual(darkCanvas);
+  await page.keyboard.press("Escape");
+
+  await surface.getByRole("button", { name: "Preview settings" }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings preview" });
+  await expect(dialog).toBeVisible();
+  expect(await readThemeColor(dialog, "--ui-canvas")).toEqual(darkCanvas);
+  await page.keyboard.press("Escape");
+
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect
+    .poll(() => readThemeColor(surface, "--ui-canvas"))
+    .toEqual(lightCanvas);
+  expect(await readThemeColor(root, "--ui-canvas")).toEqual(lightCanvas);
+});
+
 test("Operations aligns its metric tiles and workspace panels", async ({
   page,
 }, info) => {
