@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
+from typing import BinaryIO
 
 from galadril_plugin_sdk import MarketplaceDescriptor, PluginManifest
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -18,9 +20,8 @@ _RECORD = TypeAdapter(dict[str, JsonValue])
 _MAX_CATALOG_BYTES = 256 * 1024
 
 
-def _read_record(path: Path) -> dict[str, JsonValue]:
-    with path.open("rb") as source:
-        contents = source.read(_MAX_CATALOG_BYTES + 1)
+def _read_record(source: BinaryIO) -> dict[str, JsonValue]:
+    contents = source.read(_MAX_CATALOG_BYTES + 1)
     if len(contents) > _MAX_CATALOG_BYTES:
         raise ValueError("Approval input exceeds size limit")
     return _RECORD.validate_json(contents)
@@ -28,7 +29,8 @@ def _read_record(path: Path) -> dict[str, JsonValue]:
 
 def _publication_schema() -> str:
     """Inline the host envelope dependencies in the pinned Avro document."""
-    email = _read_record(_PACKAGE / "email.avsc")
+    with (_PACKAGE / "email.avsc").open("rb") as source:
+        email = _read_record(source)
     dependencies = {
         "authz": ("com.galadril.auth.Authz", "authz.avsc"),
         "observation": (
@@ -48,7 +50,8 @@ def _publication_schema() -> str:
         reference, filename = dependencies.pop(name)
         if field.get("type") != ["null", reference]:
             raise ValueError("Email schema host dependency changed")
-        dependency = _read_record(_HOST_SCHEMAS / filename)
+        with (_HOST_SCHEMAS / filename).open("rb") as source:
+            dependency = _read_record(source)
         if (
             reference
             != f"{dependency.get('namespace')}.{dependency.get('name')}"
@@ -60,7 +63,7 @@ def _publication_schema() -> str:
     return json.dumps(email, separators=(",", ":"), ensure_ascii=False)
 
 
-def approval(image_digest: str, existing_catalog: Path | None) -> str:
+def approval(image_digest: str, existing_catalog: BinaryIO | None) -> str:
     """Prepare an immutable approval for operator review without activating it."""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
         raise ValueError("Expected the reviewed collector OCI manifest digest")
@@ -160,17 +163,24 @@ def approval(image_digest: str, existing_catalog: Path | None) -> str:
 
 class _Command(argparse.Namespace):
     image_digest: str
-    existing_catalog: Path | None
+    existing_catalog: bool
 
 
 def main() -> None:
     """Render the approval as JSON for operator review."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image-digest", required=True)
-    parser.add_argument("--existing-catalog", type=Path)
+    parser.add_argument(
+        "--existing-catalog",
+        action="store_true",
+        help="Read the existing catalogue from standard input",
+    )
     args = parser.parse_args(namespace=_Command())
     try:
-        output = approval(args.image_digest, args.existing_catalog)
+        output = approval(
+            args.image_digest,
+            sys.stdin.buffer if args.existing_catalog else None,
+        )
     except ValidationError:
         parser.exit(1, "The release manifest or catalog did not validate\n")
     except OSError:

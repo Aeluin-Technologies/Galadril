@@ -154,6 +154,28 @@ class Deployment(unittest.TestCase):
     def test_operator_approval_and_service_bindings_are_read_only(self) -> None:
         root = Path(__file__).resolve().parents[2] / "plugins/utils/deploy"
         gateway = _read_manifest(root / "utils-gateway.yaml")
+        gateway_container = json_at(
+            gateway, "spec", "template", "spec", "containers", 0
+        )
+        self.assertIn(
+            {
+                "name": "EXTENSION_SERVICE_ORIGIN_0",
+                "value": "http://utils-email:8095",
+            },
+            _LIST.validate_python(
+                json_at(gateway_container, "env"), strict=True
+            ),
+        )
+        self.assertIn(
+            {
+                "name": "utils-service-key",
+                "mountPath": "/run/galadril-extension-keys/0",
+                "readOnly": True,
+            },
+            _LIST.validate_python(
+                json_at(gateway_container, "volumeMounts"), strict=True
+            ),
+        )
         registry = _read_manifest(root / "utils-registry.yaml")
         for config, owner, volume, mount_path, reference in (
             (
@@ -217,6 +239,23 @@ class Deployment(unittest.TestCase):
         self.assertEqual(worker["command"], ["utils", "email"])
         self.assertIs(worker["read_only"], True)
         self.assertEqual(worker["tmpfs"], ["/tmp:size=32m,mode=1777"])
+        self.assertEqual(
+            json_at(
+                services, "gateway", "environment", "EXTENSION_SERVICE_ORIGIN_0"
+            ),
+            "http://127.0.0.1:8095",
+        )
+        gateway_volumes = _LIST.validate_python(
+            json_at(services, "gateway", "volumes"), strict=True
+        )
+        self.assertTrue(
+            any(
+                json_at(volume, "target")
+                == "/run/galadril-extension-keys/0/service-key"
+                and json_at(volume, "read_only") is True
+                for volume in gateway_volumes
+            )
+        )
         self.assertNotIn("ports", worker)
         self.assertNotIn("profiles", worker)
         self.assertEqual(worker["network_mode"], "service:api-proxy")

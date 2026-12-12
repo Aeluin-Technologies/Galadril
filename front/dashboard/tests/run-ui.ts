@@ -1,3 +1,4 @@
+import { copyFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { delimiter, dirname, resolve, join } from "node:path";
@@ -9,15 +10,17 @@ process.on("exit", stage.cleanup);
 const require = createRequire(resolve(stage.path, "package.json"));
 const requireUi = createRequire(resolve(stage.path, "../ui/package.json"));
 const studioDemo = process.env.GALADRIL_STUDIO_DEMO_TEST === "1";
+if (!studioDemo) {
+  copyFileSync(
+    "../../plugins/utils/src/galadril_plugins/utils/plugin.json",
+    join(stage.path, "utils-manifest.json"),
+  );
+}
 const fontRoots = ["@ibm/plex-sans", "@ibm/plex-mono"].map((name) =>
   dirname(requireUi.resolve(`${name}/package.json`)),
 );
 const environment: NodeJS.ProcessEnv = {
   ...process.env,
-  GALADRIL_TEST_UI_MANIFEST: resolve(
-    process.cwd(),
-    "../../plugins/utils/src/galadril_plugins/utils/plugin.json",
-  ),
   GALADRIL_UI_TEST_FONT_ROOTS: fontRoots.join(delimiter),
   GALADRIL_UI_TEST_SOURCE_ROOT: resolve(process.cwd(), ".."),
   NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]

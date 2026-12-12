@@ -245,3 +245,45 @@ fn extension_rejection_retains_its_client_error_code_through_context() {
         Some("TLS_FAILED")
     );
 }
+
+#[test]
+fn operator_configuration_is_confined_to_read_only_mounts() {
+    for invalid in [
+        "/etc/passwd",
+        "./extension-services.json",
+        "/etc/galadril/../extension-services.json",
+    ] {
+        assert!(extension::configuration_file(invalid).is_err());
+    }
+    for approved in [
+        "/etc/galadril/extension-services.json",
+        "/run/galadril-extension-services/extension-services.json",
+    ] {
+        assert_eq!(
+            extension::configuration_file(approved).ok(),
+            Some(std::path::Path::new(approved))
+        );
+    }
+}
+
+#[test]
+fn credentials_require_an_exact_operator_origin_and_slot() -> anyhow::Result<()>
+{
+    let origin = "http://127.0.0.1:8095";
+    for rejected in [
+        "http://127.0.0.1:8096",
+        "http://127.0.0.1:8095/path",
+        "http://127.0.0.1:8095@other",
+    ] {
+        assert!(
+            extension::credential_file(0, rejected, Some(origin)).is_err()
+        );
+    }
+    assert!(extension::credential_file(0, origin, None).is_err());
+    assert!(extension::credential_file(32, origin, Some(origin)).is_err());
+    assert_eq!(
+        extension::credential_file(0, origin, Some(origin))?,
+        std::path::Path::new("/run/galadril-extension-keys/0/service-key")
+    );
+    Ok(())
+}

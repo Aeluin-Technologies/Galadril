@@ -28,7 +28,7 @@ prefix. Omit `--existing-catalog` when provisioning an empty catalogue.
 ~~~sh
 uv run --package galadril-plugin-utils python plugins/utils/deploy/approval.py \
   --image-digest "$UTILS_WORKER_DIGEST" \
-  --existing-catalog /operator/executable-capabilities.json \
+  --existing-catalog < /operator/executable-capabilities.json \
   > /release/executable-capabilities.json
 ~~~
 
@@ -69,7 +69,7 @@ caller's rights for each account and operation.
   "services": [
     {
       "url": "http://127.0.0.1:8095",
-      "key_file": "/run/galadril-utils/service-key",
+      "key_slot": 0,
       "binding": {
         "protocol": 1,
         "capability": "utils.input.email",
@@ -106,8 +106,11 @@ caller's rights for each account and operation.
 ```
 
 This example uses the Compose endpoint and mount path. The Kubernetes overlay
-uses the service URL `http://utils-email:8095` and the credential path
-`/run/utils-service/service-key`. The bridge credential selects a single
+uses the service URL `http://utils-email:8095`. Replace each former `key_file`
+with a numeric `key_slot` from 0 through 31. Mount its key read-only at
+`/run/galadril-extension-keys/<slot>/service-key` in Gateway and set
+`EXTENSION_SERVICE_ORIGIN_<slot>` independently to the exact approved URL.
+Both overlays provision slot 0. Keep the parent directories operator-owned. The bridge credential selects a single
 configured callback identity. The actor must be a live tenant member with
 the intended ingestion permissions. Align the worker's ingestion configuration
 with that actor. Gateway rejects a callback for any other principal. Studio

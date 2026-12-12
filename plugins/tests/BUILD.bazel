@@ -382,7 +382,17 @@ genrule(
     name = "utils_approval_fixture",
     testonly = True,
     outs = ["utils-approval.json"],
-    cmd = '$(location //plugins:utils_approval) --image-digest sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$@"',
+    cmd = """
+        tool=$(location //plugins:utils_approval)
+        digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        "$$tool" --image-digest "$$digest" > "$@"
+        "$$tool" --image-digest "$$digest" --existing-catalog < "$@" > "$@.merged"
+        cmp "$@" "$@.merged"
+        rm -f "$@.merged"
+        if printf '[]' | "$$tool" --image-digest "$$digest" --existing-catalog; then
+            exit 1
+        fi
+    """,
     tools = ["//plugins:utils_approval"],
     visibility = ["//platform/registry:__pkg__"],
 )

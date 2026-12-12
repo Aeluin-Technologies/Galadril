@@ -10,11 +10,13 @@ spec:
       containers:
         - name: gateway
           env:
+            - name: EXTENSION_SERVICE_ORIGIN_0
+              value: http://utils-email:8095
             - name: EXTENSION_SERVICES_FILE
               value: /run/galadril-extension-services/extension-services.json
           volumeMounts:
             - name: utils-service-key
-              mountPath: /run/utils-service
+              mountPath: /run/galadril-extension-keys/0
               readOnly: true
             - name: extension-services
               mountPath: /run/galadril-extension-services

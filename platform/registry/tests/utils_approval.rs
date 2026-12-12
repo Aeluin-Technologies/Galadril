@@ -1,6 +1,5 @@
 //! Validate the release approval produced by the Utils packaging command.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -21,11 +20,8 @@ mod memory;
 #[tokio::test]
 async fn packaged_utils_approval_activates_the_source_and_frontend()
 -> Result<()> {
-    let fixtures = PathBuf::from(std::env::var("TEST_SRCDIR")?)
-        .join(std::env::var("TEST_WORKSPACE")?)
-        .join("plugins/tests");
     let catalog = ExecutableCapabilityCatalog::parse(&std::fs::read(
-        fixtures.join("utils-approval.json"),
+        "plugins/tests/utils-approval.json",
     )?)?;
     let registry = Registry::new(memory::MemoryStore::default())
         .with_executable_capability_catalog(catalog);

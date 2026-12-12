@@ -1,7 +1,7 @@
 //! Private extension bridge keeps authenticated actors out of model arguments.
 
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,8 +31,33 @@ struct DeploymentServices {
 #[serde(deny_unknown_fields)]
 struct DeploymentService {
     url: String,
-    key_file: String,
+    key_slot: u8,
     binding: ServiceBinding,
+}
+
+impl DeploymentServices {
+    fn parse(document: &str) -> Result<Self> {
+        ensure!(
+            document.len() <= MAX_CONFIG_BYTES,
+            "Oversized deployment configuration"
+        );
+        let config: Self = serde_json::from_str(document)?;
+        ensure!(
+            config.version == 1 &&
+                config.services.len() <= ExtensionServices::MAX_SERVICES,
+            "Invalid private extension service collection"
+        );
+        let mut slots = std::collections::BTreeSet::new();
+        for service in &config.services {
+            ensure!(
+                usize::from(service.key_slot) <
+                    ExtensionServices::MAX_SERVICES &&
+                    slots.insert(service.key_slot),
+                "Invalid or duplicate extension credential slot"
+            );
+        }
+        Ok(config)
+    }
 }
 
 pub struct ExtensionClient {
@@ -98,24 +123,25 @@ impl ExtensionClient {
         else {
             return Ok(ExtensionServices::default());
         };
-        let document =
-            read_bounded_file(Path::new(&configuration), MAX_CONFIG_BYTES)?;
-        Self::from_deployment(&document)
-    }
-
-    fn from_deployment(document: &str) -> Result<ExtensionServices> {
-        let config: DeploymentServices = serde_json::from_str(document)?;
-        ensure!(
-            config.version == 1 &&
-                config.services.len() <= ExtensionServices::MAX_SERVICES,
-            "Invalid private extension service collection"
-        );
+        let path =
+            configuration_file(configuration.to_str().ok_or_else(|| {
+                anyhow::anyhow!("Invalid deployment mount")
+            })?)?;
+        let document = read_bounded_file(path, MAX_CONFIG_BYTES)?;
+        let config = DeploymentServices::parse(&document)?;
         let mut clients: Vec<Arc<dyn ExtensionService>> = Vec::new();
         for service in config.services {
-            let key = read_bounded_file(
-                Path::new(&service.key_file),
-                MAX_KEY_BYTES,
+            let origin = std::env::var(format!(
+                "EXTENSION_SERVICE_ORIGIN_{}",
+                service.key_slot
+            ))
+            .ok();
+            let path = credential_file(
+                service.key_slot,
+                &service.url,
+                origin.as_deref(),
             )?;
+            let key = read_bounded_file(&path, MAX_KEY_BYTES)?;
             let key = key.trim();
             ensure!(
                 !clients.iter().any(|client| client.authenticates(key)),
@@ -131,16 +157,55 @@ impl ExtensionClient {
     }
 }
 
+/// Only the Compose bind mount and the projected Kubernetes volume are inputs.
+pub(crate) fn configuration_file(value: &str) -> Result<&'static Path> {
+    const COMPOSE: &str = "/etc/galadril/extension-services.json";
+    const PROJECTED: &str =
+        "/run/galadril-extension-services/extension-services.json";
+    match value {
+        COMPOSE => Ok(Path::new(COMPOSE)),
+        PROJECTED => Ok(Path::new(PROJECTED)),
+        _ => anyhow::bail!("Unknown extension configuration mount"),
+    }
+}
+
+/// The deployment pins a separate destination for each mounted credential.
+pub(crate) fn credential_file(
+    slot: u8,
+    endpoint: &str,
+    origin: Option<&str>,
+) -> Result<PathBuf> {
+    ensure!(
+        usize::from(slot) < ExtensionServices::MAX_SERVICES &&
+            origin == Some(endpoint),
+        "Unapproved extension destination"
+    );
+    Ok(Path::new("/run/galadril-extension-keys")
+        .join(slot.to_string())
+        .join("service-key"))
+}
+
 fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<String> {
+    let root = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing extension mount"))?;
+    // Kubernetes projects through ..data. Resolve it once inside the immutable
+    // mount.
+    let target = path.canonicalize()?;
     ensure!(
-        path.is_absolute(),
-        "Private extension configuration paths must be absolute"
+        target.starts_with(root) &&
+            target.file_name() == path.file_name() &&
+            target.is_file(),
+        "Invalid extension mount target"
     );
-    ensure!(
-        std::fs::metadata(path)?.is_file(),
-        "Invalid extension configuration file"
-    );
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(&target)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let opened =
+            std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        ensure!(opened == target, "Extension mount changed during open");
+    }
     ensure!(
         file.metadata()?.is_file(),
         "Invalid extension configuration file"
@@ -262,5 +327,31 @@ impl ExtensionService for ExtensionClient {
         serde_json::from_slice(&output).map_err(|_| {
             anyhow::anyhow!("Invalid eextension service response")
         })
+    }
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    use super::{DeploymentServices, MAX_CONFIG_BYTES};
+
+    #[test]
+    fn rejects_ambiguous_or_unbounded_deployment_documents() {
+        assert!(
+            DeploymentServices::parse(r#"{"version":1,"services":[]}"#)
+                .is_ok()
+        );
+        for invalid in [
+            r#"{"version":2,"services":[]}"#,
+            r#"{"version":1,"services":[],"services":[]}"#,
+            r#"{"version":1,"services":[],"key_file":"/etc/passwd"}"#,
+            r#"{"version":1,"services":[{"url":"http://invalid","key_file":"/etc/passwd"}]}"#,
+        ] {
+            assert!(DeploymentServices::parse(invalid).is_err());
+        }
+        let padded = format!(
+            r#"{{"version":1,"services":[]}}{}"#,
+            " ".repeat(MAX_CONFIG_BYTES)
+        );
+        assert!(DeploymentServices::parse(&padded).is_err());
     }
 }

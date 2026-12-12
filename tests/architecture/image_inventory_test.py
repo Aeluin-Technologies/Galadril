@@ -101,4 +101,4 @@ def inspect_image(layout: Path, expected: str) -> None:
 
 
 if __name__ == "__main__":
-    inspect_image(Path(sys.argv[1]), sys.argv[2])
+    inspect_image(Path("tests/architecture/image-under-test"), sys.argv[1])

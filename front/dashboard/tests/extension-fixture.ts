@@ -17,11 +17,7 @@ const revision = "3ff07a7e-1626-41cd-a932-99e428702c60";
 
 /** Discover the descriptor shipped in the Utils manifest. */
 export const utilsExtension = async (): Promise<FixtureRelease> => {
-  const manifestPath = process.env.GALADRIL_TEST_UI_MANIFEST;
-  if (!manifestPath)
-    throw new Error("Missing browser test input for the Utils manifest");
-
-  const manifest = await readFile(manifestPath, "utf8");
+  const manifest = await readFile("utils-manifest.json", "utf8");
   const manifestData: unknown = JSON.parse(manifest);
   const frontend = record(record(record(manifestData).frontend)[capabilityId]);
   expect(frontend).toMatchObject({

@@ -56,10 +56,11 @@ services:
   gateway:
     environment:
       EXTENSION_SERVICES_FILE: /etc/galadril/extension-services.json
+      EXTENSION_SERVICE_ORIGIN_0: http://127.0.0.1:8095
     volumes:
       - type: bind
         source: ${GALADRIL_UTILS_PRIVATE_DIR:-../../.local/utils-email/private}/service-key
-        target: /run/galadril-utils/service-key
+        target: /run/galadril-extension-keys/0/service-key
         read_only: true
         bind:
           create_host_path: false

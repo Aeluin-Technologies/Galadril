@@ -165,7 +165,6 @@ class DashboardBrowserTest(SsoIntegrationTest):
                 "GALADRIL_TEST_ORIGIN": self.origin,
                 "NODE_EXTRA_CA_CERTS": "/tmp/test-ca.pem",
                 "CI": "true",
-                "GALADRIL_TEST_UI_MANIFEST": "/tmp/suite/" + UTILS_MANIFEST,
             },
         )
         _stage_fixture(
@@ -179,8 +178,11 @@ class DashboardBrowserTest(SsoIntegrationTest):
                 # Preserve the imports shared with the Bazel browser tests.
                 **{
                     "suite/" + path: (WORKSPACE / path).read_bytes()
-                    for path in (*FRONTEND_FIXTURES, UTILS_MANIFEST)
+                    for path in FRONTEND_FIXTURES
                 },
+                "suite/utils-manifest.json": (
+                    WORKSPACE / UTILS_MANIFEST
+                ).read_bytes(),
                 "test-ca.pem": self.files["identity/hydra/ca.pem"],
             },
         )
