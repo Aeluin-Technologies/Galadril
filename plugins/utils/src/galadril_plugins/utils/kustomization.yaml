@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: utils-source-schema
+    files:
+      - email.avsc
+  - name: utils-descriptor
+    files:
+      - plugin.json
+      - mail.gol
+      - delivery.gol

@@ -7,10 +7,11 @@ from typing import Never
 import pytest
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
-from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins import registry as registry_module
-from galadril_plugins.registry import HandlerFactory
-from galadril_plugins.worker import PluginService, serve
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime import registry as registry_module
+from galadril_plugin_runtime.worker import PluginService, serve
+from galadril_plugin_sdk import PluginScope
+from galadril_plugin_sdk.contracts import HandlerFactory
 from pydantic import JsonValue
 
 
@@ -230,7 +231,7 @@ def test_native_routing_is_not_advertised_as_a_plugin() -> None:
 
 
 def test_service_shutdown_has_a_deadline_and_releases_resources() -> None:
-    from galadril_plugins.worker import run_service
+    from galadril_plugin_runtime.worker import run_service
 
     cleaned: list[bool] = []
 

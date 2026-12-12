@@ -162,14 +162,8 @@ def _component(path: Path, domain: str) -> str:
     if len(parts) < 3:
         return domain
     if domain == "plugins":
-        if len(parts) > 4 and parts[:3] == (
-            "plugins",
-            "src",
-            "galadril_plugins",
-        ):
-            return parts[3]
-        if len(parts) > 3 and parts[1] == "utils":
-            return f"utils/{parts[2]}"
+        if len(parts) > 3 and parts[2] != "src":
+            return f"{parts[1]}/{parts[2]}"
     return parts[1]
 
 

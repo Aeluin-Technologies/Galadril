@@ -20,7 +20,9 @@ class EmailIngestionTest(unittest.TestCase):
         from pathlib import Path
 
         from fastapi import FastAPI
-        from galadril_scribe.email import install_email_ingestion
+        from galadril_scribe.extension_ingestion import (
+            install_extension_ingestion,
+        )
         from galadril_scribe.retrieval_contracts import ParsedDocument, TextUnit
 
         async def run() -> None:
@@ -44,9 +46,9 @@ class EmailIngestionTest(unittest.TestCase):
                     key = Path(directory) / "key"
                     key.write_text("k" * 48)
                     with patch.dict(
-                        os.environ, {"UTILS_SERVICE_KEY_FILE": str(key)}
+                        os.environ, {"EXTENSION_SERVICE_KEY_FILE": str(key)}
                     ):
-                        install_email_ingestion(app, runtime)
+                        install_extension_ingestion(app, runtime)
                 with (
                     patch.object(type(runtime.documents), "parse", new=parse),
                     patch.object(type(runtime.documents), "embed", new=embed),
@@ -58,24 +60,31 @@ class EmailIngestionTest(unittest.TestCase):
                     }
                     denied_headers: tuple[list[tuple[bytes, bytes]], ...] = (
                         [],
-                        [(b"x-utils-key", b"q" * 48)],
+                        [(b"x-extension-key", b"q" * 48)],
                         [
-                            (b"x-utils-key", b"k" * 48),
-                            (b"x-utils-key", b"k" * 48),
+                            (b"x-extension-key", b"k" * 48),
+                            (b"x-extension-key", b"k" * 48),
                         ],
-                        [(b"x-utils-key", "clé invalide".encode("latin-1"))],
+                        [
+                            (
+                                b"x-extension-key",
+                                "clé invalide".encode("latin-1"),
+                            )
+                        ],
                     )
                     for headers in denied_headers:
                         with self.subTest(header_count=len(headers)):
                             denied = await client.post(
-                                "/utils/parse", json=payload, headers=headers
+                                "/internal/extensions/v1/parse",
+                                json=payload,
+                                headers=headers,
                             )
                             self.assertEqual(denied.status_code, 403)
                     parse.assert_not_awaited()
                     allowed = await client.post(
-                        "/utils/parse",
+                        "/internal/extensions/v1/parse",
                         json=payload,
-                        headers={"x-utils-key": "k" * 48},
+                        headers={"x-extension-key": "k" * 48},
                     )
                     self.assertEqual(allowed.status_code, 200)
                     parsed = ParsedDocument.model_validate_json(allowed.content)
@@ -83,7 +92,7 @@ class EmailIngestionTest(unittest.TestCase):
                     draft = await client.post(
                         "/utils/draft",
                         json={},
-                        headers={"x-utils-key": "k" * 48},
+                        headers={"x-extension-key": "k" * 48},
                     )
                     self.assertEqual(draft.status_code, 404)
                     parse.assert_awaited_once()

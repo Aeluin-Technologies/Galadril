@@ -6,16 +6,19 @@ import asyncio
 import json
 import logging
 import os
+import re
 import ssl
-from collections.abc import AsyncGenerator, Callable, MutableMapping
+from collections.abc import AsyncGenerator, MutableMapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
 from galadril_mcp_core.auth import GatewayVerifier, MCPAuth, OAuthVerifier
-from galadril_plugins.telemetry import telemetry
+from galadril_mcp_core.authorization import ToolScopeRequired
+from galadril_mcp_core.provider import Provider
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime.telemetry import telemetry
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import TokenVerifier
 from mcp.server.auth.settings import AuthSettings
@@ -39,17 +42,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Send
 
-from galadril_mcp_service.authorization import ToolScopeRequired
-from galadril_mcp_service.providers import piste, unified, workspace
-from galadril_mcp_service.skills import PackagedSkills
+from galadril_mcp_service.providers import workspace
+from galadril_mcp_service.skills import PackagedSkills, workspace_skill
 
-type NamespaceProvider = Literal["piste", "unified", "workspace"]
-type RegisterProvider = Callable[[MCPServer[None], httpx.AsyncClient], None]
-_REGISTRATIONS: dict[NamespaceProvider, RegisterProvider] = {
-    "piste": piste.register,
-    "unified": unified.register,
-    "workspace": workspace.register,
-}
+_PROVIDER = r"^(?:workspace|(?:workspace\+)?[a-z][a-z0-9_.-]{1,127}@[A-Za-z0-9._+-]{1,64})$"
 
 DOCUMENT_WORKFLOW = (
     "To produce a PDF, use document_templates to find and read the authorized "
@@ -59,34 +55,58 @@ DOCUMENT_WORKFLOW = (
     "Poll with document_job_status, then save with document_job and return its "
     "download link. Compiling and saving a PDF do not send or file anything."
 )
-LEGAL_WORKFLOW = (
-    "Use the recherche-jurisprudence and recherche-normes skills. Send only "
-    "public legal terms. Run search_decisions with opposing solution filters "
-    "and read full decisions and appeals with get_decision. Resolve dated norms "
-    "with search_norms and get_norm. Use search and fetch for official sources "
-    "and verify_citation to confirm each French citation against Légifrance."
-)
+
+
+def _providers(selection: str) -> tuple[Provider, ...]:
+    """Resolve reviewed references without accepting an import path from a request."""
+    include_workspace = selection == "workspace" or selection.startswith(
+        "workspace+"
+    )
+    providers: list[Provider] = []
+    if selection != "workspace":
+        identifier, _, version = selection.removeprefix("workspace+").partition(
+            "@"
+        )
+        extension = PluginRegistry.discover().mcp_provider(
+            identifier, version, workspace=include_workspace
+        )
+        if not isinstance(extension, Provider):
+            raise ValueError("Invalid installed MCP provider")
+        providers.append(extension)
+    if include_workspace:
+        providers.append(
+            Provider(
+                register=workspace.register,
+                instructions=DOCUMENT_WORKFLOW,
+                skills=(workspace_skill(),),
+                scopes=(
+                    "workspace:use",
+                    "documents:read",
+                    "documents:write",
+                    "data:read",
+                ),
+            )
+        )
+    return tuple(providers)
 
 
 class NamespaceServer(MCPServer[None]):
     def __init__(
         self,
-        provider: NamespaceProvider,
+        provider: str,
+        providers: tuple[Provider, ...],
         settings: MCPAuth,
         verifier: TokenVerifier,
         request_body_limit: int,
     ) -> None:
-        extensions: list[Extension] = [PackagedSkills(provider)]
-        if provider in {"unified", "workspace"}:
+        skills = tuple(skill for item in providers for skill in item.skills)
+        extensions: list[Extension] = [PackagedSkills(skills)]
+        if provider == "workspace" or provider.startswith("workspace+"):
             extensions.append(workspace.document_apps())
         super().__init__(
             provider,
             extensions=extensions,
-            instructions={
-                "unified": f"{LEGAL_WORKFLOW}\n\n{DOCUMENT_WORKFLOW}",
-                "workspace": DOCUMENT_WORKFLOW,
-                "piste": LEGAL_WORKFLOW,
-            }.get(provider),
+            instructions="\n\n".join(item.instructions for item in providers),
             subscriptions=False,
             token_verifier=verifier,
             auth=AuthSettings(
@@ -95,6 +115,9 @@ class NamespaceServer(MCPServer[None]):
                 required_scopes=list(settings.scopes),
                 validate_token_resource=True,
             ),
+        )
+        self.supported_scopes = tuple(
+            dict.fromkeys(scope for item in providers for scope in item.scopes)
         )
         self._resource = urlsplit(settings.resource)
         self._required_scopes = settings.scopes
@@ -163,7 +186,7 @@ def create_server(
     settings: MCPAuth,
     http: httpx.AsyncClient,
     *,
-    provider: NamespaceProvider,
+    provider: str,
     verifier: TokenVerifier | None = None,
     request_body_limit: int = 65536,
 ) -> NamespaceServer:
@@ -182,18 +205,20 @@ def create_server(
     Raises:
         ValueError: The provider or request body limit is unsupported.
     """
-    register = _REGISTRATIONS.get(provider)
-    if register is None:
+    if not re.fullmatch(_PROVIDER, provider):
         raise ValueError("Invalid installed MCP provider")
     if not 65536 <= request_body_limit <= 1024 * 1024:
         raise ValueError("Invalid MCP request body limit")
+    providers = _providers(provider)
     server = NamespaceServer(
         provider,
+        providers,
         settings,
         verifier or OAuthVerifier(settings, http),
         request_body_limit,
     )
-    register(server, http)
+    for item in reversed(providers):
+        item.register(server, http)
     return server
 
 
@@ -201,7 +226,7 @@ class Namespace(BaseModel):
     """Operator configuration for one independently authorized MCP audience."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: NamespaceProvider
+    provider: str = Field(pattern=_PROVIDER)
     capability_id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,127}$")
     path: str = Field(pattern=r"^(?:/|/[a-z][a-z0-9_/-]{0,127}/mcp)$")
     scopes: tuple[str, ...] = Field(min_length=1, max_length=32)
@@ -289,7 +314,7 @@ async def serve() -> None:
                     {
                         "resource": settings.resource,
                         "authorization_servers": [settings.issuer],
-                        "scopes_supported": unified.SCOPES,
+                        "scopes_supported": server.supported_scopes,
                         "bearer_methods_supported": ["header"],
                     },
                     headers={"Cache-Control": "no-store"},

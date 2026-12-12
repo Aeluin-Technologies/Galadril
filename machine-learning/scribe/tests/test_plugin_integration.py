@@ -7,8 +7,8 @@ import httpx
 import pytest
 from galadril_pipeline.branching import RoutingDecision
 from galadril_pipeline.capabilities import Capability
-from galadril_plugins import PluginRegistry
-from galadril_plugins.registry import Binding, PluginManifest
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk import Binding, PluginManifest
 from galadril_scribe.contracts import ModelCatalog, ModelConfig, Settings
 from galadril_scribe.runtime import Runtime, create_app
 from pydantic import SecretStr
@@ -121,7 +121,7 @@ async def test_private_pipeline_validation_checks_version_parameters_and_unknown
 async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from galadril_plugins import registry as module
+    from galadril_plugin_runtime import registry as module
     from galadril_scribe.plugins import RegisteredModel
 
     model = TestModel(custom_output_args={"branch": "legal"}, call_tools=[])
@@ -254,7 +254,7 @@ async def test_broken_plugin_never_enters_runtime_catalogs(
     tmp_path: Path,
     failure: str,
 ) -> None:
-    from galadril_plugins import registry as module
+    from galadril_plugin_runtime import registry as module
     from galadril_scribe.plugins import RegisteredModel
 
     manifests: list[PluginManifest] = []

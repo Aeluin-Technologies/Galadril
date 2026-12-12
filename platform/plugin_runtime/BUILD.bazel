@@ -1,0 +1,41 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "plugin_runtime",
+    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_runtime/telemetry.py", "src/galadril_plugin_runtime/ingestion.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "@pip//pydantic",
+        "//platform/plugin_sdk",
+        "@pip//opentelemetry_api",
+        "@pip//structlog",
+    ],
+)
+
+py_library(
+    name = "telemetry",
+    srcs = ["src/galadril_plugin_runtime/telemetry.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":plugin_runtime",
+        "@pip//opentelemetry_api",
+        "@pip//opentelemetry_sdk",
+        "@pip//opentelemetry_exporter_otlp_proto_grpc",
+        "@pip//structlog",
+    ],
+)
+
+exports_files(["src/galadril_plugin_runtime/worker.py", "src/galadril_plugin_runtime/deployment.py"])
+
+py_library(
+    name = "ingestion",
+    srcs = ["src/galadril_plugin_runtime/ingestion.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [":plugin_runtime", "@pip//httpx", "@pip//opentelemetry_api", "@pip//pydantic"],
+)

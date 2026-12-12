@@ -11,7 +11,10 @@ from galadril_mcp_core.client import (
     delegated_tool_call,
     delegated_tool_catalogue,
 )
-from galadril_plugins.validation import compile_parameters, validate_parameters
+from galadril_plugin_sdk.validation import (
+    compile_parameters,
+    validate_parameters,
+)
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.exceptions import ToolFailed

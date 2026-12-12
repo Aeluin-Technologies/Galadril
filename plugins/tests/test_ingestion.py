@@ -4,7 +4,7 @@ import asyncio
 
 import httpx
 import pytest
-from galadril_plugins.ingestion import (
+from galadril_plugin_runtime.ingestion import (
     IngestionClient,
     IngestionError,
     IngestionSettings,
@@ -33,7 +33,7 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             calls.append("put")
             return httpx.Response(200)
         if service:
-            assert request.headers["x-utils-key"] == "private-token"
+            assert request.headers["x-extension-key"] == "private-token"
             assert "authorization" not in request.headers
             envelope = _JSON.validate_json(request.content)
             assert envelope["tenant"] == "tenant" and envelope["user"] == "user"
@@ -74,7 +74,7 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             client = IngestionClient(
                 IngestionSettings(
                     authentication="service" if service else "bearer",
-                    gateway_url="https://gateway/internal/utils/ingestion"
+                    gateway_url="https://gateway/internal/extensions/v1/ingestion"
                     if service
                     else "https://gateway/graphql",
                     storage_origins=("https://storage",),

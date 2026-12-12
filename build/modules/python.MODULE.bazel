@@ -81,9 +81,24 @@ uv.override_package(
     target = "//platform/pipeline/src/galadril_pipeline",
 )
 uv.override_package(
-    name = "galadril-plugins",
+    name = "galadril-plugin-sdk",
     lock = "//:uv.lock",
-    target = "//plugins:galadril_plugins",
+    target = "//platform/plugin_sdk",
+)
+uv.override_package(
+    name = "galadril-plugin-runtime",
+    lock = "//:uv.lock",
+    target = "//platform/plugin_runtime",
+)
+uv.override_package(
+    name = "galadril-plugin-law",
+    lock = "//:uv.lock",
+    target = "//plugins:law",
+)
+uv.override_package(
+    name = "galadril-plugin-utils",
+    lock = "//:uv.lock",
+    target = "//plugins:utils",
 )
 uv.override_package(
     name = "galadril-mcp-core",

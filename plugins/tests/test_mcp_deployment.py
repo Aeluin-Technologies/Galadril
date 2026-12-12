@@ -34,10 +34,8 @@ class MCPDeploymentTest(unittest.TestCase):
         self.assertEqual(service["network_mode"], "service:api-proxy")
         self.assertIs(service["read_only"], True)
         self.assertNotIn("ports", service)
-        self.assertEqual(
-            environment["LAW_PISTE_API_KEY"],
-            "${LAW_PISTE_API_KEY:-}",
-        )
+        self.assertNotIn("LAW_PISTE_API_KEY", environment)
+        self.assertNotIn("LIBREJUSTICE_API_KEY", environment)
         self.assertNotIn("LAW_PISTE_CREDENTIALS_FILE", environment)
         self.assertNotIn("LAW_PISTE_OAUTH_FILE", environment)
         self.assertTrue(
@@ -55,7 +53,10 @@ class MCPDeploymentTest(unittest.TestCase):
             item for item in namespaces if item["path"] == "/"
         )
         self.assertEqual(root_namespace["capability_id"], "core.mcp.workspace")
-        self.assertEqual(root_namespace["provider"], "unified")
+        self.assertEqual(
+            {_TEXT.validate_python(item["provider"]) for item in namespaces},
+            {"workspace"},
+        )
         compose = _configuration("infrastructure/docker/docker-compose.yaml")
         self.assertIn(
             {"path": "mcp.yaml"}, _OBJECTS.validate_python(compose["include"])
@@ -64,17 +65,38 @@ class MCPDeploymentTest(unittest.TestCase):
     def test_tunnel_only_reaches_envoy_and_secrets_only_reach_the_service(
         self,
     ) -> None:
-        compose = _configuration("infrastructure/docker/law-mcp.yaml")
+        compose = _configuration("infrastructure/docker/law-provider.yaml")
         overlay_services = _OBJECT.validate_python(compose["services"])
         self.assertEqual(set(overlay_services), {"mcp"})
         overlay = _OBJECT.validate_python(overlay_services["mcp"])
         environment = _OBJECT.validate_python(overlay["environment"])
+        self.assertEqual(
+            environment["LAW_PISTE_API_KEY"],
+            "${LAW_PISTE_API_KEY:-}",
+        )
+        namespaces = _OBJECTS.validate_json(
+            _TEXT.validate_python(environment["MCP_NAMESPACES"])
+        )
+        self.assertEqual(
+            {_TEXT.validate_python(item["provider"]) for item in namespaces},
+            {
+                "workspace+law.mcp.research@0.3.0",
+                "workspace",
+                "law.mcp.research@0.3.0",
+            },
+        )
         base = _configuration("infrastructure/docker/mcp.yaml")
         service = _OBJECT.validate_python(
             _OBJECT.validate_python(base["services"])["mcp"]
         )
         self.assertNotIn("ports", service)
         self.assertIs(service["read_only"], True)
+        self.assertNotIn("volumes", overlay)
+        secrets = _configuration("infrastructure/docker/law-mcp.yaml")
+        overlay = _OBJECT.validate_python(
+            _OBJECT.validate_python(secrets["services"])["mcp"]
+        )
+        environment = _OBJECT.validate_python(overlay["environment"])
         secret_volumes = _OBJECTS.validate_python(overlay["volumes"])
         self.assertCountEqual(
             [volume["target"] for volume in secret_volumes],

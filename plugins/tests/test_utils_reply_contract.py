@@ -284,14 +284,16 @@ class ReplyContract(unittest.IsolatedAsyncioTestCase):
                 calls.append("draft")
                 return httpx.Response(200, json={"body": "Reply"})
             self.assertEqual(request.url.host, "gateway")
-            self.assertEqual(request.url.path, "/internal/utils/authorize")
+            self.assertEqual(
+                request.url.path, "/internal/extensions/v1/authorize"
+            )
             incoming = _JSON.validate_json(request.content)
             self.assertEqual(json_at(incoming, "tenant"), self.actor.tenant)
             self.assertEqual(json_at(incoming, "user"), self.actor.user)
             self.assertEqual(
                 json_at(incoming, "revision_id"), self.binding.revision_id
             )
-            if not isinstance(incoming, dict) or "account_id" not in incoming:
+            if not isinstance(incoming, dict) or "resource_id" not in incoming:
                 calls.append("identity")
                 return httpx.Response(200, json={"active": True})
 

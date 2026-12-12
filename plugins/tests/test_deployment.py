@@ -3,8 +3,11 @@
 import sys
 
 import pytest
-from galadril_plugins import PluginRegistry
-from galadril_plugins.deployment import compose_service, service_deployment
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime.deployment import (
+    compose_service,
+    service_deployment,
+)
 from pydantic import JsonValue, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -108,7 +111,7 @@ def test_selected_service_produces_a_scoped_hardened_deployment() -> None:
 def test_deployment_cli_writes_only_machine_readable_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from galadril_plugins import deployment
+    from galadril_plugin_runtime import deployment
 
     def discover() -> PluginRegistry:
         return PluginRegistry.from_manifests(

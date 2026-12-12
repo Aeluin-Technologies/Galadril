@@ -4,14 +4,15 @@ The public MCP at https://mcp.gravitalia.com/ serves Galadril tools through the
 existing Envoy and Cloudflare Tunnel. The service also accepts legacy resource
 URLs and generation grants scoped to native Pengolo tools.
 
-## ChatGPT plugin package
+## Law ChatGPT plugin package
 
-The default archive links the hosted Galadril app and includes the Galadril
-icon and five skills, including the adapted LibreJustice procedures and references.
+The optional Law distribution builds an archive that links the hosted Galadril
+app and bundles the icon and five Skills, including adapted LibreJustice
+procedures and references.
 Build it from the repository root.
 
 ```sh
-uv run --package galadril-mcp-service python -m galadril_mcp_service.package_plugin /tmp/galadril-chatgpt.zip
+uv run --package galadril-plugin-law --extra client python -m galadril_plugins.law.package_plugin /tmp/galadril-chatgpt.zip
 ```
 
 To test the MCP tools in ChatGPT Web, use **Plugins → Add custom MCP server**
@@ -25,7 +26,7 @@ To link a different hosted Galadril app in ChatGPT, pass that connection's app I
 `plugin_asdk_app_…` form copied from the ChatGPT URL are accepted.
 
 ```sh
-uv run --package galadril-mcp-service python -m galadril_mcp_service.package_plugin \
+uv run --package galadril-plugin-law --extra client python -m galadril_plugins.law.package_plugin \
   /tmp/galadril-chatgpt-linked.zip --chatgpt-app-id "$GALADRIL_CHATGPT_APP_ID"
 ```
 
@@ -51,8 +52,9 @@ request additional consent.
 
 ## Workspace tools
 
-`https://mcp.gravitalia.com/` exposes legal search, authorized data search,
-template discovery and management, LaTeX compilation and job publication. Tool
+Workspace MCP exposes authorized data search, template discovery and
+management, LaTeX compilation and job publication. A separate Law deployment
+adds legal search. Tool
 arguments have bounded schemas. Gateway derives the actor and tenant from
 verified identity, then checks current IAM for every operation. An OAuth scope
 places an additional restriction on the existing IAM grant.
@@ -60,7 +62,7 @@ places an additional restriction on the existing IAM grant.
 | Scope | Operations |
 | --- | --- |
 | `workspace:use` | Required for this MCP resource |
-| `legal:read` | Search public law and verify citations against Légifrance |
+| `legal:read` | Search public law and verify citations when the Law provider is deployed |
 | `documents:read` | Read permitted templates and request a document signature review |
 | `documents:write` | Manage templates, compile and publish artifacts |
 | `data:read` | Permission-filtered indexed data search |
@@ -69,8 +71,9 @@ Configure an operator-owned OAuth client named
 `galadril-mcp-chatgpt` in `AUTH_MCP_CLIENTS`, using the exact callback shown by
 ChatGPT, the resource URL including its trailing slash, and `workspace:use` plus
 the desired tool scopes. Enter the client ID manually and use PKCE S256 with
-token endpoint authentication method `none`. Existing connections can keep
-using `/law/mcp` or `/workspace/mcp` with their original clients and scopes.
+token endpoint authentication method `none`. Where the corresponding namespaces
+are deployed, use their registered client and resource URL for `/law/mcp` or
+`/workspace/mcp`.
 
 Set `MCP_PUBLIC_ORIGIN` to the public HTTPS origin, for example
 `https://mcp.example:8443`. Set each resource path in `MCP_NAMESPACES`.
@@ -113,12 +116,14 @@ specialized-context restrictions before forwarding each native operation.
 
 ## Federated legal search
 
-The default legal search queries Légifrance and LibreJustice concurrently. It
+The optional Law provider queries Légifrance and LibreJustice concurrently. It
 returns up to five hits in each provider’s ranking and skips cross-provider
 duplicates identified by official document ID. LibreJustice uses its reranker
 for decisions and the requested version date for dated normative searches.
-The development CLI action `mcp-keys` can add the LibreJustice and PISTE keys
-individually. `up` mounts them as read-only files. Other deployments can set
+Enable the separately built Law MCP image with
+`infrastructure/docker/law-provider.yaml` and its operator-owned MCP namespace
+configuration. The development CLI action `mcp-keys` can add the LibreJustice
+and PISTE keys. For LibreJustice configuration, the Law provider accepts
 `LIBREJUSTICE_API_KEY_FILE` to a mounted private file or supply
 `LIBREJUSTICE_API_KEY` through the service environment. Send only public legal
 search terms to these services.
@@ -140,22 +145,22 @@ re-fetches from Légifrance and never uses LibreJustice or Judilibre as proof.
 
 ### Optional PISTE credentials
 
-`/law/mcp` remains registered even without PISTE credentials so previously
+When Law is enabled, `/law/mcp` can remain registered without PISTE credentials so previously
 connected clients can recover gracefully. Missing, invalid or unavailable
 credentials produce a normal `status: unavailable` tool result, with no verified
 source or citation. Other tools and agent iterations remain available.
 
-The standard MCP service has no PISTE secret mounts. The development bootstrap
-mounts each available `.local/piste-key` or `.local/piste-oauth-key` independently,
-without copying its contents. The optional `infrastructure/docker/law-mcp.yaml`
-overlay supports deployments where both files are supplied explicitly.
+Use `infrastructure/docker/law-mcp.yaml` after the Law provider overlay to
+mount the PISTE credential files read-only. Enable the separate
+`infrastructure/docker/law-scribe.yaml` overlay when Scribe must load the
+reviewed Law implementation for local Skills, profiles or templates.
 Credentials are loaded lazily, outside discovery. After an initially missing
 configuration becomes available, a subsequent call can activate the provider.
 PISTE errors never include credential details in the tool result.
 
 ## Validation
 
-The following command runs the fixture scenario and regression suites.
+Run the fixture scenario and regression suites on BuildBuddy.
 
 ```sh
 bazel test //services/mcp/tests:workspace_test //plugins/tests:law_mcp_test \

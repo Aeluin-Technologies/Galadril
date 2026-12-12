@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from galadril_plugins.document_templates import TemplateDraft
+from galadril_plugin_sdk.document_templates import TemplateDraft
 from pydantic import BaseModel, ConfigDict, Field
 
 Identifier = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]

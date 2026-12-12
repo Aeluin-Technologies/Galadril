@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from galadril_pipeline.capabilities import Capability
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
 from galadril_scribe.contracts import (
     GenerationRequest,
     ModelConfig,
@@ -182,7 +182,7 @@ class RegisteredMcpTest(unittest.IsolatedAsyncioTestCase):
                     os.environ, {"GALADRIL_PLUGIN_ALLOWLIST": "luminance"}
                 ),
                 patch(
-                    "galadril_plugins.registry.files",
+                    "galadril_plugin_runtime.registry.files",
                     side_effect=package_resources,
                 ),
                 patch.object(PluginRegistry, "_factory") as importer,

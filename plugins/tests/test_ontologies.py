@@ -2,8 +2,8 @@
 
 import unittest
 
-from galadril_plugins import PluginRegistry
-from galadril_plugins.ontologies import (
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk.ontologies import (
     GolPackageManifest,
     GolSource,
     OntologyPackage,

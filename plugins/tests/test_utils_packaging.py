@@ -1,11 +1,13 @@
 """Official email capabilities must be available without importing clients."""
 
 import unittest
+from importlib.resources import files
 from os import environ
 from pathlib import Path
 from unittest.mock import patch
 
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk import PluginManifest
 from pydantic import JsonValue, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -20,9 +22,28 @@ def _fields(record: JsonValue) -> dict[str, JsonValue]:
 
 
 class Packaging(unittest.TestCase):
+    def test_packaged_frontend_uses_the_declarative_contract(self) -> None:
+        manifest_path = files("galadril_plugins.utils").joinpath("plugin.json")
+        manifest = PluginManifest.model_validate_json(
+            manifest_path.read_bytes()
+        )
+
+        frontend = manifest.frontend["utils.input.email"]
+        (settings,) = tuple(
+            entry
+            for entry in frontend.entries
+            if entry.route == "/settings/email"
+        )
+        self.assertEqual(settings.kind, "settings")
+        self.assertIn("resource_options", frontend.actions)
+        self.assertTrue(
+            any(entry.has_credentials for entry in frontend.entries)
+        )
+
     def test_email_schema_preserves_native_routing_metadata(self) -> None:
         resource = (
-            Path(__file__).resolve().parents[2] / "schemas/avro/email.avsc"
+            Path(__file__).resolve().parents[2]
+            / "plugins/utils/src/galadril_plugins/utils/email.avsc"
         )
         schema = TypeAdapter(JsonValue).validate_json(resource.read_bytes())
         fields = _fields(schema)

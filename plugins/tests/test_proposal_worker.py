@@ -8,10 +8,11 @@ from io import BytesIO
 import pytest
 from galadril_execution_adapter.local import LocalWorkerSession
 from galadril_execution_adapter.wire import Response, serve
-from galadril_plugins import PluginRegistry
-from galadril_plugins import registry as module
-from galadril_plugins.proposal_worker import ProposalBinding, ProposalWorker
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime import registry as module
 from pydantic import JsonValue, ValidationError
+
+from plugins.proposal_worker import ProposalBinding, ProposalWorker
 
 _BINDING = ProposalBinding(
     capability_id="workbench.algorithm.count",

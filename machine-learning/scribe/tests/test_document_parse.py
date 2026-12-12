@@ -200,7 +200,9 @@ async def test_exact_receiver_claim_brackets_real_extraction() -> None:
             "/internal/documents/parse", json=_document(), headers=headers
         )
         old_route = await client.post(
-            "/utils/parse-attachment", json=_document(), headers=headers
+            "/internal/extensions/v1/parse-attachment",
+            json=_document(),
+            headers=headers,
         )
     assert old_route.status_code == 404
 

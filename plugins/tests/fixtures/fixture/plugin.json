@@ -96,6 +96,22 @@
   "services": {
     "listener": "galadril_plugins.fixture.handlers.Listener"
   },
+  "frontend": {
+    "fixture.algorithm.count": {
+      "version": 1,
+      "permission": "view",
+      "entries": [
+        {
+          "id": "sample-counter",
+          "kind": "settings",
+          "title": "Sample counter",
+          "description": "Configuration for the fixture's sample counter.",
+          "route": "/settings/sample-counter"
+        }
+      ],
+      "actions": []
+    }
+  },
   "document_templates": [
     "letter.json"
   ]

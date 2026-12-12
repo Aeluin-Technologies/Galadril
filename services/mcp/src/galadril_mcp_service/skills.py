@@ -1,12 +1,11 @@
 """Serve an integrity-checked catalogue of deployment-owned Agent Skills."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from hashlib import sha256
-from importlib.resources import files
-from importlib.resources.abc import Traversable
 from pathlib import Path
 
 import yaml
+from galadril_mcp_core.provider import SkillSource, skill_files
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.extension import Extension, MethodBinding, ResourceBinding
@@ -14,43 +13,16 @@ from mcp.server.mcpserver.resources import TextResource
 from mcp.types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 from pydantic import Field, JsonValue, TypeAdapter
 
-_LEGAL_ROOT = "skills/librejustice"
-CLIENT_ROOT = Path(__file__).with_name("client_plugin")
+WORKSPACE_SKILL = Path(__file__).with_name("galadril-latex")
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _MODERN = frozenset({"2026-07-28"})
-_LEGAL_METHODS = ("recherche-jurisprudence", "recherche-normes")
 
 
-def legal_root() -> Traversable:
-    return files("galadril_plugins.law").joinpath(_LEGAL_ROOT)
-
-
-def skill_folders(provider: str) -> Iterator[Traversable]:
-    if provider in {"unified", "piste"}:
-        yield CLIENT_ROOT / "skills" / "galadril-legal-research"
-        for name in _LEGAL_METHODS:
-            yield legal_root().joinpath(name)
-    if provider in {"unified", "workspace"}:
-        yield CLIENT_ROOT / "skills" / "galadril-latex"
-
-
-def skill_files(folder: Traversable) -> Iterator[tuple[str, Traversable]]:
-    yield "SKILL.md", folder.joinpath("SKILL.md")
-    for directory in ("agents", "references"):
-        subtree = folder.joinpath(directory)
-        if subtree.is_dir():
-            for path in sorted(subtree.iterdir(), key=lambda item: item.name):
-                if path.is_file() and path.name.endswith((".md", ".yaml")):
-                    yield f"{directory}/{path.name}", path
-    if folder.name == "galadril-legal-research":
-        # Keep the provider references relative to their original procedure.
-        for name in _LEGAL_METHODS:
-            for relative, path in skill_files(legal_root().joinpath(name)):
-                if relative.endswith(".md"):
-                    filename = (
-                        "procedure.md" if relative == "SKILL.md" else relative
-                    )
-                    yield f"references/{name}/{filename}", path
+def workspace_skill() -> SkillSource:
+    """Use the same workspace files for MCP discovery and client packaging."""
+    return SkillSource(
+        WORKSPACE_SKILL.name, tuple(skill_files(WORKSPACE_SKILL))
+    )
 
 
 class SkillRead(RequestParams):
@@ -60,14 +32,16 @@ class SkillRead(RequestParams):
 class PackagedSkills(Extension):
     identifier = "io.modelcontextprotocol/skills"
 
-    def __init__(self, provider: str) -> None:
+    def __init__(self, skills: tuple[SkillSource, ...]) -> None:
         self._entries: dict[str, dict[str, JsonValue]] = {}
         self._resources: list[ResourceBinding] = []
-        for folder in skill_folders(provider):
+        for folder in skills:
             prefix = f"skill://galadril/{folder.name}/"
+            if prefix + "SKILL.md" in self._entries:
+                raise ValueError("Duplicate packaged Skill")
             manifest: list[JsonValue] = []
             frontmatter: dict[str, JsonValue] = {}
-            for relative, path in skill_files(folder):
+            for relative, path in folder.resources:
                 content = path.read_bytes()
                 text = content.decode("utf-8")
                 uri = prefix + relative

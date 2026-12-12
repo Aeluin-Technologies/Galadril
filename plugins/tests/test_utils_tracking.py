@@ -99,7 +99,7 @@ class OpeningTrackingTest(unittest.TestCase):
                         await client.post(
                             "/tracking/open",
                             json=signal,
-                            headers={"x-utils-key": "k" * 40},
+                            headers={"x-extension-key": "k" * 40},
                         )
                     ).status_code,
                     404,
@@ -109,15 +109,15 @@ class OpeningTrackingTest(unittest.TestCase):
                         await client.post(
                             "/operation",
                             json={"operation": "tracking_status"},
-                            headers={"x-utils-key": "t" * 40},
+                            headers={"x-extension-key": "t" * 40},
                         )
                     ).status_code,
                     403,
                 )
                 headers = {
-                    "x-utils-key": "k" * 40,
-                    "x-utils-tenant": self.owner.tenant,
-                    "x-utils-user": self.owner.user,
+                    "x-extension-key": "k" * 40,
+                    "x-extension-tenant": self.owner.tenant,
+                    "x-extension-user": self.owner.user,
                 }
                 operation = {
                     "operation": "opens",
@@ -134,7 +134,10 @@ class OpeningTrackingTest(unittest.TestCase):
                         await client.post(
                             "/operation",
                             json=operation,
-                            headers={**headers, "x-utils-delegated": "true"},
+                            headers={
+                                **headers,
+                                "x-extension-delegated": "true",
+                            },
                         )
                     ).status_code,
                     403,
@@ -144,7 +147,7 @@ class OpeningTrackingTest(unittest.TestCase):
                         await client.post(
                             "/operation",
                             json=operation,
-                            headers={**headers, "x-utils-user": "other"},
+                            headers={**headers, "x-extension-user": "other"},
                         )
                     ).status_code,
                     403,
@@ -161,7 +164,7 @@ class OpeningTrackingTest(unittest.TestCase):
                             "body": "Hello",
                         },
                     },
-                    headers={**headers, "x-utils-delegated": "true"},
+                    headers={**headers, "x-extension-delegated": "true"},
                 )
                 self.assertEqual(result.status_code, 403)
 

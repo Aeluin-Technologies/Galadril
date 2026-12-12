@@ -1,19 +1,22 @@
 """An unavailable legal MCP cannot terminate the native agent's tool loop."""
 
-import json
 import unittest
 from collections.abc import AsyncIterator
 
 import httpx
 from galadril_pipeline.capabilities import Capability
-from galadril_plugins import PluginRegistry
+from galadril_plugin_runtime import PluginRegistry
 from galadril_plugins.law.piste_tools import research_tools
-from galadril_scribe.contracts import RunRequest, Settings
+from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+
+class _GatewayRequest(BaseModel):
+    operation: str
 
 
 class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
@@ -23,7 +26,9 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
         calls: list[str] = []
 
         def gateway(request: httpx.Request) -> httpx.Response:
-            operation = json.loads(request.content)["operation"]
+            operation = _GatewayRequest.model_validate_json(
+                request.content
+            ).operation
             calls.append(operation)
             if operation == "mcp_delegate":
                 return httpx.Response(503)
@@ -79,7 +84,9 @@ class LegalAvailabilityTest(unittest.IsolatedAsyncioTestCase):
         )
         settings = Settings(
             gateway_tools_url="http://gateway/internal/chat/tools",
-            models={"local": {"model": "local", "base_url": "http://model/v1"}},
+            models={
+                "local": ModelConfig(model="local", base_url="http://model/v1")
+            },
             default_model="local",
         )
         async with httpx.AsyncClient(

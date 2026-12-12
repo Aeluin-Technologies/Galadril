@@ -80,7 +80,7 @@ py_test(
     srcs = ["test_dynamic_workflow.py"],
     main = "test_dynamic_workflow.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
+    deps = ["//plugins:law", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_test(
@@ -191,6 +191,7 @@ py_test(
     main = "test_providers.py",
     legacy_create_init = False,
     deps = [
+        "//plugins:law",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
         "@pip//pydantic",

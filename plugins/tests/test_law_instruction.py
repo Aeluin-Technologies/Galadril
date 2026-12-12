@@ -8,6 +8,11 @@ from uuid import uuid4
 
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
+from galadril_plugin_runtime.registry import (
+    PluginExecutionError,
+    PluginRegistry,
+)
+from galadril_plugin_sdk import PluginManifest, PluginScope
 from galadril_plugins.law.dossier import Dossier
 from galadril_plugins.law.instruction import (
     Decomposition,
@@ -15,12 +20,6 @@ from galadril_plugins.law.instruction import (
     IncidenceCheck,
 )
 from galadril_plugins.law.writings import render_filing
-from galadril_plugins.registry import (
-    PluginExecutionError,
-    PluginManifest,
-    PluginRegistry,
-    PluginScope,
-)
 from pydantic import JsonValue, ValidationError
 
 

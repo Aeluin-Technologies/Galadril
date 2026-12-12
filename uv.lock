@@ -24,7 +24,10 @@ members = [
     "galadril-mcp-service",
     "galadril-ontology",
     "galadril-pipeline",
-    "galadril-plugins",
+    "galadril-plugin-law",
+    "galadril-plugin-runtime",
+    "galadril-plugin-sdk",
+    "galadril-plugin-utils",
     "galadril-registry-api",
     "galadril-scribe",
     "vision",
@@ -480,7 +483,7 @@ name = "build"
 version = "1.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "os_name == 'nt' and sys_platform != 'darwin'" },
+    { name = "colorama", marker = "os_name == 'nt'" },
     { name = "packaging" },
     { name = "pyproject-hooks" },
 ]
@@ -1737,7 +1740,7 @@ onnx-cpu = [
     { name = "onnxruntime" },
 ]
 onnx-gpu = [
-    { name = "onnxruntime", marker = "(platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32')" },
+    { name = "onnxruntime", marker = "(platform_machine != 'AMD64' and platform_machine != 'x86_64') or (platform_machine == 'AMD64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'win32') or (sys_platform != 'linux' and sys_platform != 'win32')" },
     { name = "onnxruntime-gpu", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
 ]
 vision = [
@@ -1771,7 +1774,7 @@ requires-dist = [
     { name = "librosa", marker = "extra == 'audio'", specifier = ">=0.11.0" },
     { name = "llama-cpp-python", marker = "extra == 'native'", specifier = ">=0.3.24" },
     { name = "numpy", specifier = ">=2.0.0" },
-    { name = "onnxruntime", marker = "(platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'onnx-gpu') or (platform_machine != 'AMD64' and sys_platform == 'win32' and extra == 'onnx-gpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'onnx-gpu')", specifier = ">=1.24.2" },
+    { name = "onnxruntime", marker = "(platform_machine != 'AMD64' and platform_machine != 'x86_64' and extra == 'onnx-gpu') or (platform_machine == 'AMD64' and sys_platform == 'linux' and extra == 'onnx-gpu') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'onnx-gpu') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'onnx-gpu')", specifier = ">=1.24.2" },
     { name = "onnxruntime", marker = "extra == 'onnx-cpu'", specifier = ">=1.24.2" },
     { name = "onnxruntime-gpu", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'onnx-gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'onnx-gpu')", specifier = ">=1.24.2" },
     { name = "pillow", marker = "extra == 'legacy-torch'", specifier = ">=11.0.0" },
@@ -1833,7 +1836,8 @@ version = "0.1.0"
 source = { editable = "services/mcp" }
 dependencies = [
     { name = "galadril-mcp-core" },
-    { name = "galadril-plugins" },
+    { name = "galadril-plugin-runtime" },
+    { name = "galadril-plugin-sdk" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "pydantic" },
@@ -1844,7 +1848,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "galadril-mcp-core", editable = "platform/mcp" },
-    { name = "galadril-plugins", editable = "plugins" },
+    { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pydantic", specifier = ">=2.13.4" },
@@ -1902,20 +1907,101 @@ requires-dist = [
 ]
 
 [[package]]
-name = "galadril-plugins"
+name = "galadril-plugin-law"
+version = "0.3.0"
+source = { editable = "plugins/law" }
+dependencies = [
+    { name = "galadril-mcp-core" },
+    { name = "galadril-pipeline" },
+    { name = "galadril-plugin-sdk" },
+    { name = "httpx" },
+    { name = "mcp" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
+    { name = "pydantic-ai-slim" },
+]
+
+[package.optional-dependencies]
+client = [
+    { name = "galadril-mcp-service" },
+]
+scribe = [
+    { name = "galadril-scribe" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-mcp-core", editable = "platform/mcp" },
+    { name = "galadril-mcp-service", marker = "extra == 'client'", editable = "services/mcp" },
+    { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "galadril-scribe", marker = "extra == 'scribe'", editable = "machine-learning/scribe" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "pydantic-ai-slim", specifier = "==2.62.0" },
+]
+provides-extras = ["scribe", "client"]
+
+[[package]]
+name = "galadril-plugin-runtime"
 version = "0.1.0"
-source = { editable = "plugins" }
+source = { editable = "platform/plugin_runtime" }
+dependencies = [
+    { name = "galadril-pipeline" },
+    { name = "galadril-plugin-sdk" },
+    { name = "httpx" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc" },
+    { name = "opentelemetry-sdk" },
+    { name = "pydantic" },
+    { name = "structlog" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.2,<2" },
+    { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "structlog", specifier = ">=25.5.0" },
+]
+
+[[package]]
+name = "galadril-plugin-sdk"
+version = "0.1.0"
+source = { editable = "platform/plugin_sdk" }
+dependencies = [
+    { name = "galadril-pipeline" },
+    { name = "jsonschema" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+]
+
+[[package]]
+name = "galadril-plugin-utils"
+version = "1.0.0"
+source = { editable = "plugins/utils" }
 dependencies = [
     { name = "cryptography" },
     { name = "dnspython" },
     { name = "fastapi" },
-    { name = "galadril-mcp-core" },
     { name = "galadril-pipeline" },
+    { name = "galadril-plugin-runtime" },
+    { name = "galadril-plugin-sdk" },
     { name = "httpx" },
-    { name = "jsonschema" },
+    { name = "markdown-it-py" },
     { name = "opentelemetry-api" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc" },
-    { name = "opentelemetry-sdk" },
     { name = "pydantic" },
     { name = "structlog" },
     { name = "uvicorn" },
@@ -1926,13 +2012,12 @@ requires-dist = [
     { name = "cryptography", specifier = ">=46.0.7" },
     { name = "dnspython", specifier = ">=2.9.2,<3" },
     { name = "fastapi", specifier = ">=0.115,<1" },
-    { name = "galadril-mcp-core", editable = "platform/mcp" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "jsonschema", specifier = ">=4.26.0" },
+    { name = "markdown-it-py", specifier = ">=4,<5" },
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
-    { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.45.2,<2" },
-    { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "structlog", specifier = ">=25.5.0" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
@@ -1967,7 +2052,8 @@ dependencies = [
     { name = "galadril-inference", extra = ["embeddings", "native", "onnx-cpu"] },
     { name = "galadril-ontology" },
     { name = "galadril-pipeline" },
-    { name = "galadril-plugins" },
+    { name = "galadril-plugin-runtime" },
+    { name = "galadril-plugin-sdk" },
     { name = "google-re2" },
     { name = "httpx" },
     { name = "matplotlib" },
@@ -1999,7 +2085,8 @@ requires-dist = [
     { name = "galadril-inference", extras = ["native", "onnx-cpu", "embeddings"], editable = "machine-learning/galadril-inference" },
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
-    { name = "galadril-plugins", editable = "plugins" },
+    { name = "galadril-plugin-runtime", editable = "platform/plugin_runtime" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "google-re2", specifier = "==1.1.20251105" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
@@ -5846,7 +5933,6 @@ dependencies = [
     { name = "galadril-inference" },
     { name = "galadril-ontology" },
     { name = "galadril-pipeline" },
-    { name = "galadril-plugins" },
     { name = "galadril-registry-api" },
     { name = "geoalchemy2" },
     { name = "greenlet" },
@@ -5895,7 +5981,6 @@ requires-dist = [
     { name = "galadril-inference", editable = "machine-learning/galadril-inference" },
     { name = "galadril-ontology", editable = "platform/ontology" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
-    { name = "galadril-plugins", editable = "plugins" },
     { name = "galadril-registry-api", editable = "platform/registry" },
     { name = "geoalchemy2", specifier = ">=0.20.0" },
     { name = "greenlet", specifier = ">=3.5.0" },

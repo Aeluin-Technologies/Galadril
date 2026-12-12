@@ -10,8 +10,8 @@ from contextlib import suppress
 from types import ModuleType
 
 import pytest
-from galadril_plugins import PluginRegistry
-from galadril_plugins.worker import run_service, serve
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime.worker import run_service, serve
 
 
 def _install_service(

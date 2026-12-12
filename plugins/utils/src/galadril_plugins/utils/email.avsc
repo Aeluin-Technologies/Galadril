@@ -1,0 +1,61 @@
+{
+  "namespace": "com.galadril.raw",
+  "type": "record",
+  "name": "Email",
+  "doc": "Email content and domain metadata share the native authenticated ingestion path.",
+  "fields": [
+    {"name": "id", "type": "string"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "ingested_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "storage_path", "type": "string"},
+    {"name": "source", "type": "string"},
+    {"name": "authz", "type": ["null", "com.galadril.auth.Authz"], "default": null},
+    {"name": "observation", "type": ["null", "com.galadril.observation.ObservationContext"], "default": null},
+    {"name": "content", "type": "string"},
+    {"name": "metadata", "type": {
+      "type": "record", "name": "EmailMetadata", "fields": [
+        {"name": "source_kind", "type": "string"},
+        {"name": "evidence_v1", "type": ["null", {
+          "type": "record", "name": "EvidenceDescriptors", "fields": [
+            {"name": "originator", "type": "string"},
+            {"name": "participants", "type": {"type": "array", "items": "string"}},
+            {"name": "title", "type": "string"},
+            {"name": "correlation_id", "type": "string"},
+            {"name": "occurred_at", "type": "string"}
+          ]
+        }], "default": null},
+        {"name": "condition_fields_v1", "type": {"type": "map", "values": {"type": "array", "items": "string"}}, "default": {}},
+        {"name": "historical", "type": "boolean", "default": false},
+        {"name": "reference", "type": "string", "default": ""},
+        {"name": "message_reference", "type": "string", "default": ""},
+        {"name": "thread_number", "type": "long", "default": 0},
+        {"name": "account_id", "type": "string"},
+        {"name": "resource_reference", "type": ["null", {
+          "type": "record", "name": "ResourceReference", "fields": [
+            {"name": "version", "type": "int"},
+            {"name": "collection_id", "type": "string"},
+            {"name": "resource_id", "type": "string"}
+          ]
+        }], "default": null},
+        {"name": "email_id", "type": "string"},
+        {"name": "message_id", "type": "string"},
+        {"name": "thread_id", "type": "string", "default": ""},
+        {"name": "sender", "type": "string"},
+        {"name": "recipients", "type": {"type": "array", "items": "string"}},
+        {"name": "subject", "type": "string"},
+        {"name": "date", "type": "string"},
+        {"name": "references", "type": "string"},
+        {"name": "in_reply_to", "type": "string", "default": ""},
+        {"name": "attachments", "type": {"type": "array", "items": {
+          "type": "record", "name": "EmailAttachmentReference", "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "content_type", "type": "string"},
+            {"name": "source_name", "type": "string"},
+            {"name": "source_key", "type": ["null", "string"], "default": null, "doc": "Immutable Gateway-finalized object key."},
+            {"name": "source_sha256", "type": ["null", "string"], "default": null, "doc": "SHA-256 of the finalized attachment bytes."}
+          ]
+        }}}
+      ]
+    }}
+  ]
+}

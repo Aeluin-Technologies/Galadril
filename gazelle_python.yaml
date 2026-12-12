@@ -271,7 +271,7 @@ manifest:
     numpy: numpy
     omegaconf: omegaconf
     onnx: onnx
-    onnxruntime: onnxruntime
+    onnxruntime: onnxruntime_gpu
     openai: openai
     opencensus: opencensus_context
     opentelemetry.attributes: opentelemetry_api
@@ -472,4 +472,4 @@ manifest:
     yarl: yarl
   pip_repository:
     name: pip
-integrity: eb05b370f48fa40c83d8c505e4d1dab0199362482f74a6066514e7b2154a3fa1
+integrity: c9675a61449cdf090f0b63b956ad324e7fac86bd3038116794031558e2715312

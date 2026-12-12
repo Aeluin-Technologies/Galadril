@@ -112,13 +112,17 @@ amarth = { workspace = true }
 galadril-inference = { workspace = true }
 galadril-ontology = { workspace = true }
 galadril-pipeline = { workspace = true }
-galadril-plugins = { workspace = true }
+galadril-plugin-sdk = { workspace = true }
+galadril-plugin-runtime = { workspace = true }
+galadril-plugin-law = { workspace = true }
+galadril-plugin-utils = { workspace = true }
 galadril-registry-api = { workspace = true }
 vision = { workspace = true }
 
 [tool.uv.workspace]
 members = [
-    "plugins",
+    "plugins/law",
+    "plugins/utils",
     "services/mcp",
     "third_party/hipporag",
     "machine-learning/scribe",
@@ -200,7 +204,10 @@ extraPaths = [
     "platform/vision/execution_adapter",
     "platform/vision/scientific_worker",
     "platform/vision/src",
-    "plugins/src",
+    "platform/plugin_sdk/src",
+    "platform/plugin_runtime/src",
+    "plugins/law/src",
+    "plugins/utils/src",
     "services/mcp/src",
     "tests/e2e/fixtures",
     "third_party/hipporag",

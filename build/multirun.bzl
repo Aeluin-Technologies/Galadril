@@ -30,7 +30,6 @@ def define_multirun():
             "//platform/vision/rust:push_local",
             "//platform/vision/src/galadril_vision/connectors/authz:push_relay",
             "//platform/vision/src/galadril_vision/connectors/postgres:push_database_admin",
-            "//plugins:push",
             "//front/dashboard:image_push",
         ],
         # Serialize uploads to stay within the shared GHCR request budget.

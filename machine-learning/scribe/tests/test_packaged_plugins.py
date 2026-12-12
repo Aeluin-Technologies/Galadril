@@ -6,7 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import galadril_plugins
 import pytest
 
 
@@ -14,11 +13,6 @@ def test_official_bundle_is_discovered_and_executed_across_runtimes(
     tmp_path: Path,
 ) -> None:
     package = tmp_path / "galadril_plugins"
-    shutil.copytree(
-        Path(galadril_plugins.__file__).parent,
-        package,
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
     fixture = Path(__file__).parents[3] / "plugins/tests/fixtures/fixture"
     shutil.copytree(fixture, package / "fixture")
     script = tmp_path / "check_bundle.py"
@@ -28,8 +22,9 @@ import sys
 from uuid import uuid4
 import httpx
 from galadril_ontology import GolLease, GolRequest, GolRuntimeManager, active_gol_lease
-from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins.worker import serve
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk import PluginScope
+from galadril_plugin_runtime.worker import serve
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_scribe.contracts import Settings

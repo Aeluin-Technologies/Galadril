@@ -1,6 +1,7 @@
 """Deployment registry discovery and host-owned command admission."""
 
 import asyncio
+import sys
 from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
@@ -9,14 +10,14 @@ from uuid import uuid4
 import pytest
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
-from galadril_plugins import PluginRegistry, PluginScope
-from galadril_plugins import registry as module
-from galadril_plugins.registry import (
-    HandlerFactory,
+from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_runtime import registry as module
+from galadril_plugin_runtime.registry import (
     PluginExecutionError,
-    StepHandler,
     UnavailablePlugin,
 )
+from galadril_plugin_sdk import PluginScope
+from galadril_plugin_sdk.contracts import HandlerFactory, StepHandler
 from pydantic import JsonValue
 
 
@@ -101,6 +102,26 @@ def test_proposal_resolves_only_the_exact_version_and_closed_shapes(
     assert contract.validate_output({"count": 6}) == {"count": 6}
 
 
+def test_quarantine_invalidates_previously_resolved_factory_without_erasing_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = PluginRegistry.from_manifests([_proposal_manifest()])
+    contract = registry.proposal_contract(_PROPOSAL_ID, "1.0.0")
+
+    def refuse(_path: str) -> object:
+        pytest.fail("A revoked proposal must never import its implementation")
+
+    monkeypatch.setattr(module, "_load", refuse)
+    registry.mark_unavailable(
+        "geometry", stage="operator", error_type="Disabled"
+    )
+    with pytest.raises(PluginExecutionError, match="unavailable"):
+        contract.load_factory()
+    assert contract.path == _PROPOSAL_FUNCTION
+    with pytest.raises(ValueError, match="Unknown"):
+        registry.proposal_contract(_PROPOSAL_ID, "1.0.0")
+
+
 def test_authoring_and_factory_paths_keep_proposal_capability_separate() -> (
     None
 ):
@@ -158,6 +179,28 @@ def packaged_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
     monkeypatch.setattr(module, "files", files)
     return tmp_path
+
+
+def test_isolated_host_discovers_only_the_operator_namespace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    namespace = tmp_path / "galadril_plugins"
+    namespace.mkdir()
+    _write_manifest(namespace, "mounted")
+    initializer = namespace / "__init__.py"
+    initializer.write_text("raise AssertionError()", encoding="utf-8")
+    monkeypatch.setattr(module, "_DISTRIBUTION", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.delitem(sys.modules, "galadril_plugins", raising=False)
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "mounted")
+    with pytest.raises(ValueError, match="namespace distribution"):
+        PluginRegistry.discover()
+    assert str(tmp_path) not in sys.path
+    initializer.unlink()
+    for _ in range(2):
+        catalog = PluginRegistry.discover().catalog
+        assert [item.plugin_id for item in catalog.capabilities] == ["mounted"]
+    assert sys.path.count(str(tmp_path)) == 1
 
 
 def test_discovery_reads_at_most_the_manifest_limit_plus_one(

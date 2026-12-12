@@ -350,7 +350,7 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("capture-onlycapture-onlycapture-onlycapture-only")
         );
-        assert!(!headers.contains_key("x-utils-key"));
+        assert!(!headers.contains_key("x-extension-key"));
         let permit = tokio::time::timeout(
             Duration::from_secs(3),
             collector.capacity.acquire_many(32),
