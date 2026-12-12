@@ -65,6 +65,7 @@ _QUERY_FIELDS = frozenset(
         "pipelineDiagnostics",
         "pipelineDefinitions",
         "pipelineExecutions",
+        "pluginContext",
         "searchEmbeddings",
         "searchEntities",
         "searchEvents",
@@ -78,6 +79,7 @@ _MUTATION_FIELDS = frozenset(
     {
         "administration",
         "completeUpload",
+        "commitPluginInstance",
         "createConversation",
         "createMessage",
         "createPipeline",

@@ -17,6 +17,7 @@ from clients import (
     GatewayClient,
     authenticated_token,
 )
+from embedding_fixture import replay_profiles
 from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
 from retrieval_benchmark import Benchmark, Document, recall_at
 
@@ -150,6 +151,7 @@ async def _reference_reports(
 
 async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
     """Compare retrieval modes while preserving the original ESKG observations."""
+    preferred, _ = replay_profiles()
     identities, before = await read_eskg_snapshot()
     required_sources = {
         (document.customer_id, document.source_row)
@@ -205,7 +207,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
             if (
                 isinstance(identifier, str)
                 and metadata.get("status") == "ready"
-                and metadata.get("profileId") == data.embedding_profile
+                and metadata.get("profileId") == preferred.space_id
             ):
                 ready.add(identifier)
         return True if allowed_sources <= ready else None
@@ -254,7 +256,7 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
                 assert page.get("engine") == "hipporag2-official", page
                 graph_queries[mode] += int(not dense_fallback)
             if mode != "lexical":
-                assert page.get("embeddingProfile") == data.embedding_profile
+                assert page.get("embeddingProfile") == preferred.space_id
             ranked: list[str] = []
             for value in require_sequence(page.get("hits"), "hits"):
                 hit = require_mapping(value, "hit")
@@ -317,7 +319,8 @@ async def exercise_retrieval(gateway: GatewayClient, data: Benchmark) -> None:
         "corpus": data.source,
         "queries": len(data.queries),
         "documents": len(data.documents),
-        "embedding_profile": data.embedding_profile,
+        "embedding_profile": preferred.space_id,
+        "recorded_encoder_profile": data.embedding_profile,
         "reranker_profile": data.reranker_profile,
         "recognition_model": data.recognition.model,
         "recall_at_5": {

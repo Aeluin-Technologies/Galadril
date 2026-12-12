@@ -2858,6 +2858,7 @@ def test_configuration_archive_contains_required_runfiles() -> None:
         "proxy/envoy.yaml",
         "proxy/error-page.lua",
         "application/connectors.yaml",
+        "application/embedding-profiles.json",
         "application/executable-capabilities.json",
         "application/gol-authorities.json",
         "application/gol-runtime.json",
@@ -2878,6 +2879,50 @@ def test_configuration_archive_contains_required_runfiles() -> None:
     } <= names
     assert "application/avro/email.avsc" not in names
     assert not any(name.startswith("scribe-plugins/") for name in names)
+
+
+def test_embedding_profiles_are_approved_only_for_the_fixture_tenant() -> None:
+    """A second authenticated tenant never inherits an indexing authority."""
+    from embedding_fixture import replay_profiles
+
+    with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as archive:
+        catalog = archive.extractfile("application/embedding-profiles.json")
+        assert catalog is not None
+        assert _JSON.validate_json(catalog.read()) == {
+            "version": 1,
+            "tenants": [
+                {
+                    "tenant_id": e2e_clients.TENANT_ID,
+                    "profiles": [
+                        profile.model_dump(mode="json")
+                        for profile in replay_profiles()
+                    ],
+                }
+            ],
+        }
+    assert (
+        "GALADRIL_EMBEDDING_PROFILES_FILE: /etc/galadril/embedding-profiles.json"
+        in E2E_COMPOSE.read_text()
+    )
+
+
+def test_configuration_catalog_is_scoped_to_one_scenario() -> None:
+    """A distinct approval must not affect a subsequent test's default catalog."""
+    custom = b'{"capabilities":[]}'
+    default = runfile(
+        "tests/e2e/fixtures/executable-capabilities.json"
+    ).read_bytes()
+    assert custom != default
+    for override, expected in ((custom, custom), (None, default)):
+        payload = configuration_archive(
+            streaming=False, approved_catalog=override
+        )
+        with tarfile.open(fileobj=io.BytesIO(payload)) as bundle:
+            name = "application/executable-capabilities.json"
+            assert bundle.getnames().count(name) == 1
+            catalog = bundle.extractfile(name)
+            assert catalog is not None
+            assert catalog.read() == expected
 
 
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
@@ -3020,9 +3065,13 @@ def test_environment_tears_down_after_startup_failure(
         calls.append("close")
 
     def initialize(
-        _environment: ComposeEnvironment, *, scribe_plugins: tuple[str, ...]
+        _environment: ComposeEnvironment,
+        *,
+        scribe_plugins: tuple[str, ...],
+        approved_catalog: bytes | None,
     ) -> None:
         assert scribe_plugins == ()
+        assert approved_catalog is None
 
     monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", load_images)
@@ -3065,9 +3114,13 @@ def test_environment_preserves_failure_when_teardown_fails(
         raise CommandFailure("cleanup failed")
 
     def initialize(
-        _environment: ComposeEnvironment, *, scribe_plugins: tuple[str, ...]
+        _environment: ComposeEnvironment,
+        *,
+        scribe_plugins: tuple[str, ...],
+        approved_catalog: bytes | None,
     ) -> None:
         assert scribe_plugins == ()
+        assert approved_catalog is None
 
     monkeypatch.setattr(ComposeEnvironment, "__init__", initialize)
     monkeypatch.setattr(ComposeEnvironment, "load_images", succeed)

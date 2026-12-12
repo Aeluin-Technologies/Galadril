@@ -27,6 +27,7 @@ from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
 from assertions import is_json_object, iter_json_objects, require_mapping
+from embedding_fixture import replay_profiles
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
     ATTR_ERROR_OCCURRENCE_ID,
@@ -339,7 +340,10 @@ def _add_archive_file(
 
 
 def configuration_archive(
-    *, streaming: bool = True, scribe_plugins: tuple[str, ...] = ()
+    *,
+    streaming: bool = True,
+    scribe_plugins: tuple[str, ...] = (),
+    approved_catalog: bytes | None = None,
 ) -> bytes:
     """Packages isolated configuration volumes without daemon host paths."""
     output = io.BytesIO()
@@ -384,11 +388,30 @@ def configuration_archive(
             runfile("tests/e2e/fixtures/gol-authorities.json"),
             "application/gol-authorities.json",
         )
-        _add_archive_file(
-            archive,
-            runfile("tests/e2e/fixtures/executable-capabilities.json"),
-            "application/executable-capabilities.json",
-        )
+        if approved_catalog is None:
+            approved_catalog = runfile(
+                "tests/e2e/fixtures/executable-capabilities.json"
+            ).read_bytes()
+        catalog = tarfile.TarInfo("application/executable-capabilities.json")
+        catalog.size = len(approved_catalog)
+        archive.addfile(catalog, io.BytesIO(approved_catalog))
+        profiles = json.dumps(
+            {
+                "version": 1,
+                "tenants": [
+                    {
+                        "tenant_id": "debug_tenant",
+                        "profiles": [
+                            profile.model_dump(mode="json")
+                            for profile in replay_profiles()
+                        ],
+                    }
+                ],
+            }
+        ).encode()
+        profile_file = tarfile.TarInfo("application/embedding-profiles.json")
+        profile_file.size = len(profiles)
+        archive.addfile(profile_file, io.BytesIO(profiles))
         _add_archive_file(
             archive,
             runfile("tests/e2e/fixtures/gol-runtime.json"),
@@ -599,6 +622,7 @@ class ComposeEnvironment:
     """Loads current-source images and owns an isolated Compose project."""
 
     __slots__ = (
+        "_approved_catalog",
         "_command",
         "_config_volume",
         "_environment",
@@ -606,7 +630,13 @@ class ComposeEnvironment:
         "_scribe_plugins",
     )
 
-    def __init__(self, *, scribe_plugins: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        scribe_plugins: tuple[str, ...] = (),
+        approved_catalog: bytes | None = None,
+    ) -> None:
+        self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
         self._images = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
@@ -626,6 +656,16 @@ class ComposeEnvironment:
             else "false",
             "E2E_SCRIBE_PLUGIN_ALLOWLIST": ",".join(scribe_plugins),
             "E2E_CONFIG_VOLUME": self._config_volume,
+            "E2E_PLUGIN_VAULT_KEYS": json.dumps(
+                {
+                    "active": "current",
+                    "keys": {
+                        "current": base64.b64encode(
+                            secrets.token_bytes(32)
+                        ).decode("ascii")
+                    },
+                }
+            ),
             "GALADRIL_AUTH_PASSWORD": "e2e-auth-only",
             "HYDRA_DATABASE_PASSWORD": "e2e-hydra-only",
             "POLIS_DATABASE_PASSWORD": "e2e-polis-only",
@@ -697,6 +737,7 @@ class ComposeEnvironment:
                     for service in ("vision_postgres_admin", "intake")
                 ),
                 scribe_plugins=self._scribe_plugins,
+                approved_catalog=self._approved_catalog,
             ),
         )
 
@@ -1503,10 +1544,14 @@ sys.stdout.buffer.write(response.read(100_000))
 
 @asynccontextmanager
 async def pipeline_environment(
-    *, scribe_plugins: tuple[str, ...] = ()
+    *,
+    scribe_plugins: tuple[str, ...] = (),
+    approved_catalog: bytes | None = None,
 ) -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
-    environment = ComposeEnvironment(scribe_plugins=scribe_plugins)
+    environment = ComposeEnvironment(
+        scribe_plugins=scribe_plugins, approved_catalog=approved_catalog
+    )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None
     phases: dict[str, float] = {}

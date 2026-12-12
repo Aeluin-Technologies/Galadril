@@ -81,19 +81,26 @@ py_test(
 )
 
 py_library(
+    name = "embedding_fixture",
+    srcs = ["embedding_fixture.py"],
+    imports = ["."],
+    deps = ["//platform/pipeline/src/galadril_pipeline"],
+)
+
+py_library(
     name = "retrieval_benchmark",
     srcs = ["retrieval_benchmark.py"],
     imports = ["."],
     data = ["//tests/e2e/fixtures:retrieval_data"],
     visibility = ["//tests/e2e/fixtures:__pkg__"],
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
+    deps = [":embedding_fixture", "//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
 )
 
 py_test(
     name = "retrieval_benchmark_test",
     srcs = ["test_retrieval_benchmark.py"],
     main = "test_retrieval_benchmark.py",
-    deps = [":retrieval_benchmark", "@pip//pytest", "@pip//anyio"],
+    deps = [":embedding_fixture", ":retrieval_benchmark", "//machine-learning/scribe/python/galadril_scribe", "@pip//pytest", "@pip//anyio"],
 )
 
 filegroup(
@@ -295,6 +302,7 @@ py_library(
     imports = ["."],
     deps = [
         ":e2e_assertions",
+        ":embedding_fixture",
         ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
         "//platform/pipeline/src/galadril_pipeline",
@@ -382,6 +390,7 @@ py_library(
         ":chunking_benchmark",
         ":e2e_assertions",
         ":e2e_clients",
+        ":embedding_fixture",
         ":hotpot_benchmark",
         ":official_memory",
         ":pengolo_library",
@@ -398,6 +407,7 @@ py_test(
     deps = [
         ":e2e_assertions",
         ":e2e_clients",
+        ":embedding_fixture",
         ":retrieval_benchmark",
         ":retrieval_support",
         "//machine-learning/scribe/python/galadril_scribe",
@@ -507,6 +517,7 @@ py_test(
         ":e2e_authentication",
         ":e2e_clients",
         ":e2e_environment",
+        ":embedding_fixture",
         ":pipeline_ingestion",
         ":vision_cpu_fixture",
         "//platform/pipeline/src/galadril_pipeline",
@@ -1012,6 +1023,42 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "embedding_spaces_test",
+    src = "test_embedding_spaces.py",
+    scribe = True,
+    vision_database = True,
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":embedding_fixture",
+        ":gateway_scenario",
+        ":pengolo_library",
+        ":retrieval_benchmark",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//psycopg",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "plugin_instances_test",
+    src = "test_plugin_instances.py",
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":gol_authoring",
+        ":pengolo_library",
+        ":pipeline_ingestion",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//tests/e2e/fixtures/prism:host",
+        "@pip//httpx",
+        "@pip//psycopg",
+        "@pip//pydantic",
+    ],
+)
+
+pipeline_e2e_test(
     name = "pengolo_execution_test",
     src = "test_pengolo_execution.py",
     scribe = True,
@@ -1032,8 +1079,10 @@ test_suite(
     tests = [
         ":authentication_e2e_test",
         ":e2e_support_test",
+        ":embedding_spaces_test",
         ":gol_lifecycle_test",
         ":pengolo_execution_test",
+        ":plugin_instances_test",
         ":pipeline_assistant_test",
         ":pipeline_authorization_test",
         ":pipeline_empirical_test",

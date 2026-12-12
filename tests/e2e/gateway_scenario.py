@@ -86,10 +86,11 @@ async def gateway_scenario(
     tenant_aliases: tuple[str, ...] = (),
     models: bool = False,
     scribe_plugins: tuple[str, ...] = (),
+    approved_catalog: bytes | None = None,
 ) -> AsyncGenerator[GatewayScenario, None]:
     """Issues real identity tokens and installs only the fixture bootstrap grants."""
     async with pipeline_environment(
-        scribe_plugins=scribe_plugins
+        scribe_plugins=scribe_plugins, approved_catalog=approved_catalog
     ) as environment:
         gateway = GatewayClient()
         spicedb = SpiceDBProbe()
