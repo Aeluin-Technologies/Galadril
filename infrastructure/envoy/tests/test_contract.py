@@ -972,6 +972,27 @@ class TrustBoundaryTest(unittest.TestCase):
             0,
         )
 
+    def test_private_gateway_recovers_before_first_worker_admission(
+        self,
+    ) -> None:
+        """A cold worker has no earlier traffic to wake its health checks."""
+        resources = mapping(load_yaml(ROOT / "local.yaml")["static_resources"])
+        private = next(
+            item
+            for item in mappings(resources["clusters"])
+            if item["name"] == "gateway_tools"
+        )
+        health = mapping(configuration_at(private, "health_checks", 0))
+        self.assertEqual(health["no_traffic_interval"], "3s")
+        self.assertEqual(health["no_traffic_healthy_interval"], "60s")
+        self.assertEqual(health["http_health_check"], {"path": "/healthz"})
+        self.assertEqual(
+            configuration_at(
+                private, "common_lb_config", "healthy_panic_threshold", "value"
+            ),
+            0,
+        )
+
     def test_sso_jwks_are_fetched_from_a_pinned_tls_upstream(self) -> None:
         config = load_yaml(ROOT / "local.yaml")
         resources = mapping(config["static_resources"])
