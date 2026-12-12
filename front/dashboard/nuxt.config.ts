@@ -64,6 +64,7 @@ export default defineNuxtConfig({
     },
   },
   telemetry: false,
+  runtimeConfig: { public: { extensionConsent: "" } },
   css: [
     "katex/dist/katex.min.css",
     "highlight.js/styles/github.css",
@@ -283,7 +284,11 @@ export default defineNuxtConfig({
         "form-action": ["'self'"],
         "frame-ancestors": ["'none'"],
         "frame-src": ["'self'", "blob:"],
-        "worker-src": ["none"],
+        "script-src": ["'self'", "'nonce-{{nonce}}'", "'strict-dynamic'"],
+        "script-src-attr": ["'none'"],
+        "object-src": ["'none'"],
+        "base-uri": ["'self'"],
+        "worker-src": ["'none'"],
         "connect-src": [
           "'self'",
           "https:",

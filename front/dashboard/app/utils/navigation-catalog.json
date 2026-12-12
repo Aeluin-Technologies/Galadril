@@ -219,17 +219,17 @@
     ]
   },
   {
-    "id": "email-accounts",
-    "href": "/settings/user#email",
+    "id": "user-settings",
+    "href": "/settings/user#account",
     "labels": {
-      "en": "Email accounts",
-      "fr": "Comptes de courriel"
+      "en": "Personal settings",
+      "fr": "Paramètres personnels"
     },
     "descriptions": {
-      "en": "Connect mailboxes and prepare Scribe replies",
-      "fr": "Connecter des boîtes mail et préparer des réponses avec Scribe"
+      "en": "Manage your profile and connected services",
+      "fr": "Gérer votre profil et vos services connectés"
     },
-    "aliases": ["email", "mail", "courriel", "imap", "outlook", "gmail"]
+    "aliases": ["profile", "account", "compte", "profil"]
   },
   {
     "id": "ontologies",

@@ -5,6 +5,7 @@ import type { NodeConfig } from "~/utils/pipeline";
 import type { EditorNode } from "~/types/pipeline-editor";
 const props = defineProps<{
   node: EditorNode;
+  catalog: readonly import("~/utils/plugin-blocks").PluginBlock[];
   nodes: EditorNode[];
   incoming: string;
   branch: string;
@@ -38,6 +39,16 @@ const choices = computed(() =>
       (node) => node.id !== props.node.id && node.data.stepType !== "pipeline",
     )
     .map((node) => ({ value: node.id, label: node.data.title ?? node.id })),
+);
+const sourceCapabilities = computed(() =>
+  props.catalog.filter((item) =>
+    props.nodes.some(
+      (entry) =>
+        entry.data.stepType === "source" &&
+        entry.data.config.capability_id === item.id &&
+        entry.data.config.capability_version === item.pluginVersion,
+    ),
+  ),
 );
 const strategy = computed({
   get: () => (draft.value.routing === "conditions" ? "conditions" : "advanced"),
@@ -157,6 +168,7 @@ watch(upstream, () => {
         <PipelineConditionsForm
           v-if="strategy === 'conditions'"
           v-model="draft"
+          :sources="sourceCapabilities"
           mode="route"
         />
         <PipelineRoutingForm v-else v-model="draft" />
@@ -164,6 +176,7 @@ watch(upstream, () => {
       <PipelineConditionsForm
         v-else-if="node.data.stepType === 'filter'"
         v-model="draft"
+        :sources="sourceCapabilities"
         mode="filter"
       />
       <p

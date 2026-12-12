@@ -17,7 +17,7 @@ export function compileSigningPdf(dir: string, visible: boolean) {
   copyFileSync(
     process.env.GALADRIL_SIGNING_CLASS ??
       new URL(
-        "../../../plugins/src/galadril_plugins/law/latex/recoursadmin.cls",
+        "../../../plugins/law/src/galadril_plugins/law/latex/recoursadmin.cls",
         import.meta.url,
       ),
     join(dir, "recoursadmin.cls"),

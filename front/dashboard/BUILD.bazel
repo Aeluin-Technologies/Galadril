@@ -31,10 +31,23 @@ js_test(
 )
 
 js_test(
-    name = "email_test",
+    name = "extension_ui_test",
     copy_data_to_bin = False,
-    data = ["app/utils/email.ts", "app/utils/email-thread.ts", "shared/text.ts", "package.json"],
-    entry_point = "tests/email.test.ts",
+    data = ["app/utils/extension-ui.ts", "app/utils/extension-consent.ts", "shared/records.ts", "package.json"],
+    entry_point = "tests/extension-ui.test.ts",
+)
+
+alias(
+    name = "email_test",
+    actual = "//plugins/tests:email_test",
+    testonly = True,
+)
+
+js_test(
+    name = "marketplace_test",
+    copy_data_to_bin = False,
+    data = ["app/utils/marketplace.ts", ":node_modules/markdown-it", "package.json"],
+    entry_point = "tests/marketplace.test.ts",
 )
 
 js_test(
@@ -158,6 +171,7 @@ js_test(
         "app/components/Navbar/Top.vue",
         "app/components/Onboarding/Tooltip.vue",
         "app/pages/login.vue",
+        "app/pages/marketplace.vue",
         "app/pages/settings/sso.vue",
         "app/pages/settings/user.vue",
         "nuxt.config.ts",
@@ -291,6 +305,10 @@ js_test(
     data = [
         "tests/dashboard-ui.spec.ts",
         "tests/command-bar.spec.ts",
+        "//plugins:utils_manifest",
+        "tests/extension-fixture.ts",
+        "tests/extension-ui.spec.ts",
+        "tests/marketplace.spec.ts",
         "tests/email-profile.spec.ts",
         "tests/email-ui.spec.ts",
         "tests/library-ui.spec.ts",
@@ -360,6 +378,9 @@ js_test(
 exports_files([
     "shared/records.ts",
     "tests/email-profile.spec.ts",
+    "tests/extension-fixture.ts",
+    "tests/extension-ui.spec.ts",
+    "tests/marketplace.spec.ts",
     "tests/graphql-fixture.ts",
 ], visibility = ["//tests/e2e:__pkg__"])
 

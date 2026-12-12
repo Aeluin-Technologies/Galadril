@@ -55,15 +55,10 @@ const summary = computed(() => {
     return conditions
       .map(
         (rule) =>
-          `${t(`pipeline.conditions.fields.${rule.field}`)} ${t(`pipeline.conditions.operators.${rule.operator}`)} ${rule.value || "…"}`,
+          `${rule.field === "body" ? t("pipeline.conditions.fields.body") : rule.field} ${t(`pipeline.conditions.operators.${rule.operator}`)} ${rule.value || "…"}`,
       )
       .join(` ${t("pipeline.chrome.and")} `);
-  if (props.data.stepType === "source")
-    return t(
-      props.data.config.source_kind === "email"
-        ? "pipeline.chrome.emailInput"
-        : "pipeline.chrome.recordInput",
-    );
+  if (props.data.stepType === "source") return t("pipeline.chrome.recordInput");
   if (props.data.stepType === "forward")
     return t("pipeline.chrome.unionSummary");
   return t(label.value);

@@ -17,36 +17,50 @@ import {
   indexingState,
   documentMentioned,
   conversationModel,
-  selectableSpecialist,
+  specialistTeamIdentity,
   modelDisplayName,
   latestWebSearchUsage,
 } from "../app/utils/pengolo.ts";
 import { required } from "./support.ts";
 
-test("the built-in email workflow does not become a redundant plugin specialist", () => {
-  const email = {
+test("registered specialists use the context declared by an unfamiliar plugin", () => {
+  const member = {
+    id: "agent-1",
     data: {
-      pluginId: "utils",
-      readOnly: true,
-      skillIds: ["utils.skill.email"],
+      pluginId: "field-notes",
+      skillIds: ["field-notes.skill.observe"],
     },
   };
-  assert.equal(selectableSpecialist(email), false);
-  assert.equal(
-    selectableSpecialist({ data: { ...email.data, readOnly: false } }),
-    true,
-  );
-  assert.equal(
-    selectableSpecialist({
-      data: { ...email.data, skillIds: ["utils.skill.other"] },
-    }),
-    true,
-  );
-  assert.equal(
-    selectableSpecialist({
-      data: { ...email.data, pluginId: "law", skillIds: ["law.skill.faits"] },
-    }),
-    true,
+  const context = {
+    id: "field-notes.private",
+    name: "Protected field notes",
+    aliases: [],
+    privacy: "pseudonymized",
+  };
+  const skill = {
+    id: "field-notes.skill.observe",
+    kind: "SKILL",
+    execution: "REGISTERED",
+    compatibility: { allowedModels: [], requires: [] },
+    executionProfile: {
+      requiresContext: context.id,
+      isolation: "standard",
+      contexts: [context],
+    },
+  };
+  assert.deepEqual(specialistTeamIdentity(member, [skill]), {
+    id: "plugin:field-notes:field-notes.private",
+    plugin: "Field-notes",
+    contextName: "Protected field notes",
+  });
+  assert.deepEqual(specialistTeamIdentity(member, []), {
+    id: "plugin:field-notes:default",
+    plugin: "Field-notes",
+    contextName: undefined,
+  });
+  assert.deepEqual(
+    specialistTeamIdentity({ ...member, data: { skillIds: [] } }, [skill]),
+    { id: "personal:agent-1" },
   );
 });
 

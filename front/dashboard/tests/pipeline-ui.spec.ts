@@ -951,6 +951,10 @@ test("email sources, business filters and template replies use readable plugin o
       stepType: "source",
       parametersSchemaJson: JSON.stringify({
         type: "object",
+        "x-galadril-condition-fields": {
+          version: 1,
+          fields: { recipient: "Recipient", subject: "Subject" },
+        },
         properties: {
           topic: { type: "string", default: "raw", "x-advanced": true },
           parser: { type: "string", default: "json", const: "json" },
@@ -1145,6 +1149,11 @@ test("email sources, business filters and template replies use readable plugin o
   await inspector
     .getByRole("button", { name: "Add condition", exact: true })
     .click();
+  await inspector
+    .getByRole("combobox", { name: "Field", exact: true })
+    .last()
+    .click();
+  await page.getByRole("option", { name: "Subject", exact: true }).click();
   await inspector
     .getByRole("textbox", { name: "Value", exact: true })
     .last()

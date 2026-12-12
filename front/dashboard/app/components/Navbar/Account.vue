@@ -14,6 +14,15 @@ onMounted(async () => {
     session.value = null;
   }
 });
+const { entries } = useNuxtApp().$extensionUi;
+const navigation = computed(() =>
+  entries.value.filter(
+    ({ entry }) =>
+      entry.route &&
+      !entry.route.includes(":") &&
+      ["navigation", "page"].includes(entry.kind),
+  ),
+);
 const dropdown = ref<HTMLDetailsElement>();
 const route = useRoute();
 function closeMenu() {
@@ -57,6 +66,15 @@ const initials = computed(() => accountInitials(session.value?.displayName));
       >
         <Cog6ToothIcon class="h-4 w-4 text-muted" />User settings
       </NuxtLink>
+      <NuxtLink
+        v-for="{ entry, key, release } in navigation"
+        :key="key"
+        :to="entry.route"
+        class="cds--side-nav__link ui-extension-link"
+        ><span class="ui-link-source"
+          >Plugin · <bdi>{{ release.capabilityId }}</bdi></span
+        ><bdi class="cds--side-nav__link-text">{{ entry.title }}</bdi></NuxtLink
+      >
       <template v-if="administrator">
         <NuxtLink
           to="/settings/sso"

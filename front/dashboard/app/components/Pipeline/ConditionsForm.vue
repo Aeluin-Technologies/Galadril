@@ -1,20 +1,60 @@
 <script setup lang="ts">
 import { PlusIcon, TrashIcon } from "@heroicons/vue/24/outline";
 import {
-  businessFields,
+  conditionField,
   conditionOperators,
   readConditions,
 } from "~/utils/pipeline-conditions";
 import type { BusinessCondition } from "~/utils/pipeline-conditions";
 import type { NodeConfig } from "~/utils/pipeline";
+import { parseParameters, type PluginBlock } from "~/utils/plugin-blocks";
 const config = defineModel<NodeConfig>({ required: true });
-const props = defineProps<{ mode: "route" | "filter" }>();
+const props = defineProps<{
+  mode: "route" | "filter";
+  sources: readonly PluginBlock[];
+}>();
 const { t } = useI18n();
 const rows = ref<BusinessCondition[]>(
   readConditions(config.value.params?.conditions),
 );
+const fields = computed(() => {
+  const options = new Map([["body", t("pipeline.conditions.fields.body")]]);
+  for (const source of props.sources) {
+    const declaration = parseParameters(source.parametersSchemaJson)[
+      "x-galadril-condition-fields"
+    ];
+    if (
+      !declaration ||
+      typeof declaration !== "object" ||
+      !("version" in declaration) ||
+      declaration.version !== 1 ||
+      !("fields" in declaration) ||
+      !declaration.fields ||
+      typeof declaration.fields !== "object" ||
+      Array.isArray(declaration.fields)
+    )
+      continue;
+    for (const [key, label] of Object.entries(declaration.fields).slice(
+      0,
+      64,
+    )) {
+      if (
+        conditionField(key) &&
+        typeof label === "string" &&
+        label.length <= 128 &&
+        !options.has(key)
+      )
+        options.set(key, label);
+    }
+  }
+  return Array.from(options, ([value, label]) => ({ value, label })).concat(
+    rows.value
+      .filter((row) => !options.has(row.field))
+      .map((row) => ({ value: row.field, label: row.field, disabled: true })),
+  );
+});
 if (!rows.value.length)
-  rows.value.push({ field: "subject", operator: "contains", value: "" });
+  rows.value.push({ field: "body", operator: "contains", value: "" });
 function sync() {
   config.value = {
     ...config.value,
@@ -38,8 +78,7 @@ function update(
   const row = rows.value[index];
   if (!row) return;
   if (part === "field") {
-    const field = businessFields.find((field) => field === value);
-    if (field) row.field = field;
+    if (fields.value.some((item) => item.value === value)) row.field = value;
   } else if (part === "operator") {
     const operator = conditionOperators.find((operator) => operator === value);
     if (operator) row.operator = operator;
@@ -62,12 +101,7 @@ onMounted(sync);
       <UiSelect
         :model-value="row.field"
         :label="$t('pipeline.conditions.field')"
-        :options="
-          businessFields.map((value) => ({
-            value,
-            label: t(`pipeline.conditions.fields.${value}`),
-          }))
-        "
+        :options="fields"
         @update:model-value="update(index, 'field', $event)"
       />
       <UiSelect
@@ -103,7 +137,7 @@ onMounted(sync);
       variant="secondary"
       :disabled="rows.length >= 16"
       @click="
-        rows.push({ field: 'subject', operator: 'contains', value: '' });
+        rows.push({ field: 'body', operator: 'contains', value: '' });
         sync();
       "
       ><template #leading><PlusIcon class="h-4 w-4" /></template

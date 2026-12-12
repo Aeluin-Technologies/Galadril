@@ -278,17 +278,24 @@ export interface AgentSkill {
   executionProfile?: ExecutionProfile;
 }
 
-/** Email assistance already belongs to the main chat's native tool loop. */
-export function selectableSpecialist(agent: {
-  data: { pluginId?: string | null; readOnly?: boolean; skillIds: string[] };
-}): boolean {
-  return !(
-    agent.data.readOnly &&
-    agent.data.pluginId === "utils" &&
-    agent.data.skillIds.length === 1 &&
-    agent.data.skillIds.includes("utils.skill.email")
-  );
-}
+/** Group registered specialists using their capability's execution context. */
+export const specialistTeamIdentity = (
+  agent: { id: string; data: { pluginId?: string | null; skillIds: string[] } },
+  catalog: readonly AgentSkill[],
+) => {
+  const plugin = agent.data.pluginId;
+  if (!plugin) return { id: `personal:${agent.id}` };
+
+  const profile = agent.data.skillIds
+    .map((id) => catalog.find((skill) => skill.id === id)?.executionProfile)
+    .find((candidate) => candidate?.requiresContext);
+  const context = profile?.requiresContext;
+  return {
+    id: `plugin:${plugin}:${context ?? "default"}`,
+    plugin: plugin.charAt(0).toUpperCase() + plugin.slice(1),
+    contextName: profile?.contexts.find((item) => item.id === context)?.name,
+  };
+};
 
 export function executionContexts(
   catalog: readonly AgentSkill[],

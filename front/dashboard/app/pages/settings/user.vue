@@ -17,24 +17,17 @@ const sections = computed(() => [
     description: t("personalization.navigation"),
   },
   {
-    id: "email",
-    label: t("userSettings.email"),
-    description: t("userSettings.emailDescription"),
-  },
-  {
     id: "oauth",
     label: t("userSettings.oauth"),
     description: t("userSettings.oauthDescription"),
   },
 ]);
 const activeSection = computed(() =>
-  route.hash === "#account"
-    ? "account"
-    : route.hash === "#personalization"
-      ? "personalization"
-      : route.hash === "#oauth"
-        ? "oauth"
-        : "email",
+  route.hash === "#personalization"
+    ? "personalization"
+    : route.hash === "#oauth"
+      ? "oauth"
+      : "account",
 );
 watch(activeSection, () => nextTick(() => panel.value?.scrollTo({ top: 0 })));
 useHead({
@@ -58,8 +51,7 @@ useHead({
           base="/settings/user"
         />
         <div :id="activeSection" class="min-w-0 flex-1 space-y-6">
-          <EmailWorkspace v-if="activeSection === 'email'" embedded />
-          <template v-else-if="activeSection === 'account'">
+          <template v-if="activeSection === 'account'">
             <AccountSettings />
             <HandwrittenSignatures />
           </template>

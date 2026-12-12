@@ -195,7 +195,7 @@ onBeforeUnmount(clear);
     <UiAlert v-if="error" tone="danger"
       >{{ error }}
       <UiButton variant="ghost" :action="load">{{
-        $t("email.retry")
+        $t("actions.retry")
       }}</UiButton></UiAlert
     >
     <img

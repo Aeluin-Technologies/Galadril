@@ -14,6 +14,10 @@ const fontRoots = ["@ibm/plex-sans", "@ibm/plex-mono"].map((name) =>
 );
 const environment: NodeJS.ProcessEnv = {
   ...process.env,
+  GALADRIL_TEST_UI_MANIFEST: resolve(
+    process.cwd(),
+    "../../plugins/utils/src/galadril_plugins/utils/plugin.json",
+  ),
   GALADRIL_UI_TEST_FONT_ROOTS: fontRoots.join(delimiter),
   GALADRIL_UI_TEST_SOURCE_ROOT: resolve(process.cwd(), ".."),
   NODE_PATH: [resolve(stage.path, "../node_modules"), process.env.NODE_PATH]

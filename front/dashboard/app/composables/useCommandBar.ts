@@ -21,7 +21,15 @@ import {
   ClockIcon,
   SparklesIcon,
   ChatBubbleLeftRightIcon,
+  Cog6ToothIcon,
 } from "@heroicons/vue/24/outline";
+
+const searchWords = (input: string) =>
+  input
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .match(/[\p{Letter}\p{Number}]+/gu) ?? [];
 
 export const useCommandBarLogic = (
   emit: (event: "select", item: SearchHit) => void,
@@ -31,6 +39,7 @@ export const useCommandBarLogic = (
   const isCommandOpen = useState<boolean>("global-command-bar", () => false);
   const { administrator, session } = useAccount();
   const route = useRoute();
+  const { entries: extensionEntries } = useNuxtApp().$extensionUi;
   const conversations = usePengoloSearch();
   const pengoloUi = usePengoloUi();
 
@@ -82,6 +91,43 @@ export const useCommandBarLogic = (
     uploadAction.value,
   ]);
 
+  /** Use the current session's authorized settings entries only. */
+  const extensionSettings = computed(() => {
+    const terms = searchWords(searchQuery.value);
+    if (!terms.length) return [];
+
+    const configure = t("marketplace.configure");
+    const configuration = t("marketplace.configuration");
+    return extensionEntries.value.flatMap(({ entry, release }) => {
+      if (entry.kind !== "settings") return [];
+      const { capabilityId, version } = release;
+      const keywords = searchWords(
+        `${capabilityId} ${entry.title} ${configure} ${configuration}`,
+      );
+      if (
+        !terms.every((term) => keywords.some((word) => word.startsWith(term)))
+      )
+        return [];
+
+      return {
+        label: `${configure} · ${entry.title}`,
+        description: capabilityId,
+        type: t("marketplace.plugin"),
+        icon: Cog6ToothIcon,
+        isStaticAction: true as const,
+        extensionRoute: {
+          path: "/marketplace",
+          query: {
+            view: "installations",
+            plugin: capabilityId,
+            version,
+            configure: entry.id,
+          },
+        },
+      };
+    });
+  });
+
   const visibleItems = computed(() => {
     const query = searchQuery.value.trim();
     if (!query) {
@@ -98,6 +144,7 @@ export const useCommandBarLogic = (
       upload.label.toLowerCase().includes(normalized) ||
       ["upload", "importer", "téléverser"].includes(normalized);
     return [
+      ...extensionSettings.value,
       ...shortcuts,
       ...(showUpload ? [upload] : []),
       ...conversations.search(query),
@@ -213,7 +260,13 @@ export const useCommandBarLogic = (
     }
 
     const selectionView = viewVersion;
-    if (searchQuery.value.trim()) {
+    if ("extensionRoute" in item) {
+      await navigateTo(item.extensionRoute);
+      if (selectionView === viewVersion) closeCommand();
+      return;
+    }
+
+    if (searchQuery.value.trim() && !extensionSettings.value.length) {
       pushQueryToHistory(searchQuery.value);
     }
 
