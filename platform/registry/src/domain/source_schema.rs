@@ -149,5 +149,5 @@ pub(crate) fn has_compiled_projection(node: &Value) -> bool {
 }
 
 #[cfg(test)]
-#[path = "source_schema_tests.rs"]
+#[path = "../../tests/unit/source_schema.rs"]
 mod tests;

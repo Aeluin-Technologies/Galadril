@@ -29,8 +29,8 @@ fn authoring_cannot_supply_a_compiled_schema_pin() -> Result<()> {
         "sources":[{"id":"meter", "topic":"raw", "schema_path":"reading.avsc"}],
         "pipeline":[]
     });
-    crate::authoring::validate_draft(&draft)?;
-    crate::composition::references(&draft)?;
+    crate::domain::authoring::validate_draft(&draft)?;
+    crate::domain::composition::references(&draft)?;
     let source = draft
         .pointer_mut("/sources/0")
         .and_then(Value::as_object_mut)
@@ -39,7 +39,7 @@ fn authoring_cannot_supply_a_compiled_schema_pin() -> Result<()> {
         SOURCE_SCHEMA_FIELD.to_owned(),
         serde_json::to_value(schema)?,
     );
-    assert!(crate::authoring::validate_draft(&draft).is_err());
-    assert!(crate::composition::references(&draft).is_err());
+    assert!(crate::domain::authoring::validate_draft(&draft).is_err());
+    assert!(crate::domain::composition::references(&draft).is_err());
     Ok(())
 }

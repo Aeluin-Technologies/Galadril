@@ -5,8 +5,8 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_test(
     name = "deployment_file_test",
-    srcs = ["src/deployment_file.rs", "tests/deployment_file.rs"],
-    crate_root = "tests/deployment_file.rs",
+    srcs = ["tests/deployment_file.rs"],
+    deps = [":registry"],
 )
 
 rust_test(
@@ -53,6 +53,18 @@ rust_test(
 )
 
 rust_test(
+    name = "gol_publication_test",
+    srcs = ["tests/gol_publication.rs", "tests/support/memory.rs"],
+    compile_data = ["//infrastructure/gol:configuration"],
+    crate_root = "tests/gol_publication.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry", "//platform/ontology/rust:ontology"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
     name = "gol_remote_test",
     size = "large",
     srcs = [
@@ -88,7 +100,7 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = ["tests/support/grpc_status.rs"],
+    compile_data = glob(["tests/unit/**/*.rs"]),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )
@@ -104,6 +116,12 @@ rust_test(
 )
 
 rust_test(
+    name = "hexagonal_boundaries_test",
+    srcs = ["tests/hexagonal_boundaries.rs"],
+    data = glob(["src/**/*.rs"]),
+)
+
+rust_test(
     name = "semantics_test",
     srcs = ["tests/semantics.rs"],
     deps = [":registry"] + all_crate_deps(
@@ -114,7 +132,10 @@ rust_test(
 
 filegroup(
     name = "plugin_boundary_sources",
-    srcs = ["src/authoring.rs", "src/gol_service.rs"],
+    srcs = glob(["src/application/gol/*.rs", "src/domain/gol/*.rs"]) + [
+        "src/domain/authoring.rs",
+        "src/domain/gol.rs",
+    ],
     visibility = ["//tests/architecture:__pkg__"],
 )
 
