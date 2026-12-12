@@ -18,9 +18,8 @@ use crate::application::usecases::uploads::UploadService;
 /// The context shared across all GraphQL resolvers.
 pub struct AppContext {
     pub gol: Arc<crate::application::usecases::gol::GolService>,
-    pub authorization:
-        Arc<dyn crate::application::usecases::authorization::Authorization>,
-    pub utils: Option<Arc<dyn crate::application::ports::email::EmailService>>,
+    pub extension:
+        Arc<crate::application::ports::extension::ExtensionServices>,
     pub user_id: String,
     pub tenant_id: String,
     pub authn_issuer: Option<String>,

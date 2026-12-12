@@ -8,16 +8,16 @@ fn evidence_queries_require_a_bounded_period_and_well_formed_filters()
 -> anyhow::Result<()> {
     use evidence::EvidenceFilter;
     let filter: EvidenceFilter = serde_json::from_value(
-        serde_json::json!({"fromMs":0,"untilMs":1000,"recipient":"Person@Example.org"}),
+        serde_json::json!({"fromMs":0,"untilMs":1000,"participant":"Person@Example.org"}),
     )?;
     assert_eq!(
-        filter.validated()?.fields().recipient.as_deref(),
+        filter.validated()?.fields().participant.as_deref(),
         Some("person@example.org")
     );
     for value in [
         serde_json::json!({"fromMs":1000,"untilMs":0}),
         serde_json::json!({"fromMs":-1,"untilMs":1000}),
-        serde_json::json!({"fromMs":0,"untilMs":1000,"sender":"a@example.org\nBcc:x@example.org"}),
+        serde_json::json!({"fromMs":0,"untilMs":1000,"originator":"a@example.org\nBcc:x@example.org"}),
         serde_json::json!({"fromMs":0,"untilMs":1000,"ontologyId":" "}),
     ] {
         assert!(
@@ -58,22 +58,22 @@ fn evidence_projection_retains_event_provenance_and_rank_status()
 fn evidence_filter_normalizes_an_owned_selector_in_its_existing_buffer()
 -> anyhow::Result<()> {
     let filter: evidence::EvidenceFilter = serde_json::from_value(
-        serde_json::json!({"fromMs":0,"untilMs":1000,"recipient":"  Person@Example.org  "}),
+        serde_json::json!({"fromMs":0,"untilMs":1000,"participant":"  Person@Example.org  "}),
     )?;
     let original_buffer = filter
-        .recipient
+        .participant
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("missing fixture address"))?
         .as_ptr();
 
     let validated = filter.validated()?;
-    let recipient = validated
+    let participant = validated
         .fields()
-        .recipient
+        .participant
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("missing validated address"))?;
-    assert_eq!(recipient, "person@example.org");
-    assert_eq!(recipient.as_ptr(), original_buffer);
+    assert_eq!(participant, "person@example.org");
+    assert_eq!(participant.as_ptr(), original_buffer);
     Ok(())
 }
 
@@ -83,9 +83,9 @@ fn validated_evidence_filter_preserves_the_cursor_scope_encoding()
     let normalized = serde_json::json!({
         "fromMs": 0,
         "untilMs": 1000,
-        "sender": null,
-        "recipient": "person@example.org",
-        "threadId": null,
+        "originator": null,
+        "participant": "person@example.org",
+        "correlationId": null,
         "documentId": "document-1",
         "ontologyId": null
     });
@@ -95,7 +95,7 @@ fn validated_evidence_filter_preserves_the_cursor_scope_encoding()
         serde_json::from_value(serde_json::json!({
             "fromMs": 0,
             "untilMs": 1000,
-            "recipient": "Person@Example.org",
+            "participant": "Person@Example.org",
             "documentId": " document-1 "
         }))?;
 

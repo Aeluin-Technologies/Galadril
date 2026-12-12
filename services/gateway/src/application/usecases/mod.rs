@@ -12,6 +12,7 @@ pub mod documents;
 pub mod evidence;
 pub(crate) mod executable_capabilities;
 pub mod explore;
+pub(crate) mod extension_frontend;
 pub mod general_access;
 pub mod gol;
 pub mod iam_admin;

@@ -1,4 +1,4 @@
-//! Bind a secondary mail source to the exact admitted trigger before transfer.
+//! Bind a secondary resource to the exact admitted trigger before transfer.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use super::super::receipts::{
 };
 use super::super::runtime::{
     AttachmentReceiverAction, AttachmentReceiverRequest, BeginEffects,
-    MailAttachmentRequest,
+    RelatedResourceRequest,
 };
 use super::{
     Dependency, DependencyAuthority, EffectBatch, GolService,
@@ -30,84 +30,90 @@ const RECEIVER_WINDOW_MS: i64 = 20_000;
 pub(super) struct AttachmentSource {
     pub dependency: Dependency,
     pub mime: String,
+    issuer: String,
 }
 
 #[derive(Deserialize)]
-struct MessageEnvelope {
-    metadata: MessageMetadata,
+struct ResourceEnvelope {
+    resource_links: ResourceLinks,
 }
 
 #[derive(Deserialize)]
-struct MessageMetadata {
-    source_kind: String,
-    account_id: String,
-    email_id: String,
-    attachments: Vec<AttachmentMetadata>,
+#[serde(deny_unknown_fields)]
+struct ResourceLinks {
+    version: u8,
+    primary_name: String,
+    secondary: Vec<SecondaryResource>,
 }
 
 #[derive(Deserialize)]
-struct AttachmentMetadata {
-    source_name: String,
-    content_type: String,
-    source_key: Option<String>,
-    source_sha256: Option<String>,
+#[serde(deny_unknown_fields)]
+struct SecondaryResource {
+    name: String,
+    media_type: String,
+    key: String,
+    sha256: String,
 }
 
-fn has_lower_hex(value: &str, size: usize) -> bool {
-    value.len() == size &&
-        value.bytes().all(|byte| {
-            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-        })
-}
-
-fn checked_mail_key(key: &str, tenant: &str, expected_name: &str) -> bool {
-    key.strip_prefix(&format!("{tenant}/raw/email/"))
-        .and_then(|suffix| suffix.split_once('/'))
-        .is_some_and(|(nonce, name)| {
+fn raw_identity<'a>(key: &'a str, tenant: &str) -> Result<(&'a str, &'a str)> {
+    let (group, tail) = key
+        .strip_prefix(&format!("{tenant}/raw/"))
+        .and_then(|tail| tail.split_once('/'))
+        .context(RuntimeError::Denied)?;
+    let (nonce, name) = tail.split_once('/').context(RuntimeError::Denied)?;
+    ensure!(
+        (1..=64).contains(&group.len()) &&
+            group.bytes().all(
+                |b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+            ) &&
             nonce.len() == 32 &&
-                nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) &&
-                name == expected_name
-        })
+            nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) &&
+            (1..=255).contains(&name.len()) &&
+            !name.starts_with('.') &&
+            !name.ends_with('.') &&
+            name.bytes().all(|b| b.is_ascii_alphanumeric() ||
+                matches!(b, b'_' | b'-' | b'.')),
+        RuntimeError::Denied
+    );
+    Ok((group, name))
 }
 
 fn attachment(
     trigger: &[u8],
     tenant: &str,
-    message_key: &str,
-    requested: &MailAttachmentRequest,
-) -> Result<AttachmentMetadata> {
-    let envelope: MessageEnvelope =
-        serde_json::from_slice(trigger).map_err(|_| RuntimeError::Denied)?;
-    let MessageMetadata {
-        source_kind,
-        account_id,
-        email_id,
-        attachments,
-    } = envelope.metadata;
+    primary_key: &str,
+    requested: &RelatedResourceRequest,
+) -> Result<SecondaryResource> {
+    let ResourceEnvelope {
+        resource_links: links,
+    } = serde_json::from_slice(trigger).map_err(|_| RuntimeError::Denied)?;
+    let (group, primary_name) = raw_identity(primary_key, tenant)?;
     ensure!(
-        source_kind == "email" &&
-            has_lower_hex(&account_id, 32) &&
-            has_lower_hex(&email_id, 32) &&
-            attachments.len() <= 32,
+        links.version == 1 &&
+            links.primary_name == primary_name &&
+            links.secondary.len() <= 32,
         RuntimeError::Denied
     );
-    let basename = format!("email-{account_id}-{email_id}");
-    ensure!(
-        checked_mail_key(message_key, tenant, &format!("{basename}.json")),
-        RuntimeError::Denied
-    );
-    let selected = attachments
+    let mut names = std::collections::BTreeSet::from([primary_name]);
+    for resource in &links.secondary {
+        let (source_group, name) = raw_identity(&resource.key, tenant)?;
+        ensure!(
+            group == source_group &&
+                name == resource.name &&
+                names.insert(name),
+            RuntimeError::Denied
+        );
+    }
+    let selected = links
+        .secondary
         .into_iter()
         .nth(requested.index)
         .context(RuntimeError::Denied)?;
-    let expected_name = format!("{basename}-attachment-{}", requested.index);
     ensure!(
-        selected.source_name == expected_name &&
-            selected.source_key.as_deref() ==
-                Some(requested.source_key.as_str()) &&
-            selected.source_sha256.as_deref() ==
-                Some(requested.sha256.as_str()) &&
-            checked_mail_key(&requested.source_key, tenant, &expected_name),
+        selected.key == requested.source_key &&
+            selected.sha256 == requested.sha256 &&
+            (1..=128).contains(&selected.media_type.len()) &&
+            selected.media_type.bytes().all(|b| b.is_ascii_graphic()),
         RuntimeError::Denied
     );
     Ok(selected)
@@ -118,6 +124,7 @@ fn check_ingress_origin(
     tenant: &str,
     owner: &str,
     raw_key: &str,
+    issuer: &str,
 ) -> Result<()> {
     let metadata = metadata.context(RuntimeError::Denied)?;
     let field = |key| metadata.get(key).map(String::as_str);
@@ -125,7 +132,8 @@ fn check_ingress_origin(
         field("tenant") == Some(tenant) &&
             field("owner") == Some(owner) &&
             field("authz-origin") == Some("gateway") &&
-            field("authz-issuer") == Some("service:utils") &&
+            issuer.starts_with("service:") &&
+            field("authz-issuer") == Some(issuer) &&
             field("authz-permission") == Some("ingest") &&
             field("authz-resource") ==
                 Some(format!("raw:{raw_key}").as_str()) &&
@@ -137,9 +145,9 @@ fn check_ingress_origin(
 }
 
 impl GolService {
-    pub(super) async fn admit_mail_attachment(
+    pub(super) async fn admit_related_resource(
         &self,
-        requested: &MailAttachmentRequest,
+        requested: &RelatedResourceRequest,
         batch: &mut EffectBatch<'_>,
     ) -> Result<AttachmentSource> {
         let backend = self.backend()?;
@@ -160,8 +168,16 @@ impl GolService {
             .strip_prefix("raw:")
             .context(RuntimeError::Denied)?;
 
+        let (group, _) = raw_identity(trigger_key, tenant)?;
+        let binding = backend
+            .profile
+            .related_resource_bindings
+            .get(&format!("{tenant}/{group}"))
+            .context(RuntimeError::Denied)?;
+        ensure!(binding.target == requested.symbol, RuntimeError::Denied);
+        let issuer = &binding.issuer;
         let floor =
-            ingress_floor(&backend.profile.ingress_floors, tenant, "email")
+            ingress_floor(&backend.profile.ingress_floors, tenant, group)
                 .context(RuntimeError::Denied)?
                 .join(&backend.profile.context_floor);
         let current = worker.admission.context.current_label()?;
@@ -185,7 +201,17 @@ impl GolService {
                 tenant,
                 owner,
                 trigger_key,
+                issuer,
             )?;
+            let marker = trigger
+                .metadata()
+                .and_then(|fields| fields.get("authz-gol-admission"))
+                .context(RuntimeError::Denied)?;
+            ensure!(
+                <[u8; 32]>::from(Sha256::digest(marker.as_bytes())) ==
+                    worker.source_marker,
+                RuntimeError::Denied
+            );
             ensure!(
                 trigger.e_tag() ==
                     Some(worker.admission.input.revision.as_ref()),
@@ -231,9 +257,10 @@ impl GolService {
                 tenant,
                 owner,
                 &requested.source_key,
+                issuer,
             )?;
             ensure!(
-                object.content_type() == Some(selected.content_type.as_str()),
+                object.content_type() == Some(selected.media_type.as_str()),
                 RuntimeError::Denied
             );
             let revision = object
@@ -242,7 +269,7 @@ impl GolService {
                 .context(RuntimeError::Denied)?
                 .to_owned();
 
-            Ok::<_, anyhow::Error>((revision, selected.content_type))
+            Ok::<_, anyhow::Error>((revision, selected.media_type))
         })
         .await
         .map_err(|_| RuntimeError::Unavailable)??;
@@ -285,14 +312,18 @@ impl GolService {
         )
         .await?;
         batch.rechecked = retained;
-        Ok(AttachmentSource { dependency, mime })
+        Ok(AttachmentSource {
+            dependency,
+            mime,
+            issuer: issuer.clone(),
+        })
     }
 
     /// Verifies actual bytes only after both pinned and current transfer
     /// policy.
-    pub(super) async fn verify_mail_attachment_bytes(
+    pub(super) async fn verify_related_resource_bytes(
         &self,
-        requested: &MailAttachmentRequest,
+        requested: &RelatedResourceRequest,
         actor: &super::Actor,
         source: &AttachmentSource,
     ) -> Result<()> {
@@ -312,6 +343,7 @@ impl GolService {
                 &actor.tenant,
                 &actor.subject_id,
                 &requested.source_key,
+                &source.issuer,
             )?;
             ensure!(
                 object.e_tag() == Some(source.dependency.revision.as_str()) &&
@@ -401,7 +433,7 @@ impl GolService {
         request: &BeginEffects,
     ) -> Result<()> {
         if let [effect] = request.effects.as_slice() &&
-            let Some(attachment) = &effect.mail_attachment
+            let Some(attachment) = &effect.related_resource
         {
             let backend = self.backend()?;
             ensure!(
@@ -436,7 +468,7 @@ impl GolService {
             anyhow::bail!(RuntimeError::Denied);
         };
         let requested = effect
-            .mail_attachment
+            .related_resource
             .as_ref()
             .context(RuntimeError::Denied)?;
         let receiver =
@@ -506,26 +538,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_attachment_requires_the_admitted_message_and_committed_bytes()
+    fn relation_requires_the_admitted_primary_and_committed_bytes()
     -> Result<()> {
-        let account = "a".repeat(32);
-        let mail = "b".repeat(32);
-        let message = format!("email-{account}-{mail}");
         let primary =
-            format!("tenant/raw/email/{}/{}.json", "c".repeat(32), message);
-        let attached = format!(
-            "tenant/raw/email/{}/{message}-attachment-0",
-            "d".repeat(32)
-        );
+            format!("tenant/raw/samples/{}/reading.json", "c".repeat(32));
+        let attached =
+            format!("tenant/raw/samples/{}/plot.pdf", "d".repeat(32));
         let digest = "f".repeat(64);
-        let envelope = json!({"metadata":{
-            "source_kind":"email", "account_id":account, "email_id": mail,
-            "attachments":[{
-                "source_name": format!("{message}-attachment-0"), "content_type":"application/pdf",
-                "source_key":attached, "source_sha256":digest,
+        let envelope = json!({"resource_links":{
+            "version": 1, "primary_name": "reading.json",
+            "secondary":[{
+                "name": "plot.pdf", "media_type":"application/pdf",
+                "key":attached, "sha256":digest,
             }]
         }});
-        let mut request = MailAttachmentRequest {
+        let mut request = RelatedResourceRequest {
+            symbol: "samples.files::Report".to_owned(),
             index: 0,
             source_key: attached,
             sha256: digest,
@@ -533,7 +561,7 @@ mod tests {
         };
         let body = serde_json::to_vec(&envelope)?;
         assert_eq!(
-            attachment(&body, "tenant", &primary, &request)?.content_type,
+            attachment(&body, "tenant", &primary, &request)?.media_type,
             "application/pdf"
         );
         assert!(attachment(&body, "other", &primary, &request).is_err());
@@ -547,16 +575,27 @@ mod tests {
             .is_err()
         );
 
+        for invalid in [
+            body.clone().into_iter().take(3).collect(),
+            serde_json::to_vec(
+                &json!({"resource_links":{"version":2, "primary_name":"reading.json", "secondary":[]}}),
+            )?,
+            serde_json::to_vec(&json!({"metadata":{"attachments":[]}}))?,
+        ] {
+            assert!(
+                attachment(&invalid, "tenant", &primary, &request).is_err()
+            );
+        }
         let mut legacy = envelope;
         let record = legacy
-            .get_mut("metadata")
-            .and_then(|metadata| metadata.get_mut("attachments"))
+            .get_mut("resource_links")
+            .and_then(|metadata| metadata.get_mut("secondary"))
             .and_then(serde_json::Value::as_array_mut)
             .and_then(|items| items.first_mut())
             .and_then(serde_json::Value::as_object_mut)
             .context("missing legacy fixture")?;
-        record.remove("source_key");
-        record.remove("source_sha256");
+        record.remove("key");
+        record.remove("sha256");
         assert!(
             attachment(
                 &serde_json::to_vec(&legacy)?,
@@ -580,38 +619,68 @@ mod tests {
     }
 
     #[test]
-    fn only_a_gateway_mail_bridge_finalization_proves_source_origin()
-    -> Result<()> {
-        let key = "test/raw/email/object";
+    fn only_the_configured_issuer_proves_source_origin() -> Result<()> {
+        let key = "test/raw/samples/object";
         let mutable = [
             ("tenant", "test"),
             ("owner", "owner"),
             ("authz-origin", "gateway"),
-            ("authz-issuer", "service:utils"),
+            ("authz-issuer", "service:collector"),
             ("authz-permission", "ingest"),
-            ("authz-resource", "raw:test/raw/email/object"),
+            ("authz-resource", "raw:test/raw/samples/object"),
             ("authz-gol-admission", "internal"),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
-        check_ingress_origin(Some(&mutable), "test", "owner", key)?;
+        check_ingress_origin(
+            Some(&mutable),
+            "test",
+            "owner",
+            key,
+            "service:collector",
+        )?;
         assert!(
-            check_ingress_origin(Some(&mutable), "other", "owner", key)
-                .is_err()
+            check_ingress_origin(
+                Some(&mutable),
+                "other",
+                "owner",
+                key,
+                "service:collector"
+            )
+            .is_err()
         );
         assert!(
-            check_ingress_origin(Some(&mutable), "test", "resource", key)
-                .is_err()
+            check_ingress_origin(
+                Some(&mutable),
+                "test",
+                "resource",
+                key,
+                "service:collector"
+            )
+            .is_err()
         );
         assert!(
-            check_ingress_origin(Some(&mutable), "test", "owner", "wrong")
-                .is_err()
+            check_ingress_origin(
+                Some(&mutable),
+                "test",
+                "owner",
+                "wrong",
+                "service:collector"
+            )
+            .is_err()
         );
         let mut wrong = mutable;
         wrong.insert("authz-issuer".into(), "generic-upload".into());
         assert!(
-            check_ingress_origin(Some(&wrong), "test", "owner", key).is_err()
+            check_ingress_origin(
+                Some(&wrong),
+                "test",
+                "owner",
+                key,
+                "service:collector"
+            )
+            .is_err()
         );
         Ok(())
     }

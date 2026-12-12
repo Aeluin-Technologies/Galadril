@@ -218,10 +218,12 @@ pub(super) enum EffectSubject<'a> {
     SourceTransfer,
 }
 
-/// Correlates a scoped transfer with a single attachment in the admitted mail.
+/// Correlates a scoped transfer with a single resource in the admitted
+/// primary.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct MailAttachmentRequest {
+pub(super) struct RelatedResourceRequest {
+    pub symbol: String,
     pub index: usize,
     pub source_key: String,
     pub sha256: String,
@@ -276,7 +278,7 @@ impl AttachmentReceiverRequest {
     }
 }
 
-impl MailAttachmentRequest {
+impl RelatedResourceRequest {
     fn validate(&self) -> Result<()> {
         ensure!(
             self.index < 32 &&
@@ -303,7 +305,7 @@ pub(crate) struct RequestedEffect {
     pub receipt: Option<String>,
     pub(super) handoff: Option<CommandHandoff>,
     pub(super) read_fields: Option<Vec<String>>,
-    pub(super) mail_attachment: Option<MailAttachmentRequest>,
+    pub(super) related_resource: Option<RelatedResourceRequest>,
 }
 
 impl RequestedEffect {
@@ -316,11 +318,11 @@ impl RequestedEffect {
             (None, _) => anyhow::bail!("GOL concrete instance is required"),
         };
 
-        if let Some(attachment) = &self.mail_attachment {
+        if let Some(attachment) = &self.related_resource {
             attachment.validate()?;
             ensure!(
                 matches!(subject, EffectSubject::SourceTransfer) &&
-                    self.target == "documents.attachments::Attachment" &&
+                    self.target == attachment.symbol &&
                     self.destination == "llm" &&
                     self.purpose == "extraction" &&
                     self.proposal.is_none() &&
@@ -367,7 +369,7 @@ impl RequestedEffect {
             self.proposal.is_none() &&
             self.receipt.is_none() &&
             self.read_fields.is_none() &&
-            self.mail_attachment.is_none()
+            self.related_resource.is_none()
     }
 
     /// Selects fields only after the caller treats the whole proposal as
@@ -450,7 +452,7 @@ impl BeginEffects {
         if authority != EffectAuthority::Worker &&
             self.effects
                 .iter()
-                .any(|effect| effect.mail_attachment.is_some())
+                .any(|effect| effect.related_resource.is_some())
         {
             return Err(RuntimeError::Denied.into());
         }
@@ -485,7 +487,7 @@ impl BeginEffects {
         if self
             .effects
             .iter()
-            .any(|effect| effect.mail_attachment.is_some())
+            .any(|effect| effect.related_resource.is_some())
         {
             let [effect] = self.effects.as_slice() else {
                 anyhow::bail!(RuntimeError::Invalid);
@@ -905,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn mail_attachment_requires_one_exact_transfer_without_discretionary_authority()
+    fn related_resource_requires_one_exact_transfer_without_discretionary_authority()
     -> Result<()> {
         let wire = json!({
             "tenantId": "tenant", "pipelineId": "pipeline",
@@ -913,10 +915,10 @@ mod tests {
             "sourceObjectId": "raw:tenant/raw/email/trigger", "admission": "admission",
             "contextId": "context", "generationId": "generation",
             "effects": [{
-                "operation": "transfer", "target": "documents.attachments::Attachment",
+                "operation": "transfer", "target": "samples.files::Report",
                 "destination": "llm", "purpose": "extraction",
-                "mailAttachment": {
-                    "index": 0, "sourceKey": "tenant/raw/email/attachment",
+                "relatedResource": {
+                    "symbol": "samples.files::Report", "index": 0, "sourceKey": "tenant/raw/email/attachment",
                     "sha256": "a".repeat(64),
                 }
             }]
@@ -932,9 +934,7 @@ mod tests {
         let (first, _) =
             accepted.effects.split_first().context("missing effect")?;
         assert!(first.subject().is_ok());
-        assert!(
-            !first.is_checkpoint_release("documents.attachments::Attachment")
-        );
+        assert!(!first.is_checkpoint_release("samples.files::Report"));
 
         for altered in [
             json!({"operation":"read"}),
@@ -945,8 +945,8 @@ mod tests {
             json!({"proposal":{"private":"field"}}),
             json!({"receipt":"extraneous-proof"}),
             json!({"readFields":["name"]}),
-            json!({"mailAttachment":{"index":32,"sourceKey":"invalid","sha256":"a".repeat(64)}}),
-            json!({"mailAttachment":{"index":1,"sourceKey":"invalid","sha256":"z".repeat(64)}}),
+            json!({"relatedResource":{"symbol":"samples.files::Report","index":32,"sourceKey":"invalid","sha256":"a".repeat(64)}}),
+            json!({"relatedResource":{"symbol":"samples.files::Report","index":1,"sourceKey":"invalid","sha256":"z".repeat(64)}}),
         ] {
             let mut effect = wire
                 .get("effects")

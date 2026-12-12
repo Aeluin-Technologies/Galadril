@@ -62,15 +62,15 @@ impl SearchStore for PgSearchStore {
             ) p ON TRUE
             WHERE e.tenant_id=$1 AND e.event_time>=to_timestamp($2::double precision/1000)
               AND e.event_time<to_timestamp($3::double precision/1000)
-              AND ($4::text IS NULL OR lower(COALESCE(p.metadata,e.properties->'source_metadata')->>'sender')=$4)
-              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(COALESCE(p.metadata,e.properties->'source_metadata')->'recipients','[]'::jsonb)) address WHERE lower(address)=$5))
-              AND ($6::text IS NULL OR COALESCE(p.metadata,e.properties->'source_metadata')->>'thread_id'=$6)
+              AND ($4::text IS NULL OR lower(COALESCE(p.metadata,e.properties->'source_metadata')->>'originator')=$4)
+              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(COALESCE(p.metadata,e.properties->'source_metadata')->'participants','[]'::jsonb)) address WHERE lower(address)=$5))
+              AND ($6::text IS NULL OR COALESCE(p.metadata,e.properties->'source_metadata')->>'correlation_id'=$6)
               AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.properties->'document_evidence','[]'::jsonb)) doc WHERE doc->>'source_id'=$7))
               AND ($8::text IS NULL OR e.properties->>'ontology_id'=$8)
               AND ($9::text IS NULL OR (p.unit_id IS NOT NULL AND (search_text_matches(p.text,$9) OR search_text_matches(p.metadata::text,$9))))
             ORDER BY e.event_time,e.event_id,p.unit_id
             LIMIT $10 OFFSET $11
-        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.sender).bind(&filter.recipient).bind(&filter.thread_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
+        "#).bind(tenant).bind(filter.from_ms).bind(filter.until_ms).bind(&filter.originator).bind(&filter.participant).bind(&filter.correlation_id).bind(&filter.document_id).bind(&filter.ontology_id).bind(query).bind(Self::clamp_limit(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await.context("Evidence candidates unavailable")?;
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
             let metadata: Value = row.try_get("metadata")?;
@@ -80,7 +80,7 @@ impl SearchStore for PgSearchStore {
                 event_time_ms: Self::to_ms(row.try_get("event_time")?),
                 unit_id: row.try_get("unit_id")?,
                 title: metadata
-                    .get("subject")
+                    .get("title")
                     .or_else(|| metadata.get("name"))
                     .and_then(Value::as_str)
                     .unwrap_or("Document")
@@ -495,10 +495,10 @@ mod evidence_tests {
             ("tenant_a", "event-2", 2000),
             ("tenant_b", "hidden", 1000),
         ] {
-            sqlx::query("INSERT INTO eskg_events VALUES($1,$2,'mail',to_timestamp($3::double precision/1000),$4)").bind(tenant).bind(event).bind(at).bind(serde_json::json!({"record_id":"mail-1","source_metadata":{"subject":"Examens","sender":"alice@example.org","recipients":["Bob@Example.org"],"thread_id":"thread"},"ontology_id":"legal","document_evidence":[{"source_id":"a".repeat(32),"checksum":"b".repeat(64)}]})).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO eskg_events VALUES($1,$2,'mail',to_timestamp($3::double precision/1000),$4)").bind(tenant).bind(event).bind(at).bind(serde_json::json!({"record_id":"mail-1","source_metadata":{"title":"Examens","originator":"alice@example.org","participants":["Bob@Example.org"],"correlation_id":"thread"},"ontology_id":"legal","document_evidence":[{"source_id":"a".repeat(32),"checksum":"b".repeat(64)}]})).execute(&mut *tx).await?;
         }
         for unit in ["a".repeat(64), "b".repeat(64)] {
-            sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id) VALUES('tenant_a','mail-1',$1,'event-1',to_timestamp(1),$2,'Examens', $3,'[]',$2,ARRAY[0.1::real],'mail',$2)").bind(unit).bind("c".repeat(64)).bind(serde_json::json!({"subject":"Examens","sender":"alice@example.org","recipients":["Bob@Example.org"],"thread_id":"thread"})).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id) VALUES('tenant_a','mail-1',$1,'event-1',to_timestamp(1),$2,'Examens', $3,'[]',$2,ARRAY[0.1::real],'mail',$2)").bind(unit).bind("c".repeat(64)).bind(serde_json::json!({"title":"Examens","originator":"alice@example.org","participants":["Bob@Example.org"],"correlation_id":"thread"})).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         let store = PgSearchStore::new(database.clone());
@@ -534,9 +534,9 @@ mod evidence_tests {
         let filter = EvidenceFilter {
             from_ms: 1000,
             until_ms: 2000,
-            sender: Some("alice@example.org".into()),
-            recipient: Some("bob@example.org".into()),
-            thread_id: Some("thread".into()),
+            originator: Some("alice@example.org".into()),
+            participant: Some("bob@example.org".into()),
+            correlation_id: Some("thread".into()),
             document_id: Some("a".repeat(32)),
             ontology_id: Some("legal".into()),
         };
@@ -555,7 +555,7 @@ mod evidence_tests {
             .await?;
         anyhow::ensure!(search.len() == 2);
         let mut other = filter;
-        other.sender = Some("other@example.org".into());
+        other.originator = Some("other@example.org".into());
         anyhow::ensure!(
             store
                 .evidence_page("tenant_a", &other.validated()?, None, 0, 20)

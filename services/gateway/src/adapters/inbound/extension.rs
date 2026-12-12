@@ -1,4 +1,5 @@
-//! Background mail work rechecks the live canonical identity before effects.
+//! Background extension work rechecks the live canonical identity before
+//! effects.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::adapters::inbound::graphql::server::GatewayServices;
-use crate::application::ports::email::EmailService;
+use crate::application::ports::extension::{
+    ExtensionService, ExtensionServices, ServiceBinding,
+};
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
@@ -25,7 +28,7 @@ use crate::domain::validate_tenant_id;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MailActor {
+pub struct CallbackActor {
     tenant: String,
     user: String,
     #[serde(default)]
@@ -33,11 +36,11 @@ pub struct MailActor {
     #[serde(default)]
     revision_id: Option<String>,
     #[serde(default)]
-    account_id: Option<String>,
+    resource_id: Option<String>,
 }
 
 fn supplied_bridge_key(headers: &HeaderMap) -> Option<&str> {
-    let mut values = headers.get_all("x-utils-key").iter();
+    let mut values = headers.get_all("x-extension-key").iter();
     let value = values.next()?;
     if values.next().is_some() {
         return None;
@@ -46,27 +49,27 @@ fn supplied_bridge_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// Tenant and user borrowed from a callback after live bridge authorization.
-struct AuthorizedMailPrincipal<'a> {
+struct AuthorizedPrincipal<'a> {
     tenant: &'a str,
     user: &'a str,
 }
 
-struct MailCallbackAuthority<'a> {
-    bridge: Option<&'a dyn EmailService>,
+struct CallbackAuthority<'a> {
+    bridges: &'a ExtensionServices,
     identity: &'a IdentityService,
     authorization: &'a dyn Authorization,
 }
 
 #[derive(Serialize)]
-struct MailboxPublication {
+struct Publication {
     pipeline_id: String,
     revision_id: String,
 }
 
-impl<'a> From<&'a GatewayServices> for MailCallbackAuthority<'a> {
+impl<'a> From<&'a GatewayServices> for CallbackAuthority<'a> {
     fn from(services: &'a GatewayServices) -> Self {
         Self {
-            bridge: services.utils.as_deref(),
+            bridges: &services.extension,
             identity: &services.identity,
             authorization: services.authorization.as_ref(),
         }
@@ -76,25 +79,29 @@ impl<'a> From<&'a GatewayServices> for MailCallbackAuthority<'a> {
 /// Rechecks the private bridge credential and the actor's current tenant
 /// access.
 async fn authorize_actor<'a>(
-    bridge: Option<&dyn EmailService>,
+    bridge: Option<&dyn ExtensionService>,
     identity: &IdentityService,
     authorization: &dyn Authorization,
     headers: &HeaderMap,
     tenant: &'a str,
     user: &'a str,
-) -> Result<AuthorizedMailPrincipal<'a>, (StatusCode, &'static str)> {
+) -> Result<AuthorizedPrincipal<'a>, (StatusCode, &'static str)> {
     const DENIED: (StatusCode, &str) =
-        (StatusCode::FORBIDDEN, "Mail identity unavailable");
+        (StatusCode::FORBIDDEN, "Extension identity unavailable");
 
-    let valid = bridge
-        .zip(supplied_bridge_key(headers))
-        .is_some_and(|(client, key)| client.authenticates(key));
+    let valid = bridge.zip(supplied_bridge_key(headers)).is_some_and(
+        |(client, key)| {
+            client.authenticates(key) &&
+                client.binding().represents(tenant, user)
+        },
+    );
     if !valid {
         return Err(DENIED);
     }
 
     let canonical = validate_tenant_id(tenant).map_err(|_| DENIED)?;
-    // Keep the exact identifier accepted by the Utils Principal wire contract.
+    // Keep the exact identifier accepted by the extension principal wire
+    // contract.
     if canonical != tenant ||
         user.is_empty() ||
         user.len() > 256 ||
@@ -124,10 +131,56 @@ async fn authorize_actor<'a>(
     if !permitted {
         return Err(DENIED);
     }
-    Ok(AuthorizedMailPrincipal {
+    Ok(AuthorizedPrincipal {
         tenant: canonical,
         user,
     })
+}
+
+/// Resolve the exact, currently active tenant release on every request.
+pub(crate) async fn active_schema(
+    pipelines: &PipelineService,
+    binding: &ServiceBinding,
+    tenant: &str,
+    user: &str,
+) -> Result<Value, (StatusCode, &'static str)> {
+    if !binding.serves(tenant) {
+        return Err((StatusCode::FORBIDDEN, "Extension identity unavailable"));
+    }
+    pipelines
+        .require_active_callback_source(
+            tenant,
+            &binding.capability,
+            &binding.version,
+        )
+        .await
+        .map_err(|_| (StatusCode::FORBIDDEN, "Extension not active"))?;
+    let catalog =
+        pipelines.capabilities(tenant, user).await.map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Pipeline capability inventory unavailable",
+            )
+        })?;
+    catalog
+        .capabilities
+        .into_iter()
+        .find(|item| {
+            item.id == binding.capability &&
+                item.plugin_version.as_deref() ==
+                    Some(binding.version.as_str()) &&
+                item.execution == CapabilityExecution::Registered &&
+                item.parameters_schema
+                    .pointer("/x-galadril-resource-binding/version")
+                    .and_then(Value::as_u64) ==
+                    Some(1) &&
+                item.parameters_schema
+                    .pointer("/x-galadril-resource-binding/resource")
+                    .and_then(Value::as_str) ==
+                    Some(binding.resource.as_str())
+        })
+        .map(|item| item.parameters_schema)
+        .ok_or((StatusCode::FORBIDDEN, "Extension not active"))
 }
 
 fn callback_query_context() -> QueryContext {
@@ -138,20 +191,21 @@ fn callback_query_context() -> QueryContext {
     }
 }
 
-/// Returns mailbox policies or verifies a pinned, published pipeline revision.
+/// Returns resource policies or verifies a pinned, published pipeline
+/// revision.
 ///
-/// Mailbox discovery rechecks the current publication after matching the
+/// Resource discovery rechecks the current publication after matching the
 /// immutable definition. A replaced or retired revision is omitted.
 ///
 /// # Errors
 ///
 /// Denies requests without a canonical, active tenant principal or current
-/// pipeline authority. Rejects malformed mailbox IDs and reports unavailable
+/// pipeline authority. Rejects malformed resource IDs and reports unavailable
 /// policy dependencies.
 pub async fn authorize(
     Extension(services): Extension<Arc<GatewayServices>>,
     headers: HeaderMap,
-    Json(actor): Json<MailActor>,
+    Json(actor): Json<CallbackActor>,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
     authorize_request(
         services.as_ref().into(),
@@ -163,13 +217,15 @@ pub async fn authorize(
 }
 
 async fn authorize_request(
-    authority: MailCallbackAuthority<'_>,
+    authority: CallbackAuthority<'_>,
     pipelines: &PipelineService,
     headers: &HeaderMap,
-    actor: &MailActor,
+    actor: &CallbackActor,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
+    let bridge = supplied_bridge_key(headers)
+        .and_then(|key| authority.bridges.by_credential(key));
     let principal = authorize_actor(
-        authority.bridge,
+        bridge,
         authority.identity,
         authority.authorization,
         headers,
@@ -178,11 +234,19 @@ async fn authorize_request(
     )
     .await?;
 
-    if let Some(account) = &actor.account_id {
-        if account.len() != 32 ||
-            !account.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let binding = bridge
+        .ok_or((StatusCode::FORBIDDEN, "Extension unavailable"))?
+        .binding();
+    let schema =
+        active_schema(pipelines, binding, principal.tenant, principal.user)
+            .await?;
+    if let Some(account) = &actor.resource_id {
+        if !(1..=128).contains(&account.len()) ||
+            !account.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+            })
         {
-            return Err((StatusCode::BAD_REQUEST, "Invalid mailbox"));
+            return Err((StatusCode::BAD_REQUEST, "Invalid resource"));
         }
         let context = callback_query_context();
         let candidates = pipelines
@@ -191,31 +255,13 @@ async fn authorize_request(
             .map_err(|_| {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Mail pipelines unavailable",
+                    "Extension pipelines unavailable",
                 )
             })?;
-        let catalog = pipelines
-            .capabilities(principal.tenant, principal.user)
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Pipeline capability inventory unavailable",
-                )
-            })?;
-        let registered: HashMap<_, _> = catalog
-            .capabilities
-            .iter()
-            .filter(|item| item.execution == CapabilityExecution::Registered)
-            .map(|item| (item.id.as_str(), item))
-            .collect();
         let resolve = |id: &str, version: Option<&str>| {
-            let capability = registered.get(id).copied()?;
-            version
-                .is_none_or(|version| {
-                    capability.plugin_version.as_deref() == Some(version)
-                })
-                .then_some(&capability.parameters_schema)
+            (id == binding.capability &&
+                version == Some(binding.version.as_str()))
+            .then_some(&schema)
         };
         let mut publications = Vec::new();
         for candidate in candidates {
@@ -250,7 +296,7 @@ async fn authorize_request(
                 .map_err(|_| {
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Mail authorization unavailable",
+                        "Extension authorization unavailable",
                     )
                 })?
             {
@@ -268,18 +314,18 @@ async fn authorize_request(
                 .map_err(|_| {
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Mail pipeline unavailable",
+                        "Extension pipeline unavailable",
                     )
                 })?;
             if pinned.is_some_and(|pinned| {
                 super::resource_policy::selects(
                     &pinned.definition,
-                    "mailbox",
+                    &binding.resource,
                     account,
                     resolve,
                 )
             }) {
-                publications.push(MailboxPublication {
+                publications.push(Publication {
                     pipeline_id: candidate.pipeline_id,
                     revision_id: revision,
                 });
@@ -288,7 +334,7 @@ async fn authorize_request(
         if actor.pipeline_id.is_some() && publications.len() > 1 {
             return Err((
                 StatusCode::FORBIDDEN,
-                "Deployed mailbox configuration unavailable",
+                "Deployed resource configuration unavailable",
             ));
         }
         if !publications.is_empty() {
@@ -300,7 +346,7 @@ async fn authorize_request(
                 .map_err(|_| {
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Mail pipelines unavailable",
+                        "Extension pipelines unavailable",
                     )
                 })?;
             let published: HashMap<_, _> = current
@@ -331,7 +377,7 @@ async fn authorize_request(
                 )
                 .await
                 .map_err(|_| {
-                    (StatusCode::FORBIDDEN, "Mail pipeline unavailable")
+                    (StatusCode::FORBIDDEN, "Extension pipeline unavailable")
                 })?;
             let published_revision =
                 definition.as_ref().and_then(|definition| {
@@ -340,7 +386,7 @@ async fn authorize_request(
             if published_revision != Some(revision.as_str()) {
                 return Err((
                     StatusCode::FORBIDDEN,
-                    "Mail pipeline unavailable",
+                    "Extension pipeline unavailable",
                 ));
             }
 
@@ -356,17 +402,22 @@ async fn authorize_request(
                 )
                 .await
                 .map_err(|_| {
-                    (StatusCode::FORBIDDEN, "Mail pipeline unavailable")
+                    (StatusCode::FORBIDDEN, "Extension pipeline unavailable")
                 })?;
             if !permitted {
                 return Err((
                     StatusCode::FORBIDDEN,
-                    "Mail pipeline unavailable",
+                    "Extension pipeline unavailable",
                 ));
             }
         },
         (None, None) => {},
-        _ => return Err((StatusCode::FORBIDDEN, "Mail pipeline unavailable")),
+        _ => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Extension pipeline unavailable",
+            ));
+        },
     }
     Ok(Json(json!({"active": true})))
 }
@@ -389,38 +440,34 @@ enum IngestionOperation {
     Complete,
 }
 
-enum MailIngestion<'a> {
+enum Ingestion<'a> {
     Stage,
     Complete(UploadDestination<'a>),
 }
 
 impl IngestionRequest {
     // Validate after bridge authorization to keep input failures private.
-    fn command(
-        &self,
-    ) -> Result<MailIngestion<'_>, (StatusCode, &'static str)> {
+    fn command(&self) -> Result<Ingestion<'_>, (StatusCode, &'static str)> {
         match (
             &self.operation,
             self.staging.as_deref(),
             self.name.as_deref(),
         ) {
-            (IngestionOperation::Stage, None, None) => {
-                Ok(MailIngestion::Stage)
-            },
+            (IngestionOperation::Stage, None, None) => Ok(Ingestion::Stage),
             (
                 IngestionOperation::Complete,
                 Some(staging_key),
                 Some(target_name),
             ) if staging_key.len() <= 2048 && target_name.len() <= 255 => {
-                Ok(MailIngestion::Complete(UploadDestination {
+                Ok(Ingestion::Complete(UploadDestination {
                     staging_key,
                     target_name,
-                    group_id: Some("email"),
+                    group_id: Some(&self.group),
                 }))
             },
             _ => Err((
                 StatusCode::BAD_REQUEST,
-                "Invalid mail ingestion request",
+                "Invalid extension ingestion request",
             )),
         }
     }
@@ -440,6 +487,7 @@ pub async fn ingest(
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
     ingest_request(
         services.as_ref().into(),
+        &services.pipelines,
         &services.uploads,
         &headers,
         &input,
@@ -448,13 +496,16 @@ pub async fn ingest(
 }
 
 async fn ingest_request(
-    authority: MailCallbackAuthority<'_>,
+    authority: CallbackAuthority<'_>,
+    pipelines: &PipelineService,
     uploads: &UploadService,
     headers: &HeaderMap,
     input: &IngestionRequest,
 ) -> Result<Json<Value>, (StatusCode, &'static str)> {
+    let bridge = supplied_bridge_key(headers)
+        .and_then(|key| authority.bridges.by_credential(key));
     let principal = authorize_actor(
-        authority.bridge,
+        bridge,
         authority.identity,
         authority.authorization,
         headers,
@@ -463,30 +514,38 @@ async fn ingest_request(
     )
     .await?;
 
-    if input.group != "email" {
-        return Err((StatusCode::FORBIDDEN, "Mail ingestion unavailable"));
+    let binding = bridge
+        .ok_or((StatusCode::FORBIDDEN, "Extension unavailable"))?
+        .binding();
+    active_schema(pipelines, binding, principal.tenant, principal.user)
+        .await?;
+    if input.group != binding.group {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Extension ingestion unavailable",
+        ));
     }
 
     let command = input.command()?;
     let context = callback_query_context();
     let result = match command {
-        MailIngestion::Stage => uploads
-            .request_staging_upload(principal.tenant, principal.user, &context, Some("email"))
+        Ingestion::Stage => uploads
+            .request_staging_upload(principal.tenant, principal.user, &context, Some(&binding.group))
             .await
             .map(|staging| json!({"data":{"requestStagingUpload":{"uploadUrl":staging.upload_url,"stagingKey":staging.staging_key}}})),
-        MailIngestion::Complete(destination) => uploads
-            .complete_upload(principal.tenant, principal.user, "service:utils", &context, destination)
+        Ingestion::Complete(destination) => uploads
+            .complete_upload(principal.tenant, principal.user, &binding.issuer, &context, destination)
             .await
             .map(|key| json!({"data":{"completeUpload":key}})),
     };
     result.map(Json).map_err(|_| {
-        tracing::warn!(event.name = "utils.ingestion.refused");
-        (StatusCode::FORBIDDEN, "Mail ingestion unavailable")
+        tracing::warn!(event.name = "extension.ingestion.refused");
+        (StatusCode::FORBIDDEN, "Extension ingestion unavailable")
     })
 }
 
 #[cfg(test)]
-#[path = "utils_http_tests.rs"]
+#[path = "extension_http_tests.rs"]
 mod http_tests;
 
 #[cfg(test)]
@@ -500,14 +559,14 @@ mod tests {
         let mut headers = HeaderMap::new();
         assert_eq!(supplied_bridge_key(&headers), None);
 
-        headers.insert("x-utils-key", HeaderValue::from_static("fixture"));
+        headers.insert("x-extension-key", HeaderValue::from_static("fixture"));
         assert_eq!(supplied_bridge_key(&headers), Some("fixture"));
 
-        headers.append("x-utils-key", HeaderValue::from_static("fixture"));
+        headers.append("x-extension-key", HeaderValue::from_static("fixture"));
         assert_eq!(supplied_bridge_key(&headers), None);
 
-        headers.remove("x-utils-key");
-        headers.insert("x-utils-key", HeaderValue::from_bytes(&[0x80])?);
+        headers.remove("x-extension-key");
+        headers.insert("x-extension-key", HeaderValue::from_bytes(&[0x80])?);
         assert_eq!(supplied_bridge_key(&headers), None);
         Ok(())
     }
@@ -515,18 +574,18 @@ mod tests {
     #[test]
     fn ingestion_commands_require_the_fields_for_the_requested_operation()
     -> anyhow::Result<()> {
-        use super::{IngestionRequest, MailIngestion, json};
+        use super::{Ingestion, IngestionRequest, json};
 
         for (fields, valid) in [
             (json!({"operation":"stage"}), true),
-            (json!({"operation":"stage","name":"mail.eml"}), false),
+            (json!({"operation":"stage","name":"record.dat"}), false),
             (json!({"operation":"complete","staging":"staged"}), false),
             (
-                json!({"operation":"complete","staging":"staged","name":"mail.eml"}),
+                json!({"operation":"complete","staging":"staged","name":"record.dat"}),
                 true,
             ),
             (
-                json!({"operation":"complete","staging":"x".repeat(2049),"name":"mail.eml"}),
+                json!({"operation":"complete","staging":"x".repeat(2049),"name":"record.dat"}),
                 false,
             ),
             (
@@ -535,7 +594,7 @@ mod tests {
             ),
         ] {
             let mut input =
-                json!({"tenant":"tenant","user":"user","group":"email"});
+                json!({"tenant":"tenant","user":"user","group":"samples"});
             let (Some(input_fields), Some(command_fields)) =
                 (input.as_object_mut(), fields.as_object())
             else {
@@ -546,27 +605,28 @@ mod tests {
             let request: IngestionRequest = serde_json::from_value(input)?;
             let command = request.command();
             assert_eq!(command.is_ok(), valid);
-            if let Ok(MailIngestion::Complete(destination)) = command {
+            if let Ok(Ingestion::Complete(destination)) = command {
                 assert_eq!(destination.staging_key, "staged");
-                assert_eq!(destination.target_name, "mail.eml");
-                assert_eq!(destination.group_id, Some("email"));
+                assert_eq!(destination.target_name, "record.dat");
+                assert_eq!(destination.group_id, Some("samples"));
             }
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn mail_callback_requires_the_bridge_key_and_live_tenant_access()
+    async fn extension_callback_requires_the_bridge_key_and_live_tenant_access()
     -> anyhow::Result<()> {
-        use crate::adapters::outbound::utils::UtilsClient;
+        use crate::adapters::outbound::extension::ExtensionClient;
         use crate::application::test_support::{
             AuthorizationDecision, TestAuthorization, identity,
         };
 
         let key = "a".repeat(32);
-        let bridge = UtilsClient::new(
+        let bridge = ExtensionClient::fixture_for(
             "http://127.0.0.1",
             secrecy::SecretString::from(key.clone()),
+            r#"{"tenant":"tenant","user":"user"}"#,
         )?;
         let mut headers = HeaderMap::new();
         let long_tenant = "t".repeat(65);
@@ -575,6 +635,8 @@ mod tests {
         let allowed_decision = AuthorizationDecision::Allow;
         for (credential, tenant, user, active, decision, allowed) in [
             ("bad", "tenant", "user", true, allowed_decision, false),
+            (valid_key, "other", "user", true, allowed_decision, false),
+            (valid_key, "tenant", "other", true, allowed_decision, false),
             (
                 valid_key,
                 long_tenant.as_str(),
@@ -610,7 +672,8 @@ mod tests {
             ),
             (valid_key, "tenant", "user", true, allowed_decision, true),
         ] {
-            headers.insert("x-utils-key", HeaderValue::from_str(credential)?);
+            headers
+                .insert("x-extension-key", HeaderValue::from_str(credential)?);
             let auth = TestAuthorization::new(decision);
             let identity = identity(active);
             let result = authorize_actor(
@@ -628,7 +691,10 @@ mod tests {
                 if allowed {
                     Ok((tenant, user))
                 } else {
-                    Err((StatusCode::FORBIDDEN, "Mail identity unavailable"))
+                    Err((
+                        StatusCode::FORBIDDEN,
+                        "Extension identity unavailable",
+                    ))
                 }
             );
         }
@@ -636,20 +702,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mail_callback_rejects_noncanonical_principals()
+    async fn extension_callback_rejects_noncanonical_principals()
     -> anyhow::Result<()> {
-        use crate::adapters::outbound::utils::UtilsClient;
+        use crate::adapters::outbound::extension::ExtensionClient;
         use crate::application::test_support::{
             AuthorizationDecision, TestAuthorization, identity,
         };
 
         let key = "a".repeat(32);
-        let bridge = UtilsClient::new(
+        let bridge = ExtensionClient::fixture_for(
             "http://127.0.0.1",
             secrecy::SecretString::from(key.clone()),
+            r#"{"tenant":"tenant","user":"service:user_name@fixture.example"}"#,
         )?;
         let mut headers = HeaderMap::new();
-        headers.insert("x-utils-key", HeaderValue::from_str(&key)?);
+        headers.insert("x-extension-key", HeaderValue::from_str(&key)?);
         let identity = identity(true);
         let authorization =
             TestAuthorization::new(AuthorizationDecision::Allow);

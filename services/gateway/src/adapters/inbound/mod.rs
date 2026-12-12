@@ -5,6 +5,7 @@ pub mod document_compiler;
 #[forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 pub mod gol;
 // Juniper's generated GraphQL methods set their own documentation lint levels.
+pub mod extension;
 pub mod graphql;
 pub(crate) mod lifecycle;
 #[forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -12,7 +13,6 @@ pub mod mcp_tools;
 pub mod pengolo;
 mod resource_policy;
 pub mod sso;
-pub mod utils;
 
 /// Returns one unambiguous callback credential borrowed from the request.
 fn callback_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {

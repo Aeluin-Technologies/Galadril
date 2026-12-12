@@ -82,7 +82,8 @@ pub struct GatewayServices {
     pub gol: Arc<crate::application::usecases::gol::GolService>,
     pub authorization:
         Arc<dyn crate::application::usecases::authorization::Authorization>,
-    pub utils: Option<Arc<dyn crate::application::ports::email::EmailService>>,
+    pub extension:
+        Arc<crate::application::ports::extension::ExtensionServices>,
     pub chat_tools: Arc<crate::application::usecases::chat_tools::ChatTools>,
     pub identity: Arc<IdentityService>,
     pub iam_admin: Arc<IamAdminService>,
@@ -167,12 +168,12 @@ pub fn create_router(
         .layer(Extension(Arc::clone(&services.chat_tools)))
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route(
-            "/internal/utils/ingestion",
-            post(crate::adapters::inbound::utils::ingest),
+            "/internal/extensions/v1/ingestion",
+            post(crate::adapters::inbound::extension::ingest),
         )
         .route(
-            "/internal/utils/authorize",
-            post(crate::adapters::inbound::utils::authorize),
+            "/internal/extensions/v1/authorize",
+            post(crate::adapters::inbound::extension::authorize),
         )
         .route(
             "/provisioning/organizations",
@@ -327,8 +328,7 @@ fn request_context(services: &GatewayServices, claims: Claims) -> AppContext {
         policy_context(&claims, request_id, current_trace_id());
     AppContext {
         gol: Arc::clone(&services.gol),
-        authorization: Arc::clone(&services.authorization),
-        utils: services.utils.clone(),
+        extension: Arc::clone(&services.extension),
         user_id: claims.sub,
         tenant_id: claims.tenant_id,
         authn_issuer: claims.iss,

@@ -1,5 +1,6 @@
 //! Registry-owned tenant activation for approved executable capabilities.
 
+use galadril_registry::domain::marketplace::InstallationValues;
 use uuid::Uuid;
 
 /// The administrator's requested transition for one immutable release.
@@ -18,6 +19,16 @@ pub struct CapabilityActivationRequest<'a> {
     capability_version: &'a str,
     state: CapabilityActivationState,
     expected_activation_revision: Option<Uuid>,
+    installation_json: Option<&'a str>,
+    expected_release_sha256: Option<&'a str>,
+    replacement: Option<ActivationReplacement<'a>>,
+}
+
+/// The previous active release selected for an atomic version replacement.
+#[derive(Clone, Copy)]
+pub(crate) struct ActivationReplacement<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) revision: Uuid,
 }
 
 impl<'a> CapabilityActivationRequest<'a> {
@@ -50,12 +61,7 @@ impl<'a> CapabilityActivationRequest<'a> {
                             matches!(byte, b'-' | b'_')
                     })
             }) ||
-            capability_version.is_empty() ||
-            capability_version.len() > 64 ||
-            !capability_version.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() ||
-                    matches!(byte, b'.' | b'-' | b'+' | b'_')
-            })
+            !valid_version(capability_version)
         {
             return Err(CapabilityActivationError::InvalidSelection);
         }
@@ -71,7 +77,56 @@ impl<'a> CapabilityActivationRequest<'a> {
             capability_version,
             state,
             expected_activation_revision,
+            installation_json: None,
+            expected_release_sha256: None,
+            replacement: None,
         })
+    }
+
+    /// Validates optional installation values, consent digest and version CAS
+    /// selectors before invoking Registry's authoritative transition.
+    pub(crate) fn with_installation(
+        mut self,
+        installation_json: Option<&'a str>,
+        expected_release_sha256: Option<&'a str>,
+        replaces_version: Option<&'a str>,
+        replaces_revision: Option<&str>,
+    ) -> Result<Self, CapabilityActivationError> {
+        if self.state == CapabilityActivationState::Revoked {
+            if installation_json.is_none() &&
+                replaces_version.is_none() &&
+                replaces_revision.is_none()
+            {
+                return Ok(self);
+            }
+            return Err(CapabilityActivationError::InvalidSelection);
+        }
+        if let Some(document) = installation_json {
+            InstallationValues::parse(document)
+                .map_err(|_| CapabilityActivationError::InvalidSelection)?;
+        }
+        if expected_release_sha256
+            .is_some_and(|digest| !valid_release_sha256(digest))
+        {
+            return Err(CapabilityActivationError::InvalidSelection);
+        }
+        self.replacement = match (replaces_version, replaces_revision) {
+            (None, None) => None,
+            (Some(version), Some(revision))
+                if valid_version(version) &&
+                    version != self.capability_version =>
+            {
+                Some(ActivationReplacement {
+                    version,
+                    revision: parse_activation_revision(revision)
+                        .ok_or(CapabilityActivationError::InvalidSelection)?,
+                })
+            },
+            _ => return Err(CapabilityActivationError::InvalidSelection),
+        };
+        self.installation_json = installation_json;
+        self.expected_release_sha256 = expected_release_sha256;
+        Ok(self)
     }
 
     /// Returns the exact released capability identifier.
@@ -92,6 +147,20 @@ impl<'a> CapabilityActivationRequest<'a> {
     /// Returns the expected prior activation revision, if any.
     pub const fn expected_activation_revision(self) -> Option<Uuid> {
         self.expected_activation_revision
+    }
+
+    pub(crate) const fn installation_json(self) -> Option<&'a str> {
+        self.installation_json
+    }
+
+    pub(crate) const fn expected_release_sha256(self) -> Option<&'a str> {
+        self.expected_release_sha256
+    }
+
+    pub(crate) const fn replacement(
+        self,
+    ) -> Option<ActivationReplacement<'a>> {
+        self.replacement
     }
 }
 
@@ -153,4 +222,88 @@ pub(crate) fn parse_activation_revision(value: &str) -> Option<Uuid> {
         revision.get_version_num() == 4 &&
             revision.hyphenated().to_string() == value
     })
+}
+
+fn valid_version(value: &str) -> bool {
+    (1..=64).contains(&value.len()) &&
+        value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() ||
+                matches!(byte, b'.' | b'-' | b'+' | b'_')
+        })
+}
+
+pub(crate) fn valid_release_sha256(digest: &str) -> bool {
+    digest.len() == 64 &&
+        digest.bytes().all(|byte| {
+            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installation_rejects_malformed_values_and_partial_or_self_replacement()
+    -> Result<(), CapabilityActivationError> {
+        let active = CapabilityActivationRequest::new(
+            "fixture.observe",
+            "2.0",
+            CapabilityActivationState::Active,
+            None,
+        )?;
+        let revision = "11111111-1111-4111-8111-111111111111";
+        let digest = "a".repeat(64);
+        let update = active.with_installation(
+            Some(r#"{"batch":2}"#),
+            Some(&digest),
+            Some("1.0"),
+            Some(revision),
+        )?;
+        assert_eq!(
+            update.replacement().map(|previous| previous.version),
+            Some("1.0")
+        );
+        assert_eq!(update.expected_release_sha256(), Some(digest.as_str()));
+        for request in [
+            active.with_installation(
+                Some(r#"{"batch":{}}"#),
+                Some(&digest),
+                None,
+                None,
+            ),
+            active.with_installation(
+                Some(r#"{"token":"demo"}"#),
+                Some(&digest),
+                None,
+                None,
+            ),
+            active.with_installation(Some("{}"), Some("invalid"), None, None),
+            active.with_installation(None, None, Some("1.0"), None),
+            active.with_installation(None, None, Some("2.0"), Some(revision)),
+        ] {
+            assert!(matches!(
+                request,
+                Err(CapabilityActivationError::InvalidSelection)
+            ));
+        }
+        let revoked = CapabilityActivationRequest::new(
+            "fixture.observe",
+            "2.0",
+            CapabilityActivationState::Revoked,
+            Some(revision),
+        )?;
+        assert!(
+            revoked
+                .with_installation(None, Some(&digest), None, None)?
+                .expected_release_sha256()
+                .is_none()
+        );
+        assert!(
+            revoked
+                .with_installation(Some("{}"), None, None, None)
+                .is_err()
+        );
+        Ok(())
+    }
 }

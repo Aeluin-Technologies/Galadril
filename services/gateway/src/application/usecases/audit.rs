@@ -62,6 +62,7 @@ pub enum AuditAction {
     CompleteUpload,
     SetDataDomainGrant,
     SetExecutableCapabilityActivation,
+    ImportPluginArchive,
     SetRoleParent,
     SetResourceAccess,
     ConfigureSso,
@@ -112,6 +113,7 @@ impl AuditAction {
             Self::SetExecutableCapabilityActivation => {
                 "set_executable_capability_activation"
             },
+            Self::ImportPluginArchive => "import_plugin_archive",
             Self::SetRoleParent => "set_role_parent",
             Self::SetResourceAccess => "set_resource_access",
             Self::ConfigureSso => "configure_sso",

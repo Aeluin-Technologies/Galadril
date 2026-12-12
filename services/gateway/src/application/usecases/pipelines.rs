@@ -19,7 +19,11 @@ use crate::application::usecases::authorization::{
 };
 use crate::application::usecases::capabilities::DiscoveryError;
 use crate::application::usecases::executable_capabilities::{
-    ExecutableCapabilityAuthority, LegacyValidation, legacy_validation,
+    ExecutableCapability, ExecutableCapabilityAuthority, ExecutableClass,
+    LegacyValidation, legacy_validation,
+};
+use crate::application::usecases::extension_frontend::{
+    FrontendRelease, MarketplaceEntry,
 };
 use crate::application::usecases::identity::IdentityService;
 use crate::domain::capabilities::{CapabilityCatalog, builtin_catalog};
@@ -694,6 +698,167 @@ impl PipelineService {
             });
         }
         Ok(catalog)
+    }
+
+    /// Requires an exact, currently active Registry source before accepting
+    /// a bridge callback. Unmanaged sources have no callback authority.
+    pub(crate) async fn require_active_callback_source(
+        &self,
+        tenant: &str,
+        capability: &str,
+        version: &str,
+    ) -> Result<(), DiscoveryError> {
+        let authority = self
+            .executable_catalog
+            .as_ref()
+            .ok_or(DiscoveryError::Forbidden)?;
+        let reference = ExecutableCapability {
+            id: capability,
+            version: Some(version),
+        };
+        match authority.classify(tenant, reference).await {
+            Ok(ExecutableClass::ApprovedSource { .. }) => Ok(()),
+            _ => Err(DiscoveryError::Forbidden),
+        }
+    }
+
+    /// Lists only current frontend releases visible to the active tenant
+    /// actor.
+    pub(crate) async fn frontend_releases(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+    ) -> Result<Vec<FrontendRelease>, DiscoveryError> {
+        self.require_frontend_actor(tenant, user, context).await?;
+        let Some(authority) = &self.executable_catalog else {
+            return Ok(Vec::new());
+        };
+        let releases =
+            authority.frontend_releases(tenant).await.map_err(|error| {
+                capability_catalog_unavailable("registry_frontend", &error)
+            })?;
+        let mut permitted = Vec::new();
+        let mut decisions = HashMap::from([(Permission::View, true)]);
+        for release in releases {
+            let permission = release.frontend.permission().into();
+            let allowed = match decisions.get(&permission) {
+                Some(allowed) => *allowed,
+                None => {
+                    let allowed = self
+                        .frontend_permitted(tenant, user, context, permission)
+                        .await?;
+                    decisions.insert(permission, allowed);
+                    allowed
+                },
+            };
+            if allowed {
+                permitted.push(release);
+            }
+        }
+        Ok(permitted)
+    }
+
+    /// Guards artifacts and operations by a fresh release and permission
+    /// check.
+    pub(crate) async fn require_frontend_release(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        reference: ExecutableCapability<'_>,
+        revision: uuid::Uuid,
+    ) -> Result<FrontendRelease, DiscoveryError> {
+        self.require_frontend_actor(tenant, user, context).await?;
+        let release = self
+            .executable_catalog
+            .as_ref()
+            .ok_or(DiscoveryError::Forbidden)?
+            .frontend_release(tenant, reference)
+            .await
+            .map_err(|error| {
+                capability_catalog_unavailable("registry_frontend", &error)
+            })?
+            .filter(|release| release.revision == revision)
+            .ok_or(DiscoveryError::Forbidden)?;
+        let permission = release.frontend.permission().into();
+        if permission != Permission::View &&
+            !self
+                .frontend_permitted(tenant, user, context, permission)
+                .await?
+        {
+            return Err(DiscoveryError::Forbidden);
+        }
+        Ok(release)
+    }
+
+    /// Projects operator-approved catalog metadata and activation authority.
+    pub(crate) async fn marketplace(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+    ) -> Result<Vec<MarketplaceEntry>, DiscoveryError> {
+        self.require_frontend_actor(tenant, user, context).await?;
+        let Some(authority) = &self.executable_catalog else {
+            return Ok(Vec::new());
+        };
+        let can_manage = self
+            .frontend_permitted(tenant, user, context, Permission::Manage)
+            .await?;
+        let releases =
+            authority
+                .marketplace_releases(tenant)
+                .await
+                .map_err(|error| {
+                    capability_catalog_unavailable(
+                        "registry_marketplace",
+                        &error,
+                    )
+                })?;
+        Ok(releases
+            .into_iter()
+            .map(|release| release.for_actor(can_manage))
+            .collect())
+    }
+
+    async fn require_frontend_actor(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+    ) -> Result<(), DiscoveryError> {
+        self.identity
+            .verify_user(tenant, user)
+            .await
+            .map_err(|_| DiscoveryError::Forbidden)?;
+        if !self
+            .frontend_permitted(tenant, user, context, Permission::View)
+            .await?
+        {
+            return Err(DiscoveryError::Forbidden);
+        }
+        Ok(())
+    }
+
+    async fn frontend_permitted(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        permission: Permission,
+    ) -> Result<bool, DiscoveryError> {
+        self.auth
+            .is_authorized(
+                user,
+                tenant,
+                permission,
+                "tenant",
+                tenant,
+                Some(context),
+            )
+            .await
+            .map_err(|_| DiscoveryError::Unavailable)
     }
 
     /// Starts audit before applying identity, SpiceDB, and Cedar checks.
@@ -1569,6 +1734,173 @@ mod tests {
                 ensure!(matches!(result, Err(DiscoveryError::Forbidden)));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn frontend_access_tracks_actor_permission_tenant_and_activation()
+    -> Result<()> {
+        use std::sync::RwLock;
+
+        use galadril_registry::domain::frontend::FrontendDescriptor;
+
+        use crate::application::usecases::executable_capabilities::ExecutableClass;
+
+        struct FrontendAuthority {
+            revision: RwLock<Option<uuid::Uuid>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ExecutableCapabilityAuthority for FrontendAuthority {
+            async fn classify(
+                &self,
+                _: &str,
+                _: ExecutableCapability<'_>,
+            ) -> Result<ExecutableClass> {
+                bail!(
+                    "Frontend access must read the approved frontend release"
+                )
+            }
+
+            async fn frontend_releases(
+                &self,
+                tenant: &str,
+            ) -> Result<Vec<FrontendRelease>> {
+                Ok(self
+                    .frontend_release(
+                        tenant,
+                        ExecutableCapability {
+                            id: "fixture.observe",
+                            version: Some("1.0"),
+                        },
+                    )
+                    .await?
+                    .into_iter()
+                    .collect())
+            }
+
+            async fn frontend_release(
+                &self,
+                tenant: &str,
+                reference: ExecutableCapability<'_>,
+            ) -> Result<Option<FrontendRelease>> {
+                if tenant != "tenant_a" {
+                    return Ok(None);
+                }
+                let revision = *self
+                    .revision
+                    .read()
+                    .map_err(|_| anyhow::anyhow!("Test lock"))?;
+                let Some(revision) = revision else {
+                    return Ok(None);
+                };
+                Ok(Some(FrontendRelease {
+                    capability_id: reference.id.to_owned(),
+                    version: reference
+                        .version
+                        .context("Missing release version")?
+                        .to_owned(),
+                    revision,
+                    installation: None,
+                    frontend: FrontendDescriptor::parse(
+                        r#"{"version":1,"permission":"manage","entries":[{"id":"settings","kind":"settings","title":"Settings"}],"actions":["rotate_token"]}"#,
+                    )?,
+                }))
+            }
+        }
+
+        let authorization =
+            TestAuthorization::new(AuthorizationDecision::Allow);
+        let activated = uuid::Uuid::new_v4();
+        let authority = Arc::new(FrontendAuthority {
+            revision: RwLock::new(Some(activated)),
+        });
+        let (audit, _) = audit();
+        let service = PipelineService::with_catalog(
+            Arc::new(MemoryPipelineStore::default()),
+            identity(true),
+            authorization.clone(),
+            audit,
+            None,
+        )
+        .with_executable_catalog(authority.clone());
+        let context = QueryContext::default();
+        let requested = ExecutableCapability {
+            id: "fixture.observe",
+            version: Some("1.0"),
+        };
+        let require = |tenant: &'static str, revision| {
+            service.require_frontend_release(
+                tenant, "user_a", &context, requested, revision,
+            )
+        };
+        assert_eq!(
+            service
+                .frontend_releases("tenant_a", "user_a", &context)
+                .await?
+                .len(),
+            1
+        );
+        assert!(
+            service
+                .frontend_releases("tenant_b", "user_a", &context)
+                .await?
+                .is_empty()
+        );
+        assert!(require("tenant_a", activated).await.is_ok());
+        assert!(matches!(
+            require("tenant_b", activated).await,
+            Err(DiscoveryError::Forbidden)
+        ));
+        assert!(matches!(
+            require("tenant_a", uuid::Uuid::new_v4()).await,
+            Err(DiscoveryError::Forbidden)
+        ));
+
+        authorization
+            .denied_permissions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Test lock"))?
+            .push(Permission::Manage);
+        assert!(
+            service
+                .frontend_releases("tenant_a", "user_a", &context)
+                .await?
+                .is_empty()
+        );
+        assert!(matches!(
+            require("tenant_a", activated).await,
+            Err(DiscoveryError::Forbidden)
+        ));
+        authorization
+            .denied_permissions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Test lock"))?
+            .clear();
+        *authority
+            .revision
+            .write()
+            .map_err(|_| anyhow::anyhow!("Test lock"))? = None;
+        assert!(
+            service
+                .frontend_releases("tenant_a", "user_a", &context)
+                .await?
+                .is_empty()
+        );
+        assert!(matches!(
+            require("tenant_a", activated).await,
+            Err(DiscoveryError::Forbidden)
+        ));
+        let reactivated = uuid::Uuid::new_v4();
+        *authority
+            .revision
+            .write()
+            .map_err(|_| anyhow::anyhow!("Test lock"))? = Some(reactivated);
+        assert!(matches!(
+            require("tenant_a", activated).await,
+            Err(DiscoveryError::Forbidden)
+        ));
+        assert!(require("tenant_a", reactivated).await.is_ok());
         Ok(())
     }
 

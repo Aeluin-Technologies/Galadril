@@ -1042,9 +1042,9 @@ mod tests {
         let filter = crate::domain::evidence::EvidenceFilter {
             from_ms: 0,
             until_ms: 1000,
-            sender: None,
-            recipient: None,
-            thread_id: None,
+            originator: None,
+            participant: None,
+            correlation_id: None,
             document_id: None,
             ontology_id: None,
         };

@@ -3,8 +3,8 @@
 mod business;
 mod checkpoint;
 pub(super) mod document_delivery;
-mod mail_attachment;
 mod native_authorization;
+mod related_resource;
 mod resource_resolver;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,7 +104,7 @@ struct EffectBatch<'a> {
     current: RemoteArchive,
     archives: BTreeMap<String, RemoteArchive>,
     rechecked: BTreeSet<Dependency>,
-    source_override: Option<mail_attachment::AttachmentSource>,
+    source_override: Option<related_resource::AttachmentSource>,
 }
 
 enum CheckedArchive {
@@ -1942,7 +1942,7 @@ impl GolService {
     ) -> Result<Vec<Option<String>>> {
         batch.source_override = if effects
             .iter()
-            .any(|effect| effect.mail_attachment.is_some())
+            .any(|effect| effect.related_resource.is_some())
         {
             let [effect] = effects else {
                 anyhow::bail!(RuntimeError::Invalid);
@@ -1953,11 +1953,11 @@ impl GolService {
                 RuntimeError::Denied
             );
             let requested = effect
-                .mail_attachment
+                .related_resource
                 .as_ref()
                 .context(RuntimeError::Invalid)?;
-            *phase = "mail_attachment";
-            Some(self.admit_mail_attachment(requested, batch).await?)
+            *phase = "related_resource";
+            Some(self.admit_related_resource(requested, batch).await?)
         } else {
             None
         };
@@ -2436,11 +2436,11 @@ impl GolService {
             .await?;
         }
         if let [effect] = effects &&
-            let Some(requested) = &effect.mail_attachment &&
+            let Some(requested) = &effect.related_resource &&
             let Some(source) = source_override.as_ref()
         {
-            *phase = "mail_attachment_bytes";
-            self.verify_mail_attachment_bytes(requested, actor, source)
+            *phase = "related_resource_bytes";
+            self.verify_related_resource_bytes(requested, actor, source)
                 .await?;
         }
         *phase = "read_provenance";

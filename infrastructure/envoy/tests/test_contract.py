@@ -26,6 +26,7 @@ _EXECUTABLE_CAPABILITY_RPCS = {
         "ListExecutableCapabilities",
         "ResolveExecutableCapability",
         "SetExecutableCapabilityActivation",
+        "ImportPluginArchive",
     )
 }
 
@@ -234,7 +235,7 @@ class TrustBoundaryTest(unittest.TestCase):
     def test_only_ambient_gateway_can_call_executable_capability_rpcs(
         self,
     ) -> None:
-        grants = []
+        grants: list[set[str]] = []
         for document in load_yaml_documents(
             ROOT.parent / "kubernetes/security.yaml"
         ):
@@ -493,7 +494,7 @@ class TrustBoundaryTest(unittest.TestCase):
             for policy in mapping(
                 configuration_at(rbac, "typed_config", "rules", "policies")
             ).values()
-            if "/utils/draft" in json.dumps(policy)
+            if "/internal/extensions/v1/parse" in json.dumps(policy)
         ]
         self.assertEqual(len(matches), 1)
         self.assertEqual(
@@ -501,7 +502,9 @@ class TrustBoundaryTest(unittest.TestCase):
             [
                 {
                     "authenticated": {
-                        "principal_name": {"exact": "spiffe://galadril/utils"}
+                        "principal_name": {
+                            "exact": "spiffe://galadril/extension-bridge"
+                        }
                     }
                 }
             ],
@@ -514,12 +517,16 @@ class TrustBoundaryTest(unittest.TestCase):
             )
             if item["name"] == "public"
         )
-        self.assertNotIn("/internal/utils/authorize", json.dumps(public))
+        self.assertNotIn(
+            "/internal/extensions/v1/authorize", json.dumps(public)
+        )
         self.assertNotIn("/utils/draft", json.dumps(public))
-        self.assertNotIn("/utils/parse", json.dumps(public))
-        self.assertIn("/utils/parse", json.dumps(matches[0]))
+        self.assertNotIn("/internal/extensions/v1/parse", json.dumps(public))
+        self.assertIn("/internal/extensions/v1/parse", json.dumps(matches[0]))
         for name in ("local.yaml", "gateway.yaml", "scribe.yaml"):
-            self.assertIn("/utils/parse", (ROOT / name).read_text())
+            self.assertIn(
+                "/internal/extensions/v1/parse", (ROOT / name).read_text()
+            )
 
     def test_pipeline_validation_is_a_gateway_only_private_operation(
         self,

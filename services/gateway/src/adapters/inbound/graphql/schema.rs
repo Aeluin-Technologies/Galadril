@@ -24,7 +24,6 @@ use crate::application::ports::conversation_agent::{
 use crate::application::ports::conversation_store::{
     AttachmentKind, Conversation, ConversationMessage, MessageAttachment,
 };
-use crate::application::ports::email::EmailRejection;
 use crate::application::ports::iam_store::{
     IamRole, IamUser, RoleAssignment, UserMutationDenied,
 };
@@ -131,9 +130,9 @@ mod dynamic_json_scalar {
 pub struct GqlEvidenceFilter {
     from_ms: pengolo::Long,
     until_ms: pengolo::Long,
-    sender: Option<String>,
-    recipient: Option<String>,
-    thread_id: Option<String>,
+    originator: Option<String>,
+    participant: Option<String>,
+    correlation_id: Option<String>,
     document_id: Option<String>,
     ontology_id: Option<String>,
 }
@@ -1217,12 +1216,21 @@ impl GqlPipelineOntologyBinding {
 
 pub struct GqlPipelineExecution(PipelineExecution);
 
-fn execution_email_metadata(result: &Value) -> Option<&Value> {
+fn valid_reference(value: &str) -> bool {
+    (1..=128).contains(&value.len()) &&
+        value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+        })
+}
+
+fn execution_source_metadata(result: &Value) -> Option<&Value> {
     let record = result.pointer("/output/record")?;
     let metadata = record
         .pointer("/raw_payload/metadata")
         .or_else(|| record.get("metadata"))?;
-    (metadata.get("source_kind")?.as_str()? == "email").then_some(metadata)
+    metadata
+        .get("resource_reference")
+        .filter(|item| item.get("version").and_then(Value::as_u64) == Some(1))
 }
 
 #[graphql_object(name = "PipelineExecution", context = AppContext)]
@@ -1237,26 +1245,20 @@ impl GqlPipelineExecution {
             .filter(|value| value.len() <= 4096)
     }
 
-    /// Exposes only the canonical email account identifier.
-    fn source_email_account_id(&self) -> Option<&str> {
-        execution_email_metadata(self.0.result.as_ref()?)?
-            .get("account_id")?
+    /// Opaque collection reference for lineage, never an authorization input.
+    fn source_collection_id(&self) -> Option<&str> {
+        execution_source_metadata(self.0.result.as_ref()?)?
+            .get("collection_id")?
             .as_str()
-            .filter(|value| {
-                value.len() == 32 &&
-                    value.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
+            .filter(|value| valid_reference(value))
     }
 
-    /// Exposes only the canonical collected-message identifier.
-    fn source_email_id(&self) -> Option<&str> {
-        execution_email_metadata(self.0.result.as_ref()?)?
-            .get("email_id")?
+    /// Opaque resource reference for lineage.
+    fn source_resource_id(&self) -> Option<&str> {
+        execution_source_metadata(self.0.result.as_ref()?)?
+            .get("resource_id")?
             .as_str()
-            .filter(|value| {
-                value.len() == 32 &&
-                    value.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
+            .filter(|value| valid_reference(value))
     }
 
     /// Returns the durable idempotency key.
@@ -1766,6 +1768,35 @@ pub struct Query;
 
 #[graphql_object(context = AppContext)]
 impl Query {
+    /// Discovers the current tenant actor's approved frontend releases.
+    async fn extension_ui(
+        #[graphql(context)] ctx: &AppContext,
+    ) -> FieldResult<DynamicJson> {
+        super::extension_ui::inventory(ctx).await
+    }
+
+    /// Lists Marketplace entries and the actor's current activation authority.
+    async fn plugin_marketplace(
+        #[graphql(context)] ctx: &AppContext,
+    ) -> FieldResult<DynamicJson> {
+        super::extension_ui::marketplace(ctx).await
+    }
+
+    /// Reports whether the actor may submit a data-only ZIP for review.
+    async fn can_import_plugin(
+        #[graphql(context)] ctx: &AppContext,
+    ) -> FieldResult<bool> {
+        super::plugin_archive::can_import(ctx).await
+    }
+
+    /// Lists quarantined receipts for the authorized tenant manager.
+    async fn pending_plugin_archives(
+        #[graphql(context)] ctx: &AppContext,
+        limit: Option<i32>,
+    ) -> FieldResult<DynamicJson> {
+        super::plugin_archive::pending(ctx, control_plane_limit(limit)).await
+    }
+
     /// Describes trusted installed blocks without granting pipeline execution.
     async fn pipeline_capabilities(
         #[graphql(context)] ctx: &AppContext,
@@ -2454,9 +2485,9 @@ impl Query {
         let filter = crate::domain::evidence::EvidenceFilter {
             from_ms: filter.from_ms.0,
             until_ms: filter.until_ms.0,
-            sender: filter.sender,
-            recipient: filter.recipient,
-            thread_id: filter.thread_id,
+            originator: filter.originator,
+            participant: filter.participant,
+            correlation_id: filter.correlation_id,
             document_id: filter.document_id,
             ontology_id: filter.ontology_id,
         };
@@ -3117,6 +3148,14 @@ impl AdministrationMutation {
             input.state.into(),
             input.expected_activation_revision.as_deref(),
         )
+        .and_then(|request| {
+            request.with_installation(
+                input.installation_json.as_deref(),
+                input.expected_release_sha256.as_deref(),
+                input.replaces_version.as_deref(),
+                input.replaces_revision.as_deref(),
+            )
+        })
         .map_err(|error| capabilities::activation_error(&error))?;
         let receipt = ctx
             .iam_admin
@@ -3386,61 +3425,30 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
-    /// Connection ACLs are independent of pipeline visibility and actor
-    /// fields.
-    async fn email_operation(
+    /// Submits one base64-encoded ZIP into the tenant's review quarantine.
+    async fn import_plugin_archive(
         #[graphql(context)] ctx: &AppContext,
+        archive: String,
+    ) -> FieldResult<DynamicJson> {
+        super::plugin_archive::import(ctx, &archive).await
+    }
+
+    /// Executes one registered action for the authorized tenant actor.
+    async fn extension_operation(
+        #[graphql(context)] ctx: &AppContext,
+        capability_id: String,
+        version: String,
+        revision: String,
         request: DynamicJson,
     ) -> FieldResult<DynamicJson> {
-        ctx.verify_authentication()?;
-        ctx.identity
-            .verify_user(&ctx.tenant_id, &ctx.user_id)
-            .await?;
-        if !ctx
-            .authorization
-            .is_authorized(
-                &ctx.user_id,
-                &ctx.tenant_id,
-                crate::application::usecases::authorization::Permission::View,
-                "tenant",
-                &ctx.tenant_id,
-                Some(&ctx.authz_context),
-            )
-            .await?
-        {
-            return Err(FieldError::new(
-                "Email permission denied",
-                juniper::graphql_value!({"code":"FORBIDDEN"}),
-            ));
-        }
-        if request.0.get("operation").and_then(Value::as_str) == Some("grant")
-        {
-            let target =
-                request.0.get("user").and_then(Value::as_str).ok_or_else(
-                    || FieldError::from("Invalid connection member"),
-                )?;
-            ctx.identity
-                .verify_user(&ctx.tenant_id, target)
-                .await
-                .map_err(|_| FieldError::from("Invalid connection member"))?;
-        }
-        let service = ctx
-            .utils
-            .as_ref()
-            .ok_or_else(|| FieldError::from("Email service is unavailable"))?;
-        service
-            .operation(&ctx.tenant_id, &ctx.user_id, &request.0)
-            .await
-            .map(DynamicJson)
-            .map_err(|error| {
-                let code = error
-                    .downcast_ref::<EmailRejection>()
-                    .map_or("EMAIL_FAILED", |rejection| rejection.code());
-                FieldError::new(
-                    "Email operation unavailable or denied",
-                    juniper::graphql_value!({"code": code}),
-                )
-            })
+        super::extension_ui::operation(
+            ctx,
+            &capability_id,
+            &version,
+            &revision,
+            &request.0,
+        )
+        .await
     }
 
     /// Submit one administrative write per request because nested GraphQL
@@ -4612,6 +4620,78 @@ mod tests {
     }
 
     #[test]
+    fn archive_import_exposes_only_the_archive_argument() -> anyhow::Result<()>
+    {
+        let schema = create_schema();
+        let documents = [
+            ("query { canImportPlugin pendingPluginArchives }", true),
+            ("query { pendingPluginArchives(limit:1) }", true),
+            ("query { pendingPluginArchives(activate:true) }", false),
+            (
+                "query { pendingPluginArchives(tenantId:\"another\") }",
+                false,
+            ),
+            (
+                "mutation($archive:String!) { importPluginArchive(archive:$archive) }",
+                true,
+            ),
+            (
+                "mutation { importPluginArchive(archive:\"UEsDBA==\", tenantId:\"another\") }",
+                false,
+            ),
+            (
+                "mutation { importPluginArchive(archive:\"UEsDBA==\", activate:true) }",
+                false,
+            ),
+        ];
+        for (source, valid) in documents {
+            let document =
+                juniper::parser::parse_document_source(source, &schema.schema)
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut context = juniper::validation::ValidatorContext::new(
+                &schema.schema,
+                &document,
+            );
+            juniper::validation::rules::visit_all_rules(
+                &mut context,
+                &document,
+            );
+            assert_eq!(context.into_errors().is_empty(), valid);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extension_ui_operations_require_the_exact_release_revision()
+    -> anyhow::Result<()> {
+        let schema = create_schema();
+        let query = "query { extensionUi pluginMarketplace }";
+        let executable_artifact = r#"query { extensionArtifact(capabilityId: "fixture.observe", version: "1", revision: "11111111-1111-4111-8111-111111111111", sha256: "digest") }"#;
+        let mutation = r#"mutation { extensionOperation(capabilityId: "fixture.observe", version: "1", revision: "11111111-1111-4111-8111-111111111111", request: "{}") }"#;
+        let unpinned = r#"mutation { extensionOperation(capabilityId: "fixture.observe", version: "1", request: "{}") }"#;
+        for (source, valid) in [
+            (query, true),
+            (executable_artifact, false),
+            (mutation, true),
+            (unpinned, false),
+        ] {
+            let document =
+                juniper::parser::parse_document_source(source, &schema.schema)
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut context = juniper::validation::ValidatorContext::new(
+                &schema.schema,
+                &document,
+            );
+            juniper::validation::rules::visit_all_rules(
+                &mut context,
+                &document,
+            );
+            assert_eq!(context.into_errors().is_empty(), valid);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn capabilities_graphql_queries_are_typed_and_filterable()
     -> anyhow::Result<()> {
         let schema = create_schema();
@@ -5051,8 +5131,8 @@ mod tests {
             "enum GolOntologyAccessAction",
             "type PipelineExecution",
             "sourceStoragePath: String",
-            "sourceEmailAccountId: String",
-            "sourceEmailId: String",
+            "sourceCollectionId: String",
+            "sourceResourceId: String",
             "type PipelineOntologyBinding",
             "type RoleAssignment",
             "auditEvents(",

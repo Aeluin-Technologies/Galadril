@@ -240,12 +240,12 @@ static_resources:
                   cluster: application
                   timeout: 15s
               - match:
-                  path: /internal/utils/ingestion
+                  path: /internal/extensions/v1/ingestion
                 route:
                   cluster: application
                   timeout: 60s
               - match:
-                  path: /internal/utils/authorize
+                  path: /internal/extensions/v1/authorize
                 route:
                   cluster: application
                   timeout: 15s
@@ -276,11 +276,11 @@ static_resources:
               rules:
                 action: ALLOW
                 policies:
-                  utils_identity:
+                  extension_identity:
                     principals:
                     - authenticated:
                         principal_name:
-                          exact: spiffe://galadril/utils
+                          exact: spiffe://galadril/extension-bridge
                     permissions:
                     - and_rules:
                         rules:
@@ -292,10 +292,10 @@ static_resources:
                             rules:
                             - url_path:
                                 path:
-                                  exact: /internal/utils/authorize
+                                  exact: /internal/extensions/v1/authorize
                             - url_path:
                                 path:
-                                  exact: /internal/utils/ingestion
+                                  exact: /internal/extensions/v1/ingestion
                   tools:
                     principals:
                     - authenticated:
@@ -561,12 +561,7 @@ static_resources:
                   cluster: scribe
                   timeout: 10s
               - match:
-                  path: /utils/draft
-                route:
-                  cluster: scribe
-                  timeout: 130s
-              - match:
-                  path: /utils/parse
+                  path: /internal/extensions/v1/parse
                 route:
                   cluster: scribe
                   timeout: 130s

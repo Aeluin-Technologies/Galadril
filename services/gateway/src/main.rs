@@ -492,7 +492,8 @@ async fn build_services(
             Arc::clone(&audit),
         )
         .with_access_store(access_store.clone())
-        .with_capability_activation(Arc::new(registry_client.clone())),
+        .with_capability_activation(Arc::new(registry_client.clone()))
+        .with_plugin_archive(Arc::new(registry_client.clone())),
     );
 
     let sso_admin = if let Some(PolisConfig {
@@ -616,12 +617,9 @@ async fn build_services(
             Arc::clone(&causal),
             conversation_store.clone(),
         ));
-    let utils =
-        crate::adapters::outbound::utils::UtilsClient::from_environment()?
-            .map(|service| {
-                Arc::new(service)
-                    as Arc<dyn crate::application::ports::email::EmailService>
-            });
+    let extension = Arc::new(
+        crate::adapters::outbound::extension::ExtensionClient::from_environment()?,
+    );
     let scribe_runtime =
         ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools.capabilities))
             .context("Failed to initialize pipeline capability runtime")?;
@@ -696,7 +694,7 @@ async fn build_services(
     let services = GatewayServices {
         gol: Arc::clone(&gol),
         authorization,
-        utils,
+        extension,
         local_provisioning: startup.local_provisioning,
         sso_admin,
         provisioning_key: startup.provisioning_key,

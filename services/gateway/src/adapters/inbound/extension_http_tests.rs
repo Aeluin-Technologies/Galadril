@@ -1,4 +1,4 @@
-//! Exercises Utils HTTP and JSON contracts through controlled application
+//! Exercises extension HTTP and JSON contracts through controlled application
 //! ports.
 
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::adapters::outbound::utils::UtilsClient;
+use crate::adapters::outbound::extension::ExtensionClient;
 use crate::application::ports::pipeline_store::{
     NewPipelineRevision, PipelineDefinition, PipelineStore,
 };
@@ -24,22 +24,66 @@ use crate::application::ports::user_directory::{UserDirectory, UserStatus};
 use crate::application::test_support::{
     AuthorizationDecision, TestAuthorization, audit,
 };
+use crate::application::usecases::executable_capabilities::{
+    AvailableExecutableVersions, ExecutableCapability,
+    ExecutableCapabilityAuthority, ExecutableClass, SourceReleaseContract,
+};
 
-const MAILBOX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const RESOURCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PUBLISHED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const REPLACEMENT: &str = "cccccccccccccccccccccccccccccccc";
 const BRIDGE_KEY: &str = "fixture-key-with-at-least-32-bytes";
-const AUTHORIZE: &str = "/internal/utils/authorize";
-const INGEST: &str = "/internal/utils/ingestion";
+const AUTHORIZE: &str = "/internal/extensions/v1/authorize";
+const INGEST: &str = "/internal/extensions/v1/ingestion";
 
 #[derive(Default)]
 struct Registry {
+    unmanaged_source: AtomicBool,
     replace_on_read: AtomicBool,
     replaced: AtomicBool,
     fail_listing: AtomicUsize,
     fail_revisions: AtomicBool,
     listings: AtomicUsize,
     revision_reads: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ExecutableCapabilityAuthority for Registry {
+    async fn available_versions(
+        &self,
+        tenant: &str,
+    ) -> Result<AvailableExecutableVersions> {
+        ensure!(tenant == "tenant_a");
+        Ok(["fixture.observe", "fixture.send"]
+            .into_iter()
+            .map(|id| {
+                (id.to_owned(), [Some("1".to_owned())].into_iter().collect())
+            })
+            .collect())
+    }
+
+    async fn classify(
+        &self,
+        tenant: &str,
+        reference: ExecutableCapability<'_>,
+    ) -> Result<ExecutableClass> {
+        ensure!(
+            tenant == "tenant_a" &&
+                reference.id == "fixture.observe" &&
+                reference.version == Some("1")
+        );
+        if self.unmanaged_source.load(Ordering::SeqCst) {
+            return Ok(ExecutableClass::Unmanaged);
+        }
+        Ok(ExecutableClass::ApprovedSource {
+            binding: SourceReleaseContract {
+                schema_path: "schemas/avro/text.avsc".into(),
+                parser: "text".into(),
+                source_kind: "text".into(),
+            },
+            activation_revision: uuid::Uuid::new_v4(),
+        })
+    }
 }
 
 impl Registry {
@@ -53,11 +97,11 @@ impl Registry {
             head_revision_id: REPLACEMENT.into(),
             published_revision_id: Some(revision.into()),
             definition: json!({
-                "sources": [{"capability_id":"utils.mail","capability_version":"1","account_id":MAILBOX}],
+                "sources": [{"capability_id":"fixture.observe","capability_version":"1","resource_id":RESOURCE}],
                 "pipeline": [{
-                    "capability_id": "utils.send",
+                    "capability_id": "fixture.send",
                     "capability_version": "1",
-                    "params": {"account_id": "source", "mode": "draft"},
+                    "params": {"resource_id": "source", "mode": "draft"},
                 }],
             }),
             author_id: "owner".into(),
@@ -197,7 +241,7 @@ impl UploadStore for Storage {
         expires_in: Duration,
     ) -> Result<String> {
         ensure!(expires_in == Duration::from_secs(900));
-        ensure!(key.starts_with("tenant_a/owner/email/"));
+        ensure!(key.starts_with("tenant_a/owner/samples/"));
         self.signed.fetch_add(1, Ordering::SeqCst);
         Ok("https://uploads.invalid/staging".into())
     }
@@ -207,7 +251,7 @@ impl UploadStore for Storage {
         request: UploadFinalization<'_>,
     ) -> Result<String> {
         ensure!(request.tenant_id == "tenant_a" && request.user_id == "owner");
-        ensure!(request.authn_issuer == "service:utils");
+        ensure!(request.authn_issuer == "service:fixture");
         ensure!(
             request.staging_revision == "fixture-etag" &&
                 request.gol_admission == "fixture-receipt"
@@ -233,10 +277,10 @@ impl UploadAdmission for Admission {
         group: &str,
         context: &QueryContext,
     ) -> Result<String> {
-        ensure!(tenant == "tenant_a" && user == "owner" && group == "email");
+        ensure!(tenant == "tenant_a" && user == "owner" && group == "samples");
         ensure!(
-            object_id.starts_with("tenant_a/raw/email/") &&
-                object_id.ends_with("/mail.eml")
+            object_id.starts_with("tenant_a/raw/samples/") &&
+                object_id.ends_with("/record.dat")
         );
         ensure!(revision == "fixture-etag" && !context.request_id.is_empty());
         Ok("fixture-receipt".into())
@@ -244,7 +288,7 @@ impl UploadAdmission for Admission {
 }
 
 struct Fixture {
-    bridge: UtilsClient,
+    bridges: ExtensionServices,
     identity: Arc<IdentityService>,
     authorization: Arc<TestAuthorization>,
     registry: Arc<Registry>,
@@ -264,18 +308,18 @@ impl Fixture {
         let catalog = serde_json::from_value(json!({
             "schema_version": 1,
             "capabilities": [{
-                "id": "utils.mail", "plugin_version": "1", "kind": "input",
-                "targets": ["pipeline"], "name": "Mail", "description": "Fixture mailbox",
+                "id": "fixture.observe", "plugin_version": "1", "kind": "input",
+                "targets": ["pipeline"], "name": "Mail", "description": "Fixture resource",
                 "parameters_schema": {"x-galadril-resource-binding": {
-                    "version": 1, "resource": "mailbox",
-                    "operation": {"kind":"select", "parameter":"account_id"}
+                    "version": 1, "resource": "resource",
+                    "operation": {"kind":"select", "parameter":"resource_id"}
                 }}
             }, {
-                "id": "utils.send", "plugin_version": "1", "kind": "output",
+                "id": "fixture.send", "plugin_version": "1", "kind": "output",
                 "targets": ["pipeline"], "name": "Send", "description": "Fixture action",
                 "parameters_schema": {"x-galadril-resource-binding": {
-                    "version": 1, "resource": "mailbox",
-                    "operation": {"kind":"execute", "parameter":"account_id", "mode":"mode"}
+                    "version": 1, "resource": "resource",
+                    "operation": {"kind":"execute", "parameter":"resource_id", "mode":"mode"}
                 }}
             }]
         }))?;
@@ -285,7 +329,8 @@ impl Fixture {
             authorization.clone(),
             audit.clone(),
             Some(Arc::new(catalog)),
-        );
+        )
+        .with_executable_catalog(registry.clone());
         let uploads = UploadService::new(
             storage.clone(),
             identity.clone(),
@@ -294,10 +339,13 @@ impl Fixture {
             Arc::new(Admission),
         );
         Ok(Self {
-            bridge: UtilsClient::new(
-                "http://127.0.0.1",
-                secrecy::SecretString::from(BRIDGE_KEY.to_owned()),
-            )?,
+            bridges: ExtensionServices::new(vec![Arc::new(
+                ExtensionClient::fixture_for(
+                    "http://127.0.0.1",
+                    secrecy::SecretString::from(BRIDGE_KEY.to_owned()),
+                    r#"{"tenant":"tenant_a","user":"owner"}"#,
+                )?,
+            )])?,
             identity,
             authorization,
             registry,
@@ -307,9 +355,9 @@ impl Fixture {
         })
     }
 
-    fn authority(&self) -> MailCallbackAuthority<'_> {
-        MailCallbackAuthority {
-            bridge: Some(&self.bridge),
+    fn authority(&self) -> CallbackAuthority<'_> {
+        CallbackAuthority {
+            bridges: &self.bridges,
             identity: &self.identity,
             authorization: self.authorization.as_ref(),
         }
@@ -322,7 +370,7 @@ impl Fixture {
                 post(
                     |State(fixture): State<Arc<Self>>,
                      headers: HeaderMap,
-                     Json(actor): Json<MailActor>| async move {
+                     Json(actor): Json<CallbackActor>| async move {
                         authorize_request(
                             fixture.authority(),
                             &fixture.pipelines,
@@ -341,6 +389,7 @@ impl Fixture {
                      Json(input): Json<IngestionRequest>| async move {
                         ingest_request(
                             fixture.authority(),
+                            &fixture.pipelines,
                             &fixture.uploads,
                             &headers,
                             &input,
@@ -397,7 +446,7 @@ impl Http {
             .post(format!("{}{route}", self.origin))
             .json(&body);
         if let Some(key) = key {
-            request = request.header("x-utils-key", key);
+            request = request.header("x-extension-key", key);
         }
         Ok(request.send().await?)
     }
@@ -419,12 +468,12 @@ impl Drop for Http {
 }
 
 #[tokio::test]
-async fn mailbox_callback_returns_read_bindings_from_current_publications()
+async fn resource_callback_returns_read_bindings_from_current_publications()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
     let http = Http::new(&fixture).await?;
     let body =
-        json!({"tenant":"tenant_a", "user":"owner", "account_id":MAILBOX});
+        json!({"tenant":"tenant_a", "user":"owner", "resource_id":RESOURCE});
     let initial = http.authorized(AUTHORIZE, body.clone()).await?;
     let expected = ["mail", "followup"].map(|pipeline_id| {
         json!({
@@ -434,12 +483,12 @@ async fn mailbox_callback_returns_read_bindings_from_current_publications()
     });
     assert_eq!(initial, json!({"active":true,"pipelines":expected}));
     assert_eq!(fixture.registry.listings.load(Ordering::SeqCst), 2);
-    let other_mailbox = json!({
+    let other_resource = json!({
         "tenant": "tenant_a", "user": "owner",
-        "account_id": "dddddddddddddddddddddddddddddddd",
+        "resource_id": "dddddddddddddddddddddddddddddddd",
     });
     assert_eq!(
-        http.authorized(AUTHORIZE, other_mailbox).await?,
+        http.authorized(AUTHORIZE, other_resource).await?,
         json!({"active":true,"pipelines":[]})
     );
     assert_eq!(fixture.registry.listings.load(Ordering::SeqCst), 3);
@@ -458,14 +507,14 @@ async fn mailbox_callback_returns_read_bindings_from_current_publications()
 }
 
 #[tokio::test]
-async fn mailbox_callback_fails_closed_when_registry_cannot_confirm_policy()
+async fn resource_callback_fails_closed_when_registry_cannot_confirm_policy()
 -> Result<()> {
     let body =
-        json!({"tenant":"tenant_a", "user":"owner", "account_id":MAILBOX});
+        json!({"tenant":"tenant_a", "user":"owner", "resource_id":RESOURCE});
     for (listing, revision_failure, history_reads, message) in [
-        (1, false, 0, "Mail pipelines unavailable"),
-        (0, true, 1, "Mail pipeline unavailable"),
-        (2, false, 2, "Mail pipelines unavailable"),
+        (1, false, 0, "Extension pipelines unavailable"),
+        (0, true, 1, "Extension pipeline unavailable"),
+        (2, false, 2, "Extension pipelines unavailable"),
     ] {
         let fixture = Arc::new(Fixture::new()?);
         fixture
@@ -491,6 +540,33 @@ async fn mailbox_callback_fails_closed_when_registry_cannot_confirm_policy()
 }
 
 #[tokio::test]
+async fn callbacks_reject_unmanaged_source_even_when_present_in_the_runtime_catalog()
+-> Result<()> {
+    let fixture = Arc::new(Fixture::new()?);
+    fixture
+        .registry
+        .unmanaged_source
+        .store(true, Ordering::SeqCst);
+    let http = Http::new(&fixture).await?;
+    for (route, payload) in [
+        (
+            AUTHORIZE,
+            json!({"tenant":"tenant_a","user":"owner","resource_id":RESOURCE}),
+        ),
+        (
+            INGEST,
+            json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage"}),
+        ),
+    ] {
+        let response = http.post(route, Some(BRIDGE_KEY), payload).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.text().await?, "Extension not active");
+    }
+    assert_eq!(fixture.registry.revision_reads.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
@@ -505,11 +581,11 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
             .post(
                 AUTHORIZE,
                 key,
-                json!({"tenant":tenant, "user":user, "account_id":MAILBOX}),
+                json!({"tenant":tenant, "user":user, "resource_id":RESOURCE}),
             )
             .await?;
         assert_eq!(result.status(), StatusCode::FORBIDDEN);
-        assert_eq!(result.text().await?, "Mail identity unavailable");
+        assert_eq!(result.text().await?, "Extension identity unavailable");
     }
     assert_eq!(fixture.registry.revision_reads.load(Ordering::SeqCst), 0);
 
@@ -518,12 +594,12 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
             AUTHORIZE,
             Some(BRIDGE_KEY),
             json!({
-                "tenant": "tenant_a", "user": "owner", "account_id": "mailbox",
+                "tenant": "tenant_a", "user": "owner", "resource_id": "../bad",
             }),
         )
         .await?;
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(malformed.text().await?, "Invalid mailbox");
+    assert_eq!(malformed.text().await?, "Invalid resource");
     assert_eq!(fixture.registry.listings.load(Ordering::SeqCst), 0);
 
     for (pipeline, revision) in [("mail", REPLACEMENT), ("missing", PUBLISHED)]
@@ -532,7 +608,10 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
             "tenant": "tenant_a", "user": "owner", "pipeline_id": pipeline, "revision_id": revision,
         })).await?;
         assert_eq!(unconfirmed.status(), StatusCode::FORBIDDEN);
-        assert_eq!(unconfirmed.text().await?, "Mail pipeline unavailable");
+        assert_eq!(
+            unconfirmed.text().await?,
+            "Extension pipeline unavailable"
+        );
     }
 
     let pin = json!({"tenant":"tenant_a", "user":"owner", "pipeline_id":"mail", "revision_id":PUBLISHED});
@@ -543,13 +622,13 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
     fixture.set_denied(vec![Permission::Execute])?;
     let denied = http.post(AUTHORIZE, Some(BRIDGE_KEY), pin).await?;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert_eq!(denied.text().await?, "Mail pipeline unavailable");
+    assert_eq!(denied.text().await?, "Extension pipeline unavailable");
 
     assert_eq!(
         http.authorized(
             AUTHORIZE,
             json!({
-                "tenant": "tenant_a", "user": "owner", "account_id": MAILBOX,
+                "tenant": "tenant_a", "user": "owner", "resource_id": RESOURCE,
             })
         )
         .await?,
@@ -560,7 +639,7 @@ async fn callback_http_requires_the_bridge_and_enforces_tenant_permissions()
 }
 
 fn completion(tenant: &str, user: &str, staging: &str) -> Value {
-    json!({"tenant":tenant,"user":user,"group":"email","operation":"complete","name":"mail.eml","staging":staging})
+    json!({"tenant":tenant,"user":user,"group":"samples","operation":"complete","name":"record.dat","staging":staging})
 }
 
 #[tokio::test]
@@ -568,7 +647,7 @@ async fn ingestion_callback_binds_stage_and_completion_to_the_live_principal()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
     let http = Http::new(&fixture).await?;
-    let stage = json!({"tenant":"tenant_a","user":"owner","group":"email","operation":"stage"});
+    let stage = json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage"});
     let denied = http.post(INGEST, None, stage.clone()).await?;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.storage.signed.load(Ordering::SeqCst), 0);
@@ -578,7 +657,7 @@ async fn ingestion_callback_binds_stage_and_completion_to_the_live_principal()
         .and_then(Value::as_str)
         .context("Expected staging key")?;
     let nonce = staged
-        .strip_prefix("tenant_a/owner/email/")
+        .strip_prefix("tenant_a/owner/samples/")
         .context("Expected tenant, owner, and group in staging key")?;
     assert_eq!(
         signed.pointer("/data/requestStagingUpload/uploadUrl"),
@@ -603,7 +682,7 @@ async fn ingestion_callback_binds_stage_and_completion_to_the_live_principal()
     assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.storage.heads.load(Ordering::SeqCst), 0);
 
-    let expected_key = format!("tenant_a/raw/email/{nonce}/mail.eml");
+    let expected_key = format!("tenant_a/raw/samples/{nonce}/record.dat");
     fixture.set_denied(vec![])?;
     assert_eq!(
         http.authorized(INGEST, complete).await?,
