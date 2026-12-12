@@ -11,20 +11,24 @@ use subtle::ConstantTimeEq;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
-use crate::capabilities::{ExecutableBinding, ReleaseKind};
-use crate::capability_service::{
-    ActivationConflict, CapabilityResolution, CapabilityState,
-    PipelineReleaseRetired, SetCapabilityActivation,
+use crate::application::capabilities::{
+    ActivationConflict, SetCapabilityActivation,
 };
-use crate::domain::{PipelineView, PutPipeline, Registry, TenantView};
-use crate::gol::{GolDiagnostic, GolFile};
-use crate::gol_service::{
+use crate::application::gol::{
     GolCompileApproval, GolDependency, GolSummary, GolWorkspace,
     SaveGolOntology,
 };
+use crate::application::ports::revision::RevisionStore;
+use crate::application::registry::{
+    PipelineView, PutPipeline, Registry, TenantView,
+};
+use crate::domain::activation::{
+    CapabilityResolution, CapabilityState, PipelineReleaseRetired,
+};
+use crate::domain::capabilities::{ExecutableBinding, ReleaseKind};
+use crate::domain::gol::{GolDiagnostic, GolFile};
+use crate::domain::state::GolBindingRecord;
 use crate::proto;
-use crate::state::GolBindingRecord;
-use crate::storage::RevisionStore;
 
 /// Cloneable generated client used by trusted internal services.
 pub type RegistryClient = proto::registry_client::RegistryClient<
@@ -95,7 +99,7 @@ impl RegistryClient {
             );
             for tenant in page.tenant_ids {
                 ensure!(
-                    crate::storage::valid_tenant(&tenant),
+                    crate::domain::identity::valid_tenant(&tenant),
                     "Registry returned invalid tenant identity"
                 );
                 tenants.insert(tenant);
@@ -103,7 +107,10 @@ impl RegistryClient {
             let Some(next) = page.next_page_token else {
                 return Ok(tenants.into_iter().collect());
             };
-            crate::storage::validate_discovery_page(100, Some(&next))?;
+            crate::application::ports::revision::validate_discovery_page(
+                100,
+                Some(&next),
+            )?;
             ensure!(
                 cursors.insert(next.clone()),
                 "Registry tenant discovery cursor repeated"
@@ -142,8 +149,9 @@ impl RegistryClientConfig {
                 .map(std::path::PathBuf::from)
         });
         if let Some(path) = path {
-            let key = crate::deployment_file::DeploymentFile::RegistryKey
-                .read_key(&path)?;
+            let key =
+                crate::adapters::deployment_file::DeploymentFile::RegistryKey
+                    .read_key(&path)?;
             client = registry_client_with_key(&self.endpoint, &key)?;
         }
         Ok(client)
@@ -587,7 +595,7 @@ where
                 author: &request.author,
                 expected_revision: request.expected_revision.as_deref(),
                 origin: request.origin.map(|origin| {
-                    crate::gol_service::GolPackageOrigin {
+                    crate::domain::gol::GolPackageOrigin {
                         plugin_id: origin.plugin_id,
                         plugin_version: origin.plugin_version,
                         package_version: origin.package_version,
@@ -1058,7 +1066,7 @@ fn capability_message(
 }
 
 fn resource_resolver_message(
-    binding: &crate::resource_capability::ResourceResolverBinding,
+    binding: &crate::domain::resource_capability::ResourceResolverBinding,
 ) -> proto::ResourceResolverBinding {
     proto::ResourceResolverBinding {
         artifact_sha256: binding.artifact_sha256.clone(),
@@ -1088,7 +1096,7 @@ fn domain_status(error: anyhow::Error) -> Status {
     if error.is::<ActivationConflict>() {
         return Status::aborted(error.to_string());
     }
-    if error.is::<crate::gol_service::PublicationCycle>() {
+    if error.is::<crate::application::gol::PublicationCycle>() {
         return Status::failed_precondition(error.to_string());
     }
     if let Some(remote) =
@@ -1162,5 +1170,5 @@ fn internal_status(error: impl std::fmt::Display) -> Status {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/grpc_status.rs"]
+#[path = "../../tests/unit/grpc_status.rs"]
 mod status_tests;

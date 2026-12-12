@@ -5,8 +5,8 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_test(
     name = "deployment_file_test",
-    srcs = ["src/deployment_file.rs", "tests/deployment_file.rs"],
-    crate_root = "tests/deployment_file.rs",
+    srcs = ["tests/deployment_file.rs"],
+    deps = [":registry"],
 )
 
 rust_test(
@@ -88,7 +88,7 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = ["tests/support/grpc_status.rs"],
+    compile_data = glob(["tests/unit/**/*.rs"]),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )
@@ -114,7 +114,10 @@ rust_test(
 
 filegroup(
     name = "plugin_boundary_sources",
-    srcs = ["src/authoring.rs", "src/gol_service.rs"],
+    srcs = glob(["src/application/gol/*.rs", "src/domain/gol/*.rs"]) + [
+        "src/domain/authoring.rs",
+        "src/domain/gol.rs",
+    ],
     visibility = ["//tests/architecture:__pkg__"],
 )
 

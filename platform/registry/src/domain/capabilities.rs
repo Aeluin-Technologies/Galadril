@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::mcp_capability::McpToolBinding;
-use crate::resource_capability::{
+use crate::domain::mcp_capability::McpToolBinding;
+use crate::domain::resource_capability::{
     ResourceResolverBinding, ResourceResolverSelection,
 };
-use crate::source_release::SourceRelease;
+use crate::domain::source_release::SourceRelease;
 
 const MAX_CATALOG_BYTES: usize = 256 * 1024;
 const MAX_CAPABILITIES: usize = 256;

@@ -5,7 +5,7 @@ use apache_avro::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::source_schema::{
+use crate::domain::source_schema::{
     SOURCE_SCHEMA_DOCUMENT_FIELD, SOURCE_SCHEMA_FIELD, SourceSchema,
     has_compiled_projection, valid_sha256,
 };
@@ -184,5 +184,5 @@ fn valid_schema_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "source_release_tests.rs"]
+#[path = "../../tests/unit/source_release.rs"]
 mod tests;

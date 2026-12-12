@@ -1,11 +1,8 @@
 //! Deployment settings may select only the mounts approved for that file kind.
 
-#[path = "../src/deployment_file.rs"]
-mod deployment_file;
-
 use std::path::Path;
 
-use deployment_file::DeploymentFile;
+use galadril_registry::adapters::deployment_file::DeploymentFile;
 
 #[test]
 fn configuration_cannot_select_an_unapproved_file() {

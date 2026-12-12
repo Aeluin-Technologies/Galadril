@@ -1,10 +1,12 @@
 //! Source-only authoring inputs and diagnostics from the sole GOL compiler.
 
+mod source;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use galadril_ontology::authorization::{
     AuthorityRevision, CedarInput, CedarResource, Flow, Operation,
     RelationshipInput, RelationshipResource, Route, SecurityEnvironment, Sink,
@@ -17,6 +19,9 @@ use galadril_ontology::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub(crate) use source::{GolSourceSave, plan_source_save};
+
+use crate::domain::identity::validate_identity;
 
 const MAX_FILES: usize = 32;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
@@ -607,4 +612,66 @@ pub(crate) fn source_digest(files: &[GolFile]) -> Result<String> {
         hash.update(file.text.as_bytes());
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Identity of the deployed package from which a tenant source was installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GolPackageOrigin {
+    /// Deployment manifest namespace.
+    pub plugin_id: String,
+    /// Version of the deployment manifest.
+    pub plugin_version: String,
+    /// Package release version; individual modules declare their own
+    /// versions.
+    pub package_version: String,
+}
+
+impl GolPackageOrigin {
+    /// Bounds metadata before persisting it in tenant-controlled state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the plugin identity or either version is empty,
+    /// exceeds its length bound, or contains characters outside its format.
+    pub fn validate(&self) -> Result<()> {
+        let id = self.plugin_id.as_bytes();
+        ensure!(
+            id.len() <= 64 &&
+                id.first().is_some_and(u8::is_ascii_lowercase) &&
+                id.iter().all(|byte| byte.is_ascii_lowercase() ||
+                    byte.is_ascii_digit() ||
+                    matches!(byte, b'_' | b'-')),
+            "invalid GOL plugin identity"
+        );
+        for version in [&self.plugin_version, &self.package_version] {
+            ensure!(
+                !version.is_empty() &&
+                    version.len() <= 64 &&
+                    version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() ||
+                            matches!(byte, b'.' | b'-' | b'+' | b'_')),
+                "invalid GOL package version"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Formats the logical selection syntax used by source and runtime contracts.
+#[must_use]
+pub fn symbol_key(symbol: &SymbolRef) -> String {
+    format!("{}::{}", symbol.key().ontology(), symbol.key().name())
+}
+
+pub(crate) fn validate_gol_identity(
+    tenant: &str,
+    ontology: &str,
+) -> Result<()> {
+    validate_identity(tenant, ontology)?;
+    ontology
+        .parse::<OntologyId>()
+        .context("invalid logical ontology identity")?;
+    Ok(())
 }

@@ -1,243 +1,37 @@
 //! Registry-owned GOL sources and atomic activation of checked artifacts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
-use galadril_ontology::archive::remote::{
-    Generation, PublicationProvenance, RemoteOptions, RemoteStore,
-};
 use galadril_ontology::archive::{
     ArchiveError, CompiledArchive, compile_archive,
 };
-use galadril_ontology::authorization::{Operation, Route};
 use galadril_ontology::semantic::Environment;
 use galadril_ontology::syntax::{Declaration, ImportKind, parse_source};
 use galadril_ontology::{
-    ExternalTypeRegistry, ModuleVersion, Name, OntologyId, SymbolRef,
+    ExternalTypeRegistry, ModuleVersion, OntologyId, SymbolRef,
 };
-use moka::future::Cache;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
-use crate::domain::{Registry, validate_identity};
-use crate::gol::{
-    GolAuthorityConfig, GolDiagnostic, GolFile, analyze_files, validate_files,
+use super::contracts::{
+    GolCompileApproval, GolDependency, GolDependencyPreview, GolPublication,
+    GolPublicationConfig, GolSummary, GolValidation, GolWorkspace,
+    SaveGolOntology,
 };
-use crate::resource_capability::{
-    ResourceResolverBinding, ResourceResolverSelection,
+use crate::application::ports::publication::{
+    Generation, PublicationProvenance,
 };
-use crate::state::{GolBindingRecord, GolSourceRecord, TenantState};
-use crate::storage::{RevisionStore, valid_revision};
+use crate::application::ports::revision::RevisionStore;
+use crate::application::registry::Registry;
+use crate::domain::gol::{
+    GolDiagnostic, GolFile, GolSourceSave, analyze_files, plan_source_save,
+    validate_files, validate_gol_identity,
+};
+use crate::domain::identity::{valid_revision, valid_tenant};
+use crate::domain::state::{GolSourceRecord, TenantState};
 
 const MAX_GOL_DEPENDENCIES: usize = 31;
-
-pub(crate) struct RuntimeResourceResolver<'a> {
-    pub(crate) selected: ResourceResolverSelection,
-    pub(crate) release: &'a ResourceResolverBinding,
-    pub(crate) activation_revision: Uuid,
-    pub(crate) publication_sha256: String,
-}
-
-pub(crate) struct RuntimeGolBinding<'a> {
-    pub(crate) binding: GolBindingRecord,
-    pub(crate) resource_resolver: Option<RuntimeResourceResolver<'a>>,
-}
-
-/// Trusted artifact dependencies, separate from authored source payloads.
-/// Cloning copies the deployment approvals and external type descriptors.
-#[derive(Clone)]
-pub struct GolPublicationConfig {
-    client: aws_sdk_s3::Client,
-    bucket: Arc<str>,
-    authority: GolAuthorityConfig,
-    external_types: ExternalTypeRegistry,
-    stores: Cache<(String, String), RemoteStore>,
-    metadata: Arc<dyn MetadataProvisioner>,
-}
-
-/// Trusted relationship writer invoked before an artifact can become active.
-#[async_trait::async_trait]
-pub trait MetadataProvisioner: Send + Sync {
-    /// Grants only the authenticated publisher's reserved schema instances.
-    async fn provision(
-        &self,
-        tenant: &str,
-        ontology: &str,
-        author_id: &str,
-        candidates: &[SymbolRef],
-    ) -> Result<()>;
-}
-
-impl GolPublicationConfig {
-    /// Installs explicit deployment approvals without granting runtime access.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the artifact bucket name is empty.
-    pub fn new(
-        client: aws_sdk_s3::Client,
-        bucket: impl Into<Arc<str>>,
-        authority: GolAuthorityConfig,
-        external_types: ExternalTypeRegistry,
-        metadata: Arc<dyn MetadataProvisioner>,
-    ) -> Result<Self> {
-        let bucket = bucket.into();
-        ensure!(!bucket.is_empty(), "GOL artifact bucket is required");
-        Ok(Self {
-            client,
-            bucket,
-            authority,
-            external_types,
-            stores: Cache::builder().max_capacity(1024).build(),
-            metadata,
-        })
-    }
-
-    async fn store(
-        &self,
-        tenant: &str,
-        ontology: &str,
-    ) -> Result<RemoteStore> {
-        let key = (tenant.to_owned(), ontology.to_owned());
-        if let Some(store) = self.stores.get(&key).await {
-            return Ok(store);
-        }
-        let namespace: Name =
-            format!("t_{:x}", Sha256::digest(tenant.as_bytes())).parse()?;
-        self.stores
-            .try_get_with(
-                key,
-                RemoteStore::connect_namespace(
-                    self.client.clone(),
-                    &self.bucket,
-                    tenant,
-                    namespace,
-                    ontology.parse()?,
-                    RemoteOptions::default(),
-                ),
-            )
-            .await
-            .map_err(|error| anyhow::Error::new(*error))
-    }
-}
-
-/// Bounded source-authoring input; syntax errors are intentionally saveable.
-pub struct SaveGolOntology<'a> {
-    /// Authenticated tenant selected by Gateway.
-    pub tenant_id: &'a str,
-    /// Qualified logical identity of the package's primary module.
-    pub ontology_id: &'a str,
-    /// Catalog display name, available only through catalog permissions.
-    pub display_name: &'a str,
-    /// Complete replacement source package.
-    pub files: Vec<GolFile>,
-    /// Authenticated author supplied by Gateway.
-    pub author: &'a str,
-    /// Required immutable tenant head for replacement; absent creates only.
-    pub expected_revision: Option<&'a str>,
-    /// Supplied only for installation from an operator-deployed plugin.
-    pub origin: Option<GolPackageOrigin>,
-}
-
-/// Catalog metadata without authored source or symbol names.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GolSummary {
-    /// Logical ontology package identity.
-    pub ontology_id: String,
-    /// Human-readable catalog name.
-    pub display_name: String,
-    /// Immutable lakeFS tenant snapshot containing this source package.
-    pub source_revision: String,
-    /// Generation selected exclusively by the RustFS manifest.
-    pub active_generation: Option<String>,
-    /// Source revision pinned by the active RustFS manifest.
-    pub active_source_revision: Option<String>,
-    /// `draft` or `published`; validation is reported independently.
-    pub status: String,
-    /// Origin of the installed base source, retained through tenant edits.
-    #[serde(default)]
-    pub origin: Option<GolPackageOrigin>,
-}
-
-/// Identity of the deployed package from which a tenant source was installed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GolPackageOrigin {
-    /// Deployment manifest namespace.
-    pub plugin_id: String,
-    /// Version of the deployment manifest.
-    pub plugin_version: String,
-    /// Package release version; individual modules declare their own
-    /// versions.
-    pub package_version: String,
-}
-
-impl GolPackageOrigin {
-    /// Bounds metadata before persisting it in tenant-controlled state.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the plugin identity or either version is empty,
-    /// exceeds its length bound, or contains characters outside its format.
-    pub fn validate(&self) -> Result<()> {
-        let id = self.plugin_id.as_bytes();
-        ensure!(
-            id.len() <= 64 &&
-                id.first().is_some_and(u8::is_ascii_lowercase) &&
-                id.iter().all(|byte| byte.is_ascii_lowercase() ||
-                    byte.is_ascii_digit() ||
-                    matches!(byte, b'_' | b'-')),
-            "invalid GOL plugin identity"
-        );
-        for version in [&self.plugin_version, &self.package_version] {
-            ensure!(
-                !version.is_empty() &&
-                    version.len() <= 64 &&
-                    version
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() ||
-                            matches!(byte, b'.' | b'-' | b'+' | b'_')),
-                "invalid GOL package version"
-            );
-        }
-        Ok(())
-    }
-}
-
-/// A module dependency pinned through an active immutable generation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GolDependency {
-    /// Imported module identity.
-    pub ontology_id: String,
-    /// Published generation used during compilation.
-    pub generation: String,
-    /// Immutable source revision represented by that generation.
-    pub source_revision: String,
-}
-
-/// Private, incrementally disclosed source-package dependency plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GolDependencyPreview {
-    /// Package owners whose sources have not yet been authorized.
-    pub required_owners: Vec<String>,
-    /// Exact immutable plan, absent until every required owner is admitted.
-    pub plan_pin: Option<String>,
-    /// Version pins disclosed only after authorizing their source packages.
-    pub dependencies: Vec<GolDependency>,
-}
-
-/// Trusted Gateway approval, never accepted from GraphQL arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GolCompileApproval {
-    /// Fingerprint of source, dependency generations and host approvals.
-    pub plan_pin: String,
-    /// Source-package identities admitted by the live authoring gate.
-    pub approved_owners: Vec<String>,
-}
 
 struct CompilationSources {
     files: Vec<GolFile>,
@@ -245,46 +39,6 @@ struct CompilationSources {
     dependencies: Vec<GolDependency>,
     required_owners: BTreeSet<String>,
     cyclic_publication: bool,
-}
-
-/// Source workspace, disclosed only to authorized source authors.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GolWorkspace {
-    /// Source and active-generation metadata.
-    pub summary: GolSummary,
-    /// Complete source package in deterministic path order.
-    pub files: Vec<GolFile>,
-    /// Last requested compilation diagnostics; workspace reads do not
-    /// compile.
-    pub diagnostics: Vec<GolDiagnostic>,
-    /// Dependencies are populated by explicit validation.
-    pub dependencies: Vec<GolDependency>,
-}
-
-/// Compilation outcome bound to the exact submitted immutable revision.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GolValidation {
-    /// Logical ontology package identity.
-    pub ontology_id: String,
-    /// Immutable source revision that was checked.
-    pub source_revision: String,
-    /// `valid`, `invalid`, or `pending_authority`.
-    pub status: String,
-    /// Source-localized compiler or approval diagnostics.
-    pub diagnostics: Vec<GolDiagnostic>,
-    /// Exact dependency selections used by this validation.
-    pub dependencies: Vec<GolDependency>,
-}
-
-/// Publication receipt from the atomic RustFS manifest update.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GolPublication {
-    /// Logical ontology identity.
-    pub ontology_id: String,
-    /// Immutable lakeFS source revision.
-    pub source_revision: String,
-    /// Newly activated generation.
-    pub generation: String,
 }
 
 struct Prepared {
@@ -327,7 +81,7 @@ impl<S: RevisionStore> Registry<S> {
             !input.author.is_empty() && input.author.len() <= 256,
             "invalid ontology author"
         );
-        let source_digest = crate::gol::source_digest(&input.files)?;
+        let source_digest = crate::domain::gol::source_digest(&input.files)?;
         if let Some(origin) = &input.origin {
             origin.validate()?;
         }
@@ -335,14 +89,18 @@ impl<S: RevisionStore> Registry<S> {
         let snapshot = self.store.load(input.tenant_id, None).await?;
         let mut state = snapshot.state;
         let existing = state.ontologies.get(input.ontology_id);
-        ensure!(
-            existing.is_none_or(|record| record.deletion_base.is_none()),
-            "ontology deletion is pending"
-        );
-        if let (Some(origin), Some(record)) = (&input.origin, existing) &&
-            record.origin.as_ref() == Some(origin) &&
-            record.source_digest == source_digest
-        {
+        let GolSourceSave::Commit {
+            display_name,
+            package_source_digest,
+        } = plan_source_save(
+            existing,
+            input.origin.as_ref(),
+            &source_digest,
+            input.display_name,
+            input.expected_revision,
+            &snapshot.revision_id,
+        )?
+        else {
             tracing::debug!(event.name = "registry.gol.install_reused");
             return self
                 .gol_workspace(
@@ -351,43 +109,6 @@ impl<S: RevisionStore> Registry<S> {
                     Some(&snapshot.revision_id),
                 )
                 .await;
-        }
-        if let Some(expected) = input.expected_revision {
-            ensure!(
-                valid_revision(expected) && expected == snapshot.revision_id,
-                "registry revision changed"
-            );
-            ensure!(existing.is_some(), "ontology unavailable");
-        } else {
-            ensure!(
-                existing.is_none(),
-                "expected revision is required for existing ontology"
-            );
-        }
-        let package_source_digest = match (&input.origin, existing) {
-            (Some(origin), Some(record)) => {
-                ensure!(
-                    record
-                        .origin
-                        .as_ref()
-                        .is_some_and(|previous| previous.plugin_id ==
-                            origin.plugin_id &&
-                            previous != origin) &&
-                        record.package_source_digest.as_ref() ==
-                            Some(&record.source_digest),
-                    "installed GOL sources differ from the selected plugin package"
-                );
-                Some(source_digest.clone())
-            },
-            (Some(_), None) => Some(source_digest.clone()),
-            (None, record) => {
-                record.and_then(|record| record.package_source_digest.clone())
-            },
-        };
-        // A source upgrade leaves the tenant's catalog name intact.
-        let display_name = match (input.origin.as_ref(), existing) {
-            (Some(_), Some(record)) => record.display_name.clone(),
-            _ => input.display_name.into(),
         };
         // A draft keeps the publication baseline the editor needs for its
         // next compare-and-swap. Read it before committing the draft.
@@ -514,7 +235,7 @@ impl<S: RevisionStore> Registry<S> {
         tenant: &str,
         limit: usize,
     ) -> Result<Vec<GolSummary>> {
-        ensure!(crate::storage::valid_tenant(tenant), "invalid tenant ID");
+        ensure!(valid_tenant(tenant), "invalid tenant ID");
         // First-time browsing must not create a lakeFS repository.
         if !self.store.tenant_exists(tenant).await? {
             return Ok(Vec::new());
@@ -554,7 +275,10 @@ impl<S: RevisionStore> Registry<S> {
             origin: record.origin.clone(),
         };
         if let Some(config) = &self.gol {
-            let store = config.store(tenant, &record.ontology_id).await?;
+            let store = config
+                .artifacts
+                .package(tenant, &record.ontology_id)
+                .await?;
             if store.active().await?.is_some() {
                 let archive = store.open().await?;
                 summary.active_generation =
@@ -782,7 +506,7 @@ impl<S: RevisionStore> Registry<S> {
                 .is_some_and(|record| record.deletion_base.is_none()),
             "ontology unavailable"
         );
-        let store = config.store(tenant, ontology).await?;
+        let store = config.artifacts.package(tenant, ontology).await?;
         let expected = expected_generation
             .map(str::parse::<Generation>)
             .transpose()?;
@@ -793,7 +517,8 @@ impl<S: RevisionStore> Registry<S> {
             let generation: Generation = dependency.generation.parse()?;
             ensure!(
                 config
-                    .store(tenant, &dependency.ontology_id)
+                    .artifacts
+                    .package(tenant, &dependency.ontology_id)
                     .await?
                     .active()
                     .await? ==
@@ -922,7 +647,7 @@ impl<S: RevisionStore> Registry<S> {
                 .await?;
         }
         if let Some(config) = &self.gol {
-            let store = config.store(tenant, ontology).await?;
+            let store = config.artifacts.package(tenant, ontology).await?;
             store.deactivate(store.active().await?).await?;
         }
         let mut current = self.store.load(tenant, None).await?;
@@ -991,7 +716,7 @@ impl<S: RevisionStore> Registry<S> {
                 .filter(|record| record.deleted_at_ms.is_none())
                 .context("deployed pipeline dependency unavailable")?;
             pending.extend(
-                crate::composition::references(&record.definition)?
+                crate::domain::composition::references(&record.definition)?
                     .into_iter()
                     .map(|reference| {
                         (reference.pipeline_id, reference.revision_id)
@@ -1182,7 +907,7 @@ impl<S: RevisionStore> Registry<S> {
         generations: &mut BTreeMap<OntologyId, Generation>,
     ) -> Result<(GolDependency, Vec<GolFile>)> {
         let owner_name = owner.to_string();
-        let store = config.store(tenant, &owner_name).await?;
+        let store = config.artifacts.package(tenant, &owner_name).await?;
         let archive = store.open().await?;
         let generation = archive.generation();
         let provenance = archive
@@ -1380,371 +1105,6 @@ impl<S: RevisionStore> Registry<S> {
                 .collect(),
         })
     }
-
-    /// Captures the manifest's current source and candidate pins for a block.
-    pub(crate) async fn capture_gol_binding(
-        &self,
-        tenant: &str,
-        binding: &mut GolBindingRecord,
-    ) -> Result<()> {
-        validate_gol_identity(tenant, &binding.ontology_id)?;
-        ensure!(
-            self.store
-                .load(tenant, None)
-                .await?
-                .state
-                .ontologies
-                .get(&binding.ontology_id)
-                .is_some_and(|record| record.deletion_base.is_none()),
-            "ontology unavailable"
-        );
-        let config = self
-            .gol
-            .as_ref()
-            .context("approved GOL publication configuration unavailable")?;
-        let archive = config
-            .store(tenant, &binding.ontology_id)
-            .await?
-            .open()
-            .await?;
-        let candidates = archive
-            .provenance()
-            .context("published GOL provenance unavailable")?
-            .candidates
-            .iter()
-            .map(symbol_key)
-            .collect::<BTreeSet<_>>();
-        if binding.symbols.is_empty() {
-            binding.symbols = candidates.iter().cloned().collect();
-        }
-        ensure!(
-            !binding.symbols.is_empty() &&
-                binding.symbols.len() <= 4096 &&
-                binding
-                    .symbols
-                    .iter()
-                    .all(|symbol| candidates.contains(symbol)),
-            "invalid GOL symbol selection"
-        );
-        binding.generation = archive.generation().to_string();
-        binding.source_revision = archive
-            .provenance()
-            .context("published GOL provenance unavailable")?
-            .source_revision
-            .to_string();
-        Ok(())
-    }
-
-    /// Checks the exact generation before releasing a pipeline that uses it.
-    pub(crate) async fn check_active_gol_bindings<'a>(
-        &self,
-        tenant: &str,
-        bindings: impl Iterator<Item = &'a GolBindingRecord>,
-    ) -> Result<()> {
-        let mut checked = BTreeSet::new();
-        for binding in bindings {
-            if !checked.insert((
-                &binding.ontology_id,
-                &binding.generation,
-                &binding.source_revision,
-            )) {
-                continue;
-            }
-            let config = self.gol.as_ref().context(
-                "approved GOL publication configuration unavailable",
-            )?;
-            let archive = match config
-                .store(tenant, &binding.ontology_id)
-                .await?
-                .open_generation(binding.generation.parse()?)
-                .await
-            {
-                Ok(archive) => archive,
-                Err(error) => {
-                    tracing::warn!(
-                        event.name =
-                            "registry.pipeline.gol_generation_unavailable"
-                    );
-                    return Err(error)
-                        .context("bound GOL generation unavailable");
-                },
-            };
-            ensure!(
-                archive.provenance().is_some_and(|provenance| {
-                    provenance.source_revision.as_ref() ==
-                        binding.source_revision.as_str()
-                }),
-                "bound GOL source revision mismatch"
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn check_published_resource_resolvers(
-        &self,
-        tenant: &str,
-        state: &TenantState,
-        pipeline: &str,
-        definition: &Value,
-    ) -> Result<()> {
-        for step in definition
-            .get("pipeline")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(selected) = ResourceResolverSelection::from_step(step)?
-            {
-                let block = step
-                    .get("step")
-                    .and_then(Value::as_str)
-                    .context("Resource resolver block identity unavailable")?;
-                let binding = state.bindings.get(&TenantState::binding_key(pipeline, block))
-                    .context("Resource resolver requires an exact GOL block binding")?;
-                let release = self
-                    .executable_capabilities
-                    .resource_resolver(&selected)?;
-                self.check_resource_resolver_transfer(
-                    tenant, binding, release,
-                )
-                .await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn check_resource_resolver_transfer(
-        &self,
-        tenant: &str,
-        binding: &GolBindingRecord,
-        release: &ResourceResolverBinding,
-    ) -> Result<()> {
-        ensure!(
-            binding.symbols.contains(&release.transfer_symbol),
-            "Resource resolver transfer symbol is outside the block binding"
-        );
-        let config = self
-            .gol
-            .as_ref()
-            .context("approved GOL publication configuration unavailable")?;
-        let archive = config
-            .store(tenant, &binding.ontology_id)
-            .await?
-            .open_generation(binding.generation.parse()?)
-            .await
-            .context("Resource resolver GOL generation unavailable")?;
-        let provenance = archive
-            .provenance()
-            .context("Resource resolver GOL provenance unavailable")?;
-        ensure!(
-            provenance.source_revision.as_ref() == binding.source_revision,
-            "Resource resolver GOL source revision mismatch"
-        );
-        let target = provenance.candidates.iter()
-            .find(|candidate| symbol_key(candidate) == release.transfer_symbol)
-            .context("Resource resolver transfer symbol is unavailable in the pinned archive")?;
-        let route = Route::new(target.clone(), Operation::Transfer);
-        let requirements = archive
-            .requirements(&route)
-            .await
-            .context("Resource resolver requires a compiled Transfer route")?;
-        ensure!(
-            requirements.get(&route).is_some_and(|descriptor| descriptor
-                .local_permissions()
-                .len() >
-                0),
-            "Resource resolver requires explicit compiled Transfer permissions"
-        );
-        Ok(())
-    }
-
-    /// Atomically stores the selected immutable generation with pipeline
-    /// state.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid identities, a stale tenant head, a
-    /// missing pipeline or block, unavailable publication or provenance, an
-    /// invalid symbol selection, or a storage read or commit failure.
-    pub async fn put_binding(
-        &self,
-        tenant: &str,
-        expected: &str,
-        mut binding: GolBindingRecord,
-    ) -> Result<(GolBindingRecord, String)> {
-        validate_identity(tenant, &binding.pipeline_id)?;
-        validate_identity(tenant, &binding.block_id)?;
-        let mut snapshot = self.store.load(tenant, None).await?;
-        ensure!(
-            snapshot.revision_id == expected,
-            "registry revision changed"
-        );
-        let pipeline = snapshot
-            .state
-            .pipelines
-            .get(&binding.pipeline_id)
-            .context("pipeline unavailable")?;
-        ensure!(
-            pipeline
-                .definition
-                .get("pipeline")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|steps| steps.iter().any(|step| step
-                    .get("step")
-                    .and_then(serde_json::Value::as_str) ==
-                    Some(&binding.block_id))),
-            "pipeline block unavailable"
-        );
-        self.capture_gol_binding(tenant, &mut binding).await?;
-        binding.updated_at_ms = Utc::now().timestamp_millis();
-        snapshot.state.bindings.insert(
-            TenantState::binding_key(&binding.pipeline_id, &binding.block_id),
-            binding.clone(),
-        );
-        let revision = self
-            .store
-            .commit(
-                tenant,
-                expected,
-                &snapshot.state,
-                "registry",
-                "Bind GOL generation",
-            )
-            .await?;
-        Ok((binding, revision))
-    }
-
-    /// Lists immutable generation selections without disclosing ontology IR.
-    /// The result count is capped at 100.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an invalid tenant ID or failure to load the
-    /// requested tenant revision or current head.
-    pub async fn list_bindings(
-        &self,
-        tenant: &str,
-        pipeline: Option<&str>,
-        revision: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<GolBindingRecord>> {
-        ensure!(crate::storage::valid_tenant(tenant), "invalid tenant ID");
-        let snapshot = self.store.load(tenant, revision).await?;
-        Ok(snapshot
-            .state
-            .bindings
-            .into_values()
-            .filter(|binding| {
-                pipeline.is_none_or(|id| binding.pipeline_id == id)
-            })
-            .take(limit.min(100))
-            .collect())
-    }
-
-    /// Resolves a deployed root's compiled block to its owning revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the root revision cannot be admitted or compiled,
-    /// the block is absent, a linked block's compiler-provided origin is
-    /// incomplete, or the owning revision or its binding cannot be loaded.
-    pub async fn gol_binding(
-        &self,
-        tenant: &str,
-        pipeline: &str,
-        revision: &str,
-        block: &str,
-    ) -> Result<GolBindingRecord> {
-        Ok(self
-            .runtime_gol_binding(tenant, pipeline, revision, block)
-            .await?
-            .binding)
-    }
-
-    pub(crate) async fn runtime_gol_binding(
-        &self,
-        tenant: &str,
-        pipeline: &str,
-        revision: &str,
-        block: &str,
-    ) -> Result<RuntimeGolBinding<'_>> {
-        let compiled =
-            self.runtime_pipeline(tenant, pipeline, revision).await?;
-        let step = compiled
-            .definition
-            .get("pipeline")
-            .and_then(Value::as_array)
-            .and_then(|steps| {
-                steps.iter().find(|step| {
-                    step.get("step").and_then(Value::as_str) == Some(block)
-                })
-            })
-            .context("GOL runtime block unavailable")?;
-        let (pipeline, revision, block) = match step.get("origin") {
-            None | Some(Value::Null) => (pipeline, revision, block),
-            Some(origin) => {
-                let part = |key| {
-                    origin
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .context("GOL block origin unavailable")
-                };
-                (
-                    part("pipeline_id")?,
-                    part("revision_id")?,
-                    part("block_id")?,
-                )
-            },
-        };
-        let mut snapshot = self.store.load(tenant, Some(revision)).await?;
-        let binding = snapshot
-            .state
-            .bindings
-            .remove(&TenantState::binding_key(pipeline, block))
-            .context("GOL binding unavailable")?;
-        let resource_resolver = if let Some(selected) =
-            ResourceResolverSelection::from_step(step)?
-        {
-            let release =
-                self.executable_capabilities.resource_resolver(&selected)?;
-            let activation_revision =
-                self.executable_capabilities.resource_resolver_epoch(
-                    &selected,
-                    &snapshot.state.capability_activations,
-                )?;
-            self.check_resource_resolver_transfer(tenant, &binding, release)
-                .await?;
-            Some(RuntimeResourceResolver {
-                selected,
-                release,
-                activation_revision,
-                publication_sha256: format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(&compiled.definition)?)
-                ),
-            })
-        } else {
-            None
-        };
-        Ok(RuntimeGolBinding {
-            binding,
-            resource_resolver,
-        })
-    }
-}
-
-/// Formats the logical selection syntax used by source and runtime contracts.
-#[must_use]
-pub fn symbol_key(symbol: &SymbolRef) -> String {
-    format!("{}::{}", symbol.key().ontology(), symbol.key().name())
-}
-
-fn validate_gol_identity(tenant: &str, ontology: &str) -> Result<()> {
-    validate_identity(tenant, ontology)?;
-    ontology
-        .parse::<OntologyId>()
-        .context("invalid logical ontology identity")?;
-    Ok(())
 }
 
 fn diagnostic(code: &str, message: &str) -> GolDiagnostic {

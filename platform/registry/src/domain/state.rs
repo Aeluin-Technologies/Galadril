@@ -21,7 +21,7 @@ pub struct TenantState {
     pub bindings: BTreeMap<String, GolBindingRecord>,
     #[serde(default)]
     pub(crate) capability_activations:
-        crate::capability_service::CapabilityActivations,
+        crate::domain::activation::CapabilityActivations,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,7 +31,7 @@ pub struct PipelineRecord {
     /// Branches and review state are never accepted as execution
     /// configuration.
     #[serde(default)]
-    pub authoring: crate::authoring::AuthoringState,
+    pub authoring: crate::domain::authoring::AuthoringState,
     #[serde(default)]
     /// Previous immutable snapshot containing this pipeline before its last
     /// edit.
@@ -47,7 +47,7 @@ pub struct PipelineRecord {
     /// Validated pipeline configuration document.
     pub definition: Value,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) source_pins: crate::capabilities::SourcePins,
+    pub(crate) source_pins: crate::domain::capabilities::SourcePins,
     /// Gateway-authenticated author identity.
     pub author_id: String,
     /// Author-supplied revision message.
@@ -81,7 +81,7 @@ pub struct GolSourceRecord {
     /// Changed source bytes; ordinary metadata loads never fetch these
     /// objects.
     #[serde(skip)]
-    pub files: Vec<crate::gol::GolFile>,
+    pub files: Vec<crate::domain::gol::GolFile>,
     /// Authenticated source author.
     pub author: String,
     /// Creation time in Unix milliseconds.
@@ -92,7 +92,7 @@ pub struct GolSourceRecord {
     pub deletion_base: Option<String>,
     /// Package provenance is independent of later tenant edits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<crate::gol_service::GolPackageOrigin>,
+    pub origin: Option<crate::domain::gol::GolPackageOrigin>,
     /// Base digest for refusing to replace customized source on upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_source_digest: Option<String>,

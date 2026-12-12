@@ -1,22 +1,24 @@
-//! Registry domain service over immutable tenant revisions.
+//! Registry use cases over immutable tenant revisions.
 
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::capabilities::{ExecutableCapabilityCatalog, SourcePins};
-use crate::capability_service::{
+use crate::application::ports::revision::{
+    RevisionStore, Snapshot, TenantPage, validate_discovery_page,
+};
+use crate::domain::activation::{
     CapabilityActivations, PipelineReleaseRetired,
 };
-use crate::resource_capability::RESOURCE_RESOLVER_FIELD;
-use crate::semantics::{
+use crate::domain::capabilities::{ExecutableCapabilityCatalog, SourcePins};
+use crate::domain::identity::{
+    valid_revision, valid_tenant, validate_identity,
+};
+use crate::domain::resource_capability::RESOURCE_RESOLVER_FIELD;
+use crate::domain::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
 };
-use crate::state::{PipelineRecord, TenantState};
-use crate::storage::{
-    RevisionStore, Snapshot, TenantPage, valid_revision, valid_tenant,
-    validate_discovery_page,
-};
+use crate::domain::state::{PipelineRecord, TenantState};
 
 const MAX_TENANT_VALIDATIONS: usize = 100;
 const MAX_PROJECTED_SOURCE_SCHEMA_BYTES: usize = 1024 * 1024;
@@ -87,11 +89,11 @@ pub struct PutPipeline<'a> {
     pub create_only: bool,
 }
 
-/// Canonical Registry domain operations over a versioned storage backend.
+/// Registry use cases over a versioned tenant storage boundary.
 pub struct Registry<S> {
     pub(crate) store: S,
     pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
-    pub(crate) gol: Option<crate::gol_service::GolPublicationConfig>,
+    pub(crate) gol: Option<crate::application::gol::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
 }
 
@@ -583,7 +585,7 @@ where
             activation_epochs,
         } = input;
         let mut linked_activations = std::collections::BTreeMap::new();
-        let mut pending = crate::composition::references(definition)?;
+        let mut pending = crate::domain::composition::references(definition)?;
         let mut definitions = std::collections::BTreeMap::new();
         let mut child_sources: std::collections::BTreeMap<
             _,
@@ -609,7 +611,7 @@ where
                 continue;
             }
             ensure!(
-                definitions.len() < crate::composition::MAX_TRANSFERS,
+                definitions.len() < crate::domain::composition::MAX_TRANSFERS,
                 "Composition exceeds three pipeline transfers"
             );
             let (child_id, child_revision) = &key;
@@ -645,7 +647,9 @@ where
                     .entry(child_revision.clone())
                     .or_insert(snapshot.state.capability_activations);
             }
-            pending.extend(crate::composition::references(&child.definition)?);
+            pending.extend(crate::domain::composition::references(
+                &child.definition,
+            )?);
             child_sources.insert(
                 key.clone(),
                 current_pins
@@ -654,7 +658,7 @@ where
             );
             definitions.insert(key, child.definition);
         }
-        let mut compiled = crate::composition::compile(
+        let mut compiled = crate::domain::composition::compile(
             pipeline_id,
             revision_id,
             definition,
@@ -822,22 +826,4 @@ fn bindings_for<'a>(
             ontology_id: &binding.ontology_id,
         })
         .collect()
-}
-
-pub(crate) fn validate_identity(
-    tenant_id: &str,
-    resource_id: &str,
-) -> Result<()> {
-    ensure!(valid_tenant(tenant_id), "invalid tenant ID");
-    ensure!(valid_identity(resource_id), "invalid resource ID");
-    Ok(())
-}
-
-fn valid_identity(value: &str) -> bool {
-    !value.is_empty() &&
-        value.len() <= 128 &&
-        value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() ||
-                matches!(byte, b'_' | b'-' | b'.' | b':')
-        })
 }

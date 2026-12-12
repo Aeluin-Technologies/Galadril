@@ -6,8 +6,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::semantics::validate_pipeline_structure;
-use crate::storage::valid_revision;
+use crate::domain::identity::valid_revision;
+use crate::domain::semantics::validate_pipeline_structure;
 
 /// Includes source blocks and every reused occurrence, not just unique graphs.
 pub const MAX_BLOCKS: usize = 256;
@@ -61,7 +61,7 @@ pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
         .map(|node| (node, false))
         .chain(steps.iter().map(|node| (node, true)))
     {
-        crate::resource_capability::check_resource_resolver_role(
+        crate::domain::resource_capability::check_resource_resolver_role(
             node, is_step,
         )?;
         let id = node
@@ -72,7 +72,9 @@ pub fn references(definition: &Value) -> Result<Vec<PipelineReference>> {
         ensure!(
             !id.starts_with("__linked_") &&
                 node.get("origin").is_none_or(Value::is_null) &&
-                !crate::source_schema::has_compiled_projection(node),
+                !crate::domain::source_schema::has_compiled_projection(
+                    node
+                ),
             "Reserved compiled pipeline field"
         );
         if node.get("type").and_then(Value::as_str) == Some("pipeline") {

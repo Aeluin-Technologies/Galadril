@@ -222,7 +222,7 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
     let mut ids = BTreeSet::new();
     for (nodes, key) in [(sources, "id"), (steps, "step")] {
         for node in nodes {
-            crate::resource_capability::check_resource_resolver_role(
+            crate::domain::resource_capability::check_resource_resolver_role(
                 node,
                 key == "step",
             )?;
@@ -238,7 +238,9 @@ pub fn validate_draft(definition: &Value) -> Result<()> {
             );
             ensure!(
                 node.get("origin").is_none() &&
-                    !crate::source_schema::has_compiled_projection(node),
+                    !crate::domain::source_schema::has_compiled_projection(
+                        node
+                    ),
                 "reserved pipeline compiler field"
             );
         }
@@ -411,7 +413,7 @@ fn scheduled(step: &Value) -> bool {
 /// or incomplete or unsupported routing conditions.
 pub fn validate_executable(definition: &Value) -> Result<()> {
     validate_draft(definition)?;
-    crate::semantics::validate_pipeline_structure(definition)?;
+    crate::domain::semantics::validate_pipeline_structure(definition)?;
     let sources = definition
         .get("sources")
         .and_then(Value::as_array)

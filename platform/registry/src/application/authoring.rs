@@ -4,16 +4,17 @@
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 
-use crate::authoring::{
+use crate::application::ports::revision::RevisionStore;
+use crate::application::registry::{
+    CompilationInput, PipelineValidation, PipelineView, PutPipeline, Registry,
+};
+use crate::domain::authoring::{
     AuthoringCommand, AuthoringState, Branch, ContentReview, MergeProposal,
     PipelineRelease, definition_hash, merge_definitions, valid_branch,
     validate_draft, validate_executable,
 };
-use crate::domain::{
-    CompilationInput, PipelineValidation, PipelineView, PutPipeline, Registry,
-};
-use crate::state::{GolBindingRecord, PipelineRecord, TenantState};
-use crate::storage::{RevisionStore, valid_tenant};
+use crate::domain::identity::valid_tenant;
+use crate::domain::state::{GolBindingRecord, PipelineRecord, TenantState};
 
 impl<S: RevisionStore> Registry<S> {
     /// Changes only in-memory snapshot state; the caller commits both objects
