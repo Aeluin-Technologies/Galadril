@@ -38,6 +38,7 @@ from assertions import (
     complete_tempo_trace,
     eventually,
     require_mapping,
+    require_sequence,
     require_tempo_ray_spans,
     tempo_service_names,
 )
@@ -329,6 +330,38 @@ def test_causal_dispatch_continues_the_completed_sink_scope(
         return Connection()
 
     published: list[e2e_clients.PipelineCommand] = []
+    completed: list[bool] = []
+
+    async def authorize(
+        phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        assert body["sourceObjectId"] == f"raw:{source_key}"
+        assert body["pipelineRevisionId"] == "revision"
+        assert body["blockId"] == "causal"
+        if "lineage" in body:
+            assert body["lineage"] == "signed-source-lineage"
+            command = uuid5(result.correlation_id, "e2e:causal")
+            assert body["commandId"] == str(uuid5(command, "dispatch"))
+            assert body["commandId"] != str(command)
+            return {"admission": "renewed"}
+        assert body["admission"] == "renewed"
+        if phase == "runtime":
+            return {"contextId": "ctx", "generationId": "gen"}
+        if "effects" in body:
+            (effect,) = require_sequence(body["effects"], "effects")
+            assert require_mapping(effect, "transfer")["handoff"] == {
+                "blockId": "causal",
+                "commandId": str(uuid5(result.correlation_id, "e2e:causal")),
+            }
+            return {
+                "allowed": True,
+                "permit": "held",
+                "receipts": ["signed-command"],
+            }
+        assert body["completion"] == "held"
+        assert published and body["succeeded"] is True
+        completed.append(True)
+        return {"allowed": True}
 
     def publish(command: e2e_clients.PipelineCommand, _trace_id: str) -> None:
         published.append(command)
@@ -337,14 +370,18 @@ def test_causal_dispatch_continues_the_completed_sink_scope(
     monkeypatch.setattr(e2e_clients, "_publish_causal_command", publish)
     asyncio.run(
         e2e_clients.publish_causal_command(
-            "entity_one", source_key=source_key, trace_id="trace"
+            "entity_one",
+            source_key=source_key,
+            trace_id="trace",
+            authorize=authorize,
         )
     )
 
     (command,) = published
     assert command.causation_id == result.event_id
     assert command.admission is None
-    assert command.lineage == "signed-source-lineage"
+    assert command.lineage == "signed-command"
+    assert completed == [True]
     assert command.payload == {"target": "entity:entity_one", "record": record}
 
 

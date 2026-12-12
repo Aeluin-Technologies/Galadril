@@ -59,7 +59,10 @@ async def _run_complete_lifecycle() -> None:
             scenario.gateway, scenario.uploader_token, state.entity_id
         )
         await exercise_causal_branch(
-            scenario.gateway, scenario.spicedb, scenario.uploader_token
+            scenario.gateway,
+            scenario.spicedb,
+            scenario.uploader_token,
+            scenario.environment.worker_request,
         )
         retail, trial = await run_empirical_scenarios(scenario, full=True)
         await exercise_revoked_administrator(scenario, ADMIN)

@@ -780,6 +780,50 @@ class ComposeEnvironment:
         )
         return require_mapping(_JSON.validate_json(output), "identity response")
 
+    async def worker_request(
+        self, phase: str, body: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        """Dispatch on-demand work through Vision's private GOL transport.
+
+        Keep the workload credential in its container and send opaque state
+        through stdin. Neither the public listener nor Studio receives it.
+        """
+        if phase not in {"runtime", "effect"}:
+            raise ValueError("Invalid GOL worker operation")
+        script = """
+import http.client
+import os
+import sys
+from pathlib import Path
+
+key = Path(os.environ["GOL_WORKER_KEY_PATH"]).read_bytes()
+client = http.client.HTTPConnection("127.0.0.1", 8082, timeout=35)
+client.request("POST", "/internal/gol/" + sys.argv[1], sys.stdin.buffer.read(), {
+    "content-type": "application/json",
+    "x-galadril-gol-worker-key": key.hex(),
+})
+response = client.getresponse()
+if response.status != 200:
+    sys.exit(f"GOL worker {sys.argv[1]} returned {response.status}")
+sys.stdout.buffer.write(response.read(100_000))
+"""
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "vision-cpu-causal-worker",
+                "/usr/bin/python3.13",
+                "-I",
+                "-c",
+                script,
+                phase,
+            ),
+            environment=self._environment,
+            input_bytes=json.dumps(body).encode(),
+        )
+        return require_mapping(_JSON.validate_json(output), "worker response")
+
     async def authentication_ready(self) -> bool | None:
         """Wait for the public sign-in path as well as private identity services."""
         for url in (

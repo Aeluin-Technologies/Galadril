@@ -34,7 +34,10 @@ async def test_pipeline_assistant() -> None:
         await start_streaming_pipeline(scenario)
         state, _, _ = await ingest_record(scenario)
         await exercise_causal_branch(
-            scenario.gateway, scenario.spicedb, scenario.uploader_token
+            scenario.gateway,
+            scenario.spicedb,
+            scenario.uploader_token,
+            scenario.environment.worker_request,
         )
         await provision_fixture_administrator(scenario, ADMIN)
         await revoke_fixture_admin(scenario)

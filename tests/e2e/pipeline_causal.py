@@ -13,6 +13,7 @@ from clients import (
     GatewayClient,
     PipelineExecutionError,
     SpiceDBProbe,
+    WorkerRequest,
     capture_tempo_failure,
     consume_lineage,
     publish_causal_command,
@@ -30,6 +31,7 @@ async def exercise_causal_branch(
     gateway: GatewayClient,
     spicedb: SpiceDBProbe,
     token: str,
+    authorize: WorkerRequest,
 ) -> None:
     """Runs real Amarth on Gateway observations resolved by native LI-ESKG."""
     first_source_key: str | None = None
@@ -105,6 +107,7 @@ async def exercise_causal_branch(
         alpha_entity,
         source_key=first_source_key,
         trace_id=_CAUSAL_TRACE_ID,
+        authorize=authorize,
     )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         causal = await eventually(

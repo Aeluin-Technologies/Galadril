@@ -5,7 +5,13 @@ from __future__ import annotations
 import asyncio
 import ssl
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -874,8 +880,85 @@ def _publish_causal_command(command: PipelineCommand, trace_id: str) -> None:
         )
 
 
+type WorkerRequest = Callable[
+    [str, Mapping[str, object]], Awaitable[Mapping[str, object]]
+]
+
+
+def _optional_text(response: Mapping[str, object], key: str) -> str | None:
+    """Keep non-text wire values out of opaque identifiers."""
+    value = response.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _worker_token(response: Mapping[str, object], key: str) -> str:
+    value = _optional_text(response, key)
+    if not value:
+        raise AssertionError(f"Missing GOL worker field {key}")
+    return value
+
+
+@asynccontextmanager
+async def _causal_transfer(
+    authorize: WorkerRequest,
+    source_key: str,
+    pipeline: str,
+    lineage: str,
+    command_id: UUID,
+) -> AsyncGenerator[str, None]:
+    """Exchange write provenance for an exact, live Kafka handoff."""
+    tenant, pipeline_id, revision = pipeline.split("/")
+    assert tenant == TENANT_ID and pipeline_id == PIPELINE_ID and revision
+    resource = {
+        "tenantId": tenant,
+        "pipelineId": pipeline_id,
+        "pipelineRevisionId": revision,
+        "sourceObjectId": f"raw:{source_key}",
+        "blockId": "causal",
+    }
+    # Dispatch owns the write receipt. Only the recipient can claim the
+    # causal command with the new handoff, even during concurrent delivery.
+    dispatch_id = uuid5(command_id, "dispatch")
+    resumed = await authorize(
+        "runtime",
+        {**resource, "lineage": lineage, "commandId": str(dispatch_id)},
+    )
+    admitted = {**resource, "admission": _worker_token(resumed, "admission")}
+    target = "e2e.lifecycle::E2EObservation"
+    lease = await authorize("runtime", {**admitted, "metadataTarget": target})
+    context = {
+        **admitted,
+        "contextId": _worker_token(lease, "contextId"),
+        "generationId": _worker_token(lease, "generationId"),
+    }
+    effect = {
+        "operation": "transfer",
+        "target": target,
+        "destination": "kafka",
+        "purpose": "pipeline_dispatch",
+        "handoff": {"blockId": "causal", "commandId": str(command_id)},
+    }
+    decision = await authorize("effect", {**context, "effects": [effect]})
+    if decision.get("allowed") is not True:
+        raise AssertionError("Gateway refused causal dispatch")
+    permit = _worker_token(decision, "permit")
+    succeeded = False
+    try:
+        (receipt,) = require_sequence(decision.get("receipts"), "GOL receipts")
+        if not isinstance(receipt, str) or not receipt or receipt == lineage:
+            raise AssertionError("Missing command-specific GOL handoff")
+        yield receipt
+        succeeded = True
+    finally:
+        settled = await authorize(
+            "effect", {**context, "completion": permit, "succeeded": succeeded}
+        )
+        if settled.get("allowed") is not True:
+            raise AssertionError("Gateway refused transfer completion")
+
+
 async def publish_causal_command(
-    entity_id: str, *, source_key: str, trace_id: str
+    entity_id: str, *, source_key: str, trace_id: str, authorize: WorkerRequest
 ) -> str:
     """Continues one source upload's lineage into real Amarth work."""
     async with await psycopg.AsyncConnection.connect(
@@ -929,10 +1012,15 @@ async def publish_causal_command(
         step="causal",
         step_type=StepType.CAUSAL,
         resource_class=ResourceClass.CAUSAL,
-        lineage=row[3],
         payload={"target": f"entity:{entity_id}", "record": record},
     )
-    await asyncio.to_thread(_publish_causal_command, command, trace_id)
+    async with _causal_transfer(
+        authorize, source_key, sink_result.pipeline, row[3], command.event_id
+    ) as proof:
+        signed = PipelineCommand.model_validate(
+            {**command.model_dump(), "lineage": proof}
+        )
+        await asyncio.to_thread(_publish_causal_command, signed, trace_id)
     return str(correlation_id)
 
 
