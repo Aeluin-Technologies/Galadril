@@ -18,6 +18,8 @@ pub enum DeploymentFile {
     WorkerKey,
     /// Operator-approved executable algorithm catalog.
     ExecutableCapabilityCatalog,
+    /// Operator-approved tenant vector spaces.
+    EmbeddingCatalog,
     /// Gateway provenance signing credential.
     EffectKey,
 }
@@ -48,6 +50,10 @@ impl DeploymentFile {
                 "/etc/galadril/executable-capabilities.json",
                 "/e2e/executable-capabilities.json",
             ],
+            Self::EmbeddingCatalog => &[
+                "/etc/galadril/embedding-profiles.json",
+                "/e2e/embedding-profiles.json",
+            ],
             Self::RegistryKey => &["/run/registry-secrets/gateway-key"],
             Self::WorkerKey => &["/run/gol-worker-secrets/worker-key"],
             Self::EffectKey => &["/run/secrets/gol-effect-key"],
@@ -77,7 +83,9 @@ impl DeploymentFile {
     pub fn read(self, configured: &Path) -> io::Result<Vec<u8>> {
         let path = self.approved_path(configured)?;
         let limit = match self {
-            Self::Authority | Self::Runtime => 1024 * 1024,
+            Self::Authority | Self::Runtime | Self::EmbeddingCatalog => {
+                1024 * 1024
+            },
             Self::ExecutableCapabilityCatalog => 256 * 1024,
             Self::RegistryKey | Self::WorkerKey | Self::EffectKey => 32,
         };
@@ -122,6 +130,7 @@ impl DeploymentFile {
             self,
             Self::Authority |
                 Self::Runtime |
+                Self::EmbeddingCatalog |
                 Self::ExecutableCapabilityCatalog
         ) {
             return Err(io::Error::new(

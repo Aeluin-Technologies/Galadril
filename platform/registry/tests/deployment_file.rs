@@ -44,6 +44,14 @@ fn approved_mounts_are_bound_to_their_purpose() {
         (DeploymentFile::Authority, "/etc/gol/gol-authorities.json"),
         (DeploymentFile::Runtime, "/e2e/gol-runtime.json"),
         (
+            DeploymentFile::EmbeddingCatalog,
+            "/etc/galadril/embedding-profiles.json",
+        ),
+        (
+            DeploymentFile::EmbeddingCatalog,
+            "/e2e/embedding-profiles.json",
+        ),
+        (
             DeploymentFile::RegistryKey,
             "/run/registry-secrets/gateway-key",
         ),

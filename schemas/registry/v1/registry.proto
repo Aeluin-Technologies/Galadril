@@ -25,6 +25,9 @@ service Registry {
       returns (ListPipelinesResponse);
   rpc GetRuntimePipeline(GetRuntimePipelineRequest) returns (Pipeline);
 
+  // Only Gateway can resolve the operator-approved spaces for a tenant.
+  rpc ListEmbeddingProfiles(ListEmbeddingProfilesRequest)
+      returns (ListEmbeddingProfilesResponse);
   // The Gateway authorizes tenant inventory and passes its source credential.
   rpc ListExecutableCapabilities(ListExecutableCapabilitiesRequest)
       returns (ListExecutableCapabilitiesResponse);
@@ -395,6 +398,15 @@ message ExecutableCapabilityResolution {
   optional string installation_json = 8;
   // Immutable fingerprint of the exact approved release and consent schema.
   optional string release_sha256 = 9;
+}
+
+message ListEmbeddingProfilesRequest {
+  string tenant_id = 1;
+}
+
+message ListEmbeddingProfilesResponse {
+  string tenant_id = 1;
+  repeated bytes profiles_json = 2;
 }
 
 message ListExecutableCapabilitiesRequest {

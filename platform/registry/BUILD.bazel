@@ -10,6 +10,15 @@ rust_test(
 )
 
 rust_test(
+    name = "embedding_profiles_test",
+    srcs = ["tests/embedding_profiles.rs", "tests/support/memory.rs"],
+    crate_root = "tests/embedding_profiles.rs",
+    compile_data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
+)
+
+rust_test(
     name = "composition_test",
     srcs = ["tests/composition.rs"],
     deps = [":registry"] + all_crate_deps(
