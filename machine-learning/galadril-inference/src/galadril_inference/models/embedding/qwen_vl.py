@@ -8,9 +8,12 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib import import_module
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeGuard, runtime_checkable
 
 from structlog.stdlib import get_logger
+
+from galadril_inference.models.embedding.artifact import ModelArtifact
 
 if TYPE_CHECKING:
     import torch
@@ -21,6 +24,8 @@ _REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
 _INSTRUCTION = "Represent the user's input."
 _MAX_LENGTH = 8192
 _MAX_PIXELS = 262144
+_MIN_PIXELS = 4096
+_THUMBNAIL = 512
 _log = get_logger(__name__)
 
 
@@ -36,14 +41,28 @@ class Encoder(Protocol):
     """Provide one Transformers multimodal backbone."""
 
     device: object
+    dtype: object
 
     def eval(self) -> object: ...
     def __call__(self, **inputs: object) -> object: ...
 
 
 @runtime_checkable
+class _Quantized(Protocol):
+    is_quantized: bool
+
+
+@runtime_checkable
+class _Tokenizer(Protocol):
+    padding_side: str
+
+
+@runtime_checkable
 class Processor(Protocol):
     """Render the chat template and create tensors for the encoder."""
+
+    tokenizer: object
+    image_processor: object
 
     def apply_chat_template(
         self, messages: list[dict[str, object]], **options: object
@@ -70,6 +89,28 @@ class _HostVector(Protocol):
 class _Runtime:
     encoder: Encoder
     processor: Processor
+    artifact: ModelArtifact
+
+
+@dataclass(frozen=True, slots=True)
+class QwenObservation:
+    """Native execution facts measured independently of any selected profile."""
+
+    model: str
+    revision: str
+    artifact_sha256: str
+    processor: str
+    image_processor: str
+    transformers_version: str
+    torch_version: str
+    tokenizer: str
+    precision: str
+    dimensions: int
+    instruction: str
+    max_length: int = _MAX_LENGTH
+    max_pixels: int = _MAX_PIXELS
+    min_pixels: int = _MIN_PIXELS
+    thumbnail: int = _THUMBNAIL
 
 
 def _load_native(loader: object, artifact: str, **options: object) -> object:
@@ -105,31 +146,101 @@ def _host_components(vector: _HostVector) -> tuple[float, ...]:
 
 class Qwen3VLEmbeddingModel:
     __slots__ = (
-        "dimensions",
+        "_dimensions",
+        "_instruction",
         "_runtime",
         "_compute_type",
         "_cache",
     )
 
     def __init__(
-        self, *, dimensions: int = 1024, compute_type: str = "bf16"
+        self,
+        *,
+        dimensions: int = 1024,
+        compute_type: str = "bf16",
+        private_cache: bool = False,
+        instruction: str | None = None,
     ) -> None:
-        """Configure a dimension and precision within the pinned profile."""
+        """Enable vector reuse only for a model owned by one private caller."""
         if not 64 <= dimensions <= 2048:
             raise ValueError("Unsupported Qwen3-VL embedding dimension")
-        self.dimensions = dimensions
+        if instruction is None:
+            instruction = _INSTRUCTION
+        if not instruction.strip() or len(instruction.encode()) > 4096:
+            raise ValueError("Invalid embedding instruction")
+        self._instruction = instruction
+        self._dimensions = dimensions
         if compute_type not in {"bf16", "int8"}:
             raise ValueError("Unsupported Qwen3-VL compute type")
         self._compute_type = compute_type
-        self._cache: OrderedDict[bytes, tuple[float, ...]] = OrderedDict()
+        self._cache: OrderedDict[bytes, tuple[float, ...]] | None = (
+            OrderedDict() if private_cache else None
+        )
         self._runtime: _Runtime | None = None
+
+    @property
+    def dimensions(self) -> int:
+        """Keep the MRL output width fixed for the lifetime of the model."""
+        return self._dimensions
+
+    @property
+    def instruction(self) -> str:
+        """The fixed instruction supplied to the chat template."""
+        return self._instruction
+
+    @property
+    def precision(self) -> str:
+        """Identify the native computation path including the quantization scheme."""
+        return "int8-fp32-v2" if self._compute_type == "int8" else "bf16"
+
+    @property
+    def observation(self) -> QwenObservation:
+        """Return a receipt only for a currently resident, intact checkpoint."""
+        runtime = self._runtime
+        if runtime is None:
+            raise ValueError("Qwen3-VL embeddings are not loaded")
+        import torch
+        import transformers
+
+        runtime.artifact.verify()
+        quantized = (
+            isinstance(runtime.encoder, _Quantized)
+            and runtime.encoder.is_quantized
+        )
+        if quantized != (
+            self._compute_type == "int8"
+        ) or runtime.encoder.dtype != (
+            torch.float32 if quantized else torch.bfloat16
+        ):
+            raise ValueError("Unexpected embedding precision")
+        tokenizer = runtime.processor.tokenizer
+        if (
+            not isinstance(tokenizer, _Tokenizer)
+            or tokenizer.padding_side != "right"
+            or runtime.processor.image_processor is None
+        ):
+            raise ValueError("Unexpected embedding preprocessing")
+        return QwenObservation(
+            model=_REPO,
+            revision=_REVISION,
+            artifact_sha256=runtime.artifact.sha256,
+            processor=type(runtime.processor).__qualname__,
+            tokenizer=type(tokenizer).__qualname__,
+            image_processor=type(
+                runtime.processor.image_processor
+            ).__qualname__,
+            torch_version=str(torch.__version__),
+            transformers_version=transformers.__version__,
+            precision=self.precision,
+            dimensions=self.dimensions,
+            instruction=self.instruction,
+        )
 
     @property
     def profile_id(self) -> str:
         """Identify compatible vectors without mixing precision profiles."""
-        precision = "int8-fp32-v2" if self._compute_type == "int8" else "bf16"
         return hashlib.sha256(
-            f"{_REPO}:{_REVISION}:{precision}:{self.dimensions}:{_MAX_LENGTH}:{_MAX_PIXELS}:{_INSTRUCTION}:last-token:mrl-l2:v1".encode()
+            f"{_REPO}:{_REVISION}:{self.precision}:{self.dimensions}:{_MAX_LENGTH}:{_MAX_PIXELS}:{self.instruction}:last-token:mrl-l2:v1".encode()
         ).hexdigest()
 
     def load(self, path: str) -> None:
@@ -165,6 +276,7 @@ class Qwen3VLEmbeddingModel:
                 "tokenizer.model",
             ],
         )
+        artifact = ModelArtifact.measure(Path(snapshot))
         loaded = _load_native(
             Qwen3VLModel,
             snapshot,
@@ -206,12 +318,13 @@ class Qwen3VLEmbeddingModel:
             local_files_only=True,
             trust_remote_code=False,
             padding_side="right",
-            min_pixels=4096,
+            min_pixels=_MIN_PIXELS,
             max_pixels=_MAX_PIXELS,
         )
-        if not isinstance(processor, Processor):
+        if not isinstance(processor, Processor) or processor.tokenizer is None:
             raise TypeError("Qwen3-VL returned an incompatible processor.")
-        self._runtime = _Runtime(encoder, processor)
+        artifact.verify()
+        self._runtime = _Runtime(encoder, processor, artifact)
         _log.info(
             "model.loaded",
             model=_REPO,
@@ -223,6 +336,8 @@ class Qwen3VLEmbeddingModel:
     def cleanup(self) -> None:
         """Release weights before another native model consumes the memory budget."""
         self._runtime = None
+        if self._cache is not None:
+            self._cache.clear()
 
     def embed(
         self, text: str, *, image: bytes | None = None, query: bool = False
@@ -239,16 +354,19 @@ class Qwen3VLEmbeddingModel:
         if image is not None and (query or len(image) > 25 * 1024 * 1024):
             raise ValueError("Invalid visual embedding request")
 
-        encoded_text = text.encode()
-        digest = hashlib.sha256(len(encoded_text).to_bytes(8, "big"))
-        digest.update(encoded_text)
-        digest.update(b"\x01" if query else b"\x00")
-        if image is not None:
-            digest.update(image)
-        key = digest.digest()
-        if cached := self._cache.get(key):
-            self._cache.move_to_end(key)
-            return cached
+        cache = self._cache
+        key = None
+        if cache is not None:
+            encoded_text = text.encode()
+            digest = hashlib.sha256(len(encoded_text).to_bytes(8, "big"))
+            digest.update(encoded_text)
+            digest.update(b"\x01" if query else b"\x00")
+            if image is not None:
+                digest.update(image)
+            key = digest.digest()
+            if cached := cache.get(key):
+                cache.move_to_end(key)
+                return cached
 
         decoded = None if image is None else self._prepare_image(image)
         try:
@@ -259,7 +377,7 @@ class Qwen3VLEmbeddingModel:
             messages: list[dict[str, object]] = [
                 {
                     "role": "system",
-                    "content": [{"type": "text", "text": _INSTRUCTION}],
+                    "content": [{"type": "text", "text": self.instruction}],
                 },
                 {"role": "user", "content": content},
             ]
@@ -269,9 +387,10 @@ class Qwen3VLEmbeddingModel:
             if decoded is not None:
                 decoded.close()
 
-        self._cache[key] = result
-        if len(self._cache) > 128:
-            self._cache.popitem(last=False)
+        if cache is not None and key is not None:
+            cache[key] = result
+            if len(cache) > 128:
+                cache.popitem(last=False)
         return result
 
     @staticmethod
@@ -286,7 +405,7 @@ class Qwen3VLEmbeddingModel:
                     or decoded.format not in {"PNG", "JPEG", "WEBP"}
                 ):
                     raise ValueError("Image pixel budget or format rejected")
-                decoded.thumbnail((512, 512))
+                decoded.thumbnail((_THUMBNAIL, _THUMBNAIL))
                 return decoded.convert("RGB")
         except (OSError, Image.DecompressionBombError):
             raise ValueError("Image decoding rejected") from None

@@ -1,4 +1,4 @@
-"""Only workload-authorized Gateway requests reach document inference."""
+"""Workload routes for Gateway document operations and Vision indexing."""
 
 import asyncio
 from typing import TypeVar
@@ -72,7 +72,10 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
                     case _:
                         raise ValueError("Unknown document operation")
             return Response(
-                result.model_dump_json(), media_type="application/json"
+                result.model_dump_json(
+                    exclude_none=isinstance(request, EmbedTexts)
+                ),
+                media_type="application/json",
             )
         except Exception as error:
             get_logger().warning(
@@ -102,6 +105,23 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
             response.headers[EFFECT_COMPLETE_HEADER] = request_id
         return response
 
+    @app.post("/pipeline/embed")
+    async def pipeline_embedding(incoming: Request) -> Response:
+        """Accept only a correlated, single-text Vision indexing effect."""
+        async with scientific_effect_window(incoming) as request_id:
+            if request_id is None:
+                raise HTTPException(422, "Missing indexing effect")
+            request = await payload(incoming, EmbedTexts, 131072)
+            if (
+                request.purpose != "entity"
+                or request.query
+                or request.execution_id is None
+            ):
+                raise HTTPException(422, "Invalid indexing effect")
+            response = await execute("embed", request)
+        response.headers[EFFECT_COMPLETE_HEADER] = request_id
+        return response
+
     @app.post("/documents/extract")
     async def extract(incoming: Request) -> Response:
         async with scientific_effect_window(incoming) as request_id:
@@ -114,9 +134,13 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
 
     @app.post("/documents/rank")
     async def rank(incoming: Request) -> Response:
-        return await execute(
-            "rank", await payload(incoming, RankPassages, 8388608)
-        )
+        request = await payload(incoming, RankPassages, 8388608)
+        if (
+            request.strategy == "hipporag2"
+            and request.embedding_profile is None
+        ):
+            raise HTTPException(422, "Missing graph profile")
+        return await execute("rank", request)
 
     @app.post("/documents/recognize")
     async def recognize(incoming: Request) -> Response:

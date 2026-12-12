@@ -11,6 +11,27 @@ from galadril_scribe.mcp_transport import tool_request
 
 
 class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_plugin_context_is_host_only(self) -> None:
+        """A delegated tool result must never contain a raw instance payload."""
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                Mock(return_value=httpx.Response(403))
+            )
+        ) as client:
+            with patch(
+                "galadril_scribe.mcp_transport.delegated_call"
+            ) as delegated:
+                response = await tool_request(
+                    client,
+                    "http://gateway/tools",
+                    "parent",
+                    {"operation": "plugin_context"},
+                    endpoint="http://mcp/workspace/mcp",
+                    resource="https://mcp.example/workspace/mcp",
+                )
+                delegated.assert_not_awaited()
+                self.assertEqual(response.status_code, 403)
+
     async def test_delegation_stops_reading_at_the_response_budget(
         self,
     ) -> None:

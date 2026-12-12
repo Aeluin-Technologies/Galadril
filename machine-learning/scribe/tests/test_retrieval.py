@@ -493,6 +493,7 @@ async def test_hipporag_recognition_and_local_reranking_keep_source_identifiers(
     )
     runtime = DocumentRuntime(
         embedder=Embedder(),
+        private_memory=True,
         reranker=Reranker(),
         recognition_model=TestModel(custom_output_args={"indices": [0]}),
     )
@@ -535,7 +536,7 @@ async def test_empty_official_recognition_reports_dense_fallback_without_fake_gr
                 vectors=tuple((1.0, 0.0) for _ in request.texts),
             )
 
-    runtime = DocumentRuntime(embedder=Embedder())
+    runtime = DocumentRuntime(embedder=Embedder(), private_memory=True)
     try:
         result = await runtime.rank(
             RankPassages(
@@ -596,8 +597,8 @@ async def test_final_reranker_does_not_add_incommensurate_pagerank_scores(
 
     async def graph(
         self: DocumentRuntime, request: RankPassages, selected: Recognition
-    ) -> dict[str, float]:
-        return {"relevant": 0.001, "decoy": 0.99}
+    ) -> tuple[dict[str, float], bool]:
+        return {"relevant": 0.001, "decoy": 0.99}, True
 
     class Reranker:
         profile_id = "local"
@@ -1164,7 +1165,7 @@ async def test_visual_vectors_are_not_reused_as_text_only_memory() -> None:
                 profile_id="a" * 64, vectors=((1.0, 0.0),) * len(request.texts)
             )
 
-    runtime = DocumentRuntime(embedder=Embedder())
+    runtime = DocumentRuntime(embedder=Embedder(), private_memory=True)
     evidence = "Synthetic evidence"
     ranking = RankPassages(
         query="What evidence was presented?",
@@ -1479,7 +1480,7 @@ async def test_protected_embedding_drains_native_child_before_terminal_response(
     import httpx
     from fastapi import FastAPI
     from galadril_scribe.retrieval_api import install_documents
-    from galadril_scribe.retrieval_models import _run_owned_native
+    from galadril_scribe.retrieval_models import run_owned_native
 
     started = asyncio.Event()
     release = threading.Event()
@@ -1493,7 +1494,7 @@ async def test_protected_embedding_drains_native_child_before_terminal_response(
 
     class Runtime(DocumentRuntime):
         async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-            return await _run_owned_native(native)
+            return await run_owned_native(native)
 
     app = FastAPI()
     install_documents(app, Runtime())

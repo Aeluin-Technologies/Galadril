@@ -234,7 +234,7 @@ class OfficialHippoRAG:
         config = BaseConfig(
             save_dir=str(directory),
             llm_name="galadril-local-eru",
-            embedding_model_name="galadril-local-qwen",
+            embedding_model_name="galadril-profile-" + profile,
             save_openie=False,
             linking_top_k=5,
         )

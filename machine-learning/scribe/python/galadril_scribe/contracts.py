@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from galadril_mcp_core.client import McpToolContract
 from galadril_pipeline.capabilities import CapabilityId
+from galadril_pipeline.embedding_profiles import Digest
+from galadril_plugin_sdk.instances import InstanceId
 from pydantic import (
     AfterValidator,
     AliasChoices,
@@ -221,10 +223,34 @@ class RegisteredMcpDescriptor(BaseModel):
 
 
 class GenerationRequest(RunRequest):
+    plugin_root: InstanceId | None = Field(default=None, repr=False)
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
     registered_mcp: tuple[RegisteredMcpDescriptor, ...] = Field(
         default=(), max_length=8
     )
+
+    @model_validator(mode="after")
+    def isolated_plugin_context(self) -> "GenerationRequest":
+        """Keep a model-authorized generation separate from replay and exports."""
+        if self.plugin_root is not None and (
+            self.history
+            or self.attachments
+            or self.graph_context
+            or self.library_enabled
+            or self.web_query
+            or self.web_search
+            or self.conversation_memory
+            or self.tool_ids
+            or self.registered_mcp
+            or self.team_id
+            or self.team
+            or self.execution_context
+            or self.execution_mode != "chat"
+            or self.resume_source
+            or self.resume_state is not None
+        ):
+            raise ValueError("Invalid plugin context scope")
+        return self
 
     @model_validator(mode="after")
     def bounded_mcp(self) -> "GenerationRequest":
@@ -353,6 +379,18 @@ class ModelCatalog(BaseModel):
     models: tuple[AvailableModel, ...]
 
 
+class EncoderSettings(BaseModel):
+    """Deployment-owned native configuration, never supplied by a caller."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, hide_input_in_errors=True
+    )
+    adapter: Literal["qwen3_vl"]
+    dimensions: int = Field(ge=64, le=2048)
+    compute_type: Literal["bf16", "int8"]
+    instruction: str = Field(min_length=1, max_length=4096)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SCRIBE_",
@@ -375,6 +413,9 @@ class Settings(BaseSettings):
     web_search_provider: Literal["gateway", "openai"] = "gateway"
     python_sandbox_socket: str = ""
     document_model_cache: str = ""
+    embedding_encoders: dict[Digest, EncoderSettings] = Field(
+        default_factory=dict, max_length=8
+    )
     private_model_dir: str = ""
     document_embedding_compute_type: Literal["bf16", "int8"] = "bf16"
     document_eru_tier: Literal["0.6b", "4b"] = "0.6b"

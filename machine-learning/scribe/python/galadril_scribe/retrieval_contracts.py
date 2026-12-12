@@ -1,8 +1,9 @@
 """Private document operations carry evidence, never database or object-store authority."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
 from galadril_ontology import GolProjection
+from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -74,16 +75,29 @@ class ParsedDocument(Contract):
 
 
 class EmbedTexts(Contract):
+    """Entity vectors have a separate, single-text, cache-free contract."""
+
+    purpose: Literal["document", "entity"] = "document"
+    execution_id: UnitId | None = None
     texts: tuple[Annotated[str, Field(min_length=1, max_length=16384)], ...] = (
         Field(min_length=1, max_length=32)
     )
-    query: bool = False
+    query: bool = Field(default=False, strict=True)
     images: tuple[
         Annotated[str, Field(min_length=1, max_length=34952536)] | None, ...
     ] = Field(default=(), max_length=32)
 
     @model_validator(mode="after")
     def image_alignment(self) -> "EmbedTexts":
+        if self.purpose == "entity" and (
+            self.execution_id is None
+            or self.images
+            or len(self.texts) != 1
+            or not self.texts[0].strip()
+        ):
+            raise ValueError(
+                "Entity embedding requires one text and an execution identity"
+            )
         if self.images and (len(self.images) != len(self.texts) or self.query):
             raise ValueError("Images must align with document texts")
         if (
@@ -96,7 +110,40 @@ class EmbedTexts(Contract):
 
 class EmbeddedTexts(Contract):
     profile_id: UnitId
+    encoder: Encoder | None = None
     vectors: tuple[Vector, ...] = Field(min_length=1, max_length=32)
+
+    def verify(self, request: EmbedTexts) -> None:
+        """Reject an absent, incompatible or unrequested execution receipt."""
+        if len(self.vectors) != len(request.texts):
+            raise ValueError("Invalid embedding batch count")
+        if request.execution_id is None and self.encoder is None:
+            return
+        if (
+            self.encoder is None
+            or self.encoder.execution_id != request.execution_id
+            or self.profile_id != request.execution_id
+            or "text" not in self.encoder.modalities
+            or (any(request.images) and "image" not in self.encoder.modalities)
+        ):
+            raise ValueError("Embedding execution mismatch")
+        width = len(self.vectors[0])
+        if request.purpose == "entity" and width != 1024:
+            raise ValueError("Invalid entity embedding width")
+        if self.encoder.parameters.get("dimensions", str(width)) != str(width):
+            raise ValueError("Invalid embedding dimensions")
+        for vector in self.vectors:
+            if (
+                len(vector) != width
+                or abs(sum(x * x for x in vector) - 1) > 1e-4
+            ):
+                raise ValueError("Invalid normalized embedding")
+
+
+class Embedder(Protocol):
+    """Produce vectors and, for pinned requests, an observed execution receipt."""
+
+    async def embed(self, request: EmbedTexts) -> EmbeddedTexts: ...
 
 
 class ExtractPassage(Contract):
@@ -142,6 +189,7 @@ class RecognizedFacts(Recognition):
 
 
 class RankPassages(Contract):
+    embedding_profile: EmbeddingProfile | None = None
     query: str = Field(min_length=1, max_length=2048)
     passages: tuple[Passage, ...] = Field(min_length=1, max_length=256)
     facts: tuple[FactCandidate, ...] = Field(default=(), max_length=64)

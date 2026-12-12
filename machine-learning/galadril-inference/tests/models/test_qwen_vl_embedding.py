@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass, field
 from importlib import import_module
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import huggingface_hub
@@ -20,6 +21,8 @@ class FakeEncoder:
     """Return distinguishable hidden states and count native invocations."""
 
     device: torch.device = torch.device("cpu")
+    dtype: object = torch.bfloat16
+    is_quantized: bool = False
     eval_calls: int = 0
     forward_calls: int = 0
     output: Output = field(default_factory=lambda: Output())
@@ -48,7 +51,14 @@ class Output:
     )
 
 
+class FakeTokenizer:
+    padding_side = "right"
+
+
 class FakeProcessor:
+    tokenizer = FakeTokenizer()
+    image_processor = object()
+
     def __init__(self) -> None:
         self.messages: object = None
         self.images: list[Image.Image] = []
@@ -83,22 +93,33 @@ class _Fixture:
 
 
 @pytest.fixture
-def model_loaders(monkeypatch: pytest.MonkeyPatch) -> _Fixture:
+def model_loaders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Fixture:
+    for asset in (
+        "model.safetensors",
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "preprocessor_config.json",
+        "chat_template.jinja",
+    ):
+        (tmp_path / asset).write_bytes(b"synthetic")
     fixture = _Fixture(FakeEncoder(), FakeProcessor(), {}, {})
 
     def download(**options: object) -> str:
         assert options["revision"] == "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
-        return "/models"
+        return str(tmp_path)
 
     def load_encoder(
         artifact: str, **options: object
     ) -> tuple[FakeEncoder, dict[str, object]]:
-        assert artifact == "/models"
+        assert artifact == str(tmp_path)
         fixture.checkpoint_options.update(options)
+        fixture.encoder.dtype = options["dtype"]
+        fixture.encoder.is_quantized = "quantization_config" in options
         return fixture.encoder, fixture.load_info
 
     def load_processor(artifact: str, **options: object) -> FakeProcessor:
-        assert artifact == "/models"
+        assert artifact == str(tmp_path)
         assert options["trust_remote_code"] is False
         assert options["local_files_only"] is True
         return fixture.processor
@@ -222,12 +243,28 @@ def test_quantization_profiles_cannot_mix_and_reject_unknown_modes() -> None:
 
 
 def test_embedding_reuses_identical_inputs_without_another_forward_pass(
-    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture
+    model_loaders: _Fixture,
 ) -> None:
+    model = Qwen3VLEmbeddingModel(dimensions=64, private_cache=True)
+    model.load("/cache")
     expected = model.embed("repeated evidence")
 
     assert model.embed("repeated evidence") == expected
     assert model_loaders.encoder.forward_calls == 1
+    model.cleanup()
+    model.load("/cache")
+    assert model.embed("repeated evidence") == expected
+    assert model_loaders.encoder.forward_calls == 2
+
+
+@pytest.mark.parametrize("query", [False, True])
+def test_shared_model_retains_no_input_vectors_between_requests(
+    model: Qwen3VLEmbeddingModel, model_loaders: _Fixture, query: bool
+) -> None:
+    expected = model.embed("same input", query=query)
+    assert model.embed("same input", query=query) == expected
+    assert model_loaders.encoder.forward_calls == 2
+    assert model.profile_id != Qwen3VLEmbeddingModel().profile_id
 
 
 @runtime_checkable
@@ -297,6 +334,74 @@ def test_checkpoint_mismatch_preserves_unloaded_state(
     with pytest.raises(ValueError, match="not loaded"):
         instance.embed("query")
     assert model_loaders.encoder.eval_calls == 0
+
+
+@pytest.mark.parametrize(
+    "asset",
+    [
+        "model.safetensors",
+        "tokenizer.json",
+        "preprocessor_config.json",
+        "chat_template.jinja",
+    ],
+)
+def test_observation_covers_native_weights_and_preparation(
+    asset: str, tmp_path: Path, model: Qwen3VLEmbeddingModel
+) -> None:
+    initial = model.observation
+    (tmp_path / asset).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        _ = model.observation
+    model.cleanup()
+    with pytest.raises(ValueError, match="not loaded"):
+        _ = model.observation
+    model.load("/cache")
+    assert model.observation.artifact_sha256 != initial.artifact_sha256
+
+
+@pytest.mark.parametrize(
+    "asset", ["model.safetensors", "tokenizer.json", "preprocessor_config.json"]
+)
+def test_partial_artifacts_never_load(
+    asset: str, tmp_path: Path, model_loaders: _Fixture
+) -> None:
+    (tmp_path / asset).unlink()
+    with pytest.raises(ValueError, match="incomplete"):
+        Qwen3VLEmbeddingModel().load("/cache")
+    assert not model_loaders.encoder.eval_calls
+
+
+def test_observation_rejects_an_unexpected_native_precision(
+    model: Qwen3VLEmbeddingModel,
+    model_loaders: _Fixture,
+) -> None:
+    model_loaders.encoder.dtype = torch.float32
+    with pytest.raises(ValueError, match="precision"):
+        _ = model.observation
+    model_loaders.encoder.dtype = torch.bfloat16
+    model_loaders.encoder.is_quantized = True
+    with pytest.raises(ValueError, match="precision"):
+        _ = model.observation
+
+
+def test_observed_instruction_reaches_actual_chat_template(
+    model_loaders: _Fixture,
+) -> None:
+    instance = Qwen3VLEmbeddingModel(
+        dimensions=64, instruction="Find the passage."
+    )
+    instance.load("/cache")
+    instance.embed("query", query=True)
+    assert instance.observation.instruction == "Find the passage."
+    assert model_loaders.processor.messages == [
+        {
+            "role": "system",
+            "content": [
+                {"type": "text", "text": instance.observation.instruction}
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": "query"}]},
+    ]
 
 
 if __name__ == "__main__":

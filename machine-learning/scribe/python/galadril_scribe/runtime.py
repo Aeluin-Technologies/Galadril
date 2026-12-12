@@ -1146,6 +1146,7 @@ class Runtime:
             LocalEmbeddings,
             LocalReranker,
             PdfParser,
+            ProfiledEmbeddings,
         )
         from galadril_scribe.retrieval_ocr import LocalOcr
         from galadril_scribe.retrieval_runtime import DocumentRuntime
@@ -1180,10 +1181,22 @@ class Runtime:
             private_context=self.private_context,
             relation_model=relation_model,
             model_residency=residency,
-            embedder=LocalEmbeddings(
-                cache + "/qwen3-vl",
-                compute_type=settings.document_embedding_compute_type,
-                residency=residency,
+            embedder=ProfiledEmbeddings(
+                LocalEmbeddings(
+                    cache + "/qwen3-vl",
+                    compute_type=settings.document_embedding_compute_type,
+                    residency=residency,
+                ),
+                {
+                    execution_id: LocalEmbeddings(
+                        cache + "/qwen3-vl",
+                        compute_type=config.compute_type,
+                        dimensions=config.dimensions,
+                        instruction=config.instruction,
+                        residency=residency,
+                    )
+                    for execution_id, config in settings.embedding_encoders.items()
+                },
             )
             if cache
             else None,
@@ -1507,6 +1520,17 @@ class Runtime:
         allow_registered_mcp: bool = True,
     ) -> list[AbstractToolset[Dependencies]]:
         """Each agent owns sessions while inheriting exactly the same tool selection."""
+        if (
+            isinstance(request, GenerationRequest)
+            and request.plugin_root is not None
+        ):
+            from galadril_scribe.plugin_context_tool import plugin_toolset
+
+            return [
+                plugin_toolset(
+                    request.plugin_root, self.documents.rank_instances
+                )
+            ]
         tool_ids = self.chat_tool_ids(request)
         if request.execution_context is not None:
             tools = [Tool[Dependencies](date_interval), *self.document_tools]
@@ -1848,7 +1872,10 @@ class Runtime:
 
         state_access = serialized_state_access(gateway_state_access)
 
-        durable = isinstance(request, GenerationRequest)
+        durable = (
+            isinstance(request, GenerationRequest)
+            and request.plugin_root is None
+        )
         memory_capability = ExecutionMemory(
             memory, state_access if durable else None
         )
@@ -2345,6 +2372,7 @@ class Runtime:
                             )
                         ]
                         if isinstance(request, GenerationRequest)
+                        and request.plugin_root is None
                         else []
                     )
                     async with self.agent.iter(
