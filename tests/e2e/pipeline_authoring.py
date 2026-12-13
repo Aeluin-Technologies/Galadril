@@ -128,7 +128,7 @@ async def exercise_gol_plugin_authoring(
 ) -> None:
     """Publishes Utils Mail source and pins a dependent ontology to a generic draft."""
     plugin_source = runfile(
-        "plugins/utils/src/galadril_plugins/utils/mail.gol"
+        "plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol"
     ).read_text()
     package = await publish_gol_source(
         gateway, token, "communication.mail", plugin_source

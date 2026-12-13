@@ -2925,6 +2925,23 @@ def test_configuration_catalog_is_scoped_to_one_scenario() -> None:
             assert catalog.read() == expected
 
 
+@pytest.mark.parametrize(
+    "prefix", ["tests/e2e/fixtures/gol-", "infrastructure/gol/"]
+)
+def test_gol_package_profiles_match_their_deployed_authority(
+    prefix: str,
+) -> None:
+    """Keep package ownership and IFC floors in sync within each deployment."""
+    host = _json_object(
+        runfile(prefix + "host-profile.json").read_bytes(), "GOL host profile"
+    )
+    authority = _json_object(
+        runfile(prefix + "authorities.json").read_bytes(), "GOL authority"
+    )
+    for field in ("module_owners", "module_floors", "target_floors"):
+        assert host[field] == authority[field], field
+
+
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
     with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as first:
         first_key = first.extractfile("gol-secrets/gol-effect-key")

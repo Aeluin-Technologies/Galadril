@@ -83,6 +83,7 @@
         "version": 1,
         "ontology_id": "prism.samples",
         "roots": ["Sample"],
+        "model_fields": {"Sample": ["title"]},
         "relations": ["Pair"],
         "documents": true,
         "max_nodes": 8,

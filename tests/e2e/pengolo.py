@@ -317,7 +317,7 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
     specialists = [
         _pengolo_object(item)
         for item in agents
-        if "law.skill.jurisprudence"
+        if "recours_contentieux_administratif.skill.jurisprudence"
         in require_sequence(
             _pengolo_object(_pengolo_object(item).get("data")).get("skillIds"),
             "skills",
@@ -335,7 +335,7 @@ async def _exercise_private_specialist_send(gateway: GatewayClient) -> None:
             "shared": False,
             "roles": [],
             "contextMode": "project",
-            "executionContext": "law.administratif",
+            "executionContext": "recours_contentieux_administratif.administratif",
         },
     )
     result = await execute_pengolo_object_mutation(

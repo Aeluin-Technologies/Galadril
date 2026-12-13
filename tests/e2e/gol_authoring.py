@@ -19,18 +19,19 @@ async def publish_gol_source(
     gateway: GatewayClient,
     token: str,
     ontology_id: str,
-    source: str,
+    source: str | tuple[tuple[str, str], ...],
     *,
     expected_revision: str | None = None,
     expected_generation: str | None = None,
 ) -> GolPublication:
     """Compiles exclusively in Registry; no local parser substitutes validation."""
+    sources = (("main.gol", source),) if isinstance(source, str) else source
     saved = await gateway.execute(
         token,
         "mutation($id:String!,$files:[GolSourceFileInput!]!,$expected:String){saveGolOntology(ontologyId:$id,displayName:$id,files:$files,expectedRevision:$expected){summary{sourceRevision}}}",
         {
             "id": ontology_id,
-            "files": [{"path": "main.gol", "text": source}],
+            "files": [{"path": path, "text": text} for path, text in sources],
             "expected": expected_revision,
         },
     )

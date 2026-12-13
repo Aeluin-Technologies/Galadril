@@ -36,7 +36,11 @@ async def test_gol_browser_lifecycle() -> None:
     spicedb = SpiceDBProbe()
     try:
         async with pipeline_environment(
-            scribe_plugins=("law", "utils"),
+            scribe_plugins=(
+                "law",
+                "recours_contentieux_administratif",
+                "utils",
+            ),
         ) as environment:
             await eventually(
                 environment.authentication_ready,

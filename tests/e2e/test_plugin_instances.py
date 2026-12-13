@@ -2,12 +2,10 @@
 
 import asyncio
 import base64
-import hashlib
 import json
 import secrets
 from dataclasses import dataclass
-from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
@@ -25,7 +23,7 @@ from clients import (
 )
 from galadril_plugin_runtime.instances import (
     GatewayInstances,
-    InstanceSettings,
+    InstanceRejected,
 )
 from galadril_plugin_sdk.instances import (
     Assertion,
@@ -33,6 +31,7 @@ from galadril_plugin_sdk.instances import (
     Instance,
     InstanceBody,
     InstanceCommit,
+    InstanceMigration,
     InstanceSearch,
     VaultIntent,
     VaultReference,
@@ -44,8 +43,18 @@ from gateway_scenario import (
     require_nonempty_string_field,
 )
 from gol_authoring import publish_gol_source
-from pengolo_library import upload_pengolo_file
+from pengolo_library import (
+    execute_pengolo_mutation,
+    execute_pengolo_object_mutation,
+    upload_pengolo_file,
+)
 from pipeline_ingestion import upload_fixture_text
+from plugin_application import (
+    PluginApplication,
+    grant_project,
+    grant_source,
+    resource_id,
+)
 from prism.prism_host import (
     CAPABILITY,
     VERSION,
@@ -66,82 +75,122 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def _activate(
+async def _reservation(
     scenario: GatewayScenario,
-    state: Literal["ACTIVE", "REVOKED"],
-    expected: str | None = None,
-) -> tuple[str, str]:
-    catalog = await scenario.gateway.execute(
-        scenario.uploader_token, "query { pluginMarketplace }"
+    app: PluginApplication,
+    installation: str,
+    http: httpx.AsyncClient,
+) -> None:
+    workspace = str(uuid4())
+    with pytest.raises(GraphQLOperationError) as unprovisioned:
+        await app.reserve(scenario, installation, workspace, "Sample")
+    unprovisioned.value.require_forbidden(("reservePluginInstance",))
+    store = app.client(http, scenario.uploader_token, installation, workspace)
+    pin = (await store.describe("Sample")).definition
+    await grant_project(scenario, installation)
+    with pytest.raises(GraphQLOperationError) as missing_source:
+        await app.reserve(scenario, installation, workspace, "Sample")
+    missing_source.value.require_forbidden(("reservePluginInstance",))
+    await grant_source(scenario, installation)
+    instance_id = await app.reserve(scenario, installation, workspace, "Sample")
+    command = InstanceCommit(
+        request_id=str(uuid4()),
+        instance_id=instance_id,
+        expected_revision=0,
+        definition=pin,
+        body=InstanceBody(fields={"code": "C", "title": "Cyan"}),
     )
-    raw = catalog["pluginMarketplace"]
-    cards = (
-        TypeAdapter(JsonValue).validate_json(raw)
-        if isinstance(raw, str)
-        else raw
-    )
-    (item,) = require_sequence(cards, "approved releases")
-    card = require_mapping(item, "Prism")
-    assert card["capabilityId"] == CAPABILITY and card["version"] == VERSION
-    assert card.get("revision") == expected
-    response = await scenario.gateway.execute(
-        scenario.uploader_token,
-        """
-        mutation Change($input:ExecutableCapabilityActivationInput!) {
-          administration {
-            setExecutableCapabilityActivation(input:$input) {
-              activationRevision state
-            }
-          }
-        }
-        """,
+    row = await store.commit(command)
+    assert row.instance_id == instance_id and row.revision == 1
+    assert await store.get(instance_id) == row
+    with pytest.raises(InstanceRejected):
+        await store.model_context(instance_id)
+
+    await _project_reservation(scenario, app, installation, http, command)
+
+
+async def _project_reservation(
+    scenario: GatewayScenario,
+    app: PluginApplication,
+    installation: str,
+    http: httpx.AsyncClient,
+    personal: InstanceCommit,
+) -> None:
+    """Require independent grants on both project and concrete resource."""
+    with pytest.raises(GraphQLOperationError) as denied:
+        await app.reserve(
+            scenario, installation, f"project:{uuid4()}", "Sample"
+        )
+    denied.value.require_forbidden(("reservePluginInstance",))
+    project = await execute_pengolo_object_mutation(
+        scenario.gateway,
+        "savePengoloProject",
         {
-            "input": {
-                "capabilityId": CAPABILITY,
-                "capabilityVersion": VERSION,
-                "state": state,
-                "expectedActivationRevision": expected,
-                "expectedReleaseSha256": require_nonempty_string_field(
-                    card, "releaseSha256"
-                ),
-            }
+            "name": "Prism workspace",
+            "icon": "P",
+            "color": "#008080",
+            "contextMode": "project",
         },
     )
-    receipt = require_graphql_object_field(
-        require_graphql_object_field(response, "administration"),
-        "setExecutableCapabilityActivation",
+    compact = require_nonempty_string_field(project, "id")
+    workspace = str(UUID(compact))
+    selector = f"project:{workspace}"
+    file = await upload_pengolo_file(scenario.gateway, project=compact)
+    document = require_nonempty_string_field(file, "id")
+    instance = await app.reserve(scenario, installation, selector, "Sample")
+    client = app.client(
+        http,
+        scenario.uploader_token,
+        installation,
+        workspace,
+        workspace_kind="project",
     )
-    assert receipt["state"] == state
-    return (
-        require_nonempty_string_field(receipt, "activationRevision"),
-        require_nonempty_string_field(card, "releaseSha256"),
+    command = InstanceCommit(
+        request_id=str(uuid4()),
+        instance_id=instance,
+        expected_revision=0,
+        definition=personal.definition,
+        body=InstanceBody(fields=personal.body.fields, documents=(document,)),
     )
+    saved = await client.commit(command)
+    assert saved.actor_id == selector
+    private = app.client(http, scenario.uploader_token, installation, workspace)
+    with pytest.raises(InstanceRejected):
+        await private.get(instance)
 
-
-def _client(
-    transport: httpx.AsyncClient,
-    token: str,
-    installation: str,
-    workspace: str,
-) -> GatewayInstances:
-    async def credential() -> str:
-        return token
-
-    return GatewayInstances(
-        InstanceSettings(
-            gateway_url=GATEWAY_URL,
-            tenant_id=TENANT_ID,
-            actor_id=UPLOADER_ID,
-            capability_id=CAPABILITY,
-            version=VERSION,
-            installation_id=installation,
-            workspace_id=workspace,
-            context=business_context(),
-            timeout_seconds=60.0,
-        ),
-        transport,
-        credential,
+    resource = resource_id(
+        installation, workspace, instance, command.definition, owner=selector
     )
+    writer = RelationshipSpec(
+        "gol_resource", resource, "writers", "user", UPLOADER_ID
+    )
+    await scenario.spicedb.delete(writer)
+    with pytest.raises(InstanceRejected):
+        await client.get(instance)
+    with pytest.raises(InstanceRejected):
+        await client.commit(command)
+    await scenario.spicedb.touch(writer)
+    assert await client.get(instance) == saved
+    # A tombstone must override still-present structural grants.
+    assert (
+        await execute_pengolo_mutation(
+            scenario.gateway,
+            "deletePengoloProject",
+            {"id": compact, "revision": project["revision"]},
+        )
+        is True
+    )
+    assert await scenario.spicedb.allowed(
+        resource_type="project",
+        resource_id=f"{TENANT_ID}/{compact}",
+        permission="view",
+        user_id=UPLOADER_ID,
+    )
+    with pytest.raises(InstanceRejected):
+        await client.get(instance)
+    with pytest.raises(GraphQLOperationError) as deleted:
+        await app.reserve(scenario, installation, selector, "Sample")
+    deleted.value.require_forbidden(("reservePluginInstance",))
 
 
 def _create(pin: DefinitionPin, body: InstanceBody) -> InstanceCommit:
@@ -214,6 +263,34 @@ class FixtureAuthority:
             )
         rejected.value.require_forbidden(("pluginContext",))
 
+    async def evidence(
+        self, root: str, *, files: tuple[str, ...] | None = None
+    ) -> set[str]:
+        """Run the Library index against the authorized GOL neighborhood."""
+        app = PluginApplication(CAPABILITY, VERSION, business_context())
+        return await app.evidence(
+            self.scenario,
+            self.installation,
+            self.workspace,
+            root,
+            "Amber",
+            files=files,
+        )
+
+    async def rejected_evidence(
+        self, root: str, *, files: tuple[str, ...] | None = None
+    ) -> None:
+        """Distinguish a refused field from a transport or schema failure."""
+        with pytest.raises(GraphQLOperationError) as rejected:
+            await self.evidence(root, files=files)
+        assert rejected.value.status_code == 200
+        (error,) = rejected.value.errors
+        assert error.get("path") == ["documentSearch"]
+        assert (
+            require_mapping(error.get("extensions"), "extensions").get("code")
+            == "REQUEST_FAILED"
+        )
+
     async def published(self) -> bool:
         """Observe only verified publication receipts from the fixture operator."""
         async with await psycopg.AsyncConnection.connect(
@@ -258,24 +335,9 @@ class FixtureAuthority:
 
     async def provision(self, command: InstanceCommit) -> RelationshipSpec:
         """Bind the owner and the real ingestion source to this proposed identity."""
-        identity = json.dumps(
-            [
-                UPLOADER_ID,
-                self.installation,
-                self.workspace,
-                command.instance_id,
-            ],
-            separators=(",", ":"),
-        ).encode()
         pin = command.definition
-        resource = "-".join(
-            part.encode().hex()
-            for part in (
-                TENANT_ID,
-                pin.ontology_id,
-                pin.symbol,
-                "instance:" + hashlib.sha256(identity).hexdigest(),
-            )
+        resource = resource_id(
+            self.installation, self.workspace, command.instance_id, pin
         )
         owner = RelationshipSpec(
             "gol_resource", resource, "owner", "user", UPLOADER_ID
@@ -365,7 +427,7 @@ async def _vault(
     workspace: str,
     resource: str,
     store: GatewayInstances,
-) -> None:
+) -> VaultIntent:
     async def request(
         command: dict[str, JsonValue],
         resource_id: str = resource,
@@ -437,6 +499,7 @@ async def _vault(
         slot="alias_key",
     )
     assert denied.status_code == 403
+    return intent
 
 
 async def _objects(
@@ -523,7 +586,45 @@ async def _objects(
         second.instance_id,
         relation.instance_id,
     }
+    unrelated = await upload_pengolo_file(
+        authority.scenario.gateway,
+        name="unrelated.txt",
+        content=b"Amber unrelated item",
+    )
+    unlinked = require_nonempty_string_field(unrelated, "id")
+
+    async def scoped_evidence() -> bool:
+        result = await authority.scenario.gateway.execute(
+            authority.scenario.uploader_token,
+            """query($input:DocumentSearchInput!) {
+                documentSearch(input:$input) { hits { sourceId } }
+            }""",
+            {
+                "input": {
+                    "query": "Amber",
+                    "mode": "lexical",
+                    "fileIds": [document, unlinked],
+                }
+            },
+        )
+        page = require_mapping(result.get("documentSearch"), "unscoped search")
+        ids = {
+            require_nonempty_string_field(
+                require_mapping(hit, "hit"), "sourceId"
+            )
+            for hit in require_sequence(page.get("hits"), "hits")
+        }
+        return ids == {document, unlinked}
+
+    await eventually(
+        scoped_evidence,
+        timeout_seconds=90,
+        description="two indexed Library candidates",
+    )
+    assert await authority.evidence(first.instance_id) == {document}
+    await authority.rejected_evidence(first.instance_id, files=(unlinked,))
     await authority.scenario.spicedb.delete(second_owner)
+    await authority.rejected_evidence(first.instance_id)
     await authority.denied(first.instance_id)
     await authority.denied(relation.instance_id, operation="get")
     assert await store.get(first.instance_id)
@@ -531,8 +632,53 @@ async def _objects(
     return first.instance_id
 
 
+async def _upgrade_linked_records(
+    store: GatewayInstances, authority: FixtureAuthority, root: str
+) -> None:
+    """Replace both samples and their relation in one generation transition."""
+    rows = (await store.context(root)).instances
+    previous = rows[0].definition
+    source = ontology_source().replace('version "1.0.0"', 'version "2.0.0"')
+    publication = await publish_gol_source(
+        authority.scenario.gateway,
+        authority.scenario.uploader_token,
+        previous.ontology_id,
+        source,
+        expected_revision=previous.source_revision,
+        expected_generation=previous.generation,
+    )
+    await authority.denied(root, operation="get")
+    pins = {
+        name: (await store.describe(name)).definition
+        for name in ("Sample", "Pair")
+    }
+    commands = tuple(
+        InstanceCommit(
+            instance_id=row.instance_id,
+            request_id=str(uuid4()),
+            definition=pins[row.definition.symbol],
+            migrate_from=row.definition,
+            expected_revision=row.revision,
+            body=row.body,
+        )
+        for row in rows
+    )
+    samples = tuple(c for c in commands if c.definition.symbol == "Sample")
+    with pytest.raises(InstanceRejected):
+        await store.migrate(InstanceMigration(replacements=samples))
+    migration = InstanceMigration(replacements=commands)
+    updated = await store.migrate(migration)
+    assert updated == await store.migrate(migration)
+    assert all(
+        row.definition.generation == publication.generation
+        and row.definition.module_version == "2.0.0"
+        for row in updated
+    )
+    assert (await store.context(root)).instances == updated
+
+
 async def test_plugin_instance_lifecycle() -> None:
-    """Use one compiled generation across writes, then invalidate the installation."""
+    """Migrate a linked graph, recover it on resume and isolate a fresh install."""
     async with (
         gateway_scenario(
             approved_catalog=approved_catalog(), tenant_aliases=(_ISOLATED,)
@@ -547,7 +693,8 @@ async def test_plugin_instance_lifecycle() -> None:
                 for role in ("member", "administrator")
             )
         )
-        installation, release = await _activate(scenario, "ACTIVE")
+        app = PluginApplication(CAPABILITY, VERSION, business_context())
+        installation, release = await app.activate(scenario, "ACTIVE")
         publication = await publish_gol_source(
             scenario.gateway,
             scenario.uploader_token,
@@ -562,7 +709,7 @@ async def test_plugin_instance_lifecycle() -> None:
         document = require_nonempty_string_field(file, "id")
         workspace = str(uuid4())
         owner = scenario.uploader_token
-        store = _client(http, owner, installation, workspace)
+        store = app.client(http, owner, installation, workspace)
         source = await upload_fixture_text(
             scenario, b"Two color observations", "observations.txt"
         )
@@ -570,7 +717,9 @@ async def test_plugin_instance_lifecycle() -> None:
         root = await _objects(
             store, document, publication.generation, authority, release
         )
-        await _vault(http, owner, installation, workspace, root, store)
+        intent = await _vault(http, owner, installation, workspace, root, store)
+        alias = await store.pseudonymize(intent, root)
+        await _reservation(scenario, app, installation, http)
         await eventually(
             authority.published,
             timeout_seconds=150,
@@ -582,12 +731,27 @@ async def test_plugin_instance_lifecycle() -> None:
             root, token=authenticated_token(UPLOADER_ID, tenant_id=_ISOLATED)
         )
         assert await store.get(root)
-        revoked, _ = await _activate(scenario, "REVOKED", installation)
+        await _upgrade_linked_records(store, authority, root)
+        before = await store.get(root)
+        revoked, _ = await app.activate(scenario, "REVOKED", installation)
         await authority.denied(root)
-        replacement, _ = await _activate(scenario, "ACTIVE", revoked)
+        resumed, _ = await app.activate(
+            scenario, "ACTIVE", revoked, resume=True
+        )
+        assert resumed != installation
+        await authority.denied(root)
+        recovered = app.client(
+            http, owner, installation, workspace, revision=resumed
+        )
+        assert await recovered.get(root) == before
+        assert await recovered.pseudonymize(intent, root) == alias
+        revoked, _ = await app.activate(scenario, "REVOKED", resumed)
+        replacement, _ = await app.activate(scenario, "ACTIVE", revoked)
         assert replacement != installation
-        fresh = _client(http, owner, replacement, workspace)
+        fresh = app.client(http, owner, replacement, workspace)
         assert await fresh.search(InstanceSearch(symbol="Sample")) == ()
+        with pytest.raises(InstanceRejected):
+            await fresh.pseudonymize(intent, root)
 
 
 if __name__ == "__main__":

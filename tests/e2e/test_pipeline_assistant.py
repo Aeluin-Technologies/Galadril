@@ -31,7 +31,7 @@ async def test_pipeline_assistant() -> None:
     async with gateway_scenario(
         tenant_aliases=PENGOLO_DENIAL_TENANTS,
         models=True,
-        scribe_plugins=("law",),
+        scribe_plugins=("law", "recours_contentieux_administratif"),
     ) as scenario:
         await start_streaming_pipeline(scenario)
         state, _, _ = await ingest_record(scenario)

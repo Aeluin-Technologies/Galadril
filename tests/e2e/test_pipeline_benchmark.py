@@ -46,7 +46,7 @@ async def _run_complete_lifecycle() -> None:
     async with gateway_scenario(
         tenant_aliases=("isolated_e2e_tenant", "other_tenant"),
         models=True,
-        scribe_plugins=("law",),
+        scribe_plugins=("law", "recours_contentieux_administratif"),
     ) as scenario:
         await exercise_gateway_authorization(scenario)
         publication_started = monotonic()
