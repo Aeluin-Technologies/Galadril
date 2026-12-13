@@ -94,6 +94,15 @@ class Packages(unittest.TestCase):
             item for item in packages if item["id"] == "law.administratif"
         )
         self.assertEqual(socle["plugin_id"], "law")
+        self.assertEqual(socle["version"], "0.7.0")
+        source = json_at(socle["files"], 0, "text", expected=str)
+        self.assertIn(
+            "enum PartyKind { natural_person, legal_person, other }", source
+        )
+        self.assertIn(
+            "field party_kind: Option<PartyKind> @label(LegalData);", source
+        )
+        self.assertIn("access PartyKind {", source)
         self.assertEqual(
             admin["plugin_id"], "recours_contentieux_administratif"
         )

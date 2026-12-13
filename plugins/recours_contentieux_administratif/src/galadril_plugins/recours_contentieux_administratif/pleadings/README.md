@@ -3,7 +3,7 @@
 Le client du titulaire prépare une requête ou un mémoire avec les méthodes
 `get` et `search` de `InstanceStore`. Ce parcours Python utilise le contexte
 de `recours_contentieux_administratif.algorithm.propose_evidence` et une
-seule publication active de `law.socle` en version `0.6.0`.
+seule publication active de `law.socle` en version `0.7.0`.
 
 ## Préparer les données
 
@@ -11,6 +11,9 @@ seule publication active de `law.socle` en version `0.6.0`.
 | --- | --- |
 | Affaire, instance, écriture | `CaseProceedings` et `CaseFilings` doivent relier les trois identifiants choisis. `ProceedingCourt` désigne une seule juridiction. |
 | Régime | Renseigner `Proceeding.procedure` avec `exces_pouvoir`, `plein_contentieux`, `refere_suspension`, `refere_liberte`, `refere_mesures_utiles`, `refere_modification`, `fond`, `appel`, `cassation` ou `autre`. Le numéro de greffe est facultatif. En annulation pour excès de pouvoir et en suspension, le modèle exige une décision liée par `ProceedingContestedActs`. |
+| Signature | Confirmer la date et, si elle est connue, la commune de signature dans `Selection.signature_city`. Laisser le champ absent pour afficher uniquement la date. Ne pas transmettre l’adresse du coffre. Après migration, fournir une adresse brute au coffre et supprimer les anciennes formules préfixées pour éviter les doublons. |
+| Nature de la partie | Dans `Party.party_kind`, choisir `natural_person` (personne physique), `legal_person` (personne morale) ou `other`. Sans information, omettre le champ. Pour le signataire, le coffre fournit l’adresse seule, sans formule introductive. |
+| Représentation | Choisir `self_represented` uniquement si la partie agit elle-même. Pour `counsel`, `agent` ou `statutory_representative`, relier le représentant à cette comparution. L’absence de lien ne signifie pas que la partie agit sans avocat. |
 | Parties | Relier les deux camps via `ProceedingClaimants` et `ProceedingDefendants`. Pour chaque partie, créer une `Appearance` avec sa qualité dans `Participation` et, le cas échéant, son représentant dans le rôle `representative`. Pour une personne morale, renseigner son siège public dans `Party.public_postal_address`, puis sa représentation statutaire dans `Participation.representation` avec `statutory_representative`. Vérifier le mandat et la qualité avant signature. |
 | Objet | `Filing.title` énonce la demande. Reprendre la désignation exacte de l’acte et sa date une seule fois. La date de l’acte peut être écrite en toutes lettres. Ne pas répéter les parties dans l’objet. |
 | Faits et procédure | Chaque `CaseTimeline` doit désigner l’affaire, l’instance et l’écriture. Chaque `TimelineEntry` indique la date ISO, une phrase et les documents qui l’étayent. Si la date manque dans la phrase, le client l’intègre au début. Qualifier les faits sans transformer une allégation en fait acquis. |

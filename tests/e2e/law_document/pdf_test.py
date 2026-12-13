@@ -145,6 +145,22 @@ def inspect_pleading(
             relief:
         ] and variables["court"].startswith("Tribunal administratif"):
             raise ValueError("Missing address to the court")
+        intro = variables.get("address_intro", "").casefold()
+        author = main[:facts].partition("contre")[0]
+        if intro and author.count(intro) != 1:
+            raise ValueError("Missing address introduction")
+        if (
+            "sans avocat" in variables.get("quality", "")
+            and "sans avocat" not in author
+        ):
+            raise ValueError("Missing personal appearance")
+        city = variables.get("signature_city", "")
+        prefix = f"Fait à {city} le" if city else "Le"
+        signature = f"{prefix} {variables['document_date']}.".casefold()
+        if signature not in main[relief:] or (
+            not city and "fait à " in main[relief:]
+        ):
+            raise ValueError("Unexpected signing place or date")
         if "[moyen]" in variables["body"] and (
             "[moyen]" in main or "1. sur" not in main[discussion:relief]
         ):
@@ -195,12 +211,14 @@ if __name__ == "__main__":
                 "nature": "requete",
                 "brief": "",
                 "position": "requerant",
-                "quality": "requérante",
+                "quality": "requérante, agissant en son nom propre, sans avocat",
+                "address_intro": "demeurant",
                 "coparties": "",
                 "opponents": "Organisme fictif",
                 "contested": "Acte de test",
                 "subject": "Annulation de l'acte de test",
                 "document_date": "13/12/2026",
+                "signature_city": "",
                 "facts": "1|2 janvier 2026. Acte de test.\n\n2|3 janvier 2026. Notification.",
                 "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\n[moyen]Sur la qualification retenue\n\nÉchantillon de vérification typographique.",
                 "references": "",

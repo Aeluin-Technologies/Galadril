@@ -1,6 +1,6 @@
 // Authored GOL contract; security identities remain external.
 
-ontology law.socle version "0.6.0" {
+ontology law.socle version "0.7.0" {
     import type gal.time::Instant version "1.0.0";
     security label LegalData {
         classification: Restricted;
@@ -23,8 +23,10 @@ ontology law.socle version "0.6.0" {
         field postal_address: String @label(LegalData);
         field degree: Option<String> @label(LegalData);
     }
+    enum PartyKind { natural_person, legal_person, other }
     enum PartyRepresentation { self_represented, counsel, agent, statutory_representative, other }
     entity Party {
+        field party_kind: Option<PartyKind> @label(LegalData);
         field name: String @label(LegalData);
         field public_postal_address: Option<String> @label(LegalData);
     }
@@ -615,6 +617,29 @@ ontology law.socle version "0.6.0" {
         }
     }
     access Party {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access PartyKind {
         resource: "gol_resource";
         permission read_access {
             relation: "read";

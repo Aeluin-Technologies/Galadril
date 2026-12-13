@@ -505,7 +505,7 @@
   \ifdefstring{\ra@position}{defendeur}{\ra@signature{respondent}{\ra@signataire}}{\ra@signature{claimant}{\ra@signataire}}}
 \newcommand{\ra@signature}[2]{%
  \par\ifGaladrilSignatureFields\needspace{\dimexpr\ra@signatureheight+5\baselineskip\relax}\fi
- \addvspace{1.45em}\ifdefempty{\ra@ville}{Le}{Fait à \ra@ville, le} \ra@date.\par
+ \addvspace{1.45em}\ifdefempty{\ra@ville}{Le}{Fait à \ra@ville{} le} \ra@date.\par
  \ifGaladrilSignatureFields\else\vspace{1.4cm}\fi\hfill\begin{minipage}{.42\textwidth}
  \centering
  \ifGaladrilSignatureFields\GaladrilSignatureSlot{#1}{136bp}{\ra@signatureheight}\par\fi

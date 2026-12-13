@@ -118,7 +118,7 @@ impl Authorizer for Authority {
             let (signer, address) = if self.synthetic_case {
                 (
                     "Les Traverses de Valdorne",
-                    "dont le siège est situé 8, rue des Ateliers, 99000 Valdorne",
+                    "8, rue des Ateliers, 99000 Valdorne",
                 )
             } else {
                 (NAME, ADDRESS)

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from business_library import Library
 from business_submission import Draft, Owner
@@ -65,8 +66,16 @@ class OpenCase:
     records: tuple[Instance, ...]
 
 
+type PartyKind = Literal["natural_person", "legal_person", "other"]
+
+
 async def open_case(
-    app: ApplicationSession, owner: Owner, title: str
+    app: ApplicationSession,
+    owner: Owner,
+    title: str,
+    *,
+    claimant_kind: PartyKind | None = None,
+    respondent_kind: PartyKind | None = None,
 ) -> OpenCase:
     """Persist the owner's case independently before any research or generation."""
     writer = Writer(app, [])
@@ -78,13 +87,20 @@ async def open_case(
         "Court", name=owner.court, postal_address=owner.court_address
     )
     await link("ProceedingCourt", source=proceeding, target=court)
-    claimant = await entity("Party", name=owner.claimant)
+    claimant = await entity(
+        "Party", name=owner.claimant, party_kind=claimant_kind
+    )
     respondent = (
         await entity(
-            "Party", name=owner.respondent, public_postal_address=owner.seat
+            "Party",
+            name=owner.respondent,
+            party_kind=respondent_kind,
+            public_postal_address=owner.seat,
         )
         if owner.seat
-        else await entity("Party", name=owner.respondent)
+        else await entity(
+            "Party", name=owner.respondent, party_kind=respondent_kind
+        )
     )
     for symbol, who, capacity in (
         ("ProceedingClaimants", claimant, "requérante"),
@@ -125,6 +141,7 @@ async def persist(
     signed_on: date,
     *,
     opened: OpenCase | None = None,
+    signature_city: str | None = None,
 ) -> Saved:
     """Resolve each exhibit against the current actor's approved original bytes."""
     by_key = {
@@ -255,6 +272,7 @@ async def persist(
         filing_id=filing.instance_id,
         author_id=claimant.instance_id,
         signed_on=signed_on,
+        signature_city=signature_city,
     )
     draft = await prepare_pleading(app.store, selection)
     if (

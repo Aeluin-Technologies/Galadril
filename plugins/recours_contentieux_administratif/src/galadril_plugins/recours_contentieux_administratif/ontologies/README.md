@@ -3,7 +3,7 @@
 The administrative plugin publishes the Studio contribution under
 `recours_contentieux_administratif.algorithm.propose_evidence`. Review the packaged
 [marketplace entry](../marketplace.json) separately from the executable
-digest and [manifest](../plugin.json). Publish `law.socle` 0.6.0 before
+digest and [manifest](../plugin.json). Publish `law.socle` 0.7.0 before
 its dependants. The main workspace needs only this package. The optional
 `law.correspondence` package pins Utils 1.1.0 and requires separate
 publication of the imported modules.

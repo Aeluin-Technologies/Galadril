@@ -209,6 +209,29 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Unknown litigation filing"):
             render_filing(dossier, "filing-in-another-dossier")
 
+    def test_party_kind_controls_the_public_address(self) -> None:
+        for kind, prefix in (
+            ("natural_person", "demeurant"),
+            ("legal_person", "dont le siège est situé"),
+        ):
+            dossier = Dossier.model_validate(
+                _dossier(
+                    parties=[
+                        {
+                            "id": "administration",
+                            "name": "Exemple",
+                            "party_kind": kind,
+                            "public_postal_address": "1 rue du Test",
+                        },
+                        {"id": "claimant", "name": "PRIVATE_CLAIMANT"},
+                    ]
+                )
+            )
+            self.assertIn(
+                f"{prefix} 1 rue du Test", render_filing(dossier, "petition")
+            )
+            self.assertEqual(Dossier.model_validate(dossier.wire()), dossier)
+
     def test_rep_and_duplique_select_the_correct_procedure_and_signature(
         self,
     ) -> None:

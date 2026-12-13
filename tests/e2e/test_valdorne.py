@@ -387,7 +387,13 @@ async def exercise(
             },
         )
         return
-    opened = await open_case(law, _OWNER, _CASE_TITLE)
+    opened = await open_case(
+        law,
+        _OWNER,
+        _CASE_TITLE,
+        claimant_kind="legal_person",
+        respondent_kind="legal_person",
+    )
     mark("owner case established")
     started = perf_counter()
     calls: dict[str, int] = {}
@@ -440,7 +446,14 @@ async def exercise(
         inputs.mission,
     )
     mark("lexical baseline complete")
-    saved = await persist(law, answer, library, date.today(), opened=opened)
+    saved = await persist(
+        law,
+        answer,
+        library,
+        date.today(),
+        opened=opened,
+        signature_city="Valdorne",
+    )
     write_artifact(
         output / "instances.json",
         [

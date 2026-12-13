@@ -5,7 +5,7 @@
   "origin": "official",
   "icon": "document",
   "category": "Droit",
-  "compatibility": "Law 0.4.0 et law.socle 0.6.0",
+  "compatibility": "Law 0.4.0 et law.socle 0.7.0",
   "features": [
     "Affaires, instances, parties et représentation",
     "Inventaire des pièces et chronologie",
@@ -14,7 +14,7 @@
     "Recherche et rédaction pseudonymisée"
   ],
   "requirements": [
-    "Law 0.4.0 activé, socle juridique 0.6.0 publié et autorisations GOL",
+    "Law 0.4.0 activé, socle juridique 0.7.0 publié et autorisations GOL",
     "Coffre activé pour les données privées",
     "Utils 1.1.0 uniquement pour importer les courriels et leurs pièces jointes"
   ],

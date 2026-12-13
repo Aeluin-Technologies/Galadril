@@ -5,7 +5,7 @@
   "origin": "official",
   "icon": "document",
   "category": "Legal",
-  "compatibility": "Law 0.4.0 with law.socle 0.6.0",
+  "compatibility": "Law 0.4.0 with law.socle 0.7.0",
   "features": [
     "Case opening proposals for human review",
     "Proceedings, participation and representation",

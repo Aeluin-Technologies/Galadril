@@ -46,7 +46,7 @@ def record(
         state="active",
         definition=DefinitionPin(
             ontology_id="law.socle",
-            module_version="0.6.0",
+            module_version="0.7.0",
             source_revision="commit",
             generation="a" * 32,
             sha256="b" * 64,
@@ -208,6 +208,21 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_signing_city_is_explicit_and_optional(self) -> None:
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(draft.variables["signature_city"], "")
+        fields = self.selection.model_dump()
+        fields["signature_city"] = "La Roche-sur-Yon"
+        selected = Selection.model_validate(fields)
+        located = await prepare_pleading(self.store, selected)
+        self.assertEqual(
+            located.variables["signature_city"], "La Roche-sur-Yon"
+        )
+        self.assertEqual(located.sources, draft.sources)
+        for invalid in ("  ", "Nantes\nBrest", "x" * 129, r"\input{file}"):
+            with self.assertRaises(ValueError):
+                Selection.model_validate({**fields, "signature_city": invalid})
+
     async def test_chronology_is_scoped_to_the_selected_filing(self) -> None:
         entry = record(
             40,
@@ -236,11 +251,97 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
         fresh = await prepare_pleading(self.store, self.selection)
         self.assertEqual(fresh.variables["facts"], "")
 
+    async def test_party_kind_and_appearance_are_independent(self) -> None:
+        for kind, prefix in (
+            ("natural_person", "demeurant"),
+            ("legal_person", "dont le siège est situé"),
+            ("other", ""),
+        ):
+            self.store.rows[uid(5)] = record(
+                5,
+                "Party",
+                name="Private",
+                party_kind=kind,
+                public_postal_address="Not the vault",
+            )
+            draft = await prepare_pleading(self.store, self.selection)
+            self.assertEqual(draft.variables["address_intro"], prefix)
+            self.assertNotIn("Not the vault", str(draft.variables))
+            self.assertNotIn("sans avocat", draft.variables["quality"])
+        self.store.rows[uid(5)] = record(
+            5, "Party", name="Private", party_kind="natural_person"
+        )
+        self.store.rows[uid(7)] = record(
+            7,
+            "Participation",
+            quality="requérant",
+            representation="self_represented",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["quality"],
+            "requérant, agissant en son nom propre, sans avocat",
+        )
+        self.store.rows[uid(40)] = record(40, "Party", name="Me Exemple")
+        self.store.rows[uid(25)] = edge(
+            25,
+            "Appearance",
+            proceeding=2,
+            participant=5,
+            capacity=7,
+            representative=40,
+        )
+        with self.assertRaises(ValueError):
+            await prepare_pleading(self.store, self.selection)
+        for mode, word in (
+            ("counsel", "avocat"),
+            ("agent", "mandataire"),
+            ("statutory_representative", "représentant légal"),
+        ):
+            self.store.rows[uid(7)] = record(
+                7, "Participation", quality="requérant", representation=mode
+            )
+            draft = await prepare_pleading(self.store, self.selection)
+            self.assertEqual(
+                draft.variables["quality"],
+                f"requérant, ayant pour {word} Me Exemple",
+            )
+            self.assertNotIn("siège", draft.variables["address_intro"])
+        self.store.rows[uid(25)] = edge(
+            25, "Appearance", proceeding=2, participant=5, capacity=7
+        )
+        with self.assertRaises(ValueError):
+            await prepare_pleading(self.store, self.selection)
+
+    async def test_party_addresses_do_not_depend_on_counsel(self) -> None:
+        self.store.rows[uid(6)] = record(
+            6,
+            "Party",
+            name="Commune",
+            party_kind="legal_person",
+            public_postal_address="1 rue du Test",
+        )
+        self.store.rows[uid(15)] = record(
+            15,
+            "Party",
+            name="Coauteur",
+            party_kind="natural_person",
+            public_postal_address="2 rue du Test",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["opponents"],
+            "Commune, dont le siège est situé 1 rue du Test",
+        )
+        self.assertIn("demeurant 2 rue du Test", draft.variables["coparties"])
+        self.assertEqual(draft.variables["address_intro"], "")
+
     async def test_statutory_representation_and_dated_subject(self) -> None:
         self.store.rows[uid(6)] = record(
             6,
             "Party",
             name="Commune fictive",
+            party_kind="legal_person",
             public_postal_address="1 rue du Test",
         )
         self.store.rows[uid(8)] = record(

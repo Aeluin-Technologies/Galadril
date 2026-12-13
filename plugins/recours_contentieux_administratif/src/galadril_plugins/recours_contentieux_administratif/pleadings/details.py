@@ -4,6 +4,9 @@ import re
 from datetime import date
 
 from galadril_plugin_sdk.instances import Instance
+from galadril_plugins.recours_contentieux_administratif.litigation.dossier import (
+    PartyKind,
+)
 from galadril_plugins.recours_contentieux_administratif.pleadings.graph import (
     Evidence,
     one,
@@ -55,8 +58,47 @@ def document_type(
     }
 
 
+async def _representation(
+    evidence: Evidence, appearance: Instance, mode: str, kind: PartyKind | None
+) -> str:
+    """Never infer personal appearance from the absence of an agent."""
+    linked = appearance.body.roles.get("representative")
+    if mode == "self_represented":
+        if linked:
+            raise ValueError("Conflicting personal representation")
+        return (
+            "agissant en son nom propre, sans avocat"
+            if kind is PartyKind.NATURAL
+            else ""
+        )
+    if not linked and mode in {"", "other"}:
+        return ""
+    representative = await evidence.entity(
+        role(appearance, "representative"), "Party"
+    )
+    name = text(representative, "name")
+    match mode:
+        case "counsel":
+            return "ayant pour avocat " + name
+        case "agent":
+            return "ayant pour mandataire " + name
+        case "statutory_representative":
+            if kind is PartyKind.LEGAL:
+                return "représentée par " + name
+            return "ayant pour représentant légal " + name
+        case "" | "other":
+            return "représentation par " + name
+        case _:
+            raise ValueError("Invalid representation")
+
+
 async def _capacity(
-    evidence: Evidence, appearance: Instance, *, opponent: bool, address: str
+    evidence: Evidence,
+    appearance: Instance,
+    *,
+    opponent: bool,
+    address: str,
+    kind: PartyKind | None,
 ) -> str:
     capacity = await evidence.entity(
         role(appearance, "capacity"), "Participation"
@@ -68,23 +110,11 @@ async def _capacity(
         "défendeur",
     }:
         quality = ""
-    if appearance.body.roles.get("representative"):
-        representative = await evidence.entity(
-            role(appearance, "representative"), "Party"
-        )
-        name = text(representative, "name")
-        if (
-            text(capacity, "representation", optional=True)
-            == "statutory_representative"
-        ):
-            prefix = "dont le siège est situé " + address if address else ""
-            return ", ".join(
-                filter(None, (quality, prefix, "représentée par " + name))
-            )
-        quality = ", ".join(
-            filter(None, (quality, "représentation par " + name))
-        )
-    return ", ".join(filter(None, (quality, address)))
+    mode = text(capacity, "representation", optional=True)
+    representation = await _representation(evidence, appearance, mode, kind)
+    intro = kind.address_intro if kind else ""
+    location = " ".join(filter(None, (intro, address))) if address else ""
+    return ", ".join(filter(None, (quality, location, representation)))
 
 
 async def parties(
@@ -126,16 +156,20 @@ async def parties(
             )
             if author in appearance.body.roles.get("representative", ()):
                 raise ValueError("Cannot publish signatory as representative")
+            value = text(party, "party_kind", optional=True)
+            kind = PartyKind(value) if value else None
             quality = await _capacity(
                 evidence,
                 appearance,
                 opponent=side == "opponents",
+                kind=kind,
                 address=""
                 if party.instance_id == author
                 else text(party, "public_postal_address", optional=True),
             )
             if party.instance_id == author:
                 details["quality"] = quality
+                details["address_intro"] = kind.address_intro if kind else ""
             else:
                 descriptions.append(
                     ", ".join(filter(None, (text(party, "name"), quality)))

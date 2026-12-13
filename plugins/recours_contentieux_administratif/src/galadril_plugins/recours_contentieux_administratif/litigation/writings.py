@@ -51,7 +51,7 @@ def _defendants(
         parties[identifier] for identifier in proceeding.defendant_ids
     )
     name = primary.name.translate(_LATEX)
-    address = (primary.public_postal_address or "").translate(_LATEX)
+    address = primary.location.translate(_LATEX)
     parts = [rf"\DefinirDefendeur{{{name}}}{{}}{{{address}}}{{}}"]
     defense = isinstance(filing, Brief) and filing.kind in {
         "defense",
@@ -60,7 +60,7 @@ def _defendants(
     position = "pour" if defense else "contre"
     for other in others:
         name = other.name.translate(_LATEX)
-        address = (other.public_postal_address or "").translate(_LATEX)
+        address = other.location.translate(_LATEX)
         parts.append(
             rf"\AjouterPartie{{{position}}}{{{name}}}{{partie défenderesse}}{{{address}}}{{}}"
         )

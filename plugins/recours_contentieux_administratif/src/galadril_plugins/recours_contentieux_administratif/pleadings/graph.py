@@ -70,7 +70,7 @@ class Evidence:
         if (
             row.state != "active"
             or pin.ontology_id != "law.socle"
-            or pin.module_version != "0.6.0"
+            or pin.module_version != "0.7.0"
             or pin.symbol != symbol
             or pin.kind != ("relation" if relation else "entity")
             or self._selected.setdefault(row.instance_id, row) != row

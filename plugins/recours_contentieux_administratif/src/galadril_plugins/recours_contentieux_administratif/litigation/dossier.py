@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date
+from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -38,9 +39,41 @@ class Item(BaseModel):
     id: Identifier
 
 
+class PartyKind(StrEnum):
+    """Party status, independent of capacity and legal representation."""
+
+    NATURAL = "natural_person"
+    LEGAL = "legal_person"
+    OTHER = "other"
+
+    @property
+    def address_intro(self) -> str:
+        """Return the public wording without accessing signatory data."""
+        match self:
+            case PartyKind.NATURAL:
+                return "demeurant"
+            case PartyKind.LEGAL:
+                return "dont le siège est situé"
+            case PartyKind.OTHER:
+                return ""
+
+
+def _unclassified(kind: PartyKind | None) -> bool:
+    return kind is None
+
+
 class Party(Item):
     name: Label
     public_postal_address: Label | None = None
+    party_kind: PartyKind | None = Field(default=None, exclude_if=_unclassified)
+
+    @property
+    def location(self) -> str:
+        """Keep older unclassified addresses neutral in public filings."""
+        if not self.public_postal_address:
+            return ""
+        prefix = self.party_kind.address_intro if self.party_kind else ""
+        return " ".join(filter(None, (prefix, self.public_postal_address)))
 
 
 class Proceeding(Item):
