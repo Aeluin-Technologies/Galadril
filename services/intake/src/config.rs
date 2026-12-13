@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 use std::{env, fmt};
 
-use anyhow::{Context, Result};
+use anyhow::{Result, anyhow};
 use config::{Config, Environment, File, FileFormat};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 /// Consolidated engine runtime configurations.
@@ -40,9 +41,9 @@ pub struct S3Config {
     /// Associated asynchronous topic link.
     pub bucket_notifications: String,
     /// User identification token.
-    pub access_key: String,
+    pub access_key: SecretString,
     /// Proof of access key token.
-    pub secret_key: String,
+    pub secret_key: SecretString,
 }
 
 impl fmt::Debug for S3Config {
@@ -84,8 +85,8 @@ struct RawKafkaConnector {
 #[derive(Deserialize)]
 struct RawS3Connector {
     endpoint: String,
-    access_key: String,
-    secret_key: String,
+    access_key: SecretString,
+    secret_key: SecretString,
     region: String,
     bucket: String,
     bucket_notifications: String,
@@ -114,11 +115,13 @@ impl AppConfig {
                     .try_parsing(true),
             );
 
-        let built_config =
-            builder.build().context("Failed to build config-rs layer")?;
-        let raw: RawBootstrapConfig = built_config
-            .try_deserialize()
-            .context("Failed to deserialize bootstrap configuration")?;
+        let built_config = builder
+            .build()
+            .map_err(|_| anyhow!("Failed to build config-rs layer"))?;
+        let raw: RawBootstrapConfig =
+            built_config.try_deserialize().map_err(|_| {
+                anyhow!("Failed to deserialize bootstrap configuration")
+            })?;
 
         Self::from_raw(raw)
     }
@@ -163,14 +166,49 @@ mod tests {
                 },
                 s3: RawS3Connector {
                     endpoint: "http://minio:9000".to_string(),
-                    access_key: "minioadmin".to_string(),
-                    secret_key: "minioadmin".to_string(),
+                    access_key: "minioadmin".into(),
+                    secret_key: "minioadmin".into(),
                     region: "us-east-1".to_string(),
                     bucket: "lake".to_string(),
                     bucket_notifications: "s3-notification".to_string(),
                 },
             },
         }
+    }
+
+    #[test]
+    fn bootstrap_protects_each_credential_before_and_after_conversion()
+    -> Result<()> {
+        use secrecy::ExposeSecret as _;
+
+        let mut raw = raw_test_config();
+        raw.connectors.s3 = serde_json::from_value(serde_json::json!({
+            "endpoint": "http://storage",
+            "access_key": "test-access-identifier",
+            "secret_key": "test-storage-secret",
+            "region": "local",
+            "bucket": "lake",
+            "bucket_notifications": "notifications"
+        }))?;
+        assert!(
+            !format!("{:?}", raw.connectors.s3.access_key)
+                .contains("test-access-identifier")
+        );
+        assert!(
+            !format!("{:?}", raw.connectors.s3.secret_key)
+                .contains("test-storage-secret")
+        );
+
+        let config = AppConfig::from_raw(raw)?;
+        assert_eq!(
+            config.s3.access_key.expose_secret(),
+            "test-access-identifier"
+        );
+        assert_eq!(
+            config.s3.secret_key.expose_secret(),
+            "test-storage-secret"
+        );
+        Ok(())
     }
 
     #[test]

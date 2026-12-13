@@ -10,6 +10,7 @@ use aws_config::timeout::TimeoutConfig;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::Credentials;
 use bytes::Bytes;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::domain::object_key::validate_component;
 use crate::domain::ports::{AuthzHints, BlobStorage, ObjectMetadata};
@@ -33,6 +34,8 @@ pub struct S3Adapter {
 
 impl S3Adapter {
     /// Requires bucket access before accepting notifications.
+    /// Consumes the bootstrap secrets and clears them after handing them to
+    /// the SDK.
     ///
     /// # Errors
     ///
@@ -42,8 +45,8 @@ impl S3Adapter {
         endpoint: &str,
         bucket: &str,
         region: &str,
-        access_key: &str,
-        secret_key: &str,
+        access_key: SecretString,
+        secret_key: SecretString,
     ) -> Result<Self> {
         let timeout_config = TimeoutConfig::builder()
             .connect_timeout(Duration::from_secs(5))
@@ -58,8 +61,14 @@ impl S3Adapter {
             .load()
             .await;
 
-        let credentials =
-            Credentials::new(access_key, secret_key, None, None, "static");
+        let credentials = Credentials::new(
+            access_key.expose_secret(),
+            secret_key.expose_secret(),
+            None,
+            None,
+            "static",
+        );
+        drop((access_key, secret_key));
         let s3_config = aws_sdk_s3::config::Builder::from(&config)
             .credentials_provider(credentials)
             .force_path_style(true)
@@ -72,10 +81,8 @@ impl S3Adapter {
             client.list_objects_v2().bucket(bucket).max_keys(1).send(),
         )
         .await
-        .map_err(|_| {
-            anyhow!("Timeout reached while connecting to S3 bucket {bucket:?}")
-        })?
-        .context(format!("Bucket {bucket:?} not reachable"))?;
+        .map_err(|_| anyhow!("Timeout reached while connecting to S3 bucket"))?
+        .map_err(|_| anyhow!("S3 bucket not reachable"))?;
 
         Ok(Self {
             client,
