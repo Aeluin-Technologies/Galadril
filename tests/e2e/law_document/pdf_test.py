@@ -13,7 +13,13 @@ from galadril_plugin_runtime import PluginRegistry
 
 
 def render(
-    root: Path, compiler: Path, worker: Path, bundle: Path, marker: Path
+    root: Path,
+    compiler: Path,
+    worker: Path,
+    bundle: Path,
+    marker: Path,
+    *,
+    pleading: dict[str, str] | None = None,
 ) -> bytes:
     """Stage only public assets and drop to the dedicated production UID."""
     runtime = root / "runtime"
@@ -31,10 +37,11 @@ def render(
             os.chown(path, 1000, 1000)
     elif os.getuid() != 1000:
         raise RuntimeError("The native compiler requires UID 1000")
+    key = "dossier.json" if pleading is None else "pleadings.json"
     (template,) = (
         item
         for item in PluginRegistry.discover().document_templates()
-        if item["key"] == "dossier.json"
+        if item["key"] == key
         and item["plugin_id"] == "recours_contentieux_administratif"
     )
     result = subprocess.run(
@@ -43,13 +50,13 @@ def render(
         user=1000 if os.getuid() == 0 else None,
         group=1000 if os.getuid() == 0 else None,
         extra_groups=() if os.getuid() == 0 else None,
-        input=json.dumps(template).encode(),
+        input=json.dumps([template, pleading]).encode(),
         capture_output=True,
         check=False,
         timeout=100,
     )
     if result.returncode or not result.stdout.startswith(b"%PDF-"):
-        raise RuntimeError("The isolated letter compilation failed")
+        raise RuntimeError("The isolated document compilation failed")
     return result.stdout
 
 
@@ -68,6 +75,50 @@ def verify(content: bytes) -> None:
         document.close()
 
 
+def compile_pleading(variables: dict[str, str], output: Path) -> None:
+    """Compile the reviewed public fields and inspect each rendered page offline."""
+    if not variables.get("exhibits") or any(
+        key.startswith("vault_") for key in variables
+    ):
+        raise ValueError("Invalid public variables")
+    resources = (
+        Path(__file__)
+        .absolute()
+        .with_name("compiler_paths.txt")
+        .read_text()
+        .split()
+    )
+    with tempfile.TemporaryDirectory(
+        dir=os.environ.get("TEST_TMPDIR")
+    ) as directory:
+        content = render(
+            Path(directory),
+            *(Path(path).resolve() for path in resources),
+            pleading=variables,
+        )
+    document = pdfium.PdfDocument(content)
+    try:
+        if len(document) < 2:
+            raise ValueError("Missing detached inventory")
+        inventories: list[int] = []
+        for index in range(len(document)):
+            page = document[index]
+            text = page.get_textpage().get_text_range().casefold()
+            if "bordereau des pièces" in " ".join(text.split()):
+                inventories.append(index)
+            if f"{index + 1}/{len(document)}" not in "".join(text.split()):
+                raise ValueError("Unexpected pagination")
+            page.render(scale=1.5).to_pil().save(
+                output / f"page-{index + 1:03}.png"
+            )
+        if len(inventories) != 1 or inventories[0] == 0:
+            raise ValueError("Missing or repeated inventory")
+        with (output / "requete.pdf").open("xb") as stream:
+            stream.write(content)
+    finally:
+        document.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(
         dir=os.environ.get("TEST_TMPDIR")
@@ -76,4 +127,29 @@ if __name__ == "__main__":
             render(
                 Path(directory), *(Path(arg).resolve() for arg in sys.argv[1:])
             )
+        )
+
+    with tempfile.TemporaryDirectory(
+        dir=os.environ.get("TEST_TMPDIR")
+    ) as directory:
+        compile_pleading(
+            {
+                "court": "Tribunal administratif de test",
+                "number": "",
+                "procedure": "rep",
+                "nature": "requete",
+                "brief": "",
+                "position": "requerant",
+                "quality": "requérante",
+                "coparties": "",
+                "opponents": "Organisme fictif",
+                "contested": "Acte de test",
+                "subject": "Annulation de l'acte de test",
+                "document_date": "13/12/2026",
+                "body": "Échantillon de vérification typographique.",
+                "references": "",
+                "relief": "Annuler cet acte.",
+                "exhibits": "1. Acte de test\n\n2. Notification de test",
+            },
+            Path(directory),
         )

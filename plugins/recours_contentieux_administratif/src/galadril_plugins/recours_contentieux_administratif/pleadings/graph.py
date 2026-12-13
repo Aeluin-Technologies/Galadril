@@ -1,5 +1,6 @@
 """Read bounded, authorized evidence from the public GOL SDK."""
 
+from collections.abc import Awaitable
 from typing import Protocol
 
 from galadril_plugin_sdk.instances import (
@@ -15,9 +16,11 @@ from galadril_plugins.recours_contentieux_administratif.litigation.correspondenc
 class PleadingRecords(Protocol):
     """The owner session supplies exact entity lookups and authorized relations."""
 
-    async def get(self, instance_id: str) -> Instance: ...
+    def get(self, instance_id: str) -> Awaitable[Instance]: ...
 
-    async def search(self, query: InstanceSearch) -> tuple[Instance, ...]: ...
+    def search(
+        self, query: InstanceSearch
+    ) -> Awaitable[tuple[Instance, ...]]: ...
 
 
 def one[T](items: tuple[T, ...]) -> T:

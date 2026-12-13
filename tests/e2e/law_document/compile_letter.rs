@@ -128,20 +128,27 @@ impl Authorizer for Authority {
     }
 }
 
-fn letter(pin: TemplateRef) -> Result<CompileRequest> {
+fn document(
+    pin: TemplateRef,
+    public: Option<&BTreeMap<String, String>>,
+) -> Result<CompileRequest> {
     Ok(CompileRequest {
         template: Some(pin),
-        document_json: serde_json::to_vec(&json!({"variables":{
-            "court":"GREFFE491","registry_address":"Paris","number":"12345",
-            "subject":"Notification","body":"REQUETE294","document_date":"2026-12-13"
-        }}))?,
+        document_json: match public {
+            Some(fields) => serde_json::to_vec(&json!({"variables":fields}))?,
+            None => serde_json::to_vec(&json!({"variables":{
+                "court":"GREFFE491","registry_address":"Paris","number":"12345",
+                "subject":"Notification","body":"REQUETE294","document_date":"2026-12-13"
+            }}))?,
+        },
         idempotency_key: uuid::Uuid::new_v4().to_string(),
     })
 }
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    let package: PluginTemplate = serde_json::from_reader(io::stdin().lock())?;
+    let (package, public): (PluginTemplate, Option<BTreeMap<String, String>>) =
+        serde_json::from_reader(io::stdin().lock())?;
     let template = package.installed(TENANT)?;
     let authority = Arc::new(Authority {
         pin: TemplateRef {
@@ -165,17 +172,22 @@ async fn main() -> Result<()> {
     let mut stale = pin.clone();
     stale.version = "0".repeat(64);
     ensure!(
-        compiler.submit("owner", letter(stale)?).await.is_err(),
+        compiler
+            .submit("owner", document(stale, public.as_ref())?)
+            .await
+            .is_err(),
         "Stale digest accepted"
     );
     ensure!(
         compiler
-            .submit("outsider", letter(pin.clone())?)
+            .submit("outsider", document(pin.clone(), public.as_ref())?)
             .await
             .is_err(),
         "Outsider submitted"
     );
-    let ticket = compiler.submit("owner", letter(pin)?).await?;
+    let ticket = compiler
+        .submit("owner", document(pin, public.as_ref())?)
+        .await?;
     ensure!(
         !authority.bound.load(Ordering::Acquire),
         "Premature binding"
