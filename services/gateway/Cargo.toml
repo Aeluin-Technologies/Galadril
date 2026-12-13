@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+nix = { version = "0.31", features = ["process"] }
 galadril-registry = { path = "../../platform/registry" }
 galadril-ontology = { path = "../../platform/ontology/rust", default-features = false, features = ["remote", "export"] }
 galadril-document-compiler = { path = "../../platform/document-compiler" }

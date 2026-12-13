@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+secrecy = "0.10"
 apache-avro = "0.21"
 moka = { version = "0.12", features = ["future"] }
 schema_registry_converter = { version = "4.10", default-features = false, features = ["avro", "futures", "rustls_tls"] }
