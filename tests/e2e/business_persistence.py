@@ -25,14 +25,28 @@ async def persist(
     app: ApplicationSession, answer: Draft, library: Library, signed_on: date
 ) -> Saved:
     """Resolve each exhibit against the current actor's approved original bytes."""
-    for part in answer.exhibits:
-        if part.digest not in library.files or (
-            library.files[part.digest] not in library.input_files
-            and not library.permitted.get(part.digest, set()).intersection(
-                answer.ranking
+    by_key = {
+        key: file for file, key in library.mail.items() if key in answer.ranking
+    }
+    cited = {
+        key for row in (*answer.events, *answer.grounds) for key in row.sources
+    }
+    exhibit_keys = {part.digest for part in answer.exhibits}
+    if not exhibit_keys.issubset(library.selected_documents):
+        raise ValueError("Unselected exhibit")
+    for key in exhibit_keys | (cited - by_key.keys()):
+        if (
+            key not in library.selected_documents
+            or key not in library.files
+            or (
+                library.files[key] not in library.input_files
+                and not library.permitted.get(key, set()).intersection(
+                    answer.ranking
+                )
             )
         ):
-            raise ValueError("Unbound exhibit")
+            raise ValueError("Unbound document")
+        by_key[key] = library.files[key]
     saved: list[Instance] = []
 
     async def entity(
@@ -108,7 +122,6 @@ async def persist(
         filing=filing,
         target=tuple(exhibits),
     )
-    by_key = {key: file for file, key in library.mail.items()}
     positions: list[Instance] = []
     for ground in answer.grounds:
         positions.append(

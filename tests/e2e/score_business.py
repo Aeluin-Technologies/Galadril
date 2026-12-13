@@ -109,6 +109,7 @@ class Report:
     scores: Scores
     dated_sources: int
     cited_sources: int
+    cited_documents: int
     selected: int
     admitted: int
     retrieval: list[dict[str, object]]
@@ -197,14 +198,22 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
     ranking = _keys(submission["ranking"])
     if not ranking or not admitted.issuperset(ranking):
         raise ValueError("Unseen evidence")
-    matches = total = 0
+    documents = set(_keys(search["selected_documents"]))
+    if not documents.issubset(
+        _record(search["originals"])
+    ) or documents.intersection(admitted):
+        raise ValueError("Invalid document provenance")
+    authorized = set(ranking) | documents
+    matches = total = document_count = 0
     for event in _rows(submission["events"]):
         keys = _keys(event["sources"])
-        if not keys or not set(ranking).issuperset(keys):
+        if not keys or not authorized.issuperset(keys):
             raise ValueError("Invalid event source")
         total += len(keys)
+        document_count += len(documents.intersection(keys))
         matches += sum(
-            reference.dates.get(key) == event["date"] for key in keys
+            key not in documents and reference.dates.get(key) == event["date"]
+            for key in keys
         )
     modes: list[dict[str, object]] = []
     for row in _rows(search["modes"]):
@@ -233,6 +242,7 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
         score(ranking, reference.relevant, reference.critical),
         matches,
         total,
+        document_count,
         len(ranking),
         len(admitted),
         modes,

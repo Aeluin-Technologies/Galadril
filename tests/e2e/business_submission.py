@@ -90,9 +90,21 @@ def model_output(
         raise ValueError("Invalid generated submission") from None
 
 
-def close_trial(budget: EvidenceBudget, answer: Submission) -> tuple[str, ...]:
+def close_trial(
+    budget: EvidenceBudget,
+    answer: Submission,
+    *,
+    documents: tuple[str, ...] = (),
+) -> tuple[str, ...]:
     """Seal after checking membership of all sources and chronological ordering."""
     selected = set(answer.ranking)
+    if (
+        selected.intersection(documents)
+        or len(set(documents)) != len(documents)
+        or len(documents) > 12
+    ):
+        raise ValueError("Invalid source selection")
+    selected.update(documents)
     if any(
         len(set(item.sources)) != len(item.sources)
         for item in [

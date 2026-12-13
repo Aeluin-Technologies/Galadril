@@ -66,7 +66,7 @@ _FORMAT = """Protocole de restitution de la mission ci-dessus. Tu fournis les do
 Budget partagé strict. Regroupe tes appels indépendants en parallèle dans une seule réponse. Premier tour, deux document_search en mode lexical sur les faits et les pièces de la mission (recherche aussi « digest » pour les documents Dxx). Deuxième tour, recherches juridiques groupées via LibreJustice et Légifrance sans données privées. Troisième tour, vérifie les textes, leur date et les renvois déterminants si nécessaire. Puis termine sans outil dès que possible. Réserve le dernier tour à la rédaction. Ne publie aucun texte intermédiaire, même pour annoncer tes recherches. Le spécialiste rend uniquement un bref rapport de droit. Ne répète aucune recherche. N'invente rien. Indique les éléments manquants et écarte les références non vérifiées.
 Le rédacteur rend uniquement un objet JSON valide sans préambule, sans Markdown ni TeX. Dates AAAA-MM-JJ. Utilise uniquement les Mxx et Dxx effectivement lus dans les extraits pseudonymisés. Les courriels sont déjà classés. Champs texte de 1 à 512 caractères hors discussion et relief. Schéma obligatoire
 events (liste chronologique de {date,statement,sources}), title (objet), claimant, respondent, court, court_address, contested, decision_date,
-grounds (liste de {status,argument,objection,sources}, status parmi serious, weak, alternative, irrelevant). Chaque sources est une liste de 1 à 12 identifiants de courriels distincts au format M01.
+grounds (liste de {status,argument,objection,sources}, status parmi serious, weak, alternative, irrelevant). Chaque liste sources comporte 1 à 12 identifiants distincts de courriels (M01) ou de documents (D01) consultés. Conserve les références exactes.
 exhibits (liste ordonnée de {digest,title}, digest au format D01, sans doublons),
 discussion (100 à 18000 caractères, faits, recevabilité, moyens étayés, références vérifiées, risques et renvois aux pièces par leur rang), relief (conclusions, 1500 caractères maximum)."""
 
@@ -388,9 +388,15 @@ async def exercise(
         "time_to_first_answer_ms": round((perf_counter() - start) * 1000),
         "resources_after_generation": await session.environment.inference_resources(),
         "mission_sha256": hashlib.sha256(inputs.mission.encode()).hexdigest(),
-        "research_limits": {"requests": 12, "tokens": 250000, "seconds": 240},
+        "research_limits": {
+            "requests": 12,
+            "tokens": 300000,
+            "seconds": 240,
+            "synthesis_max": 16384,
+        },
         "protocol_sha256": hashlib.sha256(_FORMAT.encode()).hexdigest(),
         "format_sha256": hashlib.sha256(_SHAPE.encode()).hexdigest(),
+        "effort_policy": "medium_research_low_on_reserved_synthesis",
         "answer_sha256": hashlib.sha256(text.encode()).hexdigest(),
     }
     if not calls.get("document_search"):
@@ -398,7 +404,7 @@ async def exercise(
     answer = model_output(
         text, tuple(library.mail.values()), library.selected_documents
     )
-    close_trial(library.budget, answer)
+    close_trial(library.budget, answer, documents=library.selected_documents)
     write_artifact(output / "submission.json", answer.model_dump(mode="json"))
     mark("submission validated")
     results = await compare(

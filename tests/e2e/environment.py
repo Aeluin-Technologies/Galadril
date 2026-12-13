@@ -170,6 +170,7 @@ def context_samples(logs: str) -> Iterator[str]:
     """Expose only bounded numeric counters from the isolated Scribe fixture."""
     fields = {
         "scribe.context.reasoning": ("tokens",),
+        "scribe.context.reservation": ("reduced",),
         "scribe.context.budget": (
             "instructions",
             "skills",
@@ -800,7 +801,9 @@ class ComposeEnvironment:
                 "openai": {
                     "provider": "openai",
                     "model": model,
-                    "reasoning_efforts": ["medium"],
+                    "reasoning_efforts": ["medium", "low"],
+                    "reserve_structured_output": True,
+                    "structured_synthesis_tokens": 16384,
                     "default_reasoning_effort": "medium",
                 }
             }

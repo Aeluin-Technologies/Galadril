@@ -202,6 +202,45 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             ready(profile="live", private=False)
 
+    def test_mixed_evidence_does_not_inflate_mail_ranking(self) -> None:
+        from business_references import resolve
+        from business_submission import Submission, close_trial
+
+        key, doc = "a" * 64, "b" * 64
+        event = {
+            "date": "2026-03-20",
+            "statement": "Fact",
+            "sources": ["D01", "M01"],
+        }
+        data = {
+            "events": [event],
+            "grounds": [{"sources": ["D01"]}],
+            "exhibits": [],
+        }
+        result = resolve(data, (key,), (doc,))
+        self.assertEqual(result["ranking"], [key])
+        self.assertEqual(result["grounds"], [{"sources": [doc]}])
+        self.assertEqual(result["events"], [{**event, "sources": [doc, key]}])
+        budget = EvidenceBudget()
+        budget.admit([key])
+        proposal = Submission.model_validate(
+            {"ranking": result["ranking"], "events": result["events"]}
+        )
+        with self.assertRaises(ValueError):
+            close_trial(budget, proposal)
+        self.assertEqual(
+            close_trial(budget, proposal, documents=(doc,)), (key,)
+        )
+        for invalid in ("D02", "M02", doc):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "grounds": [{"sources": [invalid]}]},
+                    (key,),
+                    (doc,),
+                )
+        with self.assertRaises(ValueError):
+            resolve(data, (key,), (key,))
+
     def test_only_lexical_selection_can_supply_document_references(
         self,
     ) -> None:
@@ -426,13 +465,15 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         labels = Judgments({key, other}, {other}, {key: "2026-03-20"})
         sample = {
             "ranking": [key],
-            "events": [{"date": "2026-03-20", "sources": [key]}],
+            "events": [{"date": "2026-03-20", "sources": [key, "c" * 64]}],
         }
         with TemporaryDirectory() as work:
             folder = Path(work)
             raw = json.dumps(
                 {
-                    "events": [{"date": "2026-03-20", "sources": ["M01"]}],
+                    "events": [
+                        {"date": "2026-03-20", "sources": ["M01", "D01"]}
+                    ],
                     "grounds": [],
                     "exhibits": [],
                 }
@@ -450,7 +491,8 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 "submission.json": sample,
                 "search.json": {
                     "admitted": [key],
-                    "selected_documents": [],
+                    "selected_documents": ["c" * 64],
+                    "originals": {"c" * 64: "file-1"},
                     "consulted": 1,
                     "modes": [],
                 },
@@ -475,6 +517,8 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report.scores.recall, 0.5)
             self.assertEqual(report.scores.critical_recall, 0)
             self.assertEqual(report.dated_sources, 1)
+            self.assertEqual(report.cited_sources, 2)
+            self.assertEqual(report.cited_documents, 1)
             (folder / "requete.pdf").write_bytes(pdf + b"changed")
             with self.assertRaises(ValueError):
                 evaluate_trial(folder, labels)

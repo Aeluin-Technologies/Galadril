@@ -21,6 +21,14 @@ def resolve(
     result["ranking"] = list(mail)
     messages = {f"M{i:02}": key for i, key in enumerate(mail, 1)}
     exhibits = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
+    if (
+        len(documents) > 12
+        or len(set(mail)) != len(mail)
+        or len(set(documents)) != len(documents)
+        or set(mail).intersection(documents)
+    ):
+        raise ValueError("Ambiguous evidence scope")
+    citations = {**messages, **exhibits}
     for name in ("events", "grounds", "exhibits"):
         values = value.get(name)
         if not _array(values):
@@ -40,9 +48,9 @@ def resolve(
                     raise ValueError("Missing evidence")
                 keys: list[str] = []
                 for item in sources:
-                    if not isinstance(item, str) or item not in messages:
-                        raise ValueError("Unselected message")
-                    keys.append(messages[item])
+                    if not isinstance(item, str) or item not in citations:
+                        raise ValueError("Unselected citation")
+                    keys.append(citations[item])
                 expanded.append({**row, "sources": keys})
         result[name] = expanded
     return result

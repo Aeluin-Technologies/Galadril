@@ -2910,7 +2910,7 @@ def test_qualification_requires_official_scribe_and_a_scoped_secret() -> None:
     overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
     assert "chat-model" not in overlay and "base_url" not in overlay
     drafting = E2E_COMPOSE.with_name("drafting.yaml").read_text()
-    assert 'SCRIBE_RESEARCH_TOKEN_LIMIT: "250000"' in drafting
+    assert 'SCRIBE_RESEARCH_TOKEN_LIMIT: "300000"' in drafting
     assert "SCRIBE_RESEARCH_MODEL_REQUESTS" not in drafting
     assert "SCRIBE_RESEARCH_TIMEOUT_SECONDS" not in drafting
     assert "SCRIBE_CHAT_TOKEN_LIMIT" not in drafting

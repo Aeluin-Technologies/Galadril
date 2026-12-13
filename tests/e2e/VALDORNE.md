@@ -154,7 +154,7 @@ queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
 It is a failure boundary, not a measured runtime guarantee. Scribe has up to
 12 model requests per generation and 240 seconds. The metered drafting
-overlay permits 250,000 cumulative tokens for research, including repeated
+overlay permits 300,000 cumulative tokens for research, including repeated
 instructions and tool responses. The title lookup retains its 90,000 token
 chat ceiling. Scribe forecasts the next request, reserves a closing
 turn, then checks provider usage after each response. Estimates can differ
@@ -203,6 +203,17 @@ private batch must carry the pseudonymization receipt. The GLiNER worker
 runs locally on the executor. Indexing has no inference provider, embedding
 catalog entries, graph extraction or retry for missing vectors.
 
+The original comparison used 250,000 tokens and 8,192 per request. Keep
+that baseline separate from the expanded profile. The latter limits normal
+requests to 8,192 and allows up to 16,384 only during reserved synthesis,
+subject to the remaining cumulative budget and the preflight forecast.
+
+The live profile opts into structured output reservation. Research and
+review use medium effort. Only a reserved final synthesis can use low effort.
+Check for `ctx reservation 1` before attributing a result to this change.
+The `ctx reasoning` counter is a subset of output. Keep this variant separate
+from the constant-medium comparison and check evidence before scoring.
+
 The writing project declares an application/json output shape containing
 field types only. The trial records its digest separately. It supplies no
 example answers, source choices or conclusions. A provider schema cannot
@@ -249,6 +260,10 @@ and GOL-linked scopes.
 ESKG expansion only runs in the associative search path. Vector, hybrid and
 associative comparisons are unavailable in this deployment.
 
+Facts and grounds can cite either authorized mail or selected originals.
+A document reference never enters mail ranking. All dated citations remain
+in the denominator. The judge reports document citations separately, giving
+them no credit in the reference mail date comparison.
 A source date match is a diagnostic only. Review event chronology, attachment
 support, missing or contradicted facts, preservation of procedural roles,
 serious and alternative grounds, objections and remedies separately. Check
