@@ -1,61 +1,82 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
+#[cfg(test)]
 use base64::Engine as _;
-use ring::aead::LessSafeKey;
-use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+#[cfg(test)]
+use secrecy::ExposeSecret as _;
+use secrecy::zeroize::Zeroizing;
 
 use super::envelope;
+use super::envelope::{PrivateText, VaultKey};
 use crate::application::ports::plugin_vault::{Address, Sealed};
 use crate::domain::plugin_vault::Handle;
 
 pub(super) struct Keyring {
     active: String,
-    keys: BTreeMap<String, LessSafeKey>,
+    keys: BTreeMap<String, VaultKey>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyConfig {
     active: String,
-    keys: BTreeMap<String, SecretString>,
+    keys: BTreeMap<String, VaultKey>,
+}
+
+impl<'de> serde::Deserialize<'de> for VaultKey {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = VaultKey;
+
+            fn expecting(
+                &self,
+                out: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                out.write_str("a Base64 vault key")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> Result<VaultKey, E> {
+                VaultKey::decode(value)
+                    .map_err(|_| E::custom("Invalid vault key"))
+            }
+        }
+        input.deserialize_str(Visitor)
+    }
 }
 
 impl Keyring {
-    pub(super) fn parse(encoded: SecretString) -> Result<Self> {
+    pub(super) fn parse(encoded: Zeroizing<String>) -> Result<Self> {
         let invalid = |_| anyhow::anyhow!("Invalid vault key configuration");
         let config: KeyConfig =
-            serde_json::from_str(encoded.expose_secret()).map_err(invalid)?;
+            serde_json::from_str(&encoded).map_err(invalid)?;
         drop(encoded);
         ensure!(
             (1..=16).contains(&config.keys.len()) &&
                 config.keys.contains_key(&config.active),
             "Invalid active vault key"
         );
-        let mut keys = BTreeMap::new();
-        for (id, value) in config.keys {
+        for id in config.keys.keys() {
             ensure!(
                 (1..=64).contains(&id.len()) &&
                     id.bytes().all(|b| b.is_ascii_alphanumeric() ||
                         matches!(b, b'_' | b'-')),
                 "Invalid vault key identifier"
             );
-            let bytes: SecretSlice<u8> =
-                base64::engine::general_purpose::STANDARD
-                    .decode(value.expose_secret())
-                    .map_err(|_| {
-                        anyhow::anyhow!("Invalid vault key encoding")
-                    })?
-                    .into();
-            keys.insert(id, envelope::aes_key(bytes.expose_secret())?);
         }
         Ok(Self {
             active: config.active,
-            keys,
+            keys: config.keys,
         })
     }
 
-    fn key(&self, id: &str) -> Result<&LessSafeKey> {
+    fn key(&self, id: &str) -> Result<&VaultKey> {
         self.keys.get(id).context("Vault key unavailable")
     }
 
@@ -64,13 +85,13 @@ impl Keyring {
         address: &Address<'_>,
         handle: Handle,
         expires_at: i64,
-        value: &SecretString,
+        value: &str,
     ) -> Result<Sealed> {
         let aad = binding(address, handle, &self.active, expires_at)?;
         let envelope = envelope::seal(
-            self.key(&self.active)?,
+            &self.key(&self.active)?.expand()?,
             &aad,
-            value.expose_secret().as_bytes(),
+            value.as_bytes(),
         )?;
         Ok(Sealed {
             key_id: self.active.clone(),
@@ -84,13 +105,13 @@ impl Keyring {
         address: &Address<'_>,
         handle: Handle,
         entry: Sealed,
-    ) -> Result<SecretString> {
+    ) -> Result<PrivateText> {
         let aad = binding(address, handle, &entry.key_id, entry.expires_at)?;
-        let bytes =
-            envelope::open(self.key(&entry.key_id)?, &aad, entry.envelope)?;
-        Ok(String::from_utf8(bytes)
-            .map_err(|_| anyhow::anyhow!("Invalid vault entry"))?
-            .into())
+        envelope::open_text(
+            &self.key(&entry.key_id)?.expand()?,
+            &aad,
+            entry.envelope,
+        )
     }
 }
 
@@ -117,6 +138,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotation_keeps_only_configured_keys_readable() -> Result<()> {
+        let encode = |byte: u8| {
+            base64::engine::general_purpose::STANDARD.encode([byte; 32])
+        };
+        let config = |active: &str, retain: bool| {
+            let mut keys = BTreeMap::from([("new", encode(1))]);
+            if retain {
+                keys.insert("old", encode(2));
+            }
+            Keyring::parse(Zeroizing::new(
+                serde_json::json!({"active": active, "keys": keys})
+                    .to_string(),
+            ))
+        };
+        let handle = Handle::parse(&Uuid::new_v4().to_string(), 1)?;
+        let address = Address {
+            tenant: "tenant",
+            digest: "digest",
+        };
+        let old = config("old", true)?;
+        let encrypt = || old.seal(&address, handle, 123, "fixture");
+        let rotated = config("new", true)?;
+        let plaintext = rotated.open(&address, handle, encrypt()?)?;
+        assert!(plaintext.expose_secret() == "fixture");
+        let rewritten =
+            rotated.seal(&address, handle, 123, plaintext.expose_secret())?;
+        let retired = config("new", false)?;
+        assert!(retired.open(&address, handle, encrypt()?).is_err());
+        assert!(
+            retired.open(&address, handle, rewritten)?.expose_secret() ==
+                "fixture"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rejects_missing_or_malformed_active_key() {
         for config in [
             r#"{"active":"key","keys":{}}"#,
@@ -139,8 +196,7 @@ mod tests {
             tenant: "tenant_a",
             digest: "scope",
         };
-        let seal =
-            || keys.seal(&address, handle, 123, &"fixture".to_owned().into());
+        let seal = || keys.seal(&address, handle, 123, "fixture");
         let mut alias = seal()?;
         alias.key_id = "alias".to_owned();
         assert!(keys.open(&address, handle, alias).is_err());

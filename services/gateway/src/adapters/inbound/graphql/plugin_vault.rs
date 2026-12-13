@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::Extension;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt as _;
+use secrecy::zeroize::{Zeroize as _, Zeroizing};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -246,35 +248,97 @@ struct WireReceipt<'a> {
     pseudonym: Option<&'a str>,
 }
 
+/// Count bytes across frames, independently of the declared length. Replace
+/// each full allocation under a wiping guard, since Vec growth can release
+/// plaintext without clearing it. Shared frames remain transport-owned.
+async fn protected_body(body: Body) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
+    let mut buffer = Zeroizing::new(Vec::new());
+    let mut stream = body.into_data_stream();
+    while let Some(frame) = stream.next().await {
+        let bytes = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let fits = bytes.len() <= MAX_BYTES - buffer.len();
+        if fits {
+            let needed = buffer.len() + bytes.len();
+            if needed > buffer.capacity() {
+                let mut larger = Zeroizing::new(Vec::with_capacity(
+                    needed.next_power_of_two(),
+                ));
+                larger.extend_from_slice(&buffer);
+                buffer = larger;
+            }
+            buffer.extend_from_slice(&bytes);
+        }
+        if let Ok(mut owned) = bytes.try_into_mut() {
+            owned.as_mut().zeroize();
+        }
+        if !fits {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+    Ok(buffer)
+}
+
+/// Restrict decoder scratch storage to this synchronous scope. Never expose a
+/// parser error, which may contain parts of the input, to tracing or callers.
+fn decode_request(bytes: &[u8]) -> Option<Request> {
+    let body = bytes.trim_ascii();
+    if !body.starts_with(b"{") || !body.ends_with(b"}") {
+        return None;
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(body);
+    let request = Request::deserialize(&mut decoder).ok()?;
+    decoder.end().ok()?;
+    (1..=128).contains(&request.slot.len()).then_some(request)
+}
+
+/// A JSON control byte can expand to six bytes. Reserve the complete bound
+/// before writing so that growth cannot leave a discarded plaintext buffer.
+/// Bytes retains the wiping owner until the last response frame is released.
+fn private_response(wire: &WireReceipt<'_>) -> Response {
+    let text_len = wire.value.map_or(0, str::len) +
+        wire.pseudonym.map_or(0, str::len) +
+        wire.reference.len();
+    let mut buffer = Zeroizing::new(Vec::with_capacity(128 + 6 * text_len));
+    if serde_json::to_writer(&mut *buffer, wire).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    (
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::CONTENT_TYPE, "application/json"),
+        ],
+        Bytes::from_owner(buffer),
+    )
+        .into_response()
+}
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn owner(
     Extension(services): Extension<Arc<GatewayServices>>,
     claims: Claims,
-    headers: HeaderMap,
-    bytes: Bytes,
+    request: axum::extract::Request,
 ) -> Response {
-    if let Err(status) = validate_session(&services, &claims).await {
-        return status.into_response();
-    }
-    let content_type = headers
+    let is_json = request
+        .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.split(';').next())
-        .map(str::trim);
-    if content_type != Some("application/json") || bytes.len() > MAX_BYTES {
+        .map(str::trim) ==
+        Some("application/json");
+    let bytes = match protected_body(request.into_body()).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
+    };
+    if let Err(status) = validate_session(&services, &claims).await {
+        return status.into_response();
+    }
+    if !is_json {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let body = bytes.trim_ascii();
-    if !body.starts_with(b"{") || !body.ends_with(b"}") {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let mut decoder = serde_json::Deserializer::from_slice(body);
-    let Ok(request) = Request::deserialize(&mut decoder) else {
+    let Some(request) = decode_request(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if decoder.end().is_err() || !(1..=128).contains(&request.slot.len()) {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+    drop(bytes);
     let context = request_context(&services, claims.clone());
     let Ok(receipt) = execute(&services, &context, request).await else {
         tracing::warn!(event.name = "plugin_vault.operation.denied");
@@ -296,16 +360,89 @@ pub(super) async fn owner(
         value,
         pseudonym,
     };
-    (
-        [(header::CACHE_CONTROL, "private, no-store")],
-        axum::Json(wire),
-    )
-        .into_response()
+    private_response(&wire)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streamed_body_is_bounded_even_without_content_length()
+    -> Result<()> {
+        let chunks = futures::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'a'; MAX_BYTES - 1])),
+            Ok(Bytes::from_static(b"b")),
+        ]);
+        assert!(matches!(
+            protected_body(Body::from_stream(chunks)).await,
+            Ok(body) if body.len() == MAX_BYTES && body.last() == Some(&b'b')
+        ));
+        let chunks = futures::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from(vec![b'a'; MAX_BYTES])),
+            Ok(Bytes::from_static(b"b")),
+        ]);
+        assert!(matches!(
+            protected_body(Body::from_stream(chunks)).await,
+            Err(StatusCode::PAYLOAD_TOO_LARGE)
+        ));
+        let chunks = futures::stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err(std::io::Error::other("transport failed")),
+        ]);
+        assert!(matches!(
+            protected_body(Body::from_stream(chunks)).await,
+            Err(StatusCode::BAD_REQUEST)
+        ));
+        let chunks = futures::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{")),
+            Ok(Bytes::from_static(b"}")),
+        ]);
+        let protected: Zeroizing<Vec<u8>> =
+            protected_body(Body::from_stream(chunks))
+                .await
+                .map_err(|_| anyhow::anyhow!("Body rejected"))?;
+        assert!(protected.as_slice() == b"{}");
+        assert!(protected.capacity() < MAX_BYTES);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_response_preserves_json_escaping_and_cache_controls()
+    -> Result<()> {
+        let value = "\u{0001}".repeat(16_384);
+        let wire = WireReceipt {
+            reference: Uuid::new_v4().to_string(),
+            revision: i64::MAX,
+            value: Some(&value),
+            pseudonym: None,
+        };
+        let response = private_response(&wire);
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let body =
+            axum::body::to_bytes(response.into_body(), 6 * value.len() + 256)
+                .await?;
+        let decoded: serde_json::Value = serde_json::from_slice(&body)?;
+        assert!(
+            decoded.get("value").and_then(serde_json::Value::as_str) ==
+                Some(value.as_str())
+        );
+        assert!(decoded.get("pseudonym").is_none());
+        Ok(())
+    }
 
     #[test]
     fn reject_ambiguous_or_nested_vault_commands() {

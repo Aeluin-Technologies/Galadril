@@ -1,9 +1,11 @@
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use galadril_registry::domain::frontend::VaultRequirement;
-use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+use secrecy::zeroize::Zeroizing;
+use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
+use super::envelope::{PrivateText, decode_private};
 use super::keyring::Keyring;
 use crate::application::ports::plugin_vault::{
     Address, Change, Commit, VaultStore,
@@ -15,20 +17,18 @@ use crate::domain::plugin_vault::{Handle, OwnerCommand, Scope};
 fn pseudonymize(
     address: &Address<'_>,
     handle: Handle,
-    secret: SecretString,
+    secret: PrivateText,
     identifier: SecretString,
 ) -> Result<String> {
     use ring::hmac;
-    let key: SecretSlice<u8> = base64::engine::general_purpose::STANDARD
-        .decode(secret.expose_secret())
-        .map_err(|_| anyhow::anyhow!("Invalid pseudonymization key"))?
-        .into();
+    let bytes = decode_private(
+        &base64::engine::general_purpose::STANDARD,
+        secret.expose_secret(),
+    )?;
     drop(secret);
-    ensure!(
-        key.expose_secret().len() >= 32,
-        "Inadequate pseudonymization key"
-    );
-    let key = hmac::Key::new(hmac::HMAC_SHA256, key.expose_secret());
+    ensure!(bytes.len() >= 32, "Inadequate pseudonymization key");
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &bytes);
+    drop(bytes);
     let mut mac = hmac::Context::with_key(&key);
     mac.update(b"galadril.plugin-vault.pseudonym.v1");
     mac.update(address.digest.as_bytes());
@@ -52,7 +52,7 @@ pub(crate) struct Receipt {
 
 pub(crate) enum Output {
     Opaque,
-    Human(SecretString),
+    Human(PrivateText),
     Pseudonym(String),
 }
 
@@ -63,7 +63,7 @@ impl Vault {
     /// Malformed configured keys abort startup.
     pub(crate) fn new(
         store: Box<dyn VaultStore>,
-        keys: Option<SecretString>,
+        keys: Option<Zeroizing<String>>,
     ) -> Result<Self> {
         Ok(Self {
             store,
@@ -125,8 +125,12 @@ impl Vault {
                 };
                 let deadline = chrono::Utc::now().timestamp() +
                     i64::from(slot.retention_days) * 86400;
-                let entry =
-                    self.keys()?.seal(&address, handle, deadline, &value)?;
+                let entry = self.keys()?.seal(
+                    &address,
+                    handle,
+                    deadline,
+                    value.expose_secret(),
+                )?;
                 (handle, Change::Insert(entry), Output::Opaque)
             },
             OwnerCommand::Update(previous, value) => {
@@ -168,7 +172,7 @@ impl Vault {
         &self,
         address: &Address<'_>,
         handle: Handle,
-    ) -> Result<SecretString> {
+    ) -> Result<PrivateText> {
         let keys = self.keys()?;
         let entry = self.store.read(address, handle).await?;
         keys.open(address, handle, entry)
@@ -184,7 +188,10 @@ impl Vault {
         let entry = self.store.read(address, previous).await?;
         let deadline = entry.expires_at;
         let old = keys.open(address, previous, entry)?;
-        let value = replacement.as_ref().unwrap_or(&old);
+        let value = replacement.as_ref().map_or_else(
+            || old.expose_secret(),
+            secrecy::ExposeSecret::expose_secret,
+        );
         let handle = previous.next()?;
         let entry = keys.seal(address, handle, deadline, value)?;
         Ok((handle, Change::Replace(entry), Output::Opaque))

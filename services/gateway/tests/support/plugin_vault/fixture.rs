@@ -3,7 +3,7 @@ use base64::Engine as _;
 use galadril_registry::domain::frontend::{
     VaultKind, VaultPurpose, VaultRequirement,
 };
-use secrecy::SecretString;
+use secrecy::zeroize::Zeroizing;
 use uuid::Uuid;
 
 use super::super::{Database, PgVault};
@@ -26,7 +26,7 @@ pub(super) fn fixture(
     let config = serde_json::json!({"active":active,"keys":keys});
     Vault::new(
         Box::new(PgVault(db.clone())),
-        Some(SecretString::from(config.to_string())),
+        Some(Zeroizing::new(config.to_string())),
     )
 }
 

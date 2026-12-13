@@ -54,13 +54,15 @@ fn pengolo_result<T: serde::Serialize, U: serde::de::DeserializeOwned>(
     result
         .and_then(|value| serde_json::to_value(value).map_err(Into::into))
         .and_then(|value| serde_json::from_value(value).map_err(Into::into))
-        .map_err(|_| {
-            tracing::warn!(event.name = "pengolo.request.refused");
-            FieldError::new(
-                "Pengolo resource unavailable or request rejected",
-                juniper::graphql_value!({"code":"REQUEST_FAILED"}),
-            )
-        })
+        .map_err(pengolo_error)
+}
+
+fn pengolo_error(_: anyhow::Error) -> FieldError {
+    tracing::warn!(event.name = "pengolo.request.refused");
+    FieldError::new(
+        "Pengolo resource unavailable or request rejected",
+        juniper::graphql_value!({"code":"REQUEST_FAILED"}),
+    )
 }
 
 fn pengolo_input<T: serde::Serialize>(input: T) -> FieldResult<Value> {
@@ -2439,9 +2441,11 @@ impl Query {
         #[graphql(context)] ctx: &AppContext,
         id: String,
     ) -> FieldResult<Option<String>> {
-        pengolo_result(
-            ctx.pengolo.signature_trace(&pengolo_actor(ctx)?, &id).await,
-        )
+        ctx.pengolo
+            .signature_trace(&pengolo_actor(ctx)?, &id)
+            .await
+            .map(|trace| trace.map(|text| text.into_graphql_string()))
+            .map_err(pengolo_error)
     }
 
     async fn pengolo_document_profile(

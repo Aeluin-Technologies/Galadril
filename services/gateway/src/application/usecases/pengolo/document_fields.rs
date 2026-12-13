@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use galadril_document_compiler::tools::{PluginTemplate, plugin_template_id};
 use ring::{aead, hmac};
+use secrecy::zeroize::{Zeroize, Zeroizing};
 
 use super::*;
 use crate::application::usecases::vault::envelope;
@@ -32,6 +33,7 @@ pub fn compiler_binding_key_matches(supplied: &str) -> bool {
     let Ok(expected) = std::env::var("DOCUMENT_COMPILER_BINDING_KEY") else {
         return false;
     };
+    let expected = Zeroizing::new(expected);
     if expected.len() != 64 || supplied.len() != 64 {
         return false;
     }
@@ -42,11 +44,9 @@ pub fn compiler_binding_key_matches(supplied: &str) -> bool {
 
 pub(super) fn vault_key() -> Result<aead::LessSafeKey> {
     let value = std::env::var("PENGOLO_DOCUMENT_VAULT_KEY")
-        .context("Document vault is unavailable")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .context("Invalid document vault configuration")?;
-    envelope::aes_key(&bytes)
+        .map(Zeroizing::new)
+        .map_err(|_| anyhow::anyhow!("Document vault is unavailable"))?;
+    envelope::VaultKey::decode(&value)?.expand()
 }
 
 fn vault_aad(actor: &Principal<'_>) -> Result<Vec<u8>> {
@@ -62,29 +62,57 @@ fn seal_profile(
     aad: &[u8],
     fields: &DocumentFields,
 ) -> Result<String> {
-    let bytes = envelope::seal(key, aad, &serde_json::to_vec(fields)?)?;
+    // Validated values exclude controls. Only quotes and backslashes can
+    // expand, each to two bytes. Count both braces and per-field punctuation.
+    let capacity = fields
+        .iter()
+        .try_fold(2_usize, |size, (name, value)| {
+            value
+                .len()
+                .checked_mul(2)?
+                .checked_add(name.len())?
+                .checked_add(6)?
+                .checked_add(size)
+        })
+        .context("Invalid document profile size")?;
+    let mut text = Zeroizing::new(Vec::with_capacity(capacity));
+    serde_json::to_writer(&mut *text, fields)?;
+    let bytes = envelope::seal(key, aad, &text)?;
+    drop(text);
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+struct PrivateFields(DocumentFields);
+
+impl Drop for PrivateFields {
+    fn drop(&mut self) {
+        for value in self.0.values_mut() {
+            value.zeroize();
+        }
+    }
 }
 
 fn open_profile(
     key: &aead::LessSafeKey,
     aad: &[u8],
     envelope: &str,
-) -> Result<DocumentFields> {
+) -> Result<PrivateFields> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(envelope)?;
     let text = envelope::open(key, aad, bytes)?;
-    serde_json::from_slice(&text).context("Invalid document vault entry")
+    serde_json::from_slice(&text)
+        .map(PrivateFields)
+        .map_err(|_| anyhow::anyhow!("Invalid document vault entry"))
 }
 
 fn profile_from_record(
     actor: &Principal<'_>,
     record: Option<&Record>,
-) -> Result<DocumentFields> {
+) -> Result<PrivateFields> {
     let Some(envelope) = record
         .and_then(|record| record.data.get("documentProfile"))
         .and_then(Value::as_str)
     else {
-        return Ok(BTreeMap::new());
+        return Ok(PrivateFields(BTreeMap::new()));
     };
     open_profile(&vault_key()?, &vault_aad(actor)?, envelope)
 }
@@ -105,7 +133,8 @@ impl PengoloService {
     ) -> Result<Value> {
         self.verify(actor).await?;
         let record = self.preference_record(actor).await?;
-        let fields = profile_from_record(actor, record.as_ref())?;
+        let protected = profile_from_record(actor, record.as_ref())?;
+        let fields = &protected.0;
         tracing::info!(event.name = "pengolo.document_profile.read");
         Ok(json!({
             "revision": record.as_ref().map_or(0, |record| record.revision),
@@ -122,9 +151,11 @@ impl PengoloService {
         &self,
         actor: &Principal<'_>,
         revision: i64,
-        mut fields: DocumentFields,
+        fields: DocumentFields,
         require_mcp_email_review: Option<bool>,
     ) -> Result<bool> {
+        let mut protected = PrivateFields(fields);
+        let fields = &mut protected.0;
         self.verify(actor).await?;
         let existing = self.preference_record(actor).await?;
         ensure!(
@@ -136,14 +167,17 @@ impl PengoloService {
             // account UI.
             let mut prior = profile_from_record(actor, existing.as_ref())?;
             for name in ["title", "capacity"] {
-                if let Some(value) = prior.remove(name) {
-                    fields.entry(name.into()).or_insert(value);
+                if !fields.contains_key(name) &&
+                    let Some(value) = prior.0.remove(name)
+                {
+                    fields.insert(name.into(), value);
                 }
             }
         }
-        validate_fields(&fields)?;
+        validate_fields(fields)?;
         let encrypted =
-            seal_profile(&vault_key()?, &vault_aad(actor)?, &fields)?;
+            seal_profile(&vault_key()?, &vault_aad(actor)?, fields)?;
+        drop(protected);
         let mut record = existing.unwrap_or_else(|| Record {
             id: uuid::Uuid::new_v4().simple().to_string(),
             owner_id: actor.user.into(),
@@ -175,7 +209,7 @@ impl PengoloService {
     async fn document_profile(
         &self,
         actor: &Principal<'_>,
-    ) -> Result<DocumentFields> {
+    ) -> Result<PrivateFields> {
         let record = self.preference_record(actor).await?;
         profile_from_record(actor, record.as_ref())
     }
@@ -277,7 +311,8 @@ impl PengoloService {
                 .await?;
             tracing::info!(event.name = "pengolo.document_case.saved");
         }
-        let profile = self.document_profile(actor).await?;
+        let protected = self.document_profile(actor).await?;
+        let profile = &protected.0;
         let missing: Vec<_> = template
             .template
             .variables
@@ -317,7 +352,8 @@ impl PengoloService {
             .document_case_template(actor, &project, template_id)
             .await?;
         let fields = project_fields(&project, template_id)?;
-        let profile = self.document_profile(actor).await?;
+        let protected = self.document_profile(actor).await?;
+        let profile = &protected.0;
         let mut bindings = BTreeMap::new();
         for (name, variable) in template.template.variables {
             let value = if let Some(field) = name.strip_prefix("project_") {
@@ -368,7 +404,7 @@ mod tests {
             BTreeMap::from([("first_name".into(), "Test fixture".into())]);
         let sealed = seal_profile(&key, b"tenant/actor", &profile)?;
         assert_ne!(sealed, seal_profile(&key, b"tenant/actor", &profile)?);
-        assert_eq!(open_profile(&key, b"tenant/actor", &sealed)?, profile);
+        assert!(open_profile(&key, b"tenant/actor", &sealed)?.0 == profile);
         assert!(open_profile(&key, b"tenant/other", &sealed).is_err());
         assert!(open_profile(&key, b"other/actor", &sealed).is_err());
         Ok(())
