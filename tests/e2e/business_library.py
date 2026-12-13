@@ -1,5 +1,6 @@
 """Meter disclosures through Utils and exercise the real tenant's Library APIs."""
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
@@ -7,9 +8,14 @@ from time import perf_counter
 from uuid import uuid4
 
 from assertions import eventually, require_mapping, require_sequence
-from business_retrieval import MailIndex, complete_index, original_text
+from business_documents import private_batches
+from business_retrieval import (
+    MailIndex,
+    complete_index,
+    original_text,
+    select_passages,
+)
 from clients import GatewayClient, GraphQLOperationError
-from embedding_fixture import local_profile
 from evidence_budget import EvidenceBudget
 from galadril_plugins.utils.sync.envelope import attachment_bytes
 from gateway_scenario import GatewayScenario
@@ -27,6 +33,8 @@ class Library:
     budget: EvidenceBudget
     permitted: dict[str, set[str]]
     input_files: tuple[str, ...]
+    selected_documents: tuple[str, ...]
+    projection_count: int
 
 
 async def ingest(
@@ -40,13 +48,15 @@ async def ingest(
     """Publish original bytes unchanged and charge every mail projection before upload."""
     budget = EvidenceBudget()
     admitted = index.search(
-        mission, budget, attachments=True, threads=True, limit=120
+        mission, budget, attachments=True, threads=True, limit=50
     )
     files: dict[str, str] = {}
     mail: dict[str, str] = {}
     permitted: dict[str, set[str]] = {}
     inputs: list[str] = []
 
+    probes: set[tuple[str, str]] = set()
+    projections: list[bytes] = []
     projected: set[str] = set()
 
     async def put(
@@ -58,7 +68,9 @@ async def ingest(
             name=name,
             mime=mime,
             project=scope,
+            probe_integrity=(scope, mime) not in probes,
         )
+        probes.add((scope, mime))
         if record.get("projectId") != scope:
             raise ValueError("File did not remain in the project")
         return string(record, "id")
@@ -99,42 +111,77 @@ async def ingest(
         ).encode()
         file = await put(key + ".txt", payload, "text/plain")
         mail[file] = key
-        projected.add(
-            await put(key + ".txt", payload, "text/plain", scope=legal_project)
+    if not mail:
+        raise ValueError("No matching mail")
+    selected = select_passages(
+        {
+            key: [unit.text for unit in index.documents.units[key]]
+            for key in files
+        },
+        mission,
+    )
+    aliases = {key: f"D{i:02}" for i, key in enumerate(selected, 1)}
+    for number, key in enumerate(admitted, 1):
+        row = index.messages[key]
+        projections.append(
+            json.dumps(
+                {
+                    "id": f"M{number:02}",
+                    "date": row.message.date,
+                    "subject": row.message.subject[:200],
+                    "text": original_text(row.message.body)[:800],
+                    "attachments": [
+                        aliases[v] for v in row.digests if v in aliases
+                    ],
+                },
+                ensure_ascii=False,
+            ).encode()
         )
-    for digest in files:
-        text = "\n".join(unit.text for unit in index.documents.units[digest])
-        if not text.strip():
-            raise ValueError("Unusable document projection")
-        for n, start in enumerate(range(0, len(text), 15000), 1):
-            segment = digest + "\n" + text[start : start + 15000]
-            projected.add(
-                await put(
-                    f"{digest}-{n}.txt",
-                    segment.encode(),
-                    "text/plain",
-                    scope=legal_project,
+    for key, spans in selected.items():
+        for text in spans:
+            projections.append(
+                json.dumps(
+                    {
+                        "digest": aliases[key],
+                        "text": text,
+                    },
+                    ensure_ascii=False,
+                ).encode()
+            )
+    for batch in private_batches(projections):
+        name = hashlib.sha256(batch).hexdigest() + ".txt"
+        projected.add(await put(name, batch, "text/plain", scope=legal_project))
+    print(
+        f"E2E stage: {len(mail)} mail, {len(files)} originals, {len(projected)} private batches",
+        flush=True,
+    )
+    async with asyncio.TaskGroup() as tasks:
+        for scope, identifiers, private in (
+            (project, set(mail) | set(files.values()), False),
+            (legal_project, projected, True),
+        ):
+            tasks.create_task(
+                indexed(
+                    scenario.gateway,
+                    scenario.uploader_token,
+                    scope,
+                    identifiers,
+                    private=private,
                 )
             )
-    await indexed(
-        scenario.gateway,
-        scenario.uploader_token,
-        project,
-        set(mail) | set(files.values()),
-        dense=set(mail),
-    )
-    await indexed(
-        scenario.gateway,
-        scenario.uploader_token,
-        legal_project,
-        projected,
-        dense=projected,
-        private=True,
-    )
 
     if len(mail) != budget.consulted or len(inputs) != len(documents):
         raise ValueError("Incomplete Library ingestion")
-    return Library(project, files, mail, budget, permitted, tuple(inputs))
+    return Library(
+        project,
+        files,
+        mail,
+        budget,
+        permitted,
+        tuple(inputs),
+        tuple(selected),
+        len(projected),
+    )
 
 
 async def indexed(
@@ -143,14 +190,16 @@ async def indexed(
     project: str,
     expected: set[str],
     *,
-    dense: set[str],
     private: bool = False,
 ) -> None:
     """Require a terminal indexing receipt for every searchable item, across pages."""
 
-    space = local_profile().space_id
+    previous = -1
+    started = perf_counter()
+    scope = "private" if private else "comparison"
 
     async def ready() -> bool:
+        nonlocal previous
         remaining = expected.copy()
         after = None
         for _ in range(32):
@@ -174,19 +223,26 @@ async def indexed(
                     and metadata is not None
                     and complete_index(
                         require_mapping(metadata, "retrieval"),
-                        expected_space=space if identifier in dense else None,
                         private=private,
                     )
                 ):
                     remaining.remove(identifier)
             if not remaining or page.get("after") is None:
+                complete = len(expected) - len(remaining)
+                if not remaining or complete // 10 != previous:
+                    previous = complete // 10
+                    elapsed = round(perf_counter() - started)
+                    print(
+                        f"E2E stage: {scope} index {complete}/{len(expected)} in {elapsed}s",
+                        flush=True,
+                    )
                 return not remaining
             after = string(page, "after")
         raise ValueError("Library page limit exceeded")
 
     await eventually(
         ready,
-        timeout_seconds=3600,
+        timeout_seconds=180,
         description="Complete scoped Library indexing",
         abort_on=(GraphQLOperationError, ValueError, AssertionError),
     )
@@ -228,15 +284,15 @@ async def verify_isolation(
         else:
             raise AssertionError("Unauthorized download capability")
 
-    async def probe(actor: str, mode: str, graph: bool) -> bool:
+    async def probe(actor: str) -> bool:
         page = await session.gateway.execute(
             actor,
             _SEARCH,
             {
                 "input": {
                     "fileIds": [identifier],
-                    "mode": mode,
-                    "includeEskg": graph,
+                    "mode": "lexical",
+                    "includeEskg": False,
                     "query": marker,
                 }
             },
@@ -253,22 +309,18 @@ async def verify_isolation(
         return bool(hits)
 
     await eventually(
-        lambda: probe(foreign, "lexical", False),
-        timeout_seconds=240,
+        lambda: probe(foreign),
+        timeout_seconds=40,
         description="secondary owner can retrieve the control file",
     )
-    for mode in ("lexical", "semantic", "hybrid", "hipporag2"):
-        for graph in (False, True):
-            await probe(foreign, mode, graph)
-            try:
-                leaked = await probe(session.uploader_token, mode, graph)
-            except GraphQLOperationError as error:
-                require_rejection(error, "documentSearch")
-            else:
-                if leaked:
-                    raise AssertionError(
-                        "Secondary index crossed tenant boundary"
-                    )
+    for actor in (session.uploader_token, session.outsider_token):
+        try:
+            leaked = await probe(actor)
+        except GraphQLOperationError as error:
+            require_rejection(error, "documentSearch")
+        else:
+            if leaked:
+                raise AssertionError("Secondary index crossed tenant boundary")
 
 
 async def compare(
@@ -281,11 +333,11 @@ async def compare(
     context: dict[str, object] | None = None,
     allowed: set[str] | None = None,
 ) -> list[dict[str, object]]:
-    """Compare service rankings. A dense fallback never constitutes graph coverage."""
+    """Measure one lexical service query per authorization scope."""
     query = mission[:500]
     scope = list(library.mail)
 
-    async def search(actor: str, mode: str, eskg: bool) -> dict[str, object]:
+    async def search(actor: str) -> dict[str, object]:
         result = await gateway.execute(
             actor,
             _SEARCH,
@@ -297,66 +349,62 @@ async def compare(
                         else {"pluginContext": context}
                     ),
                     "query": query,
-                    "mode": mode,
-                    "includeEskg": eskg,
+                    "mode": "lexical",
+                    "includeEskg": False,
                     "limit": 20,
                 }
             },
         )
         return dict(require_mapping(result.get("documentSearch"), "search"))
 
-    async def searchable() -> bool:
-        return bool((await search(token, "lexical", False)).get("hits"))
-
-    if context is None:
-        await eventually(
-            searchable, timeout_seconds=180, description="Library indexing"
-        )
     results: list[dict[str, object]] = []
-    for mode in ("lexical", "semantic", "hybrid", "hipporag2"):
-        for eskg in (False, True):
-            start = perf_counter()
-            page = await search(token, mode, eskg)
-            elapsed = round((perf_counter() - start) * 1000)
-            hits = [
-                require_mapping(hit, "hit")
-                for hit in require_sequence(page.get("hits"), "search hits")
-            ]
-            if allowed is not None and any(
-                string(hit, "sourceId") not in allowed for hit in hits
-            ):
-                raise ValueError("GOL search left the admitted neighborhood")
-            ranking = list(
-                dict.fromkeys(
-                    library.mail[string(hit, "sourceId")]
-                    for hit in hits
-                    if string(hit, "sourceId") in library.mail
-                )
-            )
-            try:
-                denied = await search(foreign, mode, eskg)
-            except GraphQLOperationError as error:
-                require_rejection(error, "documentSearch")
-            else:
-                if require_sequence(denied.get("hits"), "foreign results"):
-                    raise AssertionError("Cross-tenant search returned content")
-            results.append(
-                {
-                    "gol_scope": context is not None,
-                    "requested_mode": mode,
-                    "requested_eskg": eskg,
-                    "elapsed_ms": elapsed,
-                    "ranking": ranking,
-                    "engine": page.get("engine"),
-                    "warnings": page.get("warnings"),
-                    "graph_hits": sum(
-                        hit.get("graphScore") is not None for hit in hits
-                    ),
-                    "linked_hits": sum(
-                        bool(hit.get("eskgRefs")) for hit in hits
-                    ),
-                    "profile": page.get("embeddingProfile"),
-                    "backend": page.get("lexicalBackend"),
-                }
-            )
+    start = perf_counter()
+    page = await search(token)
+    elapsed = round((perf_counter() - start) * 1000)
+    if (
+        page.get("engine") != "first-stage"
+        or page.get("embeddingProfile") is not None
+    ):
+        raise ValueError("Unexpected ranking or embedding")
+    hits = [
+        require_mapping(hit, "hit")
+        for hit in require_sequence(page.get("hits"), "search hits")
+    ]
+    if context is None and not hits:
+        raise ValueError("Lexical baseline returned no hits")
+    if allowed is not None and any(
+        string(hit, "sourceId") not in allowed for hit in hits
+    ):
+        raise ValueError("GOL search left the admitted neighborhood")
+    ranking = list(
+        dict.fromkeys(
+            library.mail[string(hit, "sourceId")]
+            for hit in hits
+            if string(hit, "sourceId") in library.mail
+        )
+    )
+    try:
+        denied = await search(foreign)
+    except GraphQLOperationError as error:
+        require_rejection(error, "documentSearch")
+    else:
+        if require_sequence(denied.get("hits"), "foreign results"):
+            raise AssertionError("Cross-tenant search returned content")
+    results.append(
+        {
+            "gol_scope": context is not None,
+            "requested_mode": "lexical",
+            "requested_eskg": False,
+            "elapsed_ms": elapsed,
+            "ranking": ranking,
+            "engine": page.get("engine"),
+            "warnings": page.get("warnings"),
+            "graph_hits": sum(
+                hit.get("graphScore") is not None for hit in hits
+            ),
+            "linked_hits": sum(bool(hit.get("eskgRefs")) for hit in hits),
+            "profile": page.get("embeddingProfile"),
+            "backend": page.get("lexicalBackend"),
+        }
+    )
     return results

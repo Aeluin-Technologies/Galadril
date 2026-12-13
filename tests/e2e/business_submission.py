@@ -5,11 +5,21 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated
 
+from business_references import resolve
 from evidence_budget import EvidenceBudget
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 type Key = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 type Label = Annotated[str, Field(min_length=1, max_length=512)]
+
+
+def trial_numbers(selection: str | None) -> tuple[int, ...]:
+    """Run isolated jobs on time-limited executors without changing the judge."""
+    if selection is None:
+        return (1, 2, 3)
+    if selection not in {"1", "2", "3"}:
+        raise ValueError("Invalid trial identifier")
+    return (int(selection),)
 
 
 class Contract(BaseModel):
@@ -28,7 +38,7 @@ class Event(Contract):
 
 
 class Submission(Contract):
-    """The ranking and the sourced events are generated together."""
+    """Bind the frozen retrieval order to the live sourced events."""
 
     ranking: list[Key] = Field(min_length=1, max_length=50)
     events: list[Event] = Field(min_length=1, max_length=64)
@@ -64,13 +74,18 @@ class Draft(Submission):
     relief: str = Field(min_length=1, max_length=1500)
 
 
-def model_output(text: str) -> Draft:
+def model_output(
+    text: str, mail: tuple[str, ...] = (), documents: tuple[str, ...] = ()
+) -> Draft:
     """Parse only the assistant's final answer and report no model content on failure."""
     payload = text.strip()
     if payload.startswith("```json\n") and payload.endswith("\n```"):
         payload = payload[8:-4]
     try:
-        return Draft.model_validate_json(payload)
+        value = TypeAdapter(object).validate_json(payload)
+        return Draft.model_validate_json(
+            json.dumps(resolve(value, mail, documents))
+        )
     except ValueError:
         raise ValueError("Invalid generated submission") from None
 

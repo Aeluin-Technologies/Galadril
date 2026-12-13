@@ -19,6 +19,7 @@ done
 exec docker run --rm --pull=never --network none --read-only --cap-drop=ALL \
     --security-opt=no-new-privileges --pids-limit=32 --memory=256m --cpus=1 \
     --mount "type=bind,source=$judge/score_business.py,target=/judge/score_business.py,readonly" \
+    --mount "type=bind,source=$judge/business_references.py,target=/judge/business_references.py,readonly" \
     --mount "type=bind,source=$judge/business_metrics.py,target=/judge/business_metrics.py,readonly" \
     --mount "type=bind,source=$runs,target=/runs,readonly" \
     --mount "type=bind,source=$archive,target=/reference.zip,readonly" \

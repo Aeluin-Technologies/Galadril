@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4, uuid5
 
 import authentication as e2e_authentication
@@ -2906,20 +2906,71 @@ def test_embedding_profiles_are_approved_only_for_the_fixture_tenant() -> None:
     )
 
 
-def test_local_model_health_matches_the_inference_endpoint() -> None:
-    """The stock image probes port 8080 while the Compose service listens on 8000."""
-    overlay = E2E_COMPOSE.with_name("local-inference.yaml").read_text()
-    assert '"--port", "8000"' in overlay
-    assert "http://chat-model:8000/v1" in overlay
-    assert "http://127.0.0.1:8000/health" in overlay
+def test_qualification_requires_official_scribe_and_a_scoped_secret() -> None:
+    overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
+    assert "chat-model" not in overlay and "base_url" not in overlay
+    drafting = E2E_COMPOSE.with_name("drafting.yaml").read_text()
+    assert (
+        "E2E_OPENAI_KEY_FILE" not in overlay
+        and "E2E_OPENAI_KEY_FILE" in drafting
+    )
+    assert (
+        'SCRIBE_MODELS: "{}"' in overlay
+        and 'SCRIBE_DEFAULT_MODEL: ""' in overlay
+    )
+    assert 'SCRIBE_DEFAULT_MODEL: "openai"' in drafting
+    assert "SCRIBE_OPENAI_API_KEY: !reset null" in overlay
 
 
-def test_local_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
-    """Only the disposable local model profile can accept the synthetic Legal compartment."""
+def test_research_secrets_are_private_and_bound_only_to_mcp(
+    tmp_path: Path,
+) -> None:
+    research = E2E_COMPOSE.with_name("research.yaml").read_text()
+    assert "  mcp:" in research and "scribe:" not in research
+    assert "OPENAI" not in research
+    assert research.count("read_only: true") == 2
+    for name in ("LIBREJUSTICE_API_KEY_FILE", "LAW_PISTE_CREDENTIALS_FILE"):
+        assert name in research
+        for other in ("qualification.yaml", "drafting.yaml"):
+            assert name not in E2E_COMPOSE.with_name(other).read_text()
+    secret = tmp_path / "test-secret"
+    secret.write_text("test-only")
+    secret.chmod(0o600)
+    assert e2e_environment.credential_path(secret) == str(secret.resolve())
+    link = tmp_path / "link"
+    link.symlink_to(secret)
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(link)
+    secret.chmod(0o644)
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(secret)
+    secret.chmod(0o600)
+    secret.write_bytes(b"")
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(secret)
+
+
+def test_lexical_qualification_disables_model_enrichment() -> None:
+    overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
+    assert 'SCRIBE_DOCUMENT_EXTRACTION_MODEL: ""' in overlay
+    assert 'SCRIBE_DOCUMENT_REMOTE_RELATIONS: "false"' in overlay
+    assert 'SCRIBE__LEXICAL_ONLY: "true"' in overlay
+    for setting in (
+        'SCRIBE_RESEARCH_MODEL_REQUESTS: "12"',
+        'SCRIBE_RESEARCH_TIMEOUT_SECONDS: "240"',
+        'SCRIBE_RESEARCH_TOKEN_LIMIT: "90000"',
+    ):
+        assert setting in overlay
+    assert "E2E_LOCAL_ENCODER" not in overlay
+    assert "Qwen" not in overlay and "qwen" not in overlay
+
+
+def test_external_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
+    """Only the disposable qualification profile can accept the synthetic Legal compartment."""
     revisions: list[object] = []
     for local in (False, True, False):
         with tarfile.open(
-            fileobj=io.BytesIO(configuration_archive(local_inference=local))
+            fileobj=io.BytesIO(configuration_archive(qualification=local))
         ) as archive:
             embeddings = archive.extractfile(
                 "application/embedding-profiles.json"
@@ -2931,11 +2982,7 @@ def test_local_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
             assert [
                 require_mapping(row, "tenant")["tenant_id"]
                 for row in require_sequence(profile_rows, "tenants")
-            ] == (
-                ["debug_tenant", "isolated_e2e_tenant"]
-                if local
-                else ["debug_tenant"]
-            )
+            ] == ([] if local else ["debug_tenant"])
             source = archive.extractfile("application/gol-authorities.json")
             assert source is not None
             profile = _json_object(source.read(), "host")
@@ -2943,7 +2990,7 @@ def test_local_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
                 require_mapping(profile["sinks"], "sinks")["llm"], "sink"
             )
             assert sink["compartments"] == (["Legal"] if local else [])
-            assert sink["kind"] == ("Internal" if local else "External")
+            assert sink["kind"] == "External"
             assert sink["clearance"] == ("Restricted" if local else "Internal")
             revisions.append(profile["revision"])
     assert revisions[0] == revisions[2] != revisions[1]
@@ -3133,9 +3180,9 @@ def test_environment_tears_down_after_startup_failure(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
-        local_weights: Path | None,
+        qualification_key: Path | Literal["lexical"] | None,
     ) -> None:
-        assert local_weights is None
+        assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 
@@ -3184,9 +3231,9 @@ def test_environment_preserves_failure_when_teardown_fails(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
-        local_weights: Path | None,
+        qualification_key: Path | Literal["lexical"] | None,
     ) -> None:
-        assert local_weights is None
+        assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 

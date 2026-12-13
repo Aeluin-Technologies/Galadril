@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TypeIs
 
 from business_metrics import Scores, score
+from business_references import resolve
 
 _FILES = {
     "answer.json",
@@ -118,6 +119,7 @@ class Report:
     infrastructure_cost: object
     generation_ms: object
     ingestion_ms: object
+    extraction: object
 
 
 def _read(path: Path) -> bytes:
@@ -154,7 +156,7 @@ def sealed(folder: Path) -> dict[str, object]:
             raise ValueError("Changed trial")
         data[name] = _load(raw)
     receipt = _record(data["generation.json"])
-    tokens = _record(receipt["usage"])["tokens_predicted_total"]
+    tokens = _record(receipt["usage"])["output_tokens"]
     if (
         type(tokens) not in (int, float)
         or not isinstance(tokens, (int, float))
@@ -163,14 +165,23 @@ def sealed(folder: Path) -> dict[str, object]:
         raise ValueError("No generation")
     text = _text(data["answer.json"])
     if (
-        receipt["model"] != "local"
+        receipt["provider"] != "openai"
+        or not _text(receipt["model"]).startswith("gpt-")
         or hashlib.sha256(text.encode()).hexdigest() != receipt["answer_sha256"]
     ):
         raise ValueError("Unexpected generation")
     body = text.strip()
     if body.startswith("```json\n") and body.endswith("\n```"):
         body = body[8:-4]
-    if _load(body) != data["submission.json"]:
+    search = _record(data["search.json"])
+    if (
+        resolve(
+            _load(body),
+            _keys(search["admitted"]),
+            _keys(search["selected_documents"]),
+        )
+        != data["submission.json"]
+    ):
         raise ValueError("Altered submission")
     return data
 
@@ -180,7 +191,7 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
     data = sealed(folder)
     search = _record(data["search.json"])
     admitted = set(_keys(search["admitted"]))
-    if len(admitted) > 120 or len(admitted) != search["consulted"]:
+    if len(admitted) > 50 or len(admitted) != search["consulted"]:
         raise ValueError("Unmetered retrieval")
     submission = _record(data["submission.json"])
     ranking = _keys(submission["ranking"])
@@ -232,6 +243,7 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
         generation.get("infrastructure_cost"),
         generation.get("elapsed_ms"),
         search.get("ingestion_ms"),
+        search.get("extraction"),
     )
 
 
@@ -249,13 +261,17 @@ def main() -> int:
     reports = [evaluate_trial(folder, reference) for folder in trials]
     expected = {
         (mode, eskg, gol)
-        for mode in ("lexical", "semantic", "hybrid", "hipporag2")
-        for eskg in (True, False)
+        for mode in ("lexical",)
+        for eskg in (False,)
         for gol in (True, False)
     }
     for report in reports:
         if (
             len(report.retrieval) != len(expected)
+            or any(
+                row["profile"] is not None or row["engine"] != "first-stage"
+                for row in report.retrieval
+            )
             or {
                 (
                     _text(row["requested_mode"]),

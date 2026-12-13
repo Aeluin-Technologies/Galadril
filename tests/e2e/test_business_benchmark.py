@@ -37,13 +37,58 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     session.primary.owner, session.other_id
                 )
 
+    async def test_saved_extraction_requires_exact_authorized_bytes(
+        self,
+    ) -> None:
+        import hashlib
+        from unittest.mock import patch
+
+        from business_documents import DocumentIndex, ExtractionCache
+        from galadril_scribe.retrieval_contracts import TextUnit
+        from galadril_scribe.retrieval_models import PdfParser
+
+        raw = b"independent input"
+        unit = TextUnit(ordinal=0, text="example", start=0, end=7, page=1)
+        with TemporaryDirectory() as work:
+            path = Path(work) / "cache.json"
+            with patch.object(
+                PdfParser, "parse", return_value=(unit,)
+            ) as parse:
+                cold = await DocumentIndex.build([], {"one.pdf": raw})
+                digest = cold.save(path)
+                cache = ExtractionCache.load(path, digest)
+                warm = await DocumentIndex.build(
+                    [], {"renamed.pdf": raw}, cache=cache
+                )
+                self.assertEqual(warm.units, cold.units)
+                self.assertEqual(warm.reused_files, 1)
+                self.assertEqual(warm.ocr_pages, 0)
+                with self.assertRaises(ValueError):
+                    await DocumentIndex.build(
+                        [], {"one.pdf": b"changed"}, cache=cache
+                    )
+                with self.assertRaises(ValueError):
+                    await DocumentIndex.build([], {"one.png": raw}, cache=cache)
+                with self.assertRaises(ValueError):
+                    await DocumentIndex.build([], {}, cache=cache)
+                parse.assert_awaited_once()
+            path.write_bytes(path.read_bytes() + b" ")
+            with self.assertRaises(ValueError):
+                ExtractionCache.load(path, digest)
+            updated = path.read_bytes().replace(
+                cache.profile.encode(), b"0" * 64
+            )
+            path.write_bytes(updated)
+            with self.assertRaises(ValueError):
+                ExtractionCache.load(path, hashlib.sha256(updated).hexdigest())
+
     def test_library_receipts_distinguish_partial_and_private_indexes(
         self,
     ) -> None:
         from business_retrieval import complete_index
 
         def ready(
-            *warnings: str, profile: str | None = "live", private: bool = True
+            *warnings: str, profile: str | None = None, private: bool = True
         ) -> bool:
             return complete_index(
                 {
@@ -51,19 +96,65 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     "profileId": profile,
                     "warnings": list(warnings),
                 },
-                expected_space="live" if private else None,
                 private=private,
             )
 
         self.assertFalse(ready("enrichment_pending", profile=None))
-        self.assertTrue(ready("pseudonymized_text"))
-        self.assertTrue(ready(profile=None, private=False))
+        self.assertTrue(ready("pseudonymized_text", profile=None))
+        self.assertTrue(ready(private=False))
         with self.assertRaises(ValueError):
-            ready()
+            ready(profile=None)
         with self.assertRaises(ValueError):
-            ready("pseudonymized_text", profile="recording")
+            ready("pseudonymized_text", profile="live")
         with self.assertRaises(ValueError):
-            ready("pseudonymized_text", profile=None)
+            ready(profile="recording", private=False)
+        with self.assertRaises(ValueError):
+            ready(profile="live", private=False)
+
+    def test_only_lexical_selection_can_supply_document_references(
+        self,
+    ) -> None:
+        from business_references import resolve
+        from business_retrieval import select_passages
+
+        key, digest = "a" * 64, "b" * 64
+        passages = select_passages(
+            {"other": ["pineapple"], digest: ["viaduct closure", "coffee"]},
+            "viaduct",
+        )
+        self.assertEqual(passages, {digest: ["viaduct closure"]})
+        self.assertEqual(
+            select_passages({"file": ["les autres"]}, "les viaducs"), {}
+        )
+        self.assertEqual(
+            select_passages(
+                {"file": ["road " * 480 + "viaduct closure"]}, "viaduct"
+            ),
+            {"file": ["viaduct closure"]},
+        )
+        result = resolve(
+            {
+                "events": [{"sources": ["M01"]}],
+                "grounds": [],
+                "exhibits": [{"digest": "D01"}],
+            },
+            (key,),
+            (digest,),
+        )
+        self.assertEqual(result["ranking"], [key])
+        self.assertEqual(result["events"], [{"sources": [key]}])
+        self.assertEqual(result["exhibits"], [{"digest": digest}])
+        for bad in (
+            {"ranking": [key]},
+            {"events": [{"sources": ["M02"]}]},
+            {"exhibits": [{"digest": "D02"}]},
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {"events": [], "grounds": [], "exhibits": [], **bad},
+                    (key,),
+                    (digest,),
+                )
 
     def test_quote_boundaries_and_metric_denominators(self) -> None:
         from business_metrics import score
@@ -97,6 +188,38 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.passed)
         with self.assertRaises(ValueError):
             score(("m", "m"), {"m"}, set())
+
+    def test_private_batches_preserve_message_boundaries_and_byte_limits(
+        self,
+    ) -> None:
+        from business_documents import private_batches
+
+        values = [
+            b'{"id":"a"}',
+            b'{"id":"b"}',
+            "é".encode() * 10000,
+            b'{"id":"c"}',
+        ]
+        self.assertEqual(
+            list(private_batches(values)),
+            [b"\n".join(values[:2]), values[2], values[3]],
+        )
+        with self.assertRaises(ValueError):
+            list(private_batches([b""]))
+        with self.assertRaises(ValueError):
+            list(private_batches([b"z" * 65537]))
+
+    def test_independent_runner_selects_exactly_one_of_three_trials(
+        self,
+    ) -> None:
+        from business_submission import trial_numbers
+
+        self.assertEqual(trial_numbers(None), (1, 2, 3))
+        for index in range(1, 4):
+            self.assertEqual(trial_numbers(str(index)), (index,))
+        for invalid in ("", "0", "4", "01", " 2", "1,3"):
+            with self.assertRaises(ValueError):
+                trial_numbers(invalid)
 
     def test_only_live_results_can_close_a_trial(self) -> None:
         from business_submission import Event, Submission, close_trial
@@ -171,17 +294,30 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         }
         with TemporaryDirectory() as work:
             folder = Path(work)
-            raw = json.dumps(sample)
+            raw = json.dumps(
+                {
+                    "events": [{"date": "2026-03-20", "sources": ["M01"]}],
+                    "grounds": [],
+                    "exhibits": [],
+                }
+            )
+            sample.update(grounds=[], exhibits=[])
             artifacts = {
                 "answer.json": raw,
                 "generation.json": {
-                    "model": "local",
-                    "usage": {"tokens_predicted_total": 2},
+                    "provider": "openai",
+                    "model": "gpt-test",
+                    "usage": {"output_tokens": 2},
                     "answer_sha256": hashlib.sha256(raw.encode()).hexdigest(),
                     "chat": "f" * 32,
                 },
                 "submission.json": sample,
-                "search.json": {"admitted": [key], "consulted": 1, "modes": []},
+                "search.json": {
+                    "admitted": [key],
+                    "selected_documents": [],
+                    "consulted": 1,
+                    "modes": [],
+                },
                 "instances.json": [{"revision": 1}],
                 "pleading.json": {"body": "test"},
             }

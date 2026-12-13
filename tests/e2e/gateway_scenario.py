@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from assertions import (
     eventually,
@@ -88,13 +89,13 @@ async def gateway_scenario(
     models: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
-    local_weights: Path | None = None,
+    qualification_key: Path | Literal["lexical"] | None = None,
 ) -> AsyncGenerator[GatewayScenario, None]:
     """Issues real identity tokens and installs only the fixture bootstrap grants."""
     async with pipeline_environment(
         scribe_plugins=scribe_plugins,
         approved_catalog=approved_catalog,
-        local_weights=local_weights,
+        qualification_key=qualification_key,
     ) as environment:
         gateway = GatewayClient()
         spicedb = SpiceDBProbe()

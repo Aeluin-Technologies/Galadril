@@ -190,6 +190,13 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
         {"sequence": sequence} for sequence in range(1, 131)
     ]
     assert gateway.cursors == [0, 64, 128]
+    tail = asyncio.run(
+        pengolo.read_pengolo_events(
+            gateway, "generation", actor="member", after=127
+        )
+    )
+    assert tail["events"] == [{"sequence": i} for i in range(128, 131)]
+    assert gateway.cursors[-1] == 127
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled"])

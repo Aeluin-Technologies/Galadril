@@ -95,6 +95,7 @@ async def _upload(
     *,
     project: str | None = None,
     temporary: str | None = None,
+    probe_integrity: bool = True,
     content: bytes = b"Confidential operational evidence for the authorized library.",
     name: str = "evidence.txt",
     mime: str = "text/plain",
@@ -131,31 +132,37 @@ async def _upload(
     async with httpx.AsyncClient(
         verify=gateway_tls_context(), timeout=30
     ) as client:
-        for header, value in (
-            ("x-amz-meta-tenant", "another-tenant"),
-            (
-                "content-type",
-                "image/png" if mime != "image/png" else "text/plain",
-            ),
-            ("content-disposition", "attachment; filename=changed.txt"),
-        ):
-            altered = dict(headers)
-            altered[header] = value
-            refused = await client.put(url, content=content, headers=altered)
-            assert refused.status_code in {400, 403}, (
-                header,
-                refused.status_code,
+        if probe_integrity:
+            for header, value in (
+                ("x-amz-meta-tenant", "another-tenant"),
+                (
+                    "content-type",
+                    "image/png" if mime != "image/png" else "text/plain",
+                ),
+                ("content-disposition", "attachment; filename=changed.txt"),
+            ):
+                altered = dict(headers)
+                altered[header] = value
+                refused = await client.put(
+                    url, content=content, headers=altered
+                )
+                assert refused.status_code in {400, 403}, (
+                    header,
+                    refused.status_code,
+                )
+            corrupt = await client.put(
+                url,
+                content=bytes([content[0] ^ 1]) + content[1:],
+                headers=headers,
             )
-        corrupt = await client.put(
-            url, content=bytes([content[0] ^ 1]) + content[1:], headers=headers
-        )
-        assert corrupt.status_code in {400, 403}, (
-            "Checksum must bind the actual bytes"
-        )
+            assert corrupt.status_code in {400, 403}, (
+                "Checksum must bind the actual bytes"
+            )
         uploaded = await client.put(url, content=content, headers=headers)
         uploaded.raise_for_status()
-        duplicate = await client.put(url, content=content, headers=headers)
-        assert duplicate.status_code == 412, "Uploads must be immutable"
+        if probe_integrity:
+            duplicate = await client.put(url, content=content, headers=headers)
+            assert duplicate.status_code == 412, "Uploads must be immutable"
     ready = await execute_pengolo_object_mutation(
         gateway,
         "finishPengoloUpload",

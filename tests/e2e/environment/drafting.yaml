@@ -1,0 +1,13 @@
+services:
+  scribe:
+    volumes:
+      - type: bind
+        source: ${E2E_OPENAI_KEY_FILE:?}
+        target: /run/secrets/qualification-openai
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      SCRIBE_MODELS: "${E2E_DRAFT_MODELS:?}"
+      SCRIBE_DEFAULT_MODEL: "openai"
+      GALADRIL_E2E_QUALIFICATION: "draft"

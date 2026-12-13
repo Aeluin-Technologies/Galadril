@@ -16,7 +16,7 @@ py_library(
 py_library(
     name = "business_mail",
     testonly = True,
-    srcs = ["benchmark_mail.py", "business_submission.py", "evidence_budget.py", "valdorne_inputs.py"],
+    srcs = ["business_references.py", "benchmark_mail.py", "business_submission.py", "evidence_budget.py", "valdorne_inputs.py"],
     imports = ["."],
     deps = ["//plugins:utils", "//plugins/tests:mail_fixture", "@pip//pydantic"],
 )
@@ -24,7 +24,7 @@ py_library(
 py_library(
     name = "business_retrieval",
     testonly = True,
-    srcs = ["business_documents.py", "business_retrieval.py"],
+    srcs = ["business_documents.py", "business_retrieval.py", "prepare_extraction.py"],
     imports = ["."],
     deps = [
         ":business_mail",
@@ -45,6 +45,7 @@ py_test(
         ":business_metrics",
         ":business_retrieval",
         ":retrieval_benchmark",
+        "//machine-learning/scribe/python/galadril_scribe",
         "//plugins:utils",
         "//plugins/tests:mail_fixture",
     ],
@@ -547,7 +548,7 @@ py_test(
     data = [
         "//:.bazelrc",
         ":compose_runtime_configuration",
-        "environment/local-inference.yaml",
+        "environment/drafting.yaml", "environment/qualification.yaml", "environment/research.yaml",
         "BUILD.bazel",
         "pipeline_test.bzl",
         "//build:testing.bzl",
@@ -1141,7 +1142,6 @@ py_library(
         ":business_retrieval",
         ":e2e_assertions",
         ":e2e_clients",
-        ":embedding_fixture",
         ":gateway_scenario",
         ":official_applications",
         ":pengolo_library",
@@ -1157,10 +1157,11 @@ pipeline_e2e_test(
     src = "test_valdorne.py",
     scribe = True,
     tags = ["manual", "benchmark", "no-remote-exec", "no-remote-cache"],
-    data = _PENGOLO_BROWSER_DATA + ["environment/local-inference.yaml", "dashboard/business.spec.ts"],
+    data = _PENGOLO_BROWSER_DATA + ["environment/drafting.yaml", "environment/qualification.yaml", "environment/research.yaml", "dashboard/business.spec.ts"],
     deps = [
         ":e2e_browser",
         ":business_journey",
+        "//machine-learning/scribe/python/galadril_scribe",
         "//tests/e2e/law_document:native_pleading",
         ":business_mail",
         ":business_retrieval",

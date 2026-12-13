@@ -31,9 +31,7 @@ class _Receipt(BaseModel):
     warnings: list[str]
 
 
-def complete_index(
-    metadata: Mapping[str, object], *, expected_space: str | None, private: bool
-) -> bool:
+def complete_index(metadata: Mapping[str, object], *, private: bool) -> bool:
     """Only final receipts may attest to a profile and privacy preprocessing."""
     receipt = _Receipt.model_validate(metadata)
     if receipt.status == "failed":
@@ -42,9 +40,90 @@ def complete_index(
         return False
     if private and "pseudonymized_text" not in receipt.warnings:
         raise ValueError("Missing pseudonymization receipt")
-    if expected_space is not None and receipt.profile != expected_space:
-        raise ValueError("Unverified embedding space")
+    if receipt.profile is not None:
+        raise ValueError("Unexpected embedding space")
     return True
+
+
+def lexical_query(query: str) -> str:
+    """Exclude function words from the authorization-scoped BM25 candidates."""
+    stop = {
+        "ainsi",
+        "alors",
+        "au",
+        "aux",
+        "avec",
+        "avoir",
+        "ce",
+        "ces",
+        "cette",
+        "comme",
+        "dans",
+        "de",
+        "des",
+        "du",
+        "elle",
+        "en",
+        "est",
+        "et",
+        "etre",
+        "il",
+        "la",
+        "le",
+        "les",
+        "leur",
+        "mais",
+        "ne",
+        "nous",
+        "ou",
+        "par",
+        "pas",
+        "pour",
+        "que",
+        "qui",
+        "sa",
+        "sans",
+        "se",
+        "ses",
+        "son",
+        "sur",
+        "tous",
+        "tout",
+        "toute",
+        "toutes",
+        "un",
+        "une",
+        "vous",
+    }
+    return " ".join(
+        match.group()
+        for match in re.finditer(r"\w{2,}", normalize(query))
+        if match.group() not in stop
+    )
+
+
+def select_passages(
+    units: dict[str, list[str]], query: str
+) -> dict[str, list[str]]:
+    """Limit disclosure to matching spans from at most twelve approved documents."""
+    candidates: dict[str, tuple[str, str]] = {}
+    for digest, parts in units.items():
+        for text in parts:
+            for offset in range(0, len(text), 1200):
+                span = text[offset : offset + 1200]
+                if span.strip():
+                    candidates[str(len(candidates))] = (digest, span)
+    texts = {key: normalize(text) for key, (_, text) in candidates.items()}
+    ranked = bm25_rank(texts, lexical_query(query))
+    selected: dict[str, list[str]] = {}
+    for key in ranked:
+        digest, text = candidates[key]
+        if digest not in selected and len(selected) >= 12:
+            continue
+        spans = selected.setdefault(digest, [])
+        if len(spans) < 2 and text not in spans:
+            spans.append(text)
+    return selected
 
 
 def original_text(body: str) -> str:
@@ -135,7 +214,7 @@ class MailIndex:
                     for unit in self.documents.units[digest]
                 )
             texts[key] = normalize("\n".join(fields))
-        ranked = bm25_rank(texts, normalize(query))
+        ranked = bm25_rank(texts, lexical_query(query))
         if threads:
             related: dict[str, None] = {}
             for key in ranked[:limit]:

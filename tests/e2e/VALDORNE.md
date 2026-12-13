@@ -1,16 +1,17 @@
 # Valdorne qualification
 
-The manual test drives the existing Pipeline E2E deployment. Only Pengolo can
-submit the final ordered identifiers, dated assertions, grounds and pleading.
-There is no answer import, retry with corrected labels, or fallback model.
-A malformed, partial or unsupported generation is a failed trial.
+The manual test drives the existing Pipeline E2E deployment. Utils and the
+test's lexical retrieval algorithm freeze the ranking before Pengolo starts.
+Only the authenticated assistant may supply events, grounds, exhibits and
+pleading text. There is no answer import, retry with corrected labels or model
+fallback. A malformed, partial or unsupported generation fails the trial.
 
 ## Presubmit
 
 Run on BuildBuddy with the repository's CI configuration.
 
 ```sh
-bazel test --config=ci --config=ci-test --config=release \
+bazel test --config=ci --config=release --config=ci-test \
   //tests/e2e:business_benchmark_test //tests/e2e:retrieval_benchmark_test \
   //tests/e2e:e2e_support_test //plugins/tests:utils_e2e_test \
   //plugins/tests:utils_security_test //plugins/tests:pleadings_test \
@@ -22,60 +23,141 @@ access control, evidence limits, scoring, tamper detection and the sandboxed
 compiler. Neither the recorded retrieval vectors nor the fixture chat service
 can qualify a trial.
 
-## Explicit real-model run
+## Optional trusted local extraction
 
-Use an isolated BuildBuddy Linux x86-64 runner with Docker, glibc 2.35, enough
-space for the OCI layers and 4.3 GB of public model files. The runner must own
-its Docker daemon and bind mounts. The benchmark is manual, uncached and
-runs inside that runner. Never mount a home directory, evaluator directory,
-model credentials or the correction archive. Keep test outputs private.
-
-Stage only the original SHA256SUMS, mission_agent.md and the files listed by
-the manifest under library, mailboxes/traverses/INBOX, mailboxes/traverses/Sent
-and mailboxes/levant/INBOX. The loader pins the manifest and verifies every
-byte. Do not copy previews, seed scripts or expected results. Provide three
-absolute paths on the runner.
-
-* GALADRIL_PUBLIC_CORPUS points to that input tree.
-* GALADRIL_LOCAL_WEIGHTS contains Qwen3-Embedding-0.6B-Q8_0.gguf from
-  Qwen/Qwen3-Embedding-0.6B-GGUF revision 370f27d7550e0def9b39c1f16d3fbaa13aa67728
-  and Qwen3-4B.gguf, the Q4_K_M release of Qwen/Qwen3-4B-GGUF at
-  bc640142c66e1fdd12af0bd68f40445458f3869b.
-* GALADRIL_LOCAL_REDACTION contains the five files installed by
-  `uv run --no-project machine-learning/scribe/tools/install_private_model.py`.
-  File digests are checked before the services start. Allow the service users
-  to read the public weights through their read-only mounts.
+With the development environment installed, use a private directory outside the tracked sources. This prepares only the primary account's attachments and the manifest's Library inputs. The command refuses to overwrite a previous snapshot.
 
 ```sh
-docker pull ghcr.io/ggml-org/llama.cpp@sha256:5fc51507788384a3ff965ce5a9e970a26e6d2d8a869c10447834c320018f5f2a
-bazel test --config=ci --config=ci-test --config=release \
+umask 077
+mkdir -p .local/qualification-cache
+PYTHONPATH="$PWD:$PWD/plugins/utils/src:$PWD/platform/plugin_sdk/src:$PWD/platform/plugin_runtime/src:$PWD/platform/pipeline/src:$PWD/machine-learning/scribe/python:$PWD/tests/e2e" \
+  uv run --offline --no-project --python "${GALADRIL_PYTHON:-$PWD/.venv/bin/python}" \
+  python tests/e2e/prepare_extraction.py "$GALADRIL_PUBLIC_CORPUS" \
+  .local/qualification-cache/extraction.json > .local/qualification-cache/receipt.json
+```
+
+Treat the JSON as synthetic case material. Stage only extraction.json with the approved inputs. Set GALADRIL_EXTRACTION_FILE to the absolute runner path and GALADRIL_EXTRACTION_SHA256 to the independently retained receipt digest. Pass both variables using --test_env. Omitting both runs cold. The snapshot contains unranked text spans keyed by content digest and MIME. No actor, grant, mailbox, prompt, model answer or evaluation label is restored. The trial rechecks every source against the authenticated account and rejects additional or missing files. Changes to Scribe's parser, chunker, OCR or pinned native releases require a new snapshot.
+
+The report separates reused files from new parser calls. Gateway still checks and indexes the originals. The private projection, live model calls and authorization decisions are never replayed.
+
+## Lexical preflight
+
+Use the same isolated BuildBuddy runner and input paths as the full run.
+Apply ci-test after release to end with --nostamp. Keep the release compiler
+settings and avoid including unrelated commit metadata in the cache keys.
+Warm the OCI build outputs on the same revision before measuring the journey.
+Keep the actual test uncached.
+Omit all credentials and model aliases. Set the following flags in place of
+the drafting model and credential flags. The extraction cache is optional.
+
+    --test_env=GALADRIL_LEXICAL_PREFLIGHT=1
+    --test_env=GALADRIL_TRIAL_NUMBER=1
+
+The preflight loads the real privacy worker with an empty Scribe model catalog.
+It checks both tenants, imports messages and Library originals, verifies every
+index receipt and runs the lexical owner and denial probes. It stops before
+generation and records preflight.json with complete set to false. It cannot
+be graded. Its success cannot establish recall or writing quality.
+
+## Explicit real-model run
+
+Use an isolated BuildBuddy Linux x86-64 runner with Docker and the native
+compiler. Run the test inside that runner with an isolated Docker daemon.
+Keep test outputs private. Never mount a home directory, evaluator directory
+or correction archive. A public source checkout and the redaction weights
+can be reused across runs. Recreate both tenants and all mutable state.
+
+Stage only the original SHA256SUMS, mission_agent.md and manifest entries
+under library, mailboxes/traverses/INBOX, mailboxes/traverses/Sent and
+mailboxes/levant/INBOX. The loader pins the manifest and verifies each file.
+Exclude previews, seed scripts and expected results.
+
+* GALADRIL_PUBLIC_CORPUS points to the verified input tree.
+* GALADRIL_LOCAL_REDACTION contains the five pinned files installed by
+  `uv run --no-project machine-learning/scribe/tools/install_private_model.py`.
+* GALADRIL_DRAFT_MODEL selects a GPT model supported by Scribe's official
+  OpenAI Responses provider with Gateway's medium reasoning effort. Use one pinned model
+  for all three trials. There is no local chat server, encoder or reranker.
+* GALADRIL_OPENAI_KEY_FILE is an absolute path to a fresh read-only file
+  provisioned by the trusted runner's secret manager outside the checkout
+  and all result directories. Only Scribe mounts it. Never pass the key
+  value to Bazel, source patches, Docker CLI arguments, logs or fixtures.
+  Remove the file when the runner is destroyed. When using BuildBuddy Secrets,
+  check for a nonempty SCRIBE_OPENAI_API_KEY before staging inputs. Provision
+  the file in a private temporary directory with tracing disabled. Unset the
+  secret variable before launching Bazel. Use the runner secret injection
+  option only for the live run. Never enable secret injection for a preflight.
+  Request specific names with --runner_exec_properties=env-secrets=SCRIBE_OPENAI_API_KEY
+  and disable automatic retries with --disable_retry for metered work.
+* For live legal verification, pass --test_env=GALADRIL_LIBREJUSTICE_FILE
+  and --test_env=GALADRIL_PISTE_FILE together. The former contains only the
+  LibreJustice token. The latter is a PISTE JSON object with client_id and
+  client_secret. Request the corresponding authorized secrets by name only.
+  Provision separate private files readable by the MCP service user (UID
+  1000 by default), mode 0400. Remove secret values from the environment
+  before invoking Bazel. Only MCP receives these read-only mounts.
+  Without both files this setup has no authenticated legal providers.
+  A tool attempt alone proves no legal citation. Record verification
+  failures separately from retrieval and drafting performance.
+
+```sh
+bazel test --config=ci --config=release --config=ci-test \
   --strategy=TestRunner=local --noremote_upload_local_results \
-  --test_env=GALADRIL_PUBLIC_CORPUS --test_env=GALADRIL_LOCAL_WEIGHTS \
-  --test_env=GALADRIL_LOCAL_REDACTION --test_timeout=14400 \
+  --test_env=GALADRIL_PUBLIC_CORPUS --test_env=GALADRIL_DRAFT_MODEL \
+  --test_env=GALADRIL_LOCAL_REDACTION --test_env=GALADRIL_OPENAI_KEY_FILE \
+  --test_env=GALADRIL_TRIAL_NUMBER=1 --test_timeout=1800 \
   //tests/e2e:valdorne_test
 ```
+
+Run three isolated jobs, replacing the trial number with 2 and then 3 after
+the first job succeeds. Preserve the original
+trial directory names. A single job never qualifies a run. With no selector,
+the target runs the three fresh deployments in sequence.
 
 The same logical user ID in two independently provisioned tenants stresses
 tenant scoping. The secondary mailbox stays in the isolated Utils store.
 A random control file exercises the secondary Library and warms its search
 caches. No live mailbox, SMTP dispatch or judicial submission is used.
 
-The host indexes the primary mailbox using Utils and Scribe extraction. BM25
-and reciprocal rank fusion preselect at most 120 distinct mail projections
-from the mission, attachments and threads. The admission counter measures
-what can be disclosed to the solving project. It excludes index construction,
-which reads the entire primary mailbox. The 10 separate Library inputs do
-not count as mail. A private specialist project receives text through the
-pseudonymization pipeline. The ordinary owner-only project holds synthetic
-originals and provides the raw search baselines and GOL evidence bindings.
+## Time and disclosure budgets
 
-The generated ranking is limited to 50 unique admitted identifiers, each
-the SHA-256 of the parsed Message-ID. A timeline or ground referencing
-unselected evidence fails. The Gateway allocates GOL identities, the operator
-grants scoped transfer permission, and a fresh conversation receives only
-the explicitly selected title after consent. The test removes the grants and
-requires a fresh denial. The compiler uses a synthetic late-binding authority
-for signature and address fields. The native worker and TeX isolation are real.
+The user-facing stopwatch starts when the deployment is ready. Track runner
+queueing, image transfer and deployment separately. The ten-minute cutoff
+covers one business journey including negative checks and PDF rendering.
+It is a failure boundary, not a measured runtime guarantee. Scribe has up to
+12 model requests per generation, a 90,000 token total budget and 240 seconds.
+A second, isolated title lookup has a 60-second polling limit. The attempt
+after revocation must fail before inference. Usage and cost come from
+Scribe's cumulative activity records. Unknown charges remain null.
+
+The host searches all authenticated primary mail using normalized headers,
+unquoted body, attachment names and extracted spans. BM25 and reciprocal
+rank fusion with thread members select at most 50 unique messages. The
+budget counts all admitted messages, even those never returned to the model.
+The ownership project retains originals and separate mail records. Integrity
+and replay probes run once per project and MIME type, plus the foreign marker.
+Every upload still uses signed staging, checksums and commit verification.
+
+The isolated writing project contains a maximum of 200 subject characters
+and 800 body characters per selected message, its date and short references.
+It excludes sender and recipient fields, message identifiers and thread IDs.
+BM25 selects at most two matching spans of 1,200 characters per document,
+up to twelve documents. Only this project exposes pseudonymized text through
+document_search. No raw file tool is available in this context. Each published
+private batch must carry the pseudonymization receipt. The GLiNER worker
+runs locally on the executor. Indexing has no inference provider, embedding
+catalog entries, graph extraction or retry for missing vectors.
+
+Keep the lexical results frozen. M01 and D01 denote the first admitted
+message and document. Both the solver and offline evaluator resolve the
+same short references using the ordered receipt. The writer cannot reorder
+results, add evidence or choose raw source IDs. GOL creation resolves document
+links against authorized originals. A separate conversation uses an explicit
+per-revision transfer of the title alone. The isolated external test sink
+admits the Legal compartment for extraction only and excludes Mailbox.
+The test revokes grants and checks that a second request is refused.
+The compiler uses a synthetic late-binding authority for signature and
+address fields. The native worker and TeX isolation are real.
 
 ## Separate evaluation
 
@@ -99,19 +181,21 @@ bash tests/e2e/score_business.sh "$RUNS" "$REFERENCE_ZIP" \
 The read-only, network-disabled judge accepts three distinct chat receipts
 for one mission. It returns aggregate metrics only. Exit 0 requires at least
 85% recall in every trial. The target is 90%. Precision, F1, average precision,
-binary nDCG@50 and critical recall use the full relevant pool. The sixteen
+binary nDCG@50 and critical recall use the full relevant pool. The two lexical
 service probes return up to 20 hits each. Their metrics describe restricted
-search results and cannot replace the final ranking. Compare actual engine,
-fallback warnings, graph scores and ESKG links before interpreting a mode.
+search results and cannot replace the final ranking. Compare the original
+and GOL-linked scopes.
+ESKG expansion only runs in the associative search path. Vector, hybrid and
+associative comparisons are unavailable in this deployment.
 
 A source date match is a diagnostic only. Review event chronology, attachment
 support, missing or contradicted facts, preservation of procedural roles,
 serious and alternative grounds, objections and remedies separately. Check
 the full official decision or article, the applicable version, quotation and
-scope for each authority. The isolated test forwards no provider credentials.
+scope for each authority. The test supplies no legal provider credential.
 A tool invocation alone does not establish verification. Record unavailable
 providers, missing evidence and unresolved issues explicitly. Inspect every
 page render and both screenshots before accepting legal or visual quality.
 CPU and memory are Docker samples after generation. They do not measure peak usage.
-Token counters are deltas from the deployed inference server. Local model
-fees are zero. Infrastructure cost remains unknown without billing data.
+Report both generation usage receipts. Infrastructure cost remains unknown
+without billing data.
