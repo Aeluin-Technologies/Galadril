@@ -1968,7 +1968,11 @@ class Runtime:
                     replayable_tools = self.extensions.replayable(
                         self.chat_tool_ids(request), toolsets=orchestrator_tools
                     )
-                    if team is not None and workflow is not None:
+                    if (
+                        team is not None
+                        and workflow is not None
+                        and self.settings.workflow_delegation
+                    ):
 
                         async def task_state(
                             key: str, value: JsonValue | None
@@ -1984,6 +1988,12 @@ class Runtime:
                                 parent=deps,
                                 request=request,
                                 workflow=workflow,
+                                library_tools=FunctionToolset(
+                                    tools=[document_search], timeout=90
+                                )
+                                if request.library_enabled
+                                and request.execution_context is not None
+                                else None,
                                 teams=self.teams,
                                 catalog=self.capabilities,
                                 agent=self.sealed_agent,

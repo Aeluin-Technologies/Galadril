@@ -491,6 +491,7 @@ class Settings(BaseSettings):
     workspace_mcp_url: str | None = None
     workspace_mcp_resource: str = "https://mcp.gravitalia.com/workspace/mcp"
     max_concurrent_runs: int = Field(default=1, ge=1, le=32)
+    workflow_delegation: bool = True
     max_concurrent_tasks: int = Field(default=4, ge=1, le=32)
     max_workflow_nodes: int = Field(default=4096, ge=1, le=65536)
     max_output_tokens: int = Field(default=4096, ge=1, le=8192)

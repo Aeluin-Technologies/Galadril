@@ -43,7 +43,7 @@ async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
     """Return only the selected names and verified scalar values for this run."""
     try:
         response = await dependency_request(
-            deps, {"operation": "plugin_facts"}, timeout=10
+            deps, {"operation": "plugin_facts"}, timeout=30
         )
         if response.status_code != 200 or len(response.content) > 65536:
             raise ValueError("Facts unavailable")

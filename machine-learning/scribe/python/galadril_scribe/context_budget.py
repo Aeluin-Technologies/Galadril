@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
@@ -118,6 +120,39 @@ class _WithMetadata(Protocol):
 
 def _has_metadata(part: _WithMetadata) -> bool:
     return part.metadata is not None
+
+
+def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
+    """Hash anonymous per-passage canaries from returned hits, never prompts or replies."""
+    result: set[str] = set()
+    for message in messages:
+        for part in message.parts:
+            if (
+                not isinstance(part, ToolReturnPart)
+                or part.tool_name != "document_search"
+            ):
+                continue
+            try:
+                page = TypeAdapter(dict[str, JsonValue]).validate_json(
+                    part.model_response_str()
+                )
+            except ValueError:
+                continue
+            hits = page.get("hits")
+            if not isinstance(hits, list):
+                continue
+            for hit in hits[:20]:
+                text = hit.get("text") if isinstance(hit, dict) else None
+                if isinstance(text, str):
+                    for index, match in enumerate(
+                        re.finditer(r"trace[a-f0-9]{32}\b", text)
+                    ):
+                        if index == 128:
+                            break
+                        result.add(
+                            hashlib.sha256(match.group().encode()).hexdigest()
+                        )
+    return result
 
 
 def project_evidence(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
@@ -399,6 +434,29 @@ class ContextBudget(AbstractCapability[Dependencies]):
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
     previous: int = field(default=0, init=False)
+
+    delivered: set[str] = field(default_factory=set, init=False, repr=False)
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        """Emit only digests of disposable measurement markers after billed inference."""
+        if (
+            os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft"
+            and response.usage.input_tokens
+        ):
+            for digest in sorted(
+                delivery_receipts(request_context.messages) - self.delivered
+            ):
+                if len(self.delivered) >= 256:
+                    break
+                self.delivered.add(digest)
+                logger.info("scribe.context.delivery", receipt=digest)
+        return response
 
     async def before_model_request(
         self,

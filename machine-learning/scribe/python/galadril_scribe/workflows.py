@@ -10,12 +10,58 @@ from typing import Annotated, Literal
 
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic_ai import RunContext
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from galadril_scribe.dependencies import Dependencies
 
 TaskId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+
+
+class Question(BaseModel):
+    """A coordinator can schedule work but cannot choose credentials or arbitrary skills."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        str_strip_whitespace=True,
+    )
+    id: TaskId
+    worker: TaskId
+    objective: str = Field(min_length=1, max_length=1500)
+    criterion: str = Field(min_length=1, max_length=512)
+    priority: int = Field(default=1, ge=0, le=9)
+    parent: TaskId | None = None
+    reopens: TaskId | None = None
+    depends_on: tuple[TaskId, ...] = Field(default=(), max_length=16)
+    input_ids: tuple[TaskId, ...] = Field(default=(), max_length=4)
+    request_budget: int = Field(default=3, ge=1, le=12)
+
+    def bind(self, workers: dict[str, tuple[str, ...]]) -> TaskSpec:
+        """Resolve roles against this installed workflow. Ordering never releases content."""
+        skills = workers.get(self.worker)
+        if not skills or self.reopens == self.id or self.parent == self.id:
+            raise ValueError("Invalid delegation")
+        preceding = tuple(
+            dict.fromkeys(
+                (*self.depends_on, *((self.parent,) if self.parent else ()))
+            )
+        )
+        return TaskSpec(
+            id=self.id,
+            role=self.worker,
+            skill_ids=skills,
+            depends_on=preceding,
+            input_ids=self.input_ids,
+            request_budget=self.request_budget,
+            question=self,
+            prompt=self.objective
+            + "\nCompletion criterion: "
+            + self.criterion
+            + "\nReturn only a concise finding, supporting source references, contrary evidence and remaining gaps. Never provide private reasoning or a conversation transcript.",
+        )
 
 
 class TaskSpec(BaseModel):
@@ -32,6 +78,7 @@ class TaskSpec(BaseModel):
     output_kind: Literal["internal", "draft"] = "internal"
     request_budget: int = Field(default=16, ge=1, le=256)
     role: TaskId = "research"
+    question: Question | None = None
 
     @model_validator(mode="after")
     def scoped(self) -> TaskSpec:
@@ -111,6 +158,9 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
         research_factory: Callable[[], AbstractToolset[Dependencies]],
         replayable_names: tuple[str, ...] = (),
         role_instructions: dict[str, str] | None = None,
+        workers: dict[str, tuple[str, ...]] | None = None,
+        library_workers: tuple[str, ...] = (),
+        research_workers: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
         self.workflow_instructions = instructions
@@ -119,6 +169,49 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
         self.namespace = ""
         self.replayable_names = replayable_names
         self.role_instructions = role_instructions or {}
+        self.workers = dict(workers or {})
+        self.library_workers = frozenset(library_workers)
+        self.research_workers = frozenset(research_workers)
+        if not self.library_workers.union(
+            self.research_workers
+        ) <= self.workers.keys() or any(
+            not skills or not set(skills) <= set(skill_ids)
+            for skills in self.workers.values()
+        ):
+            raise ValueError("Unregistered workflow scope")
+        if self.workers:
+            self.workflow_instructions += (
+                "\nUse investigate_questions only for material gaps. Available roles: "
+                + ", ".join(sorted(self.workers))
+                + ". Group independent work in one call. Check contrary sources and unresolved criteria before synthesis. Reopen a conclusion under a fresh id when new evidence challenges it. Do not duplicate resolved work."
+            )
+
+            @self.tool(sequential=True)
+            async def investigate_questions(
+                ctx: RunContext[Dependencies], questions: tuple[Question, ...]
+            ) -> list[dict[str, str]]:
+                """Investigate a frontier in dependency order. Only input_ids share specific previous findings. Parent and depends_on order work only. Give a fresh id and reopens for contradictions."""
+                if ctx.deps.tasks is None:
+                    return [{"status": "delegation unavailable"}]
+                try:
+                    answers = await ctx.deps.tasks.investigate(
+                        questions, self.workers
+                    )
+                except ValueError:
+                    return [
+                        {
+                            "status": "unavailable or budget reserved for synthesis"
+                        }
+                    ]
+                return [
+                    {
+                        "id": row.id,
+                        "report": row.report_id,
+                        "finding": row.content[:2048],
+                        "complete_excerpt": str(len(row.content) <= 2048),
+                    }
+                    for row in answers
+                ]
 
     def replayable_tools(self) -> tuple[str, ...]:
         """Expose only replay guarantees declared by installed plugin code."""
@@ -144,6 +237,7 @@ class TaskGraph:
         "results",
         "specs",
         "locks",
+        "pending_siblings",
         "held_requests",
         "held_tokens",
         "held_cost",
@@ -179,6 +273,7 @@ class TaskGraph:
         self.results: dict[str, TaskResult] = {}
         self.specs: dict[str, TaskSpec] = {}
         self.locks: dict[str, asyncio.Lock] = {}
+        self.pending_siblings: set[str] = set()
         self.held_requests = self.held_tokens = 0
         self.held_cost = Decimal(0)
         self.prior = prior_consumption or Consumption()
@@ -202,6 +297,113 @@ class TaskGraph:
             + self.spent.tool_calls,
             cost=max(self.prior.cost, self.recovered.cost) + self.spent.cost,
         )
+
+    def current_results(self) -> dict[str, TaskResult]:
+        """Exclude superseded conclusions and every dependent result, retaining the audit trail."""
+        stale = {
+            spec.question.reopens
+            for key, spec in self.specs.items()
+            if key in self.results and spec.question and spec.question.reopens
+        }
+        current = {
+            key: value
+            for key, value in self.results.items()
+            if self.specs[key].question and key not in stale
+        }
+        while True:
+            dependent = {
+                key
+                for key in current
+                if stale.intersection(
+                    (*self.specs[key].depends_on, *self.specs[key].input_ids)
+                )
+            }
+            if not dependent:
+                return current
+            stale.update(dependent)
+            for key in dependent:
+                current.pop(key)
+
+    async def investigate(
+        self,
+        questions: tuple[Question, ...],
+        workers: dict[str, tuple[str, ...]],
+    ) -> tuple[TaskResult, ...]:
+        """Validate an entire frontier before dispatch and preserve immutable checkpoints."""
+        if not 1 <= len(questions) <= 16 or len(
+            {q.id for q in questions}
+        ) != len(questions):
+            raise ValueError("Invalid question batch")
+        pending = {q.id: q.bind(workers) for q in questions}
+        current = self.current_results()
+        replaced: set[str] = set()
+        for question in questions:
+            key = question.id
+            if key in self.specs and (
+                pending[key] != self.specs[key]
+                or (key in self.results and key not in current)
+            ):
+                raise ValueError("Question identity changed")
+            if question.reopens and key not in current:
+                prior = self.specs.get(question.reopens)
+                if (
+                    question.reopens not in current
+                    or question.reopens in replaced
+                    or prior is None
+                    or prior.role != question.worker
+                    or question.reopens in pending
+                ):
+                    raise ValueError("Invalid reopening")
+                replaced.add(question.reopens)
+        ready = set(current) - replaced
+        while invalid := {
+            key
+            for key in ready
+            if not set(
+                (*self.specs[key].input_ids, *self.specs[key].depends_on)
+            )
+            <= ready
+        }:
+            ready.difference_update(invalid)
+        levels: list[tuple[TaskSpec, ...]] = []
+        while pending:
+            level = tuple(
+                pending[q.id]
+                for q in sorted(questions, key=lambda q: -q.priority)
+                if q.id in pending
+                and set((*pending[q.id].input_ids, *pending[q.id].depends_on))
+                <= ready
+            )
+            if not level:
+                raise ValueError("Cyclic, missing or obsolete prerequisite")
+            levels.append(level)
+            for spec in level:
+                ready.add(spec.id)
+                del pending[spec.id]
+        if len(set(self.locks) | {q.id for q in questions}) > self.max_nodes:
+            raise ValueError("Question capacity exhausted")
+        for level in levels:
+            for start in range(0, len(level), self.concurrency):
+                batch = level[start : start + self.concurrency]
+                available = (
+                    (self.limits.request_limit or 65536)
+                    - self.usage.requests
+                    - self.held_requests
+                    - self.reserve
+                )
+                if (
+                    sum(1 for spec in batch if spec.id not in self.results)
+                    > available
+                ):
+                    raise ValueError("Reserve final review and synthesis")
+                self.pending_siblings = {
+                    spec.id for spec in batch if spec.id not in self.results
+                }
+                try:
+                    await self.run_many(batch)
+                finally:
+                    self.pending_siblings.clear()
+        return tuple(self.results[q.id] for q in questions)
 
     async def run_many(
         self, specs: tuple[TaskSpec, ...]
@@ -301,6 +503,11 @@ class TaskGraph:
             raise ValueError(
                 "Model request budget exhausted; checkpoint retained"
             )
+        if spec.id in self.pending_siblings:
+            self.pending_siblings.discard(spec.id)
+            available -= len(self.pending_siblings)
+            if available < 1:
+                raise ValueError("Sibling reservations exhausted")
         requests = min(spec.request_budget, available)
         # Long source contexts need capacity independent of a high request ceiling.
         # Remaining-capacity reservations still prevent concurrent overspending.
@@ -390,7 +597,8 @@ class TaskGraph:
         with trace.get_tracer("galadril.scribe").start_as_current_span(
             "scribe.workflow.task",
             attributes={
-                "task.id": spec.id,
+                "task.reopened": spec.question is not None
+                and spec.question.reopens is not None,
                 "task.sealed": spec.sealed,
                 "task.dependencies": len(spec.input_ids) + len(spec.depends_on),
             },

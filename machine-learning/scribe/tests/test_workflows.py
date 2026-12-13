@@ -18,6 +18,78 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 
 
 class WorkflowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_questions_reopen_without_sibling_grants_or_duplicate_spend(
+        self,
+    ) -> None:
+        from galadril_scribe.workflows import Question
+
+        state: dict[str, JsonValue] = {}
+        seen: dict[str, tuple[str, ...]] = {}
+
+        async def storage(key: str, value: JsonValue | None) -> JsonValue:
+            if value is not None:
+                state[key] = value
+            return state.get(key)
+
+        async def execute(
+            spec: TaskSpec,
+            inputs: tuple[TaskResult, ...],
+            limits: UsageLimits,
+            usage: RunUsage,
+        ) -> str:
+            seen[spec.id] = tuple(row.id for row in inputs)
+            await asyncio.sleep(0)
+            usage.requests += 1
+            return "checked " + spec.id
+
+        graph = TaskGraph(
+            execute,
+            storage,
+            RunUsage(),
+            UsageLimits(request_limit=16, total_tokens_limit=100000),
+            concurrency=2,
+        )
+        workers = {"review": ("test.skill",)}
+
+        def ask(
+            key: str,
+            *,
+            after: tuple[str, ...] = (),
+            parent: str | None = None,
+            reopen: str | None = None,
+        ) -> Question:
+            return Question(
+                id=key,
+                worker="review",
+                objective="Resolve the discrepancy",
+                criterion="Compare primary records",
+                depends_on=after,
+                parent=parent,
+                reopens=reopen,
+                request_budget=2,
+            )
+
+        for invalid in (
+            (ask("a", after=("b",)), ask("b", after=("a",))),
+            (ask("a", parent="missing"),),
+        ):
+            with self.assertRaises(ValueError):
+                await graph.investigate(invalid, workers)
+        self.assertFalse(seen)
+        first = (ask("checks", parent="sample"), ask("sample"), ask("second"))
+        await graph.investigate(first, workers)
+        self.assertEqual(seen["checks"], ())
+        revised = ask("again", after=("second",), reopen="sample")
+        await graph.investigate((revised,), workers)
+        self.assertEqual(seen["again"], ())
+        await graph.investigate((revised,), workers)
+        self.assertEqual(graph.usage.requests, 4)
+        self.assertEqual(graph.current_results().keys(), {"second", "again"})
+        with self.assertRaises(ValueError):
+            await graph.investigate((ask("branch", reopen="sample"),), workers)
+        with self.assertRaises(ValueError):
+            await graph.investigate((ask("wrong", after=("checks",)),), workers)
+
     async def test_parallel_workflow_children_reserve_one_generation_web_budget(
         self,
     ) -> None:
@@ -170,6 +242,134 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("budget exhausted", second.result())
         self.assertEqual(dispatched, [("first", 2)])
 
+    async def test_independent_single_and_distributed_inquiries_under_the_same_limits(
+        self,
+    ) -> None:
+        """Exercise actual Scribe agent execution under a deterministic, unbilled provider."""
+        import httpx
+        from galadril_pipeline.capabilities import Capability
+        from galadril_scribe.builtin import SecretPolicy
+        from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
+        from galadril_scribe.media import StorageMedia
+        from galadril_scribe.runtime import Runtime
+        from galadril_scribe.teams import WorkflowSkill
+        from galadril_scribe.workflow_execution import WorkflowExecutor
+        from galadril_scribe.workflows import Question
+        from pydantic import SecretStr
+        from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        async def emit(_activity: str) -> None:
+            return None
+
+        async def storage(_key: str, _value: JsonValue | None) -> JsonValue:
+            return None
+
+        def respond(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> ModelResponse:
+            self.assertNotIn("sibling_secret", str(messages))
+            ids = [
+                key
+                for key in ("record-a", "record-b", "record-c", "record-d")
+                if key in str(messages)
+            ]
+            return ModelResponse(parts=[TextPart(" ".join(ids))])
+
+        skill = WorkflowSkill(
+            capability=Capability.model_validate(
+                {
+                    "id": "user.skill.record",
+                    "origin": "user",
+                    "kind": "skill",
+                    "targets": ["scribe"],
+                    "name": "Record review",
+                    "description": "Compare evidence",
+                    "parameters_schema": {"type": "object"},
+                }
+            ),
+            instructions="Return supporting records.",
+        )
+        from collections.abc import AsyncIterator
+
+        from pydantic_ai.models.function import DeltaToolCall
+
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            for part in respond(messages, info).parts:
+                if isinstance(part, TextPart):
+                    yield part.content
+
+        model = FunctionModel(respond, stream_function=stream)
+        settings = Settings(
+            gateway_tools_url="http://gateway/tools",
+            models={
+                "local": ModelConfig(model="local", base_url="http://model/v1")
+            },
+            default_model="local",
+        )
+        request = RunRequest(
+            prompt="sibling_secret", capability=SecretStr("b" * 64)
+        )
+        async with httpx.AsyncClient() as client:
+            runtime = Runtime(settings, client, model=model, skills=(skill,))
+            workers = {"check": (skill.capability.id,)}
+            executor = WorkflowExecutor(
+                parent=Dependencies(
+                    client,
+                    settings.gateway_tools_url,
+                    request.capability.get_secret_value(),
+                    None,
+                    StorageMedia(client),
+                ),
+                request=request,
+                workflow=WorkflowToolset(
+                    instructions="Find evidence",
+                    skill_ids=workers["check"],
+                    workers=workers,
+                    research_factory=FunctionToolset[Dependencies],
+                ),
+                teams=runtime.teams,
+                catalog=runtime.capabilities,
+                agent=runtime.sealed_agent,
+                model=model,
+                model_settings={},
+                base_tools=FunctionToolset[Dependencies](),
+                policy=SecretPolicy(()),
+                emit=emit,
+                storage=storage,
+                team_id="review",
+            )
+            for topic, ids in (
+                ("permit", ("record-a", "record-b")),
+                ("benefit", ("record-c", "record-d")),
+            ):
+                for distributed in (False, True):
+                    usage = RunUsage()
+                    limits = UsageLimits(
+                        request_limit=8, total_tokens_limit=32000
+                    )
+                    graph = TaskGraph(executor, storage, usage, limits)
+                    inputs = ids if distributed else (" ".join(ids),)
+                    tasks = tuple(
+                        Question(
+                            id=f"{topic}-{i}",
+                            objective=key,
+                            criterion="Identify the record",
+                            worker="check",
+                            request_budget=2,
+                        )
+                        for i, key in enumerate(inputs)
+                    )
+                    result = await graph.investigate(tasks, workers)
+                    self.assertEqual(
+                        {key for row in result for key in row.content.split()},
+                        set(ids),
+                    )
+                    self.assertEqual(usage.requests, len(inputs))
+                    self.assertLessEqual(usage.total_tokens, 32000)
+
     def test_workflow_policy_preserves_framework_instruction_registration(
         self,
     ) -> None:
@@ -282,7 +482,10 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
             )
         )
         first = await reader.read_task_source("draft")
-        self.assertEqual(len(first["text"]), 8192)
+        excerpt = first["text"]
+        if not isinstance(excerpt, str):
+            self.fail("Missing authorized excerpt")
+        self.assertEqual(len(excerpt), 8192)
         self.assertEqual(first["next_offset"], 8192)
         last = await reader.read_task_source("draft", 8192)
         self.assertEqual(last["text"], "EXACT_END")

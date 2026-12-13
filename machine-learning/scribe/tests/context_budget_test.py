@@ -13,6 +13,26 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_delivery_matches_only_receipts_inside_actual_search_hits(
+        self,
+    ) -> None:
+        import hashlib
+
+        from galadril_scribe.context_budget import delivery_receipts
+
+        marker = "trace" + "e" * 32
+        page = {"hits": [{"text": marker}], "query": "trace" + "a" * 32}
+        message = ModelRequest(parts=[ToolReturnPart("document_search", page)])
+        self.assertEqual(
+            delivery_receipts([message, message]),
+            {hashlib.sha256(marker.encode()).hexdigest()},
+        )
+        self.assertFalse(
+            delivery_receipts(
+                [ModelRequest(parts=[ToolReturnPart("other", page)])]
+            )
+        )
+
     def test_reserve_writing_and_verification_before_a_provider_request(
         self,
     ) -> None:
