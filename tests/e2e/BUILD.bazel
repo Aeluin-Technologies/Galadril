@@ -1195,6 +1195,8 @@ pipeline_e2e_test(
     scribe = True,
     deps = [
         ":business_journey",
+        ":e2e_assertions",
+        ":pengolo_support",
         ":business_mail",
         ":e2e_authentication",
         ":e2e_clients",

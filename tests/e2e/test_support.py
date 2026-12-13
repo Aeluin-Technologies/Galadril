@@ -2976,9 +2976,18 @@ def test_lexical_qualification_disables_model_enrichment() -> None:
 def test_external_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
     """Only the disposable qualification profile can accept the synthetic Legal compartment."""
     revisions: list[object] = []
-    for local in (False, True, False):
+    for local, fixture in (
+        (False, False),
+        (True, False),
+        (False, False),
+        (False, True),
+    ):
         with tarfile.open(
-            fileobj=io.BytesIO(configuration_archive(qualification=local))
+            fileobj=io.BytesIO(
+                configuration_archive(
+                    qualification=local, synthetic_legal=fixture
+                )
+            )
         ) as archive:
             embeddings = archive.extractfile(
                 "application/embedding-profiles.json"
@@ -2997,11 +3006,15 @@ def test_external_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
             sink = require_mapping(
                 require_mapping(profile["sinks"], "sinks")["llm"], "sink"
             )
-            assert sink["compartments"] == (["Legal"] if local else [])
+            assert sink["compartments"] == (
+                ["Legal"] if local or fixture else []
+            )
             assert sink["kind"] == "External"
-            assert sink["clearance"] == ("Restricted" if local else "Internal")
+            assert sink["clearance"] == (
+                "Restricted" if local or fixture else "Internal"
+            )
             revisions.append(profile["revision"])
-    assert revisions[0] == revisions[2] != revisions[1]
+    assert revisions[0] == revisions[2] != revisions[1] == revisions[3]
 
 
 def test_configuration_catalog_is_scoped_to_one_scenario() -> None:
@@ -3189,7 +3202,9 @@ def test_environment_tears_down_after_startup_failure(
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
         qualification_key: Path | Literal["lexical"] | None,
+        synthetic_legal: bool,
     ) -> None:
+        assert not synthetic_legal
         assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None
@@ -3240,7 +3255,9 @@ def test_environment_preserves_failure_when_teardown_fails(
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
         qualification_key: Path | Literal["lexical"] | None,
+        synthetic_legal: bool,
     ) -> None:
+        assert not synthetic_legal
         assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None

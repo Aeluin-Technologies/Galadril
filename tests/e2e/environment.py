@@ -422,6 +422,7 @@ def configuration_archive(
     *,
     streaming: bool = True,
     qualification: bool = False,
+    synthetic_legal: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
 ) -> bytes:
@@ -464,7 +465,7 @@ def configuration_archive(
                 + relative_path,
             )
         authority = runfile("tests/e2e/fixtures/gol-authorities.json")
-        if qualification:
+        if qualification or synthetic_legal:
             profile = _qualification_authority(authority.read_bytes())
             metadata = tarfile.TarInfo("application/gol-authorities.json")
             metadata.size = len(profile)
@@ -730,6 +731,7 @@ class ComposeEnvironment:
         "_images",
         "_scribe_plugins",
         "_qualification_key",
+        "_synthetic_legal",
     )
 
     def __init__(
@@ -738,10 +740,12 @@ class ComposeEnvironment:
         scribe_plugins: tuple[str, ...] = (),
         approved_catalog: bytes | None = None,
         qualification_key: Path | Literal["lexical"] | None = None,
+        synthetic_legal: bool = False,
     ) -> None:
         self._qualification_key: Path | Literal["lexical"] | None = (
             qualification_key
         )
+        self._synthetic_legal = synthetic_legal
         self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
@@ -944,6 +948,7 @@ class ComposeEnvironment:
                 ),
                 scribe_plugins=self._scribe_plugins,
                 qualification=self._qualification_key is not None,
+                synthetic_legal=self._synthetic_legal,
                 approved_catalog=self._approved_catalog,
             ),
         )
@@ -1932,12 +1937,14 @@ async def pipeline_environment(
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
     qualification_key: Path | Literal["lexical"] | None = None,
+    synthetic_legal: bool = False,
 ) -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
     environment = ComposeEnvironment(
         scribe_plugins=scribe_plugins,
         approved_catalog=approved_catalog,
         qualification_key=qualification_key,
+        synthetic_legal=synthetic_legal,
     )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None

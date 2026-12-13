@@ -1,6 +1,7 @@
 """Deterministic inference protocol fixture; evidence comes from real tools."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator
 
@@ -22,6 +23,7 @@ class QueryPlan(BaseModel):
     calculator_only: bool = False
     pengolo: bool = False
     library: bool = False
+    fact_receipt: bool = False
     slow: bool = False
     question: str = Field(min_length=1, max_length=4096)
 
@@ -106,7 +108,23 @@ async def complete(request: CompletionRequest) -> StreamingResponse:
         if plan.slow:
             await asyncio.sleep(5)
         arguments: tuple[tuple[str, dict[str, JsonValue]], ...] = ()
-        if plan.library:
+        if plan.fact_receipt:
+            projections = [
+                part.rsplit("\n", 1)[-1]
+                for part in _text_parts(
+                    request.messages[last_user].get("content")
+                )
+                if part.startswith(
+                    "Current GOL facts, authorized for this turn only."
+                )
+            ]
+            results.clear()
+            results["facts"] = (
+                hashlib.sha256(projections[0].encode()).hexdigest()
+                if len(projections) == 1
+                else None
+            )
+        elif plan.library:
             if "document_search" not in results:
                 arguments = (("document_search", {"query": plan.question}),)
             elif "read_file" not in results:
