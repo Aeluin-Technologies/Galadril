@@ -170,6 +170,19 @@ def challenged(acts: tuple[Instance, ...], procedure: str) -> str:
     return ". ".join(labels)
 
 
+def subject_line(title: str, acts: tuple[Instance, ...], procedure: str) -> str:
+    """Complete an existing subject without appending another copy of a dated act."""
+    missing: list[str] = []
+    for act in acts:
+        name = text(act, "title")
+        on = text(act, "date", optional=True)
+        if name.casefold() not in title.casefold():
+            missing.append(challenged((act,), procedure))
+        elif on and not _has_date(title, _date(on)):
+            title += f" (acte du {_written_date(_date(on))})"
+    return " — ".join((title, *missing))
+
+
 def inventory(exhibits: tuple[Instance, ...], *, initial: bool) -> str:
     """Accept only a continuous inventory, retaining numbering in later submissions."""
     labels: dict[int, str] = {}

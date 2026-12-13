@@ -17,6 +17,7 @@ from galadril_plugins.recours_contentieux_administratif.pleadings.details import
     inventory,
     parties,
     references,
+    subject_line,
 )
 from galadril_plugins.recours_contentieux_administratif.pleadings.graph import (
     Evidence,
@@ -102,9 +103,7 @@ async def prepare_pleading(
         raise ValueError("Missing author relief")
     relief = dict.fromkeys(text(position, "relief") for position in positions)
     contested = challenged(acts, details["procedure"])
-    subject = text(filing, "title")
-    if contested and contested.casefold() not in subject.casefold():
-        subject = f"{subject} — {contested}"
+    subject = subject_line(text(filing, "title"), acts, details["procedure"])
     variables = {
         **details,
         "court": text(court, "name"),

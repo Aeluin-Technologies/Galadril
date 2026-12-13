@@ -6,7 +6,9 @@
 \NatureActe{<<galadril:nature>>}
 \ifblank{<<galadril:brief>>}{}{\TypeMemoire{<<galadril:brief>>}}
 \PositionAuteur{<<galadril:position>>}
-\AjouterPartie{pour}{<<galadril:vault_party_name>>}{<<galadril:quality>>}{<<galadril:vault_party_address>>}{}
+\ifblank{<<galadril:vault_party_address>>}
+  {\AjouterPartie{pour}{<<galadril:vault_party_name>>}{<<galadril:quality>>}{}{}}
+  {\AjouterPartie{pour}{<<galadril:vault_party_name>>}{<<galadril:vault_party_address>>}{<<galadril:quality>>}{}}
 \ifblank{<<galadril:coparties>>}{}{\AjouterParties{pour}{<<galadril:coparties>>}}
 \AjouterParties{contre}{<<galadril:opponents>>}
 \ifblank{<<galadril:contested>>}{}{\DecisionAttaquee{<<galadril:contested>>}}

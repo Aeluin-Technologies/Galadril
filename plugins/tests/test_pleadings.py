@@ -284,6 +284,28 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             "Commune fictive, dont le siège est situé 1 rue du Test, représentée par son maire en exercice",
         )
 
+    async def test_subject_never_repeats_a_linked_act_to_add_its_date(
+        self,
+    ) -> None:
+        self.store.rows[uid(9)] = record(
+            9,
+            "ContestedAct",
+            title="du refus d’autorisation notifié le 5 janvier 2026",
+            date="2026-01-03",
+        )
+        self.store.rows[uid(3)] = record(
+            3,
+            "Filing",
+            title="Annulation du refus d’autorisation notifié le 5 janvier 2026",
+            kind="requete",
+            revision_number="1",
+            body="Argument",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(draft.variables["subject"].count("refus"), 1)
+        self.assertIn("3 janvier 2026", draft.variables["subject"])
+        self.assertIn("5 janvier 2026", draft.variables["subject"])
+
     async def test_numbered_inventory_is_order_independent(self) -> None:
         for order in permutations((10, 11, 12)):
             self.store.rows[uid(28)] = edge(
