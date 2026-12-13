@@ -232,7 +232,8 @@ The case label describes the exercise. The subject prefixes the designation of
 the contested act with the requested remedy. The operator supplies fictional
 addresses and representatives. The Party and Appearance records hold the
 public seat, capacity and representative. The vault fixture supplies the
-claimant's address at binding time.
+claimant's raw address at binding time. The owner selects the party kinds
+and confirms the place of signature. An omitted place produces the date alone.
 The test signer is a late-bound fixture in the isolated renderer.
 
 The harness selects the installed writing and case-law specialists. Scribe
@@ -244,10 +245,15 @@ Each supported ground has its own heading and reasoning. The conclusions
 are an ordered list of requests, numbered by the class. These constraints do not determine
 which arguments succeed or whether any legal proposition is correct.
 
-The host binds referenced documents to their authorized Library originals
-and labels them from the uploaded file names. It assigns consecutive numbers
-in first citation order across events and grounds. The writer cannot propose
-an inventory or change the party and court fields. The evaluator repeats
+The host binds referenced documents to their authorized Library originals.
+The structured answer must supply one descriptive caption per cited original.
+A caption cannot add a source or change its position. Raw file names stay
+in the receipt and never act as fallback titles. Reject missing, duplicate,
+unbound or technical captions. Number exhibits by first citation across
+events and grounds. The writer cannot change the party and court fields.
+No working aliases may enter public prose. Validate each request separately
+before rendering. The first request in this protocol seeks annulment.
+Reject unspecified fees and never fill in a missing sum. The evaluator repeats
 this transformation from the raw answer and frozen receipt. Message references
 retain their original links independently from the document inventory.
 

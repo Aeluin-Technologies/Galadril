@@ -124,9 +124,18 @@ async def _exercise() -> None:
             claimant_representative="sa présidente",
             respondent_representative="son maire",
         )
-        opened = await open_case(app, owner_data, "Recours en annulation")
+        opened = await open_case(
+            app,
+            owner_data,
+            "Recours en annulation",
+            claimant_kind="legal_person",
+            respondent_kind="legal_person",
+        )
         proposal = json.dumps(
             {
+                "captions": [
+                    {"source": "D01", "title": "Refus du 4 mars 2026"}
+                ],
                 "contested": "du refus fictif du 4 mars 2026",
                 "decision_date": "2026-03-04",
                 "events": [
@@ -164,7 +173,7 @@ async def _exercise() -> None:
             tuple(library.mail.values()),
             library.selected_documents,
             owner=owner_data,
-            titles={library.selected_documents[0]: "Refus du 4 mars 2026"},
+            titles={library.selected_documents[0]: "scan_09"},
         )
         close_trial(library.budget, draft, documents=library.selected_documents)
         saved = await persist(
@@ -185,7 +194,13 @@ async def _exercise() -> None:
                 "1|Le 5 mars 2026, l’association"
             )
             assert projection.variables["body"] == draft.discussion
+            assert draft.exhibits[0].title == "Refus du 4 mars 2026"
             assert draft.exhibits[0].title in projection.variables["exhibits"]
+            assert (
+                projection.variables["address_intro"]
+                == "dont le siège est situé"
+            )
+            assert "scan_09" not in projection.variables["exhibits"]
             assert projection.variables["relief"] == draft.relief
         output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "control"
         output.mkdir(mode=0o700)

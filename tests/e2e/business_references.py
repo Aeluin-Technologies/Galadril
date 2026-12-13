@@ -3,7 +3,7 @@
 import re
 from typing import TypeIs
 
-_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2}(?!\w)")
+_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2}(?!\w)", re.IGNORECASE)
 
 
 def _record(value: object) -> TypeIs[dict[str, object]]:
@@ -70,11 +70,50 @@ def _conclusions(value: object) -> str:
     if not _array(value) or not value:
         raise ValueError("Missing requests")
     requests = [_prose(item).rstrip(" ;.") for item in value]
-    if len(set(requests)) != len(requests) or any(
-        not item or "\n" in item for item in requests
+    if (
+        len({item.casefold() for item in requests}) != len(requests)
+        or not requests[0].casefold().startswith(("d’annuler ", "d'annuler "))
+        or any(
+            not item.casefold().startswith(("de ", "d’", "d'"))
+            or "\n" in item
+            or re.search(r"(?i)\bune somme au titre\b", item)
+            for item in requests
+        )
     ):
         raise ValueError("Invalid requests")
     return " ;\n\n".join(requests) + "."
+
+
+def _captioned(captions: object, used: dict[str, str]) -> dict[str, str]:
+    """Accept descriptive titles only for cited originals, in first-citation order."""
+    if not _array(captions) or len(captions) != len(used):
+        raise ValueError("Missing or surplus exhibit titles")
+    result: dict[str, str] = {}
+    seen: set[str] = set()
+    for row in captions:
+        if not _record(row) or set(row) != {"source", "title"}:
+            raise ValueError("Invalid caption")
+        source = row["source"]
+        title = _prose(row["title"])
+        normalized = " ".join(title.split())
+        if (
+            not isinstance(source, str)
+            or source not in used
+            or source in result
+            or normalized.casefold() in seen
+            or len(normalized.split()) < 3
+            or not 1 <= len(title) <= 180
+            or not normalized.isprintable()
+            or any(c in title for c in "\r\n_")
+            or re.search(
+                r"(?i)^pièce\s+(?:n[°ºo]?\s*)?\d+|\.(pdf|docx?|jpe?g|png|eml|odt)$",
+                title,
+            )
+        ):
+            raise ValueError("Invalid exhibit description")
+        result[source] = title
+        seen.add(normalized.casefold())
+    return {source: result[source] for source in used}
 
 
 def _filing(
@@ -113,12 +152,15 @@ def _filing(
         if not _array(rows):
             raise ValueError("Missing evidence")
         for row in rows:
+            if group == "events" and _record(row) and "statement" in row:
+                _prose(row["statement"])
             sources = row.get("sources") if _record(row) else None
             if not _array(sources):
                 raise ValueError("Missing references")
             for ref in sources:
                 if isinstance(ref, str) and ref in aliases:
                     used[ref] = titles[aliases[ref]]
+    used = _captioned(result.pop("captions", None), used)
     result["exhibits"] = [
         {"digest": key, "title": title} for key, title in used.items()
     ]

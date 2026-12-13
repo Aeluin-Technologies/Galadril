@@ -215,8 +215,16 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             "claimant_representative": "sa présidente",
             "respondent_representative": "son maire",
         }
-        labels = {first: "Acte", second: "Lettre"}
+        labels = {first: "scan 009", second: "dossier234"}
+        captions = [
+            {"source": "D01", "title": "Arrêté de fermeture du 3 janvier 2026"},
+            {
+                "source": "D02",
+                "title": "Lettre de notification de la fermeture",
+            },
+        ]
         data = {
+            "captions": captions,
             "events": [{"sources": ["M01", "D02"]}],
             "grounds": [{"sources": ["D01", "D02"]}],
             "contested": "du refus du 3 janvier 2026 de délivrer le titre",
@@ -237,8 +245,14 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             result["exhibits"],
             [
-                {"digest": second, "title": "Lettre"},
-                {"digest": first, "title": "Acte"},
+                {
+                    "digest": second,
+                    "title": "Lettre de notification de la fermeture",
+                },
+                {
+                    "digest": first,
+                    "title": "Arrêté de fermeture du 3 janvier 2026",
+                },
             ],
         )
         self.assertEqual(result["court"], owner["court"])
@@ -254,6 +268,42 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             result["relief"], "d’annuler l’acte ;\n\nde rejeter le surplus."
         )
         self.assertNotIn("[externe]", str(result["discussion"]))
+        self.assertNotIn("captions", result)
+        without_titles = {k: v for k, v in data.items() if k != "captions"}
+        with self.assertRaises(ValueError):
+            resolve(
+                without_titles,
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
+        for malformed in (
+            captions[:1],
+            captions + captions,
+            [
+                captions[1],
+                {"source": "M01", "title": "Courriel de notification"},
+            ],
+            [captions[1], {"source": "D03", "title": "Arrêté de fermeture"}],
+            [captions[1], {"source": "D01", "title": "scan_1234.pdf"}],
+            [
+                captions[1],
+                {"source": "D01", "title": "Arrêté de fermeture D01"},
+            ],
+            [
+                captions[1],
+                {"source": "D01", "title": "Pièce n° 1 – Arrêté de fermeture"},
+            ],
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, "captions": malformed},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
         note = "Pièces à vérifier dans les messages M01 et D02."
         review = resolve(
             {**data, "ancillary": note},
@@ -277,6 +327,23 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             {"court": "Autre"},
             {"exhibits": [{"title": "Injected"}]},
             {"admissibility": " "},
+            {
+                "events": [
+                    {
+                        "sources": ["M01", "D02"],
+                        "statement": "L’intéressée reçoit le courrier (M01, M02).",
+                    }
+                ]
+            },
+            {"relief": ["Annulation de la mesure"]},
+            {
+                "relief": [
+                    "d’annuler l’acte",
+                    "de mettre à sa charge une somme au titre des frais",
+                ]
+            },
+            {"relief": ["d’annuler l’acte", "d’annuler l’acte."]},
+            {"relief": ["de rejeter le surplus"]},
             {"internal": []},
             {"relief": []},
             {"discussion": "autre"},
