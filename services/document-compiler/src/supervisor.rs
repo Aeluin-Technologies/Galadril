@@ -271,6 +271,8 @@ fn spawn_worker(
         &arguments,
         &environment,
     )?;
+    // Release the parent copies of the child socket endpoints after spawn.
+    drop((input, output));
     Ok(WorkerResources {
         process: Some(WorkerProcess {
             pid,

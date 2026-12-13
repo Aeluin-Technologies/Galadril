@@ -419,7 +419,7 @@ fn runtime_digest(path: &Path) -> Result<DigestData> {
     );
     let mut input = file.take(RUNTIME_FILE_LIMIT + 1);
     let mut digest = DigestComputer::new();
-    let mut buffer = [0_u8; 65536];
+    let mut buffer = vec![0_u8; 65536];
     loop {
         let count = input.read(&mut buffer)?;
         if count == 0 {

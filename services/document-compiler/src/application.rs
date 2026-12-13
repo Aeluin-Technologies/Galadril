@@ -60,7 +60,7 @@ fn job_key(tenant: &str, id: &str, extension: &str) -> String {
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|time| time.as_millis().min(i64::MAX as u128) as i64)
+        .map(|time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 

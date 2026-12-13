@@ -224,7 +224,7 @@ async fn grpc_checks_identity_syntax_and_submission_size_before_authority()
     let port = CompilerGrpc(Arc::new(Compiler::new(
         queue,
         objects,
-        authority.clone(),
+        Arc::<DeniedAuthority>::clone(&authority),
         Arc::new(UnusedSandbox),
     )));
     let submission = |length| proto::CompileRequest {
@@ -682,9 +682,9 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
     });
     let compiler = Arc::new(Compiler::new(
         queue,
-        objects.clone(),
-        authority.clone(),
-        engine.clone(),
+        Arc::<S3Objects>::clone(&objects),
+        Arc::<Authority>::clone(&authority),
+        Arc::<EngineFixture>::clone(&engine),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
