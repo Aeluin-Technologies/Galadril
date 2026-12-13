@@ -1190,6 +1190,24 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "pleading_projection_test",
+    src = "test_pleading_projection.py",
+    scribe = True,
+    deps = [
+        ":business_journey",
+        ":business_mail",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        "//plugins:recours_contentieux_administratif",
+        "//tests/e2e/law_document:native_pleading",
+        "@pip//httpx",
+    ],
+)
+
+pipeline_e2e_test(
     name = "official_plugin_instances_test",
     src = "test_official_plugin_instances.py",
     scribe = True,
