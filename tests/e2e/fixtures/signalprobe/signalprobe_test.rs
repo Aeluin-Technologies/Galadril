@@ -36,7 +36,7 @@ fn execute(
     id: u64,
     artifact: &str,
     version: &str,
-    parameters: Value,
+    parameters: &Value,
 ) -> Value {
     json!({"version":1,"id":id,"operation":{
         "type":"execute","worker":WORKER,"entrypoint":"count_words",
@@ -58,15 +58,15 @@ fn exact_binding_returns_count_and_retires()
             "type":"start","worker":WORKER,"profile":"signalprobe",
             "resources":{"cpu_millis":1000,"memory_bytes":1048576,"gpu_millis":0,"vram_bytes":0}
         }}),
-        execute(2, ARTIFACT, "7.2.1", json!({})),
+        execute(2, ARTIFACT, "7.2.1", &json!({})),
         json!({"version":1,"id":3,"operation":{"type":"load","worker":WORKER,"model":"no-model"}}),
-        execute(4, PUBLICATION, "7.2.1", json!({})),
-        execute(5, ARTIFACT, "7.2.0", json!({})),
-        execute(6, ARTIFACT, "7.2.1", json!({"privilege":"write"})),
-        execute(7, ARTIFACT, "7.2.1", json!({})),
+        execute(4, PUBLICATION, "7.2.1", &json!({})),
+        execute(5, ARTIFACT, "7.2.0", &json!({})),
+        execute(6, ARTIFACT, "7.2.1", &json!({"privilege":"write"})),
+        execute(7, ARTIFACT, "7.2.1", &json!({})),
         json!({"version":1,"id":8,"operation":{"type":"destroy","worker":WORKER}}),
         json!({"version":1,"id":9,"operation":{"type":"status","worker":WORKER}}),
-        execute(10, ARTIFACT, "7.2.1", json!({})),
+        execute(10, ARTIFACT, "7.2.1", &json!({})),
     ];
     let mut input = Vec::new();
     for request in &requests {
@@ -74,7 +74,7 @@ fn exact_binding_returns_count_and_retires()
         input.push(b'\n');
     }
     let mut output = Vec::new();
-    serve(Cursor::new(input), &mut output, configuration()?)?;
+    serve(Cursor::new(input), &mut output, &configuration()?)?;
     let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
         .into_iter()
         .collect::<Result<_, _>>()?;
@@ -109,7 +109,9 @@ fn exact_binding_returns_count_and_retires()
 fn rejects_unterminated_frames_without_a_response()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut output = Vec::new();
-    assert!(serve(Cursor::new(b"{}"), &mut output, configuration()?).is_err());
+    assert!(
+        serve(Cursor::new(b"{}"), &mut output, &configuration()?).is_err()
+    );
     assert!(output.is_empty());
     Ok(())
 }
