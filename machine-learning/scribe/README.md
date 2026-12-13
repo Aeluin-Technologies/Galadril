@@ -226,6 +226,22 @@ each object to 32 ASCII identifier keys. Schema references and arbitrary
 keywords are unsupported. Compatible OpenAI Responses models receive a
 strict native schema. Other providers receive the preference as instructions.
 Clients must independently validate values, evidence membership and permissions.
+
+The optional OpenAI model setting `reserve_structured_output` defaults to
+false. It requires declared support for medium and low reasoning. On the
+reserved final synthesis turn of a structured research run, after at least
+one prior request, it changes medium effort to low. This trades deliberation
+for answer space inside the same output allowance. It does not change the
+model, total tokens, request count, cost ceiling or timeout. Evaluate factual
+and legal quality separately before enabling it for a deployment.
+
+An independent per-model option, `structured_synthesis_tokens`, can allocate
+512 to 16,384 tokens to a reserved structured answer. It defaults to the
+ordinary per-call limit. It only applies to research after a prior model
+request and requires a finite total budget. The planner reserves this
+allowance while researching and then caps it at the projected balance.
+It cannot expand the total run budget.
+
 A shape cannot request additional tools or authorize a write. In registered
 execution contexts the caller handles rendering for this format.
 

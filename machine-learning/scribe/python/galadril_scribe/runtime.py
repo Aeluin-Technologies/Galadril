@@ -2460,6 +2460,16 @@ class Runtime:
                                 coordination,
                                 facts.check if facts is not None else None,
                                 output=output_contract,
+                                synthesis_limit=self.settings.models[
+                                    alias
+                                ].structured_synthesis_tokens
+                                if request.execution_mode == "research"
+                                else None,
+                                reserve_structured_output=request.execution_mode
+                                == "research"
+                                and self.settings.models[
+                                    alias
+                                ].reserve_structured_output,
                             ),
                             *persistence,
                             *conversation_capabilities,

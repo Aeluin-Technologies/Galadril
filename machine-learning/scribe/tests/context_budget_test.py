@@ -82,6 +82,35 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(str(grouped).count("x" * 1500), 1)
         self.assertIn("identical_hit_of", str(grouped))
 
+    def test_extra_output_is_drawn_only_from_remaining_synthesis_budget(
+        self,
+    ) -> None:
+        for left in (1000, 4000, 8192, 12500, 20000, 75000):
+            for calls in (1, 2, 12):
+                plan = Forecast.plan(
+                    limit=250000,
+                    spent=250000 - 50000 - left,
+                    incoming=50000,
+                    maximum=8192,
+                    calls=calls,
+                    synthesis_limit=16384,
+                )
+                self.assertLessEqual(plan.output + plan.reserved, left)
+                self.assertEqual(
+                    plan.output,
+                    min(left, 16384)
+                    if plan.final
+                    else min(8192, left - plan.reserved),
+                )
+                if not plan.final:
+                    self.assertGreaterEqual(plan.reserved, 50000 + 16384)
+        self.assertEqual(
+            Forecast.plan(
+                limit=250000, spent=0, incoming=50000, maximum=8192, calls=1
+            ).output,
+            8192,
+        )
+
     def test_partial_overlap_preserves_new_sources(self) -> None:
         hit = {
             "text": "x" * 1500,

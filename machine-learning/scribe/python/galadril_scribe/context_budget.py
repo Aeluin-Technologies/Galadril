@@ -60,12 +60,20 @@ class Forecast:
 
     @classmethod
     def plan(
-        cls, *, limit: int, spent: int, incoming: int, maximum: int, calls: int
+        cls,
+        *,
+        limit: int,
+        spent: int,
+        incoming: int,
+        maximum: int,
+        calls: int,
+        synthesis_limit: int | None = None,
     ) -> Forecast:
         available = limit - spent - incoming
         if calls < 1 or available < min(maximum, 512):
             raise UsageLimitExceeded("Insufficient budget for the next answer")
-        closing = incoming + maximum + max(512, incoming // 5)
+        writing = synthesis_limit if synthesis_limit is not None else maximum
+        closing = incoming + writing + max(512, incoming // 5)
         verification = incoming + min(maximum, 1536)
         final = calls == 1 or available < closing + min(1024, maximum)
         reserve = 0 if final else closing
@@ -77,7 +85,7 @@ class Forecast:
             reserve += verification
         return cls(
             final,
-            min(maximum, available - reserve),
+            min(writing if final else maximum, available - reserve),
             reserve,
             not final and reserve == closing,
         )
@@ -365,6 +373,8 @@ class ContextBudget(AbstractCapability[Dependencies]):
     skills: tuple[str, ...] = ()
     recheck: Callable[[Dependencies], Awaitable[None]] | None = None
     output: OutputObjectDefinition | None = None
+    reserve_structured_output: bool = False
+    synthesis_limit: int | None = None
     cache_key: str = field(
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
@@ -414,7 +424,13 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
         maximum = settings.get("max_tokens", 4096)
         usage = ctx.usage
+        structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
+            synthesis_limit=self.synthesis_limit
+            if structured
+            and usage.requests > 0
+            and limits.total_tokens_limit is not None
+            else None,
             limit=limits.total_tokens_limit
             if limits.total_tokens_limit is not None
             else 2**53,
@@ -428,12 +444,21 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
             - usage.requests,
         )
-        structured = self.output is not None and parameters.allow_text_output
         if plan.final and structured:
             context = _synthesis(
                 replace(context, model_settings=settings), plan.output
             )
             settings = {**(context.model_settings or {})}
+            if (
+                self.reserve_structured_output
+                and isinstance(ctx.model, OpenAIResponsesModel)
+                and usage.requests > 0
+                and settings.get("openai_reasoning_effort") == "medium"
+            ):
+                settings.update(
+                    OpenAIResponsesModelSettings(openai_reasoning_effort="low")
+                )
+                logger.info("scribe.context.reservation", reduced=1)
             parameters = context.model_request_parameters
             components = Components.measure(context, self.skills)
         logger.info(
@@ -450,7 +475,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
             output=plan.output,
             closing=int(plan.final),
         )
-        if plan.output < maximum:
+        if plan.output != maximum:
             settings["max_tokens"] = plan.output
         if plan.review:
             parameters = replace(

@@ -363,6 +363,10 @@ class ModelConfig(BaseModel):
     api_key: SecretStr | None = Field(default=None, min_length=1)
     reasoning_efforts: tuple[ReasoningEffort, ...] = ()
     default_reasoning_effort: ReasoningEffort | None = None
+    reserve_structured_output: bool = Field(default=False, strict=True)
+    structured_synthesis_tokens: int | None = Field(
+        default=None, ge=512, le=16384, strict=True
+    )
 
     @model_validator(mode="after")
     def provider_configuration(self) -> "ModelConfig":
@@ -387,6 +391,13 @@ class ModelConfig(BaseModel):
                 or url.fragment
             ):
                 raise ValueError("Invalid vLLM endpoint")
+        if self.reserve_structured_output and (
+            self.provider != "openai"
+            or not {"medium", "low"}.issubset(self.reasoning_efforts)
+        ):
+            raise ValueError(
+                "Structured output reservation requires medium and low reasoning"
+            )
         if len(set(self.reasoning_efforts)) != len(self.reasoning_efforts):
             raise ValueError("Reasoning efforts must be unique")
         if (

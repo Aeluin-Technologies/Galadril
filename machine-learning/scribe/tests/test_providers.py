@@ -668,7 +668,17 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
         )
 
     configured = Settings.model_validate(
-        configuration("cloud").model_dump() | {"research_model_requests": 2}
+        configuration("cloud").model_dump()
+        | {
+            "research_model_requests": 2,
+            "models": {
+                "cloud": {
+                    **configuration("cloud").models["cloud"].model_dump(),
+                    "structured_synthesis_tokens": 16384,
+                    "reserve_structured_output": True,
+                }
+            },
+        }
     )
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(transport)) as outbound,
@@ -703,6 +713,12 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
     assert len(bodies) == 4
     first, last, other, _ = bodies
     assert first["tools"]
+    assert (
+        _JSON_OBJECT.validate_python(first["reasoning"])["effort"] == "medium"
+    )
+    assert _JSON_OBJECT.validate_python(last["reasoning"])["effort"] == "low"
+    assert first["max_output_tokens"] == configured.max_output_tokens
+    assert last["max_output_tokens"] == 16384
     assert not last.get("tools")
     history = _JSON_OBJECTS.validate_python(last["input"])
     assert not any(row.get("type") == "reasoning" for row in history)
@@ -726,6 +742,23 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
         assert _JSON_OBJECT.validate_python(spec["schema"])["required"] == [
             "answer"
         ]
+
+
+def test_output_reservation_requires_explicit_effort_support() -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate(
+            configuration("cloud").model_dump()
+            | {
+                "models": {
+                    "cloud": {
+                        "provider": "openai",
+                        "model": "small",
+                        "reasoning_efforts": ["medium"],
+                        "reserve_structured_output": True,
+                    }
+                }
+            }
+        )
 
 
 def inference_response(
