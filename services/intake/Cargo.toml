@@ -34,3 +34,6 @@ mimalloc = { workspace = true }
 [dev-dependencies]
 mockall = "0.15"
 opentelemetry_sdk = "0.32"
+
+[lints]
+workspace = true

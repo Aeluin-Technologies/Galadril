@@ -8,6 +8,7 @@ exports_files([
     "VERSION.txt",
     "CODEOWNERS",
     "rustfmt.toml",
+    "clippy.toml",
 ])
 
 # gazelle:exclude .venv

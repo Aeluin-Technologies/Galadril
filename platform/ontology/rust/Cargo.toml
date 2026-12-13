@@ -72,9 +72,6 @@ required-features = ["parser", "remote"]
 name = "export"
 required-features = ["parser", "export"]
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
-
 [[test]]
 name = "ifc"
 required-features = ["authorization"]
@@ -82,3 +79,6 @@ required-features = ["authorization"]
 [[test]]
 name = "ifc_security"
 required-features = ["parser", "export"]
+
+[lints]
+workspace = true

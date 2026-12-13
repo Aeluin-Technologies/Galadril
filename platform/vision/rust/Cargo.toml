@@ -33,3 +33,6 @@ vision-orchestration = { path = "../orchestration" }
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
+
+[lints]
+workspace = true

@@ -48,3 +48,6 @@ tectonic_status_base = { version = "0.2", optional = true }
 [dev-dependencies]
 testcontainers = "0.27"
 tokio-stream = { version = "0.1", features = ["net"] }
+
+[lints]
+workspace = true

@@ -16,3 +16,6 @@ tracing = "0.1"
 tracing-log = "0.2"
 tracing-opentelemetry = "0.33"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
+
+[lints]
+workspace = true
