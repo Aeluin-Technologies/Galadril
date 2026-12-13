@@ -1366,6 +1366,12 @@ def test_sealed_review_uses_registered_metadata_for_any_plugin() -> None:
     team = TeamDefinition(
         id="user.team.fixture", name="Review", agents=(member,)
     )
+    assert (
+        registry.writing_instructions(
+            team, CapabilityCatalog(capabilities=(capability,)), "fixture.case"
+        )
+        == ()
+    )
     registry.validate(
         None,
         (),

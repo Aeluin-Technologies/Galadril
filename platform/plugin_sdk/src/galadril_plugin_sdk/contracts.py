@@ -365,5 +365,8 @@ class PluginManifest(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class PackagedSkill:
+    """Full deferred material and optional primary text for coordinated writing."""
+
     capability: Capability
     instructions: str
+    primary: str | None = None

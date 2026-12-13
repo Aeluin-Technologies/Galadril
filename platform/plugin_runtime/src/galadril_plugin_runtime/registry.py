@@ -876,7 +876,13 @@ class PluginRegistry:
                     or len(instructions.encode()) > 32768
                 ):
                     raise ValueError("Packaged Skill exceeds limit or is empty")
-                result.append(PackagedSkill(capability, instructions))
+                result.append(
+                    PackagedSkill(
+                        capability,
+                        instructions,
+                        parts[0] if binding.skill_references else None,
+                    )
+                )
         return tuple(result)
 
     def mcp_provider(

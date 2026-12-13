@@ -29,6 +29,7 @@ from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_scribe.contracts import Settings
 from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.teams import AgentDefinition, TeamDefinition
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import execute_bound_step
 
@@ -100,6 +101,17 @@ async def main():
         assert judicial_skills == {"contentieux_judiciaire.skill.judiciaire", "contentieux_judiciaire.skill.penal"}
         assert not any(item.capability.plugin_id == "law" for item in registry.skills())
         assert len(law_skills) == 10
+        prefix = "recours_contentieux_administratif."
+        team = TeamDefinition(id="user.team.chat",name="Draft",agents=tuple(
+            AgentDefinition(id=role,mission="Review",skill_ids=(prefix+"skill."+role,))
+            for role in ("redaction","jurisprudence")
+        ))
+        context = prefix + "administratif"
+        writer, researcher = runtime.teams.writing_instructions(team,runtime.capabilities,context)
+        assert "Rédaction contentieuse" in writer and "Rechercher les décisions pertinentes" in researcher
+        assert "Composer avec recoursadmin.cls" not in writer
+        assert "Composer avec recoursadmin.cls" in runtime.teams.instructions(team.agents[0].skill_ids,runtime.capabilities,context)
+        assert len(writer)+len(researcher)<10000
         assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "recours_contentieux_administratif"} == law_skills
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)),base_url="http://scribe") as api:
             catalog = await api.get("/pipeline-capabilities")

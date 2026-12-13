@@ -61,6 +61,7 @@ class WorkflowSkill(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     capability: Capability
     instructions: str = Field(min_length=1, max_length=32768)
+    primary: str | None = None
 
     @model_validator(mode="after")
     def bound_workflow(self) -> WorkflowSkill:
@@ -71,7 +72,14 @@ class WorkflowSkill(BaseModel):
         ):
             raise ValueError("Workflow requires a registered Scribe Skill")
         if (
-            not self.instructions.strip()
+            (
+                self.primary is not None
+                and (
+                    not self.primary.strip()
+                    or not self.instructions.startswith(self.primary + "\n\n")
+                )
+            )
+            or not self.instructions.strip()
             or len(self.instructions.encode()) > 32768
         ):
             raise ValueError("Workflow instructions exceed limit or are empty")
@@ -256,7 +264,10 @@ class TeamRegistry:
             for identifier in member.skill_ids
         )
         return tuple(
-            self.instructions((key,), catalog, context) for key in identifiers
+            self.instructions(
+                (key,), catalog, context, include_references=False
+            )
+            for key in identifiers
         )
 
     def orchestrator_instructions(
@@ -292,8 +303,10 @@ class TeamRegistry:
         identifiers: tuple[str, ...],
         catalog: CapabilityCatalog,
         context: str | None,
+        *,
+        include_references: bool = True,
     ) -> str:
-        """Eagerly load mandatory child skills before the first model request."""
+        """Resolve allowed primary instructions or complete specialist references."""
         if any(
             identifier not in self._skills
             or not catalog.execution_allowed(identifier, context)
@@ -301,5 +314,9 @@ class TeamRegistry:
         ):
             raise ValueError("Delegated skill unavailable in this context")
         return "\n\n".join(
-            self._skills[identifier].instructions for identifier in identifiers
+            skill.instructions
+            if include_references or skill.primary is None
+            else skill.primary
+            for identifier in identifiers
+            for skill in (self._skills[identifier],)
         )

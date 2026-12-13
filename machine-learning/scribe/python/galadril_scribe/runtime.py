@@ -1087,7 +1087,9 @@ class Runtime:
             *skills,
             *(
                 WorkflowSkill(
-                    capability=item.capability, instructions=item.instructions
+                    capability=item.capability,
+                    instructions=item.instructions,
+                    primary=item.primary,
                 )
                 for item in plugin_skills
                 if item.capability.id in available_plugin_ids
@@ -2338,12 +2340,13 @@ class Runtime:
                             ),
                         )
                     )
-                    if coordination:
-                        writing_mission += "\n" + "\n".join(coordination)
                     if request.execution_mode == "research":
                         writing_mission += "\nBatch independent read-only lookups in the same turn. Preserve opposing evidence. Verify sources before writing. Use tool search for deferred schemas."
                     if resumed is not None:
                         writing_mission = resumed.mission
+                    checkpoint_mission = writing_mission
+                    if coordination:
+                        writing_mission += "\n" + "\n".join(coordination)
                     orchestrator_tools.append(
                         memory_capability.toolset(request_checkpoint)
                     )
@@ -2377,7 +2380,7 @@ class Runtime:
                             elapsed_seconds=accounting.elapsed_seconds(),
                             safe=safe,
                             cost_usd=usage.cost,
-                            mission=writing_mission,
+                            mission=checkpoint_mission,
                             team_reports=saved_reports,
                             team_report_ids=saved_report_ids,
                             web_closed=deps.web_budget.closed,
