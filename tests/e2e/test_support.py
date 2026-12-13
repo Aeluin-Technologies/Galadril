@@ -2906,6 +2906,49 @@ def test_embedding_profiles_are_approved_only_for_the_fixture_tenant() -> None:
     )
 
 
+def test_local_model_health_matches_the_inference_endpoint() -> None:
+    """The stock image probes port 8080 while the Compose service listens on 8000."""
+    overlay = E2E_COMPOSE.with_name("local-inference.yaml").read_text()
+    assert '"--port", "8000"' in overlay
+    assert "http://chat-model:8000/v1" in overlay
+    assert "http://127.0.0.1:8000/health" in overlay
+
+
+def test_local_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
+    """Only the disposable local model profile can accept the synthetic Legal compartment."""
+    revisions: list[object] = []
+    for local in (False, True, False):
+        with tarfile.open(
+            fileobj=io.BytesIO(configuration_archive(local_inference=local))
+        ) as archive:
+            embeddings = archive.extractfile(
+                "application/embedding-profiles.json"
+            )
+            assert embeddings is not None
+            profile_rows = _json_object(embeddings.read(), "profile catalog")[
+                "tenants"
+            ]
+            assert [
+                require_mapping(row, "tenant")["tenant_id"]
+                for row in require_sequence(profile_rows, "tenants")
+            ] == (
+                ["debug_tenant", "isolated_e2e_tenant"]
+                if local
+                else ["debug_tenant"]
+            )
+            source = archive.extractfile("application/gol-authorities.json")
+            assert source is not None
+            profile = _json_object(source.read(), "host")
+            sink = require_mapping(
+                require_mapping(profile["sinks"], "sinks")["llm"], "sink"
+            )
+            assert sink["compartments"] == (["Legal"] if local else [])
+            assert sink["kind"] == ("Internal" if local else "External")
+            assert sink["clearance"] == ("Restricted" if local else "Internal")
+            revisions.append(profile["revision"])
+    assert revisions[0] == revisions[2] != revisions[1]
+
+
 def test_configuration_catalog_is_scoped_to_one_scenario() -> None:
     """A distinct approval must not affect a subsequent test's default catalog."""
     custom = b'{"capabilities":[]}'
@@ -2940,6 +2983,10 @@ def test_gol_package_profiles_match_their_deployed_authority(
     )
     for field in ("module_owners", "module_floors", "target_floors"):
         assert host[field] == authority[field], field
+    floors = require_mapping(host["module_floors"], "floors")
+    mailbox = require_mapping(floors["communication.mail"], "mail aggregate")
+    assert mailbox["classification"] == "Confidential"
+    assert mailbox["compartments"] == ["Mailbox"]
 
 
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
@@ -3086,7 +3133,9 @@ def test_environment_tears_down_after_startup_failure(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
+        local_weights: Path | None,
     ) -> None:
+        assert local_weights is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 
@@ -3135,7 +3184,9 @@ def test_environment_preserves_failure_when_teardown_fails(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
+        local_weights: Path | None,
     ) -> None:
+        assert local_weights is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 

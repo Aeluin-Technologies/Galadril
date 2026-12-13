@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -27,7 +28,12 @@ from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
 from assertions import is_json_object, iter_json_objects, require_mapping
-from embedding_fixture import replay_profiles
+from embedding_fixture import (
+    CHAT_DIGEST,
+    LOCAL_DIGEST,
+    local_profile,
+    replay_profiles,
+)
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
     ATTR_ERROR_OCCURRENCE_ID,
@@ -339,9 +345,43 @@ def _add_archive_file(
     archive.addfile(metadata, io.BytesIO(content))
 
 
+def _local_authority(source: bytes) -> bytes:
+    """Bind the on-device synthetic legal test to a dedicated host revision.
+
+    Clearance is necessary but insufficient. The instance's complete transfer
+    checks, manifest allowlist and explicit per-revision consent still apply.
+    Mailbox is deliberately absent. No deployed or replay configuration changes.
+    """
+    host = require_mapping(_JSON.validate_json(source), "authority")
+    sinks = require_mapping(host["sinks"], "sinks")
+    local = {
+        "kind": "Internal",
+        "clearance": "Restricted",
+        "compartments": ["Legal"],
+        "purposes": ["extraction"],
+    }
+    revision = hashlib.sha256(
+        source + json.dumps(local, sort_keys=True).encode()
+    ).digest()
+    return json.dumps(
+        {
+            **host,
+            "sinks": {**sinks, "llm": local},
+            "revision": {
+                "version": {
+                    "name": "galadril.gol.e2e_local",
+                    "version": "1.0.0",
+                },
+                "sha256": list(revision),
+            },
+        }
+    ).encode()
+
+
 def configuration_archive(
     *,
     streaming: bool = True,
+    local_inference: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
 ) -> bytes:
@@ -383,11 +423,16 @@ def configuration_archive(
                 )
                 + relative_path,
             )
-        _add_archive_file(
-            archive,
-            runfile("tests/e2e/fixtures/gol-authorities.json"),
-            "application/gol-authorities.json",
-        )
+        authority = runfile("tests/e2e/fixtures/gol-authorities.json")
+        if local_inference:
+            profile = _local_authority(authority.read_bytes())
+            metadata = tarfile.TarInfo("application/gol-authorities.json")
+            metadata.size = len(profile)
+            archive.addfile(metadata, io.BytesIO(profile))
+        else:
+            _add_archive_file(
+                archive, authority, "application/gol-authorities.json"
+            )
         if approved_catalog is None:
             approved_catalog = runfile(
                 "tests/e2e/fixtures/executable-capabilities.json"
@@ -400,12 +445,21 @@ def configuration_archive(
                 "version": 1,
                 "tenants": [
                     {
-                        "tenant_id": "debug_tenant",
+                        "tenant_id": tenant_id,
                         "profiles": [
                             profile.model_dump(mode="json")
-                            for profile in replay_profiles()
+                            for profile in (
+                                (local_profile(),)
+                                if local_inference
+                                else replay_profiles()
+                            )
                         ],
                     }
+                    for tenant_id in (
+                        ("debug_tenant", "isolated_e2e_tenant")
+                        if local_inference
+                        else ("debug_tenant",)
+                    )
                 ],
             }
         ).encode()
@@ -628,6 +682,7 @@ class ComposeEnvironment:
         "_environment",
         "_images",
         "_scribe_plugins",
+        "_local_weights",
     )
 
     def __init__(
@@ -635,7 +690,9 @@ class ComposeEnvironment:
         *,
         scribe_plugins: tuple[str, ...] = (),
         approved_catalog: bytes | None = None,
+        local_weights: Path | None = None,
     ) -> None:
+        self._local_weights = local_weights
         self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
@@ -684,9 +741,73 @@ class ComposeEnvironment:
             "KRATOS_CIPHER_SECRET": "01234567890123456789012345678901",
         }
 
+    def _mount_models(self, root: Path) -> None:
+        """Mount only two pinned files. The services never receive the operator directory."""
+        if (
+            "scribe" not in self._images
+            or root.is_symlink()
+            or not root.is_absolute()
+        ):
+            raise ValueError(
+                "Local qualification requires an absolute weights directory and Scribe"
+            )
+        for variable, name, digest in (
+            ("E2E_LOCAL_CHAT", "Qwen3-4B.gguf", CHAT_DIGEST),
+            (
+                "E2E_LOCAL_ENCODER",
+                "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                LOCAL_DIGEST,
+            ),
+        ):
+            path = root / name
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Missing local model")
+            with path.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != digest:
+                    raise ValueError("Unverified model weights")
+            self._environment[variable] = str(path.resolve(strict=True))
+        privacy = Path(os.environ["GALADRIL_LOCAL_REDACTION"])
+        if (
+            not privacy.is_absolute()
+            or privacy.is_symlink()
+            or not privacy.is_dir()
+        ):
+            raise ValueError("Invalid local redaction directory")
+        expected = {
+            "config.json": "bcffcd343dc5efa5ef2d5a58d2b405eed108f01cc45b48d0a907b333ec41801f",
+            "gliner_config.json": "e348cb99a3fc0990a329723d46b5595e5cc9702e19cb9771bc6bab5442bd2db9",
+            "model.safetensors": "2100142f31627531497850659dcb3821c99d5e71c08a8e01a98e4b11ef32a199",
+            "spm.model": "13c8d666d62a7bc4ac8f040aab68e942c861f93303156cc28f5c7e885d86d6e3",
+            "tokenizer_config.json": "3f3978e0c036f2c2588cac34a6047cbb0af0b0dc1814254e291028529805496d",
+        }
+        if {path.name for path in privacy.iterdir()} != set(expected):
+            raise ValueError("Unexpected redaction file")
+        for name, fingerprint in expected.items():
+            path = privacy / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Invalid redaction file")
+            with path.open("rb") as source:
+                if (
+                    hashlib.file_digest(source, "sha256").hexdigest()
+                    != fingerprint
+                ):
+                    raise ValueError("Unverified redaction model")
+        self._environment["E2E_LOCAL_REDACTION"] = str(
+            privacy.resolve(strict=True)
+        )
+        self._command = (
+            *self._command,
+            "--file",
+            str(runfile("tests/e2e/environment/local-inference.yaml")),
+        )
+
     async def load_images(self) -> None:
         """Loads the application images and bounded inference protocol fixture."""
+        if self._local_weights is not None:
+            await asyncio.to_thread(self._mount_models, self._local_weights)
         for service in self._images:
+            if service == "chat_model" and self._local_weights is not None:
+                continue
             target = f"tests/e2e/load_{service}.sh"
             timeout_seconds = 1200.0 if service.startswith("vision") else 600.0
             started = monotonic()
@@ -737,6 +858,7 @@ class ComposeEnvironment:
                     for service in ("vision_postgres_admin", "intake")
                 ),
                 scribe_plugins=self._scribe_plugins,
+                local_inference=self._local_weights is not None,
                 approved_catalog=self._approved_catalog,
             ),
         )
@@ -942,6 +1064,70 @@ class ComposeEnvironment:
             input_bytes=json.dumps(context).encode(),
             timeout_seconds=60,
         )
+
+    async def inference_resources(self) -> dict[str, dict[str, str]]:
+        """Report per-service Docker samples at the measurement boundary, without identifiers."""
+        if self._local_weights is None:
+            raise ValueError("A fixture cannot report local resources")
+        services = ("chat-model", "scribe", "gateway", "registry")
+        containers = await self.cpu_vision_container_ids(services)
+        results: dict[str, dict[str, str]] = {}
+        for service, container in zip(services, containers, strict=True):
+            raw = await _run(
+                (
+                    "docker",
+                    "stats",
+                    "--no-stream",
+                    "--format",
+                    "{{.CPUPerc}}|{{.MemUsage}}|{{.PIDs}}",
+                    container,
+                ),
+                timeout_seconds=15,
+            )
+            cpu, memory, tasks = raw.strip().split("|")
+            if (
+                not cpu.endswith("%")
+                or "/" not in memory
+                or not tasks.isdecimal()
+            ):
+                raise ValueError("Missing runtime resource counters")
+            results[service] = {"cpu": cpu, "memory": memory, "tasks": tasks}
+        return results
+
+    async def inference_counters(self) -> dict[str, float]:
+        """Sample the isolated llama.cpp server without publishing a host port."""
+        if self._local_weights is None:
+            raise ValueError("A fixture cannot report live usage")
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "studio",
+                "/nodejs/bin/node",
+                "-e",
+                "fetch('http://chat-model:8000/metrics',{redirect:'error'}).then(async r=>{if(!r.ok)throw Error();console.log(await r.text())}).catch(()=>process.exit(1))",
+            ),
+            environment=self._environment,
+            timeout_seconds=15,
+        )
+        expected = {
+            "prompt_tokens_total",
+            "tokens_predicted_total",
+            "prompt_seconds_total",
+            "tokens_predicted_seconds_total",
+        }
+        counters: dict[str, float] = {}
+        for line in output.splitlines():
+            name, _, value = line.partition(" ")
+            key = name.removeprefix("llamacpp:")
+            if name.startswith("llamacpp:") and key in expected:
+                counters[key] = float(value)
+        if set(counters) != expected or any(
+            not 0 <= value < 1e12 for value in counters.values()
+        ):
+            raise ValueError("Missing or invalid inference measurements")
+        return counters
 
     async def identity_request(
         self, url: str, body: Mapping[str, object] | None, method: str
@@ -1658,10 +1844,13 @@ async def pipeline_environment(
     *,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
+    local_weights: Path | None = None,
 ) -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
     environment = ComposeEnvironment(
-        scribe_plugins=scribe_plugins, approved_catalog=approved_catalog
+        scribe_plugins=scribe_plugins,
+        approved_catalog=approved_catalog,
+        local_weights=local_weights,
     )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None

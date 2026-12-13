@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { frame, operation, record, stringField } from "./wire.ts";
+import { cookies, frame, operation, record, stringField } from "./wire.ts";
 
 await test("GraphQL fixtures require query text and object variables", () => {
   assert.deepEqual(operation({ query: "query { value }" }), {
@@ -33,4 +33,18 @@ await test("subscription frames require identifiers only when subscribing", () =
     },
   );
   assert.throws(() => frame('{"type":"subscribe"}'), /string/);
+});
+
+await test("Browser authentication rejects malformed cookies", () => {
+  const valid = {
+    name: "test",
+    value: "synthetic",
+    url: "https://127.0.0.1:18080",
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+  };
+  assert.deepEqual(cookies([valid]), [valid]);
+  assert.throws(() => cookies([{ ...valid, sameSite: "None" }]), /cookie/);
+  assert.throws(() => cookies([{ ...valid, secure: "true" }]), /cookie/);
 });

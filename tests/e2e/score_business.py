@@ -1,0 +1,288 @@
+"""Offline, aggregate-only judge. Do not include this module in the live test."""
+
+import hashlib
+import json
+import re
+import sys
+import zipfile
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TypeIs
+
+from business_metrics import Scores, score
+
+_FILES = {
+    "answer.json",
+    "generation.json",
+    "search.json",
+    "submission.json",
+    "instances.json",
+    "pleading.json",
+}
+
+
+def _mapping(value: object) -> TypeIs[dict[str, object]]:
+    return isinstance(value, dict)
+
+
+def _array(value: object) -> TypeIs[list[object]]:
+    return isinstance(value, list)
+
+
+def _load(
+    raw: bytes | str, decode: Callable[[bytes | str], object] = json.loads
+) -> object:
+    return decode(raw)
+
+
+def _record(value: object) -> dict[str, object]:
+    if not _mapping(value):
+        raise ValueError("Invalid record")
+    return value
+
+
+def _rows(value: object) -> list[dict[str, object]]:
+    if not _array(value):
+        raise ValueError("Invalid list")
+    return [_record(v) for v in value]
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Missing value")
+    return value
+
+
+def _keys(value: object) -> tuple[str, ...]:
+    if not _array(value):
+        raise ValueError("Expected a ranked list")
+    result = tuple(map(_text, value))
+    if len(set(result)) != len(result) or not all(
+        re.fullmatch("[0-9a-f]{64}", v) for v in result
+    ):
+        raise ValueError("Invalid evidence key")
+    return result
+
+
+@dataclass(frozen=True)
+class Judgments:
+    """Thresholds are chosen by the evaluator before opening the correction archive."""
+
+    relevant: set[str]
+    critical: set[str]
+    dates: dict[str, str]
+
+    @classmethod
+    def load(cls, archive: Path, positive: int, critical: int) -> "Judgments":
+        if not 0 < positive <= critical:
+            raise ValueError("Invalid cutoff")
+        with zipfile.ZipFile(archive) as source:
+            (entry,) = (
+                item
+                for item in source.infolist()
+                if item.filename.endswith(".json")
+            )
+            if entry.file_size > 16_000_000:
+                raise ValueError("Oversized reference")
+            labels = _rows(_record(_load(source.read(entry)))["qrels"])
+        grades: dict[str, int] = {}
+        dates: dict[str, str] = {}
+        for item in labels:
+            key = hashlib.sha256(_text(item["message_id"]).encode()).hexdigest()
+            grade = item["grade"]
+            if type(grade) is not int or key in grades:
+                raise ValueError("Bad judgment")
+            grades[key] = grade
+            if item.get("date"):
+                dates[key] = _text(item["date"])[:10]
+        return cls(
+            {k for k, g in grades.items() if g >= positive},
+            {k for k, g in grades.items() if g >= critical},
+            dates,
+        )
+
+
+@dataclass(frozen=True)
+class Report:
+    scores: Scores
+    dated_sources: int
+    cited_sources: int
+    selected: int
+    admitted: int
+    retrieval: list[dict[str, object]]
+    usage: dict[str, object]
+    resources_after_generation: object
+    tool_attempts: object
+    remote_model_fees: object
+    infrastructure_cost: object
+    generation_ms: object
+    ingestion_ms: object
+
+
+def _read(path: Path) -> bytes:
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_size > 8_000_000
+    ):
+        raise ValueError("Invalid artifact")
+    return path.read_bytes()
+
+
+def sealed(folder: Path) -> dict[str, object]:
+    """Require the original live response and the completed revocation checkpoint."""
+    if folder.is_symlink() or (folder / "failure.json").exists():
+        raise ValueError("Unexpected trial link")
+    seal = _record(_load(_read(folder / "journey.json")))
+    hashes = _record(seal["artifacts"])
+    pdf = _read(folder / "requete.pdf")
+    if not pdf.startswith(b"%PDF-") or hashlib.sha256(
+        pdf
+    ).hexdigest() != seal.get("pdf_sha256"):
+        raise ValueError("Missing or altered pleading")
+    if (
+        set(hashes) != _FILES
+        or seal["reopened"] is not True
+        or seal["model_access_revoked"] is not True
+    ):
+        raise ValueError("Incomplete trial")
+    data: dict[str, object] = {}
+    for name in _FILES:
+        raw = _read(folder / name)
+        if hashlib.sha256(raw).hexdigest() != hashes[name]:
+            raise ValueError("Changed trial")
+        data[name] = _load(raw)
+    receipt = _record(data["generation.json"])
+    tokens = _record(receipt["usage"])["tokens_predicted_total"]
+    if (
+        type(tokens) not in (int, float)
+        or not isinstance(tokens, (int, float))
+        or not 0 < tokens < 1e12
+    ):
+        raise ValueError("No generation")
+    text = _text(data["answer.json"])
+    if (
+        receipt["model"] != "local"
+        or hashlib.sha256(text.encode()).hexdigest() != receipt["answer_sha256"]
+    ):
+        raise ValueError("Unexpected generation")
+    body = text.strip()
+    if body.startswith("```json\n") and body.endswith("\n```"):
+        body = body[8:-4]
+    if _load(body) != data["submission.json"]:
+        raise ValueError("Altered submission")
+    return data
+
+
+def evaluate_trial(folder: Path, reference: Judgments) -> Report:
+    """Measure dated evidence matches separately from the meaning of an event."""
+    data = sealed(folder)
+    search = _record(data["search.json"])
+    admitted = set(_keys(search["admitted"]))
+    if len(admitted) > 120 or len(admitted) != search["consulted"]:
+        raise ValueError("Unmetered retrieval")
+    submission = _record(data["submission.json"])
+    ranking = _keys(submission["ranking"])
+    if not ranking or not admitted.issuperset(ranking):
+        raise ValueError("Unseen evidence")
+    matches = total = 0
+    for event in _rows(submission["events"]):
+        keys = _keys(event["sources"])
+        if not keys or not set(ranking).issuperset(keys):
+            raise ValueError("Invalid event source")
+        total += len(keys)
+        matches += sum(
+            reference.dates.get(key) == event["date"] for key in keys
+        )
+    modes: list[dict[str, object]] = []
+    for row in _rows(search["modes"]):
+        candidates = _keys(row["ranking"])
+        if not admitted.issuperset(candidates):
+            raise ValueError("Invalid result scope")
+        modes.append(
+            {
+                "scores": asdict(
+                    score(candidates, reference.relevant, reference.critical)
+                ),
+                "requested_mode": row["requested_mode"],
+                "requested_eskg": row["requested_eskg"],
+                "engine": row["engine"],
+                "backend": row.get("backend"),
+                "profile": row.get("profile"),
+                "gol_scope": row["gol_scope"],
+                "warnings": row.get("warnings"),
+                "elapsed_ms": row["elapsed_ms"],
+                "graph_hits": row["graph_hits"],
+                "linked_hits": row["linked_hits"],
+            }
+        )
+    generation = _record(data["generation.json"])
+    return Report(
+        score(ranking, reference.relevant, reference.critical),
+        matches,
+        total,
+        len(ranking),
+        len(admitted),
+        modes,
+        _record(generation["usage"]),
+        generation.get("resources_after_generation"),
+        generation.get("tool_attempts"),
+        generation.get("remote_model_fees"),
+        generation.get("infrastructure_cost"),
+        generation.get("elapsed_ms"),
+        search.get("ingestion_ms"),
+    )
+
+
+def main() -> int:
+    """Read only fixed, read-only mounts from the separate grading container."""
+    trials = [Path("/runs") / f"trial-{i}" for i in range(1, 4)]
+    receipts = [_record(sealed(folder)["generation.json"]) for folder in trials]
+    identifiers = {_text(r["chat"]) for r in receipts}
+    missions = {_text(r["mission_sha256"]) for r in receipts}
+    if len(identifiers) != 3 or len(missions) != 1:
+        raise ValueError("Repeated trial or inconsistent mission")
+    reference = Judgments.load(
+        Path("/reference.zip"), int(sys.argv[1]), int(sys.argv[2])
+    )
+    reports = [evaluate_trial(folder, reference) for folder in trials]
+    expected = {
+        (mode, eskg, gol)
+        for mode in ("lexical", "semantic", "hybrid", "hipporag2")
+        for eskg in (True, False)
+        for gol in (True, False)
+    }
+    for report in reports:
+        if (
+            len(report.retrieval) != len(expected)
+            or {
+                (
+                    _text(row["requested_mode"]),
+                    row["requested_eskg"],
+                    row["gol_scope"],
+                )
+                for row in report.retrieval
+            }
+            != expected
+        ):
+            raise ValueError("Incomplete retrieval comparison")
+    print(
+        json.dumps(
+            {
+                "positive_grade": int(sys.argv[1]),
+                "critical_grade": int(sys.argv[2]),
+                "trials": [asdict(report) for report in reports],
+                "legal_review": "required",
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0 if all(report.scores.passed for report in reports) else 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception:
+        raise SystemExit("Invalid sealed trials or reference") from None

@@ -7,6 +7,49 @@ load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES", "DOCKER_TEST_EXEC_PROPERTIES")
 load(":pipeline_test.bzl", "pipeline_e2e_test", "vision_cpu_e2e_tests", "vision_kafka_smoke_tests")
 
+py_library(
+    name = "business_metrics",
+    srcs = ["business_metrics.py"],
+    imports = ["."],
+)
+
+py_library(
+    name = "business_mail",
+    testonly = True,
+    srcs = ["benchmark_mail.py", "business_submission.py", "evidence_budget.py", "valdorne_inputs.py"],
+    imports = ["."],
+    deps = ["//plugins:utils", "//plugins/tests:mail_fixture", "@pip//pydantic"],
+)
+
+py_library(
+    name = "business_retrieval",
+    testonly = True,
+    srcs = ["business_documents.py", "business_retrieval.py"],
+    imports = ["."],
+    deps = [
+        ":business_mail",
+        ":retrieval_benchmark",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//plugins:utils",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "business_benchmark_test",
+    srcs = ["test_business_benchmark.py", "score_business.py"],
+    main = "test_business_benchmark.py",
+    legacy_create_init = False,
+    deps = [
+        ":business_mail",
+        ":business_metrics",
+        ":business_retrieval",
+        ":retrieval_benchmark",
+        "//plugins:utils",
+        "//plugins/tests:mail_fixture",
+    ],
+)
+
 py_test(
     name = "official_memory_test",
     srcs = ["test_official_memory.py"],
@@ -83,6 +126,7 @@ py_test(
 py_library(
     name = "embedding_fixture",
     srcs = ["embedding_fixture.py"],
+    visibility = ["//tests/e2e:__subpackages__"],
     imports = ["."],
     deps = ["//platform/pipeline/src/galadril_pipeline"],
 )
@@ -93,7 +137,7 @@ py_library(
     imports = ["."],
     data = ["//tests/e2e/fixtures:retrieval_data"],
     visibility = ["//tests/e2e/fixtures:__pkg__"],
-    deps = [":embedding_fixture", "//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
+    deps = [":business_metrics", ":embedding_fixture", "//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic"],
 )
 
 py_test(
@@ -503,6 +547,7 @@ py_test(
     data = [
         "//:.bazelrc",
         ":compose_runtime_configuration",
+        "environment/local-inference.yaml",
         "BUILD.bazel",
         "pipeline_test.bzl",
         "//build:testing.bzl",
@@ -1083,6 +1128,54 @@ py_library(
         "//plugins:utils",
         "@pip//httpx",
         "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "business_journey",
+    testonly = True,
+    srcs = ["business_library.py", "business_persistence.py"],
+    imports = ["."],
+    deps = [
+        ":business_mail",
+        ":business_retrieval",
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":embedding_fixture",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_sdk",
+        "//plugins:recours_contentieux_administratif",
+        "//plugins:utils",
+        "@pip//pydantic",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "valdorne_test",
+    src = "test_valdorne.py",
+    scribe = True,
+    tags = ["manual", "benchmark", "no-remote-exec", "no-remote-cache"],
+    data = _PENGOLO_BROWSER_DATA + ["environment/local-inference.yaml", "dashboard/business.spec.ts"],
+    deps = [
+        ":e2e_browser",
+        ":business_journey",
+        "//tests/e2e/law_document:native_pleading",
+        ":business_mail",
+        ":business_retrieval",
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        ":pengolo_support",
+        "//platform/plugin_runtime:instances",
+        "//plugins:law",
+        "//plugins:recours_contentieux_administratif",
+        "//plugins:utils",
+        "@pip//httpx",
     ],
 )
 

@@ -11,6 +11,7 @@ import statistics
 from collections import Counter
 from pathlib import Path
 
+from business_metrics import recall_at as recall_at
 from embedding_fixture import replay_profiles
 from galadril_scribe.retrieval import Fact, Passage, fuse_ranks
 from galadril_scribe.retrieval_contracts import (
@@ -193,12 +194,6 @@ def load_benchmark(*, root: Path | None = None) -> Benchmark:
         ):
             raise ValueError("Recognition invented an evidence identity")
     return data
-
-
-def recall_at(ranked: list[str], relevant: set[str], k: int) -> float:
-    if not relevant or k < 1:
-        raise ValueError("Recall requires nonempty qrels and a positive cutoff")
-    return len(set(ranked[:k]) & relevant) / len(relevant)
 
 
 def cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:

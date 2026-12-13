@@ -1,0 +1,150 @@
+"""Blind lexical reference over authorized mail, optional OCR and message relations."""
+
+import hashlib
+import re
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from business_documents import DocumentIndex
+from evidence_budget import EvidenceBudget
+from galadril_plugins.utils.models import MailMessage
+from galadril_plugins.utils.search import normalize
+from galadril_scribe.retrieval import fuse_ranks
+from pydantic import BaseModel, ConfigDict, Field
+from retrieval_benchmark import bm25_rank
+
+_QUOTE = re.compile(
+    r"^(?:on .{1,512} wrote:|le .{1,512} a écrit\s*:|-{2,}\s*(?:original message|message d'origine|forwarded message)\s*-{2,})$",
+    re.I,
+)
+
+
+class _Receipt(BaseModel):
+    """Selected GraphQL fields for a Library checkpoint or publication."""
+
+    model_config = ConfigDict(
+        strict=True, extra="forbid", hide_input_in_errors=True
+    )
+    status: str
+    profile: str | None = Field(alias="profileId")
+    warnings: list[str]
+
+
+def complete_index(
+    metadata: Mapping[str, object], *, expected_space: str | None, private: bool
+) -> bool:
+    """Only final receipts may attest to a profile and privacy preprocessing."""
+    receipt = _Receipt.model_validate(metadata)
+    if receipt.status == "failed":
+        raise ValueError("Library indexing failed")
+    if receipt.status != "ready" or "enrichment_pending" in receipt.warnings:
+        return False
+    if private and "pseudonymized_text" not in receipt.warnings:
+        raise ValueError("Missing pseudonymization receipt")
+    if expected_space is not None and receipt.profile != expected_space:
+        raise ValueError("Unverified embedding space")
+    return True
+
+
+def original_text(body: str) -> str:
+    """Exclude reply blocks from evidence extraction without changing the original."""
+    lines: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if _QUOTE.fullmatch(stripped) or _QUOTE.fullmatch(stripped.strip("- ")):
+            break
+        if not stripped.startswith(">"):
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """Resolve evidence IDs only within this account and trial."""
+
+    key: str
+    message: MailMessage = field(repr=False)
+    digests: tuple[str, ...] = field(repr=False)
+
+
+@dataclass
+class MailIndex:
+    """One authorized corpus. No global document cache or unscoped thread traversal."""
+
+    messages: dict[str, Evidence] = field(repr=False)
+    documents: DocumentIndex = field(repr=False)
+
+    @classmethod
+    def create(
+        cls, rows: list[tuple[str, MailMessage]], documents: DocumentIndex
+    ) -> "MailIndex":
+        """Collapse equivalent occurrences and reject ambiguous Message-ID collisions."""
+        messages: dict[str, Evidence] = {}
+        for source, message in rows:
+            key = hashlib.sha256(message.message_id.encode()).hexdigest()
+            evidence = Evidence(key, message, documents.parts[source])
+            if previous := messages.get(key):
+                if (
+                    previous.digests != evidence.digests
+                    or previous.message.body != message.body
+                ):
+                    raise ValueError("Conflicting occurrences require review")
+            else:
+                messages[key] = evidence
+        return cls(messages, documents)
+
+    def search(
+        self,
+        query: str,
+        budget: EvidenceBudget,
+        *,
+        attachments: bool,
+        threads: bool,
+        limit: int = 50,
+    ) -> tuple[str, ...]:
+        """Run the existing BM25 reference with optional MIME text and thread fusion."""
+        if not 1 <= limit <= 120:
+            raise ValueError("Invalid consultation request")
+        return budget.admit(
+            self.rank(
+                query, attachments=attachments, threads=threads, limit=limit
+            )[:limit]
+        )
+
+    def rank(
+        self, query: str, *, attachments: bool, threads: bool, limit: int
+    ) -> list[str]:
+        """Compute internal candidates before metering the actual tool response."""
+        texts: dict[str, str] = {}
+        groups: dict[str, list[str]] = defaultdict(list)
+        for key, evidence in self.messages.items():
+            message = evidence.message
+            groups[message.thread_id or message.message_id].append(key)
+            fields = [
+                message.subject,
+                message.sender,
+                *message.recipients,
+                original_text(message.body),
+                *(part.name for part in message.attachments),
+            ]
+            if attachments:
+                fields.extend(
+                    unit.text
+                    for digest in evidence.digests
+                    for unit in self.documents.units[digest]
+                )
+            texts[key] = normalize("\n".join(fields))
+        ranked = bm25_rank(texts, normalize(query))
+        if threads:
+            related: dict[str, None] = {}
+            for key in ranked[:limit]:
+                record = self.messages[key].message
+                members = groups[record.thread_id or record.message_id]
+                if len(members) > 1:
+                    related.update(dict.fromkeys(sorted(members)))
+            ranked = [
+                key
+                for key, _ in fuse_ranks([ranked[:256], list(related)[:256]])
+            ]
+        return ranked

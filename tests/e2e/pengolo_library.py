@@ -7,6 +7,7 @@ from collections.abc import Mapping
 import httpx
 from assertions import require_mapping, require_sequence
 from clients import (
+    TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
     authenticated_token,
@@ -64,9 +65,10 @@ async def _mutation(
     value: Mapping[str, object],
     *,
     actor: str = UPLOADER_ID,
+    tenant: str = TENANT_ID,
 ) -> object:
     result = await gateway.execute(
-        authenticated_token(actor),
+        authenticated_token(actor, tenant_id=tenant),
         pengolo_mutation_document(field),
         {"input": value},
     )
@@ -80,9 +82,12 @@ async def execute_pengolo_object_mutation(
     value: Mapping[str, object],
     *,
     actor: str = UPLOADER_ID,
+    tenant: str = TENANT_ID,
 ) -> dict[str, object]:
     """Execute a Pengolo mutation with a required object response."""
-    return _object(await _mutation(gateway, field, value, actor=actor))
+    return _object(
+        await _mutation(gateway, field, value, actor=actor, tenant=tenant)
+    )
 
 
 async def _upload(
@@ -92,13 +97,15 @@ async def _upload(
     temporary: str | None = None,
     content: bytes = b"Confidential operational evidence for the authorized library.",
     name: str = "evidence.txt",
+    mime: str = "text/plain",
+    tenant: str = TENANT_ID,
 ) -> dict[str, object]:
     result = await execute_pengolo_object_mutation(
         gateway,
         "beginPengoloUpload",
         {
             "name": name,
-            "mime": "text/plain",
+            "mime": mime,
             "size": len(content),
             "checksum": base64.b64encode(
                 hashlib.sha256(content).digest()
@@ -106,6 +113,7 @@ async def _upload(
             "projectId": project,
             "temporarySession": temporary,
         },
+        tenant=tenant,
     )
     file = _object(result.get("file"))
     url = _text(result, "url")
@@ -125,7 +133,10 @@ async def _upload(
     ) as client:
         for header, value in (
             ("x-amz-meta-tenant", "another-tenant"),
-            ("content-type", "image/png"),
+            (
+                "content-type",
+                "image/png" if mime != "image/png" else "text/plain",
+            ),
             ("content-disposition", "attachment; filename=changed.txt"),
         ):
             altered = dict(headers)
@@ -136,7 +147,7 @@ async def _upload(
                 refused.status_code,
             )
         corrupt = await client.put(
-            url, content=b"x" * len(content), headers=headers
+            url, content=bytes([content[0] ^ 1]) + content[1:], headers=headers
         )
         assert corrupt.status_code in {400, 403}, (
             "Checksum must bind the actual bytes"
@@ -149,6 +160,7 @@ async def _upload(
         gateway,
         "finishPengoloUpload",
         {"id": _text(file, "id"), "temporarySession": temporary},
+        tenant=tenant,
     )
     assert _object(ready.get("data")).get("status") == "ready"
     return ready

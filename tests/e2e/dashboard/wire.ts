@@ -1,3 +1,5 @@
+import type { BrowserContext } from "@playwright/test";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -54,4 +56,29 @@ export function stringList(value: unknown): string[] {
   if (!Array.isArray(value))
     throw new Error("Expected an array in the browser fixture");
   return value.map(stringField);
+}
+
+/** Validate the session snapshot before giving it to the browser. */
+export function cookies(
+  input: unknown,
+): Parameters<BrowserContext["addCookies"]>[0] {
+  if (!Array.isArray(input)) throw new Error("Expected fixture cookies");
+  return input.map((item: unknown) => {
+    const cookie = record(item);
+    const { secure, httpOnly, sameSite } = cookie;
+    if (
+      typeof secure !== "boolean" ||
+      typeof httpOnly !== "boolean" ||
+      sameSite !== "Lax"
+    )
+      throw new Error("Invalid browser fixture cookie");
+    return {
+      name: stringField(cookie.name),
+      value: stringField(cookie.value),
+      url: stringField(cookie.url),
+      secure,
+      httpOnly,
+      sameSite,
+    };
+  });
 }

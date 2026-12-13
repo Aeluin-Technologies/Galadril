@@ -495,7 +495,8 @@ def test_pengolo_mutation_preserves_boolean_acknowledgements(
             assert variables == {"input": value}
             return {field: response}
 
-    def authenticated_token(actor: str) -> str:
+    def authenticated_token(actor: str, *, tenant_id: str) -> str:
+        assert tenant_id == "isolated_e2e_tenant"
         assert actor == "fixture-uploader"
         return "fixture-token"
 
@@ -508,6 +509,7 @@ def test_pengolo_mutation_preserves_boolean_acknowledgements(
             field,
             value,
             actor="fixture-uploader",
+            tenant="isolated_e2e_tenant",
         )
     )
     assert result is expected
@@ -533,7 +535,8 @@ def test_pengolo_object_mutations_reject_scalar_responses(
         ) -> dict[str, object]:
             return {"finishPengoloUpload": response}
 
-    def authenticated_token(actor: str) -> str:
+    def authenticated_token(actor: str, *, tenant_id: str) -> str:
+        assert tenant_id == "debug_tenant"
         return "fixture-token"
 
     monkeypatch.setattr(

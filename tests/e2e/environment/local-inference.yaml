@@ -1,0 +1,55 @@
+# Only the explicit real-model test adds this file to its existing Compose project.
+services:
+  chat-model:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:5fc51507788384a3ff965ce5a9e970a26e6d2d8a869c10447834c320018f5f2a
+    pull_policy: never
+    read_only: true
+    mem_limit: 10g
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health"]
+      start_period: 60s
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    command: ["--model", "/models/chat.gguf", "--host", "0.0.0.0", "--port", "8000", "--alias", "qwen3-4b", "--ctx-size", "32768", "--parallel", "1", "--ubatch-size", "128", "--threads", "8", "--reasoning", "off", "--jinja", "--metrics", "--log-disable"]
+    volumes:
+      - type: bind
+        source: ${E2E_LOCAL_CHAT:?}
+        target: /models/chat.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+  mcp:
+    volumes:
+      - type: volume
+        source: e2e-scribe-plugins
+        target: /site-packages/galadril_plugins
+        read_only: true
+    environment:
+      GALADRIL_PLUGIN_ALLOWLIST: law,recours_contentieux_administratif
+      MCP_NAMESPACES: '[{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt"],"request_body_limit":1048576},{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/workspace/mcp","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt-workspace"],"request_body_limit":1048576},{"provider":"recours_contentieux_administratif.mcp.research@0.4.0","capability_id":"recours_contentieux_administratif.mcp.research","path":"/law/mcp","scopes":["legal:read"],"clients":["galadril-mcp-chatgpt-law"]}]'
+  scribe:
+    mem_limit: 6g
+    memswap_limit: 6g
+    volumes:
+      - type: bind
+        source: ${E2E_LOCAL_REDACTION:?}
+        target: /run/galadril-private-model
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${E2E_LOCAL_ENCODER:?}
+        target: /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      LAW_MCP_URL: http://127.0.0.1:8097/law/mcp
+      SCRIBE_PRIVATE_MODEL_DIR: /run/galadril-private-model
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      SCRIBE_MODELS: '{"local":{"model":"qwen3-4b","base_url":"http://chat-model:8000/v1","reasoning_efforts":["medium"]}}'
+      SCRIBE_DEFAULT_MODEL: "local"
+      SCRIBE_DOCUMENT_EXTRACTION_MODEL: "local"
+      GALADRIL_E2E_LOCAL_INFERENCE: "1"

@@ -1,4 +1,7 @@
-"""Only model computation is replayed; production parsing and graph ranking remain live."""
+"""Choose recorded or verified local inference for the same Scribe service."""
+
+import os
+from pathlib import Path
 
 import httpx
 import uvloop
@@ -15,6 +18,7 @@ from galadril_scribe.retrieval_models import PdfParser
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 from galadril_scribe.runtime import Runtime
 from galadril_scribe.sandbox import Sandbox
+from local_embeddings import LiveEmbeddings
 from retrieval_benchmark import CachedEmbedder, CachedReranker, load_benchmark
 
 
@@ -66,7 +70,12 @@ def factory(
     settings: Settings, client: httpx.AsyncClient, sandbox: Sandbox
 ) -> Runtime:
     runtime = Runtime(settings, client, sandbox=sandbox)
-    runtime.documents = FixtureDocuments()
+    if os.environ.get("GALADRIL_E2E_LOCAL_INFERENCE") == "1":
+        if settings.default_model != "local":
+            raise ValueError("Local model required")
+        runtime.documents.embedder = LiveEmbeddings(Path("/models"))
+    else:
+        runtime.documents = FixtureDocuments()
     return runtime
 
 

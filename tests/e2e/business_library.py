@@ -1,0 +1,362 @@
+"""Meter disclosures through Utils and exercise the real tenant's Library APIs."""
+
+import hashlib
+import json
+from dataclasses import dataclass
+from time import perf_counter
+from uuid import uuid4
+
+from assertions import eventually, require_mapping, require_sequence
+from business_retrieval import MailIndex, complete_index, original_text
+from clients import GatewayClient, GraphQLOperationError
+from embedding_fixture import local_profile
+from evidence_budget import EvidenceBudget
+from galadril_plugins.utils.sync.envelope import attachment_bytes
+from gateway_scenario import GatewayScenario
+from gateway_scenario import require_nonempty_string_field as string
+from pengolo_library import pengolo_mutation_document, upload_pengolo_file
+
+
+@dataclass(frozen=True)
+class Library:
+    """Map only approved, uploaded content and opaque trial evidence IDs."""
+
+    project: str
+    files: dict[str, str]
+    mail: dict[str, str]
+    budget: EvidenceBudget
+    permitted: dict[str, set[str]]
+    input_files: tuple[str, ...]
+
+
+async def ingest(
+    scenario: GatewayScenario,
+    index: MailIndex,
+    documents: dict[str, bytes],
+    mission: str,
+    project: str,
+    legal_project: str,
+) -> Library:
+    """Publish original bytes unchanged and charge every mail projection before upload."""
+    budget = EvidenceBudget()
+    admitted = index.search(
+        mission, budget, attachments=True, threads=True, limit=120
+    )
+    files: dict[str, str] = {}
+    mail: dict[str, str] = {}
+    permitted: dict[str, set[str]] = {}
+    inputs: list[str] = []
+
+    projected: set[str] = set()
+
+    async def put(
+        name: str, data: bytes, mime: str, *, scope: str = project
+    ) -> str:
+        record = await upload_pengolo_file(
+            scenario.gateway,
+            content=data,
+            name=name,
+            mime=mime,
+            project=scope,
+        )
+        if record.get("projectId") != scope:
+            raise ValueError("File did not remain in the project")
+        return string(record, "id")
+
+    for name, data in documents.items():
+        digest = hashlib.sha256(data).hexdigest()
+        file = await put(
+            name,
+            data,
+            "image/png" if name.lower().endswith(".png") else "application/pdf",
+        )
+        files[digest] = file
+        inputs.append(file)
+    for key in admitted:
+        evidence = index.messages[key]
+        message = evidence.message
+        for part in message.attachments:
+            data, descriptor = attachment_bytes(part)
+            sha = descriptor.sha256
+            permitted.setdefault(sha, set()).add(key)
+            if sha not in files:
+                files[sha] = await put(descriptor.name, data, descriptor.mime)
+        payload = json.dumps(
+            {
+                "id": key,
+                "subject": message.subject,
+                "date": message.date,
+                "from": message.sender,
+                "to": message.recipients,
+                "copy_count": message.copy_count,
+                "thread": hashlib.sha256(
+                    (message.thread_id or message.message_id).encode()
+                ).hexdigest(),
+                "text": original_text(message.body),
+                "attachments": evidence.digests,
+            },
+            ensure_ascii=False,
+        ).encode()
+        file = await put(key + ".txt", payload, "text/plain")
+        mail[file] = key
+        projected.add(
+            await put(key + ".txt", payload, "text/plain", scope=legal_project)
+        )
+    for digest in files:
+        text = "\n".join(unit.text for unit in index.documents.units[digest])
+        if not text.strip():
+            raise ValueError("Unusable document projection")
+        for n, start in enumerate(range(0, len(text), 15000), 1):
+            segment = digest + "\n" + text[start : start + 15000]
+            projected.add(
+                await put(
+                    f"{digest}-{n}.txt",
+                    segment.encode(),
+                    "text/plain",
+                    scope=legal_project,
+                )
+            )
+    await indexed(
+        scenario.gateway,
+        scenario.uploader_token,
+        project,
+        set(mail) | set(files.values()),
+        dense=set(mail),
+    )
+    await indexed(
+        scenario.gateway,
+        scenario.uploader_token,
+        legal_project,
+        projected,
+        dense=projected,
+        private=True,
+    )
+
+    if len(mail) != budget.consulted or len(inputs) != len(documents):
+        raise ValueError("Incomplete Library ingestion")
+    return Library(project, files, mail, budget, permitted, tuple(inputs))
+
+
+async def indexed(
+    gateway: GatewayClient,
+    token: str,
+    project: str,
+    expected: set[str],
+    *,
+    dense: set[str],
+    private: bool = False,
+) -> None:
+    """Require a terminal indexing receipt for every searchable item, across pages."""
+
+    space = local_profile().space_id
+
+    async def ready() -> bool:
+        remaining = expected.copy()
+        after = None
+        for _ in range(32):
+            result = await gateway.execute(
+                token,
+                """query($project:String!,$after:String){pengoloLibrary(projectId:$project,after:$after){
+                after items{id projectId data{retrieval{status profileId warnings}}}}}""",
+                {"project": project, "after": after},
+            )
+            page = require_mapping(result.get("pengoloLibrary"), "library")
+            for item in require_sequence(page.get("items"), "files"):
+                file = require_mapping(item, "file")
+                if file.get("projectId") != project:
+                    raise AssertionError("Unexpected document scope")
+                metadata = require_mapping(file.get("data"), "metadata").get(
+                    "retrieval"
+                )
+                identifier = string(file, "id")
+                if (
+                    identifier in remaining
+                    and metadata is not None
+                    and complete_index(
+                        require_mapping(metadata, "retrieval"),
+                        expected_space=space if identifier in dense else None,
+                        private=private,
+                    )
+                ):
+                    remaining.remove(identifier)
+            if not remaining or page.get("after") is None:
+                return not remaining
+            after = string(page, "after")
+        raise ValueError("Library page limit exceeded")
+
+    await eventually(
+        ready,
+        timeout_seconds=3600,
+        description="Complete scoped Library indexing",
+        abort_on=(GraphQLOperationError, ValueError, AssertionError),
+    )
+
+
+def require_rejection(error: GraphQLOperationError, field: str) -> None:
+    """Match the public Pengolo denial without mistaking a transport failure for it."""
+    (denial,) = error.errors
+    assert error.status_code == 200 and denial.get("path") == [field]
+    assert (
+        require_mapping(denial.get("extensions"), "code").get("code")
+        == "REQUEST_FAILED"
+    )
+
+
+_SEARCH = """query($input:DocumentSearchInput!){ documentSearch(input:$input){
+    hits{sourceId sourceChecksum graphScore eskgRefs{eventId}} warnings engine embeddingProfile lexicalBackend
+}}"""
+
+
+async def verify_isolation(
+    session: GatewayScenario, tenant: str, foreign: str
+) -> None:
+    """Warm caches with an owned secondary marker before probing each denied scope."""
+    marker = "boundary" + uuid4().hex
+    file = await upload_pengolo_file(
+        session.gateway, tenant=tenant, content=marker.encode()
+    )
+    identifier = string(file, "id")
+    for actor in (session.uploader_token, session.outsider_token):
+        try:
+            await session.gateway.execute(
+                actor,
+                pengolo_mutation_document("pengoloDownload"),
+                {"input": {"id": identifier}},
+            )
+        except GraphQLOperationError as error:
+            require_rejection(error, "pengoloDownload")
+        else:
+            raise AssertionError("Unauthorized download capability")
+
+    async def probe(actor: str, mode: str, graph: bool) -> bool:
+        page = await session.gateway.execute(
+            actor,
+            _SEARCH,
+            {
+                "input": {
+                    "fileIds": [identifier],
+                    "mode": mode,
+                    "includeEskg": graph,
+                    "query": marker,
+                }
+            },
+        )
+        hits = require_sequence(
+            require_mapping(page.get("documentSearch"), "page").get("hits"),
+            "hits",
+        )
+        if any(
+            string(require_mapping(hit, "result"), "sourceId") != identifier
+            for hit in hits
+        ):
+            raise AssertionError("Search returned an unrelated source")
+        return bool(hits)
+
+    await eventually(
+        lambda: probe(foreign, "lexical", False),
+        timeout_seconds=240,
+        description="secondary owner can retrieve the control file",
+    )
+    for mode in ("lexical", "semantic", "hybrid", "hipporag2"):
+        for graph in (False, True):
+            await probe(foreign, mode, graph)
+            try:
+                leaked = await probe(session.uploader_token, mode, graph)
+            except GraphQLOperationError as error:
+                require_rejection(error, "documentSearch")
+            else:
+                if leaked:
+                    raise AssertionError(
+                        "Secondary index crossed tenant boundary"
+                    )
+
+
+async def compare(
+    gateway: GatewayClient,
+    token: str,
+    foreign: str,
+    library: Library,
+    mission: str,
+    *,
+    context: dict[str, object] | None = None,
+    allowed: set[str] | None = None,
+) -> list[dict[str, object]]:
+    """Compare service rankings. A dense fallback never constitutes graph coverage."""
+    query = mission[:500]
+    scope = list(library.mail)
+
+    async def search(actor: str, mode: str, eskg: bool) -> dict[str, object]:
+        result = await gateway.execute(
+            actor,
+            _SEARCH,
+            {
+                "input": {
+                    **(
+                        {"projectId": library.project, "fileIds": scope}
+                        if context is None
+                        else {"pluginContext": context}
+                    ),
+                    "query": query,
+                    "mode": mode,
+                    "includeEskg": eskg,
+                    "limit": 20,
+                }
+            },
+        )
+        return dict(require_mapping(result.get("documentSearch"), "search"))
+
+    async def searchable() -> bool:
+        return bool((await search(token, "lexical", False)).get("hits"))
+
+    if context is None:
+        await eventually(
+            searchable, timeout_seconds=180, description="Library indexing"
+        )
+    results: list[dict[str, object]] = []
+    for mode in ("lexical", "semantic", "hybrid", "hipporag2"):
+        for eskg in (False, True):
+            start = perf_counter()
+            page = await search(token, mode, eskg)
+            elapsed = round((perf_counter() - start) * 1000)
+            hits = [
+                require_mapping(hit, "hit")
+                for hit in require_sequence(page.get("hits"), "search hits")
+            ]
+            if allowed is not None and any(
+                string(hit, "sourceId") not in allowed for hit in hits
+            ):
+                raise ValueError("GOL search left the admitted neighborhood")
+            ranking = list(
+                dict.fromkeys(
+                    library.mail[string(hit, "sourceId")]
+                    for hit in hits
+                    if string(hit, "sourceId") in library.mail
+                )
+            )
+            try:
+                denied = await search(foreign, mode, eskg)
+            except GraphQLOperationError as error:
+                require_rejection(error, "documentSearch")
+            else:
+                if require_sequence(denied.get("hits"), "foreign results"):
+                    raise AssertionError("Cross-tenant search returned content")
+            results.append(
+                {
+                    "gol_scope": context is not None,
+                    "requested_mode": mode,
+                    "requested_eskg": eskg,
+                    "elapsed_ms": elapsed,
+                    "ranking": ranking,
+                    "engine": page.get("engine"),
+                    "warnings": page.get("warnings"),
+                    "graph_hits": sum(
+                        hit.get("graphScore") is not None for hit in hits
+                    ),
+                    "linked_hits": sum(
+                        bool(hit.get("eskgRefs")) for hit in hits
+                    ),
+                    "profile": page.get("embeddingProfile"),
+                    "backend": page.get("lexicalBackend"),
+                }
+            )
+    return results
