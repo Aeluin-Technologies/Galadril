@@ -1,23 +1,144 @@
 """Exercise scoped delegation independently of domain prompts and live models."""
 
 import asyncio
+import hashlib
+import re
+import sys
 import unittest
 from decimal import Decimal
+from time import perf_counter
 
 from galadril_scribe.dependencies import Dependencies, WebSearchBudget
-from galadril_scribe.workflow_execution import ArtifactReader
+from galadril_scribe.workflow_execution import ArtifactReader, WorkflowExecutor
 from galadril_scribe.workflows import (
+    Question,
+    StateAccess,
     TaskGraph,
     TaskResult,
     TaskSpec,
     WorkflowToolset,
 )
-from pydantic import JsonValue
+from pydantic import JsonValue, SecretStr
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 
+def _score(
+    text: str, expected: str, sources: tuple[str, ...]
+) -> tuple[bool, int, int]:
+    """Score only the final report, including extraneous identifiers in precision."""
+    words = text.upper().split()
+    cited = set(re.findall(r"\bF[0-9]+\b", text.upper()))
+    valid = (
+        len(words) == 1 + len(cited)
+        and words[:1] == [expected]
+        and set(words[1:]) == cited
+    )
+    return valid, len(cited.intersection(sources)), len(cited)
+
+
+async def _pair(
+    executor: WorkflowExecutor,
+    workers: dict[str, tuple[str, ...]],
+    storage: StateAccess,
+) -> None:
+    """Compare single and split reviews on the same closed, wholly synthetic record."""
+    for name, packet, expected, sources in (
+        (
+            "permit",
+            "Règle fictive : la formation est régulière si au moins trois membres votent. F1 projet de procès-verbal : quatre votants. F2 procès-verbal signé qui remplace le projet : trois présents. F3 rectification signée : un des trois présents n'a pas voté. F4 tarif du parking. La formation est-elle régulière ? Citer la version définitive et sa correction.",
+            "NO",
+            ("F2", "F3"),
+        ),
+        (
+            "grant",
+            "Règle fictive : il faut une inscription avant le 4 juin et un séjour d'au moins deux nuits. F5 inscription enregistrée le 3 juin. F6 facture acquittée : nuits des 5 et 6 juin. F7 inscription du 7 juin concernant un autre bénéficiaire. F8 horaires des cours. Les deux conditions sont-elles remplies ? Citer les preuves directes.",
+            "YES",
+            ("F5", "F6"),
+        ),
+    ):
+        for split in (False, True) if name == "permit" else (True, False):
+            usage = RunUsage()
+            graph = TaskGraph(
+                executor,
+                storage,
+                usage,
+                UsageLimits(request_limit=8, total_tokens_limit=32000),
+                concurrency=2,
+            )
+            started = perf_counter()
+            inputs: tuple[str, ...] = ()
+            if split:
+                reports = await graph.investigate(
+                    tuple(
+                        Question(
+                            id=role,
+                            worker=role,
+                            objective=packet,
+                            criterion=criterion,
+                            request_budget=2,
+                        )
+                        for role, criterion in (
+                            (
+                                "facts",
+                                "Repère les preuves directes avec leurs identifiants. Deux phrases au plus.",
+                            ),
+                            (
+                                "review",
+                                "Teste l'objection la plus forte et identifie les pièces à écarter. Deux phrases au plus.",
+                            ),
+                        )
+                    ),
+                    workers,
+                )
+                inputs = tuple(row.id for row in reports)
+            (report,) = await graph.investigate(
+                (
+                    Question(
+                        id="verdict",
+                        worker="check",
+                        objective=packet,
+                        criterion="Réponds uniquement par YES ou NO suivi des identifiants utiles séparés par des espaces, sans ponctuation ni justification.",
+                        input_ids=inputs,
+                        request_budget=2,
+                    ),
+                ),
+                workers,
+            )
+            elapsed = round((perf_counter() - started) * 1000)
+            valid, correct, total = _score(report.content, expected, sources)
+            print(
+                "PAIR",
+                name,
+                int(split),
+                usage.requests,
+                usage.input_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens,
+                usage.cost,
+                elapsed,
+                int(valid),
+                correct,
+                total,
+                len(sources),
+                flush=True,
+            )
+            if usage.requests > 8 or usage.total_tokens > 32000:
+                raise ValueError("Exceeded the common comparison budget")
+
+
 class WorkflowTest(unittest.IsolatedAsyncioTestCase):
+    def test_inquiry_scoring_rejects_spurious_sources_and_wrong_conclusions(
+        self,
+    ) -> None:
+        self.assertEqual(
+            _score("YES F1 F2 F3", "YES", ("F1", "F2", "F3")), (True, 3, 3)
+        )
+        self.assertEqual(
+            _score("NO F1 F1 F3 F9", "YES", ("F1", "F2", "F3")), (False, 2, 3)
+        )
+        self.assertEqual(_score("YES NO F1", "YES", ("F1",)), (False, 1, 1))
+
     async def test_questions_reopen_without_sibling_grants_or_duplicate_spend(
         self,
     ) -> None:
@@ -85,6 +206,35 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         await graph.investigate((revised,), workers)
         self.assertEqual(graph.usage.requests, 4)
         self.assertEqual(graph.current_results().keys(), {"second", "again"})
+
+        def resume() -> TaskGraph:
+            return TaskGraph(
+                execute,
+                storage,
+                RunUsage(requests=4),
+                UsageLimits(request_limit=16),
+                prior_consumption=graph.consumption(),
+            )
+
+        keys = graph.question_ids()
+        restored = resume()
+        await restored.restore_questions(keys, workers)
+        self.assertEqual(restored.current_results(), graph.current_results())
+        self.assertEqual(restored.usage.requests, 4)
+        await restored.investigate((ask("extra", parent="again"),), workers)
+        self.assertEqual(restored.usage.requests, 5)
+        with self.assertRaises(ValueError):
+            await restored.investigate(
+                (ask("stale", parent="checks"),), workers
+            )
+        with self.assertRaises(ValueError):
+            await resume().restore_questions(
+                keys, {"review": ("changed.skill",)}
+            )
+        with self.assertRaises(ValueError):
+            await resume().restore_questions((*keys, "unknown"), workers)
+        self.assertNotIn("unknown", seen)
+
         with self.assertRaises(ValueError):
             await graph.investigate((ask("branch", reopen="sample"),), workers)
         with self.assertRaises(ValueError):
@@ -246,6 +396,10 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """Exercise actual Scribe agent execution under a deterministic, unbilled provider."""
+        await self.compare_inquiries(None)
+
+    async def compare_inquiries(self, key: SecretStr | None) -> None:
+        """Only the explicit live command can inject a provider credential."""
         import httpx
         from galadril_pipeline.capabilities import Capability
         from galadril_scribe.builtin import SecretPolicy
@@ -253,9 +407,6 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         from galadril_scribe.media import StorageMedia
         from galadril_scribe.runtime import Runtime
         from galadril_scribe.teams import WorkflowSkill
-        from galadril_scribe.workflow_execution import WorkflowExecutor
-        from galadril_scribe.workflows import Question
-        from pydantic import SecretStr
         from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -288,7 +439,9 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
                     "parameters_schema": {"type": "object"},
                 }
             ),
-            instructions="Return supporting records.",
+            instructions="Apply only the supplied fictional rule. Follow the completion criterion."
+            if key
+            else "Return supporting records.",
         )
         from collections.abc import AsyncIterator
 
@@ -301,10 +454,20 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
                 if isinstance(part, TextPart):
                     yield part.content
 
-        model = FunctionModel(respond, stream_function=stream)
+        model = None if key else FunctionModel(respond, stream_function=stream)
         settings = Settings(
             gateway_tools_url="http://gateway/tools",
             models={
+                "local": ModelConfig(
+                    provider="openai",
+                    model="gpt-5.4-mini",
+                    api_key=key,
+                    reasoning_efforts=("medium",),
+                    default_reasoning_effort="medium",
+                )
+            }
+            if key
+            else {
                 "local": ModelConfig(model="local", base_url="http://model/v1")
             },
             default_model="local",
@@ -312,9 +475,12 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         request = RunRequest(
             prompt="sibling_secret", capability=SecretStr("b" * 64)
         )
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=45, trust_env=False) as client:
             runtime = Runtime(settings, client, model=model, skills=(skill,))
-            workers = {"check": (skill.capability.id,)}
+            workers: dict[str, tuple[str, ...]] = {
+                role: (skill.capability.id,)
+                for role in ("check", "facts", "review")
+            }
             executor = WorkflowExecutor(
                 parent=Dependencies(
                     client,
@@ -333,14 +499,20 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
                 teams=runtime.teams,
                 catalog=runtime.capabilities,
                 agent=runtime.sealed_agent,
-                model=model,
-                model_settings={},
+                model=runtime.models["local"],
+                model_settings=runtime.select_model_options("local")[1]
+                if key
+                else {},
                 base_tools=FunctionToolset[Dependencies](),
-                policy=SecretPolicy(()),
+                policy=SecretPolicy((key.get_secret_value(),) if key else ()),
                 emit=emit,
                 storage=storage,
                 team_id="review",
             )
+            if key:
+                async with asyncio.timeout(160):
+                    await _pair(executor, workers, storage)
+                return
             for topic, ids in (
                 ("permit", ("record-a", "record-b")),
                 ("benefit", ("record-c", "record-d")),
@@ -559,6 +731,10 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
             id="saved", skill_ids=("fixture.skill.norms",), prompt="Q"
         )
         await first.run(task)
+        legacy_digest = hashlib.sha256(
+            (task.model_dump_json(exclude={"question"}) + "\0").encode()
+        ).hexdigest()
+        self.assertIn(legacy_digest, str(stored["native:task:saved"]))
         usage = RunUsage(requests=1)
         resumed = TaskGraph(
             execute, storage, usage, UsageLimits(request_limit=20)
@@ -758,4 +934,15 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--live-pair"]:
+        try:
+            asyncio.run(
+                WorkflowTest().compare_inquiries(
+                    SecretStr(sys.stdin.read(4097).strip())
+                )
+            )
+        except Exception as error:
+            print("PAIR failed", type(error).__name__)
+            raise SystemExit(1) from None
+    else:
+        unittest.main()

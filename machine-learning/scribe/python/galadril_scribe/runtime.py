@@ -2023,6 +2023,14 @@ class Runtime:
                             if resumed is not None
                             else None,
                         )
+                    if resumed is not None and resumed.question_ids:
+                        if deps.tasks is None or workflow is None:
+                            raise ValueError(
+                                "Question workflow no longer authorized"
+                            )
+                        await deps.tasks.restore_questions(
+                            resumed.question_ids, workflow.workers
+                        )
                     output_contract = project_output(
                         request.project_instructions
                     )
@@ -2379,6 +2387,9 @@ class Runtime:
                         if len(encoded) > 360000:
                             encoded, safe = pack_text("[]"), False
                         state = ExecutionState(
+                            question_ids=deps.tasks.question_ids()
+                            if deps.tasks is not None
+                            else (),
                             task_consumption=deps.tasks.consumption()
                             if deps.tasks is not None
                             else Consumption(),

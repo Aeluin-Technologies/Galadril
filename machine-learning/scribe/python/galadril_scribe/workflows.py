@@ -461,27 +461,93 @@ class TaskGraph:
             )
         return inputs
 
-    async def _checkpoint(
-        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
-    ) -> TaskCheckpoint:
-        """Refuse checkpoint reuse when either authority or an input has changed."""
-        fingerprint = hashlib.sha256(
-            (
-                spec.model_dump_json()
-                + "\0"
-                + "\0".join(item.model_dump_json() for item in inputs)
-            ).encode()
-        ).hexdigest()
-        saved = await self.storage("native:task:" + spec.id, None)
+    def question_ids(self) -> tuple[str, ...]:
+        """Checkpoint only completed question keys in prerequisite order."""
+        return tuple(
+            key
+            for key, spec in self.specs.items()
+            if spec.question is not None and key in self.results
+        )
+
+    async def restore_questions(
+        self, keys: tuple[TaskId, ...], workers: dict[str, tuple[str, ...]]
+    ) -> None:
+        """Rebind selected workers and check stored reports without executing missing work."""
+        if (
+            self.specs
+            or len(keys) > self.max_nodes
+            or len(set(keys)) != len(keys)
+        ):
+            raise ValueError("Invalid checkpoint frontier")
+        for key in keys:
+            saved = await self._read_checkpoint(key)
+            if (
+                saved is None
+                or saved.status != "complete"
+                or saved.spec is None
+            ):
+                raise ValueError("Question checkpoint unavailable")
+            spec, result = saved.spec, saved.result
+            question = spec.question
+            if (
+                not question
+                or spec.id != key
+                or question.bind(workers) != spec
+                or result is None
+                or result.id != key
+                or result.output_kind != spec.output_kind
+                or result.report_id
+                != hashlib.sha256(
+                    (key + "\0" + result.content).encode()
+                ).hexdigest()
+            ):
+                raise ValueError("Question scope or report changed")
+            if question.reopens:
+                prior = self.specs.get(question.reopens)
+                if prior is None or prior.role != spec.role:
+                    raise ValueError("Missing or invalid earlier revision")
+            self._verify_checkpoint(spec, self._inputs(spec), saved)
+            self._task_lock(key)
+            self.specs[key] = spec
+            self.results[key] = result
+
+    async def _read_checkpoint(self, key: str) -> TaskCheckpoint | None:
+        saved = await self.storage("native:task:" + key, None)
         if saved is None:
-            return TaskCheckpoint(
-                fingerprint=fingerprint, status="running", spec=spec
-            )
-        checkpoint = (
+            return None
+        return (
             TaskCheckpoint.model_validate_json(saved)
             if isinstance(saved, str)
             else TaskCheckpoint.model_validate(saved)
         )
+
+    async def _checkpoint(
+        self, spec: TaskSpec, inputs: tuple[TaskResult, ...]
+    ) -> TaskCheckpoint:
+        """Refuse checkpoint reuse when either authority or an input has changed."""
+        return self._verify_checkpoint(
+            spec, inputs, await self._read_checkpoint(spec.id)
+        )
+
+    def _verify_checkpoint(
+        self,
+        spec: TaskSpec,
+        inputs: tuple[TaskResult, ...],
+        checkpoint: TaskCheckpoint | None,
+    ) -> TaskCheckpoint:
+        fingerprint = hashlib.sha256(
+            (
+                spec.model_dump_json(
+                    exclude={"question"} if spec.question is None else set()
+                )
+                + "\0"
+                + "\0".join(item.model_dump_json() for item in inputs)
+            ).encode()
+        ).hexdigest()
+        if checkpoint is None:
+            return TaskCheckpoint(
+                fingerprint=fingerprint, status="running", spec=spec
+            )
         if checkpoint.fingerprint != fingerprint:
             raise ValueError("Task scope changed; create a new revision")
         self._recover_consumption(spec.id, checkpoint)
