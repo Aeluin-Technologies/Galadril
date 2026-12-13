@@ -11,6 +11,8 @@ from pathlib import Path
 import pypdfium2 as pdfium
 from galadril_plugin_runtime import PluginRegistry
 
+from tests.e2e.law_document.render_exchange import exchange
+
 
 def render(
     root: Path,
@@ -81,6 +83,9 @@ def compile_pleading(variables: dict[str, str], output: Path) -> None:
         key.startswith("vault_") for key in variables
     ):
         raise ValueError("Invalid public variables")
+    if spool := os.environ.get("GALADRIL_RENDER_DIR"):
+        inspect_pleading(exchange(Path(spool), variables), output)
+        return
     resources = (
         Path(__file__)
         .absolute()
@@ -96,6 +101,11 @@ def compile_pleading(variables: dict[str, str], output: Path) -> None:
             *(Path(path).resolve() for path in resources),
             pleading=variables,
         )
+    inspect_pleading(content, output)
+
+
+def inspect_pleading(content: bytes, output: Path) -> None:
+    """Verify page numbers and a detached inventory on either compilation path."""
     document = pdfium.PdfDocument(content)
     try:
         if len(document) < 2:

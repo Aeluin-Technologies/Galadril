@@ -38,16 +38,16 @@ genrule(
 py_library(
     name = "native_pleading",
     testonly = True,
-    srcs = ["pdf_test.py"],
+    srcs = ["pdf_test.py", "render_exchange.py"],
     data = _ASSETS + [":native_paths"],
-    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow"],
+    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
     visibility = ["//tests/e2e:__pkg__"],
 )
 
 py_test(
     name = "pdf_test",
     size = "large",
-    srcs = ["pdf_test.py"],
+    srcs = ["pdf_test.py", "render_exchange.py"],
     args = [
         "$(rootpath :compile_letter)",
         "$(rootpath //services/document-compiler:isolated_worker)",
@@ -62,5 +62,29 @@ py_test(
         "test.workload-isolation-type": "firecracker",
     },
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow"],
+    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+)
+
+py_test(
+    name = "dedicated_render_test",
+    size = "large",
+    srcs = ["dedicated_render_test.py"],
+    data = glob(["render-input.json"], allow_empty = True),
+    exec_properties = {
+        "test.EstimatedCPU": "2",
+        "test.EstimatedMemory": "3GB",
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "no-cache"],
+    deps = [":native_pleading"],
+)
+
+py_test(
+    name = "render_exchange_test",
+    size = "small",
+    srcs = ["render_exchange_test.py", "render_exchange.py"],
+    legacy_create_init = False,
+    deps = ["@pip//pydantic"],
 )

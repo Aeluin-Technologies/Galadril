@@ -127,6 +127,16 @@ bazel test --config=ci --config=release --config=ci-test \
   //tests/e2e:valdorne_test
 ```
 
+If the runner hosting Docker lacks native sandbox support, use a disposable
+BuildBuddy Linux checkout with a separate Firecracker compiler. Prefix the
+Bazel command with `bash tests/e2e/law_document/with_renderer.sh` and add
+`--test_env=GALADRIL_RENDER_DIR`. The wrapper handles one explicit trial.
+Use only with approved synthetic inputs. Bazel sends the public projection
+and retrieves the rendered PDF through its action store. The dedicated test
+has networking disabled and receives no provider secrets or model answers
+apart from the rendered public fields. The caller checks both hashes and
+inspects every page again. A timeout or refusal ends the trial.
+
 Run three isolated jobs, replacing the trial number with 2 and then 3 after
 the first job succeeds. Preserve the original
 trial directory names. A single job never qualifies a run. With no selector,
@@ -217,7 +227,7 @@ A source date match is a diagnostic only. Review event chronology, attachment
 support, missing or contradicted facts, preservation of procedural roles,
 serious and alternative grounds, objections and remedies separately. Check
 the full official decision or article, the applicable version, quotation and
-scope for each authority. The test supplies no legal provider credential.
+scope for each authority. The runner must provision the optional legal provider credentials.
 A tool invocation alone does not establish verification. Record unavailable
 providers, missing evidence and unresolved issues explicitly. Inspect every
 page render and both screenshots before accepting legal or visual quality.
