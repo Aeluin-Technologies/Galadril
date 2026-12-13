@@ -38,18 +38,7 @@ pub(super) async fn assert_links(
     relation.instance.body.documents.push(document.clone());
     point_to(&mut relation, &target.definition, &target.instance_id)?;
     ensure!(store.commit(scope, &relation, &Guard(true)).await.is_err());
-    let mut tx = store.database.tenant(&scope.tenant_id).await?;
-    sqlx::query(
-        "INSERT INTO pengolo_records
-        (tenant_id,kind,id,owner_id,expires_at,updated_at,data)
-        VALUES ($1,'file',$2,$3,4102444800000,1,'{\"status\":\"ready\"}')",
-    )
-    .bind(&scope.tenant_id)
-    .bind(&document)
-    .bind(&scope.owner_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    super::fixture::ready_file(store, scope, &document).await?;
     let mut project = scope.clone();
     project.workspace_id = id();
     project.owner_id = format!("project:{}", project.workspace_id);
