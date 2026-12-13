@@ -254,6 +254,25 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             result["relief"], "d’annuler l’acte ;\n\nde rejeter le surplus."
         )
         self.assertNotIn("[externe]", str(result["discussion"]))
+        note = "Pièces à vérifier dans les messages M01 et D02."
+        review = resolve(
+            {**data, "ancillary": note},
+            (mail,),
+            (first, second),
+            owner=owner,
+            titles=labels,
+        )
+        self.assertEqual(review["review_note"], note)
+        self.assertNotIn("[accessoires]", str(review["discussion"]))
+        self.assertNotIn(note, str(review["discussion"]))
+        with self.assertRaises(ValueError):
+            resolve(
+                {**data, "admissibility": note},
+                (mail,),
+                (first, second),
+                owner=owner,
+                titles=labels,
+            )
         invalid: tuple[dict[str, object], ...] = (
             {"court": "Autre"},
             {"exhibits": [{"title": "Injected"}]},

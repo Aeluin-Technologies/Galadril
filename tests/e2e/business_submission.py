@@ -99,6 +99,7 @@ class Draft(Submission, Owner):
     decision_date: date
     grounds: list[Ground] = Field(min_length=1, max_length=12)
     exhibits: list[Exhibit] = Field(min_length=1, max_length=24)
+    review_note: str | None = Field(default=None, max_length=18000, repr=False)
     discussion: str = Field(min_length=100, max_length=18000)
     relief: str = Field(min_length=1, max_length=1500)
 

@@ -1,6 +1,9 @@
 """Expand trial-local citations without allowing the writer to change retrieval."""
 
+import re
 from typing import TypeIs
+
+_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2}(?!\w)")
 
 
 def _record(value: object) -> TypeIs[dict[str, object]]:
@@ -15,6 +18,7 @@ def _prose(value: object) -> str:
     if (
         not isinstance(value, str)
         or not value.strip()
+        or _REFERENCE.search(value)
         or any(
             tag in value
             for tag in (
@@ -44,7 +48,9 @@ def _discussion(result: dict[str, object]) -> str:
             heading = _prose(point["heading"])
             if (
                 not heading.startswith("Sur ")
-                or not heading.isprintable()
+                or not heading.replace("\u00a0", " ")
+                .replace("\u202f", " ")
+                .isprintable()
                 or len(heading) > 180
             ):
                 raise ValueError("Invalid ground heading")
@@ -52,7 +58,10 @@ def _discussion(result: dict[str, object]) -> str:
     if len(paragraphs) == 2:
         raise ValueError("Missing supported ground")
     ancillary = result.pop("ancillary", None)
-    if ancillary != "":
+    result["review_note"] = None
+    if isinstance(ancillary, str) and _REFERENCE.search(ancillary):
+        result["review_note"] = ancillary
+    elif ancillary != "":
         paragraphs.extend(("[accessoires]", _prose(ancillary)))
     return "\n\n".join(paragraphs)
 
@@ -85,7 +94,9 @@ def _filing(
         "respondent_representative",
     } or set(titles) != set(documents):
         raise ValueError("Unexpected owner metadata")
-    if (owner.keys() | {"discussion", "exhibits", "title"}) & proposal.keys():
+    if (
+        owner.keys() | {"discussion", "exhibits", "title", "review_note"}
+    ) & proposal.keys():
         raise ValueError("Writer cannot change filing metadata")
     result = {**proposal, **owner}
     act = _prose(result.get("contested")).rstrip(".")
