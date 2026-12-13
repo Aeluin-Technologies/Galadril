@@ -1,5 +1,7 @@
 //! Personal handwritten marks.
 use ring::aead;
+#[cfg(test)]
+use secrecy::ExposeSecret as _;
 
 use super::*;
 use crate::application::ports::pengolo_store::SignatureMetadata;
@@ -108,9 +110,11 @@ fn validate_signature_image(payload: &str) -> Result<()> {
         valid_b64(image.png, 44, MAX_TRACE_BYTES),
         "Invalid signature image"
     );
-    let png = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(image.png)
-        .map_err(|_| anyhow::anyhow!("Invalid signature image"))?;
+    let png = envelope::decode_private(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        image.png,
+    )
+    .map_err(|_| anyhow::anyhow!("Invalid signature image"))?;
     let dimension = |offset| {
         let bytes = png.get(offset..offset + 4)?.try_into().ok()?;
         Some(u32::from_be_bytes(bytes))
@@ -142,9 +146,8 @@ fn open(
     key: &aead::LessSafeKey,
     aad: &[u8],
     envelope: Vec<u8>,
-) -> Result<String> {
-    String::from_utf8(envelope::open(key, aad, envelope)?)
-        .map_err(|_| anyhow::anyhow!("Invalid signature vault entry"))
+) -> Result<envelope::PrivateText> {
+    envelope::open_text(key, aad, envelope)
 }
 
 fn mark_id(id: &str) -> Result<String> {
@@ -197,7 +200,7 @@ impl PengoloService {
         &self,
         actor: &Principal<'_>,
         id: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<envelope::PrivateText>> {
         self.verify(actor).await?;
         let id = mark_id(id)?;
         let Some(ciphertext) = self
@@ -345,7 +348,9 @@ mod tests {
         let context = aad("tenant_a", "alice", "mark_a")?;
         let ciphertext = seal(&key, &context, trace)?;
         assert_ne!(ciphertext, seal(&key, &context, trace)?);
-        assert_eq!(open(&key, &context, ciphertext.clone())?, trace);
+        assert!(
+            open(&key, &context, ciphertext.clone())?.expose_secret() == trace
+        );
         for (tenant, owner, id) in [
             ("tenant_b", "alice", "mark_a"),
             ("tenant_a", "bob", "mark_a"),

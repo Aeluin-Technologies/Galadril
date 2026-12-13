@@ -31,6 +31,7 @@ use galadril_registry::grpc::RegistryGrpc;
 use galadril_registry::proto::registry_server::RegistryServer;
 use galadril_registry::storage::{LakeFsConfig, LakeFsStore, S3Config};
 use galadril_telemetry::{ConfigureTelemetry, TelemetryConfig};
+use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use tonic::transport::Server;
@@ -65,7 +66,7 @@ struct BootstrapConfig {
 
 #[derive(Deserialize)]
 struct BootstrapConnectors {
-    s3: BootstrapS3,
+    s3: Option<BootstrapS3>,
     spicedb: Option<BootstrapSpiceDb>,
 }
 
@@ -79,7 +80,7 @@ struct BootstrapSpiceDb {
 struct BootstrapS3 {
     endpoint: String,
     access_key: String,
-    secret_key: String,
+    secret_key: SecretString,
     region: String,
     bucket: String,
 }
@@ -103,9 +104,47 @@ impl ServiceConfig {
     fn from_environment() -> Result<Self> {
         let configured = std::env::var("REGISTRY_CONFIG_PATH").ok();
         let path = Self::config_path(configured.as_deref())?;
-        let yaml = std::fs::read_to_string(path)
-            .with_context(|| format!("Registry config read failed: {path}"))?;
-        Self::from_yaml_and_lookup(&yaml, |name| std::env::var(name).ok())
+        let file = std::fs::File::open(path)
+            .map_err(|_| anyhow::anyhow!("Registry config open failed"))?;
+        Self::from_connector_reader(file)
+    }
+
+    fn from_connector_reader(mut reader: impl std::io::Read) -> Result<Self> {
+        let mut bytes = Zeroizing::new(Vec::new());
+        let mut chunk = Zeroizing::new([0_u8; 4096]);
+        loop {
+            let count = match reader.read(chunk.as_mut_slice()) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    continue;
+                },
+                Err(_) => anyhow::bail!("Registry config read failed"),
+            };
+            let needed = bytes
+                .len()
+                .checked_add(count)
+                .context("Registry config too large")?;
+            if needed > bytes.capacity() {
+                let mut larger = Zeroizing::new(Vec::new());
+                larger.try_reserve_exact(
+                    needed
+                        .checked_next_power_of_two()
+                        .context("Registry config too large")?,
+                )?;
+                larger.extend_from_slice(&bytes);
+                bytes = larger;
+            }
+            bytes.extend_from_slice(
+                chunk.get(..count).context("Registry config read failed")?,
+            );
+        }
+        drop(chunk);
+        let yaml = std::str::from_utf8(&bytes)
+            .map_err(|_| anyhow::anyhow!("Registry config is not UTF-8"))?;
+        Self::from_yaml_and_lookup(yaml, |name| std::env::var(name).ok())
     }
 
     /// Parses shared S3 settings and injected service-only overrides.
@@ -115,9 +154,12 @@ impl ServiceConfig {
     ) -> Result<Self> {
         let bootstrap: BootstrapConfig = Config::builder()
             .add_source(File::from_str(yaml, FileFormat::Yaml))
-            .build()?
+            .build()
+            .map_err(|_| anyhow::anyhow!("Invalid Registry connector YAML"))?
             .try_deserialize()
-            .context("connectors.s3 is required")?;
+            .map_err(|_| {
+                anyhow::anyhow!("Invalid Registry connector settings")
+            })?;
         let bind: SocketAddr = lookup("REGISTRY_BIND_ADDR")
             .unwrap_or_else(|| "127.0.0.1:50053".to_owned())
             .parse()
@@ -138,13 +180,17 @@ impl ServiceConfig {
         let access_key = lookup("LAKEFS_ACCESS_KEY_ID")
             .context("LAKEFS_ACCESS_KEY_ID is required")?;
         let secret_key = lookup("LAKEFS_SECRET_ACCESS_KEY")
+            .map(SecretString::from)
             .context("LAKEFS_SECRET_ACCESS_KEY is required")?;
         let storage_namespace = lookup("REGISTRY_STORAGE_NAMESPACE")
             .context("REGISTRY_STORAGE_NAMESPACE is required")?;
         let repository_prefix = lookup("REGISTRY_REPOSITORY_PREFIX")
             .unwrap_or_else(|| "galadril".to_owned());
         let spicedb = bootstrap.connectors.spicedb;
-        let s3 = bootstrap.connectors.s3;
+        let s3 = bootstrap
+            .connectors
+            .s3
+            .context("connectors.s3 is required")?;
         ensure!(
             storage_namespace == format!("s3://{}/", s3.bucket),
             "Registry storage namespace must be the connectors.s3 bucket root"
@@ -212,7 +258,7 @@ impl ServiceConfig {
             lakefs: LakeFsConfig {
                 endpoint,
                 access_key,
-                secret_key: SecretString::from(secret_key),
+                secret_key,
                 repository_prefix,
                 storage_namespace,
                 branch: "main".to_owned(),
@@ -221,7 +267,7 @@ impl ServiceConfig {
                 endpoint: s3.endpoint,
                 region: s3.region,
                 access_key: s3.access_key,
-                secret_key: SecretString::from(s3.secret_key),
+                secret_key: s3.secret_key,
             },
         })
     }
@@ -241,22 +287,29 @@ async fn main() -> Result<()> {
         let artifact_client = store.artifact_client();
         let mut registry = Registry::new(store);
         if let Some(path) = config.embedding_catalog_path {
-            let bytes = DeploymentFile::EmbeddingCatalog.read(path)
+            let bytes = DeploymentFile::EmbeddingCatalog
+                .read(path)
                 .context("Approved embedding catalog unavailable")?;
-            registry = registry.with_embedding_catalog(EmbeddingCatalog::parse(&bytes)?);
+            registry = registry
+                .with_embedding_catalog(EmbeddingCatalog::parse(&bytes)?);
         }
         if let Some(path) = config.executable_catalog_path {
             let bytes = DeploymentFile::ExecutableCapabilityCatalog
                 .read(path)
-                .context("Approved executable capability catalog unavailable")?;
+                .context(
+                    "Approved executable capability catalog unavailable",
+                )?;
             registry = registry.with_executable_capability_catalog(
                 ExecutableCapabilityCatalog::parse(&bytes)?,
             );
         }
         if let Some(gol) = config.gol {
-            let bytes = galadril_registry::deployment_file::DeploymentFile::Authority
-                .read(std::path::Path::new(&gol.authority_path))
-                .context("approved GOL authority configuration unavailable")?;
+            let bytes =
+                galadril_registry::deployment_file::DeploymentFile::Authority
+                    .read(std::path::Path::new(&gol.authority_path))
+                    .context(
+                        "approved GOL authority configuration unavailable",
+                    )?;
             let authority: GolAuthorityConfig = serde_json::from_slice(&bytes)
                 .context("approved GOL authority configuration invalid")?;
             let metadata = metadata::SpiceDbMetadata::connect(
@@ -264,6 +317,7 @@ async fn main() -> Result<()> {
                 gol.spicedb_token.expose_secret(),
             )
             .await?;
+            drop(gol.spicedb_token);
             registry = registry.with_gol(GolPublicationConfig::new(
                 artifact_client,
                 gol.artifact_bucket,
@@ -282,10 +336,10 @@ async fn main() -> Result<()> {
         let service = if let Some(path) =
             std::env::var_os("REGISTRY_GATEWAY_KEY_PATH")
         {
-            service.with_gateway_key(
-                &galadril_registry::deployment_file::DeploymentFile::RegistryKey
-                    .read_key(std::path::Path::new(&path))?,
-            )?
+            let key = Zeroizing::new(
+                DeploymentFile::RegistryKey.read_key(Path::new(&path))?,
+            );
+            service.with_gateway_key(key.as_slice())?
         } else {
             tracing::warn!(
                 event.name = "registry.gol.source_channel_disabled",
@@ -318,6 +372,33 @@ mod tests {
     use secrecy::ExposeSecret;
 
     use super::*;
+
+    #[test]
+    fn connector_errors_discard_secret_values_and_parser_causes() -> Result<()>
+    {
+        for (bytes, expected) in [
+            (
+                b"secret-marker\xff".as_slice(),
+                "Registry config is not UTF-8",
+            ),
+            (
+                b"connectors: [secret-marker",
+                "Invalid Registry connector YAML",
+            ),
+            (
+                b"connectors: {s3: secret-marker}",
+                "Invalid Registry connector settings",
+            ),
+        ] {
+            let error = ServiceConfig::from_connector_reader(bytes)
+                .err()
+                .context("Malformed connector accepted")?;
+            assert!(!format!("{error:?}").contains("secret-marker"));
+            assert!(error.to_string() == expected);
+            assert_eq!(error.chain().count(), 1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn gol_publication_requires_a_separate_bucket_and_explicit_authority() {

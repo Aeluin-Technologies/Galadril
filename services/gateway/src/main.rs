@@ -119,6 +119,16 @@ impl crate::application::ports::upload_store::UploadAdmission
 /// Starts the authenticated, tenant-scoped GraphQL control plane.
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Refuse to load credentials if Linux cannot disable process dumps.
+    #[cfg(target_os = "linux")]
+    {
+        nix::sys::prctl::set_dumpable(false)
+            .context("Cannot disable Gateway core dumps")?;
+        anyhow::ensure!(
+            !nix::sys::prctl::get_dumpable()?,
+            "Gateway core dumps remain enabled"
+        );
+    }
     let telemetry = TelemetryConfig::Binary {
         name: "galadril-gateway",
         version: env!("CARGO_PKG_VERSION"),
@@ -139,7 +149,7 @@ async fn main() -> Result<()> {
 /// Keeping the required sections borrowed avoids copying credentials or
 /// introducing shared ownership for the process configuration.
 struct StartupConfig<'config> {
-    database_url: String,
+    database_url: secrecy::zeroize::Zeroizing<String>,
     spicedb_endpoint: &'config str,
     spicedb_token: &'config SecretString,
     registry: &'config RegistryClientConfig,
@@ -154,7 +164,7 @@ struct StartupConfig<'config> {
 }
 
 struct PrivateAuthConfig {
-    database_url: String,
+    database_url: secrecy::zeroize::Zeroizing<String>,
     gateway_key: SecretString,
 }
 
@@ -214,6 +224,7 @@ impl<'config> StartupConfig<'config> {
 
         let private_auth = env("AUTH_DATABASE_URL")
             .ok()
+            .map(secrecy::zeroize::Zeroizing::new)
             .map(|database_url| -> Result<_> {
                 let gateway_key = secret_env(&env, "AUTH_GATEWAY_KEY")?
                     .context("Missing AUTH_GATEWAY_KEY")?;
@@ -284,7 +295,10 @@ fn secret_env(
     match env(name) {
         Ok(value) => Ok(Some(SecretString::from(value))),
         Err(VarError::NotPresent) => Ok(None),
-        Err(VarError::NotUnicode(_)) => bail!("{name} must be valid Unicode"),
+        Err(VarError::NotUnicode(value)) => {
+            drop(secrecy::zeroize::Zeroizing::new(value.into_encoded_bytes()));
+            bail!("{name} must be valid Unicode")
+        },
     }
 }
 
@@ -331,6 +345,7 @@ async fn run(
 
     let shutdown = lifecycle::termination_signal()?;
     let bind_addr = config.server.bind_addr();
+    drop(config);
     let listeners = HttpListeners::bind(bind_addr, callback).await?;
     tracing::info!(
         event.name = "http.server.listening",
@@ -590,8 +605,8 @@ async fn build_services(
             &storage.staging_bucket,
             &storage.bucket,
             &storage.region,
-            &storage.access_key,
-            &storage.secret_key,
+            secrecy::ExposeSecret::expose_secret(&storage.access_key),
+            secrecy::ExposeSecret::expose_secret(&storage.secret_key),
         )
         .await?,
     );
@@ -623,9 +638,12 @@ async fn build_services(
         )),
         match std::env::var("GALADRIL_VAULT_KEYS") {
             Ok(value) if value.is_empty() => None,
-            Ok(value) => Some(SecretString::from(value)),
+            Ok(value) => Some(secrecy::zeroize::Zeroizing::new(value)),
             Err(VarError::NotPresent) => None,
-            Err(VarError::NotUnicode(_)) => {
+            Err(VarError::NotUnicode(value)) => {
+                drop(secrecy::zeroize::Zeroizing::new(
+                    value.into_encoded_bytes(),
+                ));
                 bail!("Invalid vault key configuration")
             },
         },
@@ -1082,7 +1100,10 @@ mod startup_tests {
         let private_auth = startup
             .private_auth
             .context("private auth was not configured")?;
-        assert_eq!(private_auth.database_url, "postgres://localhost/gateway");
+        assert!(
+            private_auth.database_url.as_str() ==
+                "postgres://localhost/gateway"
+        );
         assert!(startup.local_provisioning);
         Ok(())
     }

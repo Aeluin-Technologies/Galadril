@@ -41,6 +41,7 @@ use galadril_vision::worker_service::{
     ScientificBinding, ScientificRuntime, WorkerBinding, WorkerDestination,
     WorkerPublication, WorkerService, WorkerServiceError,
 };
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
@@ -99,6 +100,7 @@ fn config_argument() -> Result<PathBuf, ConfigurationError> {
 
 async fn run_worker(settings: WorkerConfig) -> RunResult {
     let database_url = env::var("VISION_DATABASE_URL")
+        .map(SecretString::from)
         .map_err(|_| ConfigurationError::DatabaseCredential)?;
     let tenants = settings
         .publications
@@ -138,11 +140,12 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
         settings.gateway_key_file,
     )?);
     let ledger = PostgresExecutionLedger::connect(
-        &database_url,
+        database_url.expose_secret(),
         settings.database_connections,
         lease,
     )
     .await?;
+    drop(database_url);
     if bindings.requires_identity_schema() {
         ledger.verify_identity_ownership_schema().await?;
     }
@@ -670,9 +673,12 @@ impl Runtime {
                 command.args(["--mode", mode]);
 
                 let database_url = env::var(RAY_JOURNAL_DATABASE_ENV)
+                    .map(SecretString::from)
                     .map_err(|_| ConfigurationError::JournalCredential)?;
                 let journal =
-                    PgRayJournal::connect(&database_url, scope).await?;
+                    PgRayJournal::connect(database_url.expose_secret(), scope)
+                        .await?;
+                drop(database_url);
                 let runtime = RayOrchestrator::spawn_recoverable(
                     command,
                     limits,

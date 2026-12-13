@@ -3654,11 +3654,11 @@ mod tests {
 
         let worker = [1; 32];
         let signer = [2; 32];
-        let issuer = to_channel_key([3; 32]);
+        let issuer = to_channel_key(&[3; 32]);
         for shared in [worker, signer, [3; 32]] {
             assert!(
                 select_scribe_attachment_key(
-                    shared,
+                    &shared,
                     Some(&worker),
                     Some(&signer),
                     Some(&issuer)
@@ -3668,7 +3668,7 @@ mod tests {
         }
         assert!(
             select_scribe_attachment_key(
-                [4; 32],
+                &[4; 32],
                 None,
                 Some(&signer),
                 Some(&issuer)
@@ -3676,7 +3676,7 @@ mod tests {
             .is_err()
         );
         let receiver = select_scribe_attachment_key(
-            [4; 32],
+            &[4; 32],
             Some(&worker),
             Some(&signer),
             Some(&issuer),

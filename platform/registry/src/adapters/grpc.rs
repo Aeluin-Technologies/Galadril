@@ -4,10 +4,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use secrecy::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
@@ -42,9 +44,7 @@ pub type RegistryClient = proto::registry_client::RegistryClient<
 /// Adds an operator-provisioned credential without trusting forwarded actor
 /// headers.
 #[derive(Clone, Default)]
-pub struct GatewayCredential(
-    Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>,
-);
+pub struct GatewayCredential(Option<MetadataValue<Ascii>>);
 
 impl tonic::service::Interceptor for GatewayCredential {
     fn call(
@@ -60,13 +60,22 @@ impl tonic::service::Interceptor for GatewayCredential {
     }
 }
 
-fn encode_gateway_key(key: &[u8]) -> Result<String> {
+impl GatewayCredential {
+    fn from_key(key: &[u8]) -> Result<Self> {
+        let mut value: MetadataValue<Ascii> =
+            encode_gateway_key(key)?.parse()?;
+        value.set_sensitive(true);
+        Ok(Self(Some(value)))
+    }
+}
+
+fn encode_gateway_key(key: &[u8]) -> Result<Zeroizing<String>> {
     use std::fmt::Write;
     ensure!(
         key.len() == 32,
         "Registry Gateway credential must contain 32 bytes"
     );
-    let mut value = String::with_capacity(64);
+    let mut value = Zeroizing::new(String::with_capacity(64));
     for byte in key {
         write!(&mut value, "{byte:02x}")?;
     }
@@ -185,10 +194,11 @@ impl RegistryClientConfig {
                 .map(std::path::PathBuf::from)
         });
         if let Some(path) = path {
-            let key =
+            let key = Zeroizing::new(
                 crate::adapters::deployment_file::DeploymentFile::RegistryKey
-                    .read_key(&path)?;
-            client = registry_client_with_key(&self.endpoint, &key)?;
+                    .read_key(&path)?,
+            );
+            client = registry_client_with_key(&self.endpoint, key.as_slice())?;
         }
         Ok(client)
     }
@@ -231,10 +241,10 @@ pub fn registry_client_with_key(
     let endpoint = Endpoint::from_shared(endpoint.to_owned())?
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(30));
-    let value = encode_gateway_key(key)?.parse()?;
+    let credential = GatewayCredential::from_key(key)?;
     Ok(proto::registry_client::RegistryClient::with_interceptor(
         endpoint.connect_lazy(),
-        GatewayCredential(Some(value)),
+        credential,
     ))
 }
 

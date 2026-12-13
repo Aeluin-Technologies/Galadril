@@ -4,6 +4,7 @@ version = "0.1.1"
 edition = "2024"
 
 [dependencies]
+secrecy = { version = "0.10", features = ["serde"] }
 galadril-registry = { path = "../../platform/registry" }
 aws-config = { version = "1.11", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "1.144", default-features = false, features = ["sigv4a", "http-1x", "default-https-client", "rt-tokio"] }

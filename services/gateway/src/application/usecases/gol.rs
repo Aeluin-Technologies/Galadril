@@ -185,8 +185,8 @@ impl GolService {
                 let storage =
                     s3.context("GOL storage configuration is required")?;
                 let credentials = aws_sdk_s3::config::Credentials::new(
-                    &storage.access_key,
-                    &storage.secret_key,
+                    secrecy::ExposeSecret::expose_secret(&storage.access_key),
+                    secrecy::ExposeSecret::expose_secret(&storage.secret_key),
                     None,
                     None,
                     "gol-runtime",
@@ -219,17 +219,17 @@ impl GolService {
                     DeploymentFile::EffectKey,
                 )?;
                 let handoff_issuer_key = handoff_issuer_key(
-                    worker_key.as_ref(),
-                    signing_key.as_ref(),
+                    worker_key.as_deref(),
+                    signing_key.as_deref(),
                 )?;
                 let attachment_receiver_key = scribe_attachment_receiver_key(
-                    worker_key.as_ref(),
-                    signing_key.as_ref(),
+                    worker_key.as_deref(),
+                    signing_key.as_deref(),
                     handoff_issuer_key.as_ref(),
                 )?;
                 let document_receiver_key = scribe_document_receiver_key(
-                    worker_key.as_ref(),
-                    signing_key.as_ref(),
+                    worker_key.as_deref(),
+                    signing_key.as_deref(),
                     handoff_issuer_key.as_ref(),
                     attachment_receiver_key.as_ref(),
                 )?;
@@ -239,13 +239,14 @@ impl GolService {
                     client,
                     bucket,
                     raw_bucket: storage.bucket.clone(),
-                    worker_key: worker_key.map(to_channel_key),
+                    worker_key: worker_key.as_deref().map(to_channel_key),
                     handoff_issuer_key,
                     attachment_receiver_key,
                     document_receiver_key,
                     document_transfers: DocumentTransfers::new(),
                     signer: signing_key
-                        .map(|key| receipts::ReceiptSigner::new(&key))
+                        .as_deref()
+                        .map(|key| receipts::ReceiptSigner::new(key))
                         .transpose()?,
                     provider,
                     stores: RwLock::new(BTreeMap::new()),
@@ -821,15 +822,18 @@ fn type_name(
 fn deployment_key(
     name: &str,
     kind: DeploymentFile,
-) -> Result<Option<[u8; 32]>> {
+) -> Result<Option<secrecy::zeroize::Zeroizing<[u8; 32]>>> {
     std::env::var_os(name)
-        .map(|path| kind.read_key(Path::new(&path)))
+        .map(|path| {
+            kind.read_key(Path::new(&path))
+                .map(secrecy::zeroize::Zeroizing::new)
+        })
         .transpose()
         .context("GOL deployment credential unavailable")
 }
 
-fn to_channel_key(key: [u8; 32]) -> ring::hmac::Key {
-    ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key)
+fn to_channel_key(key: &[u8; 32]) -> ring::hmac::Key {
+    ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key)
 }
 
 /// The ingress-only key is absent from scientific worker mounts.
@@ -846,12 +850,12 @@ fn handoff_issuer_key(
     };
 
     ensure!(
-        worker.is_some_and(|worker| worker != &bytes) &&
-            signer.is_some_and(|signer| signer != &bytes),
+        worker.is_some_and(|worker| worker != &*bytes) &&
+            signer.is_some_and(|signer| signer != &*bytes),
         "GOL handoff issuer requires independent deployment authority"
     );
 
-    Ok(Some(to_channel_key(bytes)))
+    Ok(Some(to_channel_key(&bytes)))
 }
 
 /// A key unique to the Scribe attachment receiver; absent means disabled.
@@ -867,11 +871,11 @@ fn scribe_attachment_receiver_key(
     else {
         return Ok(None);
     };
-    select_scribe_attachment_key(bytes, worker, signer, issuer).map(Some)
+    select_scribe_attachment_key(&bytes, worker, signer, issuer).map(Some)
 }
 
 fn select_scribe_attachment_key(
-    bytes: [u8; 32],
+    bytes: &[u8; 32],
     worker: Option<&[u8; 32]>,
     signer: Option<&[u8; 32]>,
     issuer: Option<&ring::hmac::Key>,
@@ -880,8 +884,8 @@ fn select_scribe_attachment_key(
     let challenge = b"galadril.gol.independent-channel.v1";
     let tag = ring::hmac::sign(&key, challenge);
     ensure!(
-        worker.is_some_and(|worker| worker != &bytes) &&
-            signer.is_some_and(|signer| signer != &bytes) &&
+        worker.is_some_and(|worker| worker != bytes) &&
+            signer.is_some_and(|signer| signer != bytes) &&
             issuer.is_none_or(|issuer| ring::hmac::verify(
                 issuer,
                 challenge,
@@ -908,13 +912,13 @@ fn scribe_document_receiver_key(
         return Ok(None);
     };
     select_scribe_document_receiver_key(
-        bytes, worker, signer, issuer, attachment,
+        &bytes, worker, signer, issuer, attachment,
     )
     .map(Some)
 }
 
 fn select_scribe_document_receiver_key(
-    bytes: [u8; 32],
+    bytes: &[u8; 32],
     worker: Option<&[u8; 32]>,
     signer: Option<&[u8; 32]>,
     issuer: Option<&ring::hmac::Key>,
@@ -938,7 +942,7 @@ fn select_scribe_document_receiver_key(
 fn optional_channel_key(
     name: &str,
     approved: &Path,
-) -> Result<Option<[u8; 32]>> {
+) -> Result<Option<secrecy::zeroize::Zeroizing<[u8; 32]>>> {
     let Some(path) = std::env::var_os(name) else {
         return Ok(None);
     };
@@ -956,12 +960,12 @@ fn optional_channel_key(
         metadata.is_file() && metadata.len() == 32,
         "GOL channel credential unavailable"
     );
-    let mut bytes = [0; 32];
-    file.read_exact(&mut bytes)
+    let mut bytes = secrecy::zeroize::Zeroizing::new([0; 32]);
+    file.read_exact(bytes.as_mut_slice())
         .context("GOL channel credential unavailable")?;
-    let mut overflow = [0; 1];
+    let mut overflow = secrecy::zeroize::Zeroizing::new([0; 1]);
     ensure!(
-        file.read(&mut overflow)
+        file.read(overflow.as_mut_slice())
             .context("GOL channel credential unavailable")? ==
             0,
         "GOL channel credential exceeds its byte budget"

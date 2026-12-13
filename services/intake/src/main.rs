@@ -35,8 +35,8 @@ async fn main() -> anyhow::Result<()> {
                 &config.s3.endpoint,
                 &config.s3.bucket,
                 &config.s3.region,
-                &config.s3.access_key,
-                &config.s3.secret_key,
+                config.s3.access_key,
+                config.s3.secret_key,
             )
             .await?;
 

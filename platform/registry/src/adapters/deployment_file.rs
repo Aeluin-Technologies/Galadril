@@ -5,6 +5,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
+use secrecy::zeroize::Zeroizing;
+
 /// Selects a deployment mount independently of the configured path string.
 #[derive(Clone, Copy)]
 pub enum DeploymentFile {
@@ -81,6 +83,16 @@ impl DeploymentFile {
     /// file beyond this input's byte budget. Propagates the mount check and
     /// filesystem errors from metadata, opening, and reading the file.
     pub fn read(self, configured: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.read_into(configured, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_into(
+        self,
+        configured: &Path,
+        bytes: &mut Vec<u8>,
+    ) -> io::Result<()> {
         let path = self.approved_path(configured)?;
         let limit = match self {
             Self::Authority | Self::Runtime | Self::EmbeddingCatalog => {
@@ -105,15 +117,14 @@ impl DeploymentFile {
                 "Deployment input exceeds its file budget",
             ));
         }
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes)?;
+        file.take(limit + 1).read_to_end(bytes)?;
         if bytes.len() as u64 > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Deployment input exceeds its byte budget",
             ));
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
@@ -138,7 +149,11 @@ impl DeploymentFile {
                 "Deployment input is not a credential",
             ));
         }
-        self.read(configured)?.try_into().map_err(|_| {
+        // Reserve the overflow probe too, so no reallocation leaves key bytes
+        // behind.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(33));
+        self.read_into(configured, &mut bytes)?;
+        bytes.as_slice().try_into().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Deployment credential must contain 32 bytes",

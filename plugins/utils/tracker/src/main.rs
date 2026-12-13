@@ -19,6 +19,7 @@ use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Counter;
 use reqwest::{Client, Url};
+use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -58,6 +59,23 @@ struct Signal<'a> {
     ip: std::net::IpAddr,
 }
 
+fn parse_tracking_key(bytes: &[u8]) -> Result<SecretString> {
+    let value = std::str::from_utf8(bytes)?.trim();
+    if value.len() < 32 {
+        bail!("Capture requires a private key");
+    }
+    Ok(SecretString::from(value))
+}
+
+fn tracking_header(
+    key: &SecretString,
+) -> Result<header::HeaderValue, header::InvalidHeaderValue> {
+    let mut value =
+        header::HeaderValue::from_bytes(key.expose_secret().as_bytes())?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 fn router(collector: Arc<Collector>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
@@ -83,14 +101,14 @@ async fn opened(
             Ok(permit) => {
                 tokio::spawn(
                     async move {
-                        let outcome = match std::str::from_utf8(&token) {
-                            Ok(token) => match collector
+                        let outcome = match (
+                            std::str::from_utf8(&token),
+                            tracking_header(&collector.key),
+                        ) {
+                            (Ok(token), Ok(key)) => match collector
                                 .http
                                 .post(collector.sink.clone())
-                                .header(
-                                    "x-email-tracking-key",
-                                    collector.key.expose_secret(),
-                                )
+                                .header("x-email-tracking-key", key)
                                 .json(&Signal { token, ip })
                                 .send()
                                 .await
@@ -102,7 +120,8 @@ async fn opened(
                                 },
                                 _ => "unavailable",
                             },
-                            Err(_) => "invalid",
+                            (Err(_), _) => "invalid",
+                            (Ok(_), Err(_)) => "unavailable",
                         };
                         collector
                             .outcomes
@@ -175,15 +194,12 @@ async fn main() -> Result<()> {
             "Capture sink must be a private HTTP endpoint without credentials or query parameters"
         );
     }
-    let key = SecretString::from(
-        tokio::fs::read_to_string(env::var("UTILS_TRACKING_KEY_FILE")?)
-            .await?
-            .trim()
-            .to_owned(),
-    );
-    if key.expose_secret().len() < 32 {
-        bail!("Capture requires a private key");
-    }
+    let key = {
+        let bytes = Zeroizing::new(
+            tokio::fs::read(env::var("UTILS_TRACKING_KEY_FILE")?).await?,
+        );
+        parse_tracking_key(&bytes)?
+    };
     let telemetry = TelemetryConfig::Binary {
         name: "utils-email-tracker",
         version: env!("CARGO_PKG_VERSION"),
@@ -249,6 +265,23 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn tracking_key_trims_file_padding_and_redacts_http_diagnostics()
+    -> Result<()> {
+        let value = "k".repeat(32);
+        let key = parse_tracking_key(format!(" {value}\r\n").as_bytes())?;
+        let header = tracking_header(&key)?;
+        assert_eq!(header.to_str()?, value);
+        assert!(header.is_sensitive());
+        assert!(!format!("{header:?}").contains(&value));
+        assert!(
+            parse_tracking_key(format!("{}\n", "k".repeat(31)).as_bytes())
+                .is_err()
+        );
+        assert!(parse_tracking_key(&[0xff; 32]).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn pixel_is_constant_and_public_routes_cannot_access_mailboxes()

@@ -58,7 +58,7 @@ pub struct DatabaseConfig {
     pub password: Option<SecretString>,
     /// Optional full DSN. If set, it wins over
     /// host/port/name/username/password.
-    pub url: Option<String>,
+    pub url: Option<SecretString>,
     /// Apache AGE graph shared with pipeline workers.
     pub graph_name: String,
 }
@@ -72,8 +72,8 @@ pub struct S3Config {
     #[expect(dead_code, reason = "consumed by the notification deployment")]
     pub bucket_notifications: String,
     pub staging_bucket: String,
-    pub access_key: String,
-    pub secret_key: String,
+    pub access_key: SecretString,
+    pub secret_key: SecretString,
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +140,7 @@ struct RawPostgres {
     #[serde(default)]
     user: Option<String>,
     #[serde(default)]
-    password: Option<String>,
+    password: Option<SecretString>,
     #[serde(default)]
     graph_name: Option<String>,
 }
@@ -149,7 +149,7 @@ struct RawPostgres {
 struct RawSpiceDb {
     endpoint: String,
     #[serde(default)]
-    token: Option<String>,
+    token: Option<SecretString>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,8 +161,8 @@ struct RawS3 {
     bucket: String,
     bucket_notifications: String,
     staging_bucket: String,
-    access_key: String,
-    secret_key: String,
+    access_key: SecretString,
+    secret_key: SecretString,
 }
 
 // Structs dedicated to capturing flat ecosystem env overrides cleanly
@@ -170,7 +170,7 @@ struct RawS3 {
 struct RawDatabaseOverrides {
     username: Option<String>,
     password: Option<SecretString>,
-    url: Option<String>,
+    url: Option<SecretString>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,20 +221,22 @@ impl AppConfig {
 
         let raw: RawConfig = builder
             .build()
-            .context("Failed to build config-rs manager layer")?
+            .map_err(|_| {
+                anyhow::anyhow!("Failed to build Gateway configuration")
+            })?
             .try_deserialize()
-            .context(
-                "Failed to deserialize merged configurations into schema",
-            )?;
+            .map_err(|_| anyhow::anyhow!("Invalid Gateway configuration"))?;
 
         Self::from_raw(raw)
             .context("Failed to sanitize and build final AppConfig")
     }
 
     /// Builds a SQLx-compatible Postgres connection string.
-    pub fn database_url(&self) -> Result<String> {
+    pub fn database_url(&self) -> Result<secrecy::zeroize::Zeroizing<String>> {
         if let Some(url) = &self.database.url {
-            return Ok(url.clone());
+            return Ok(secrecy::zeroize::Zeroizing::new(
+                url.expose_secret().to_owned(),
+            ));
         }
 
         let user = &self.database.username;
@@ -242,25 +244,28 @@ impl AppConfig {
         let port = self.database.port;
         let db = &self.database.name;
 
-        let url = if let Some(pw) = &self.database.password {
-            format!(
-                "postgres://{}:{}@{}:{}/{}",
-                urlencoding::encode(user),
-                urlencoding::encode(pw.expose_secret()),
-                host,
-                port,
-                db
-            )
-        } else {
-            format!(
-                "postgres://{}@{}:{}/{}",
-                urlencoding::encode(user),
-                host,
-                port,
-                db
-            )
-        };
-
+        use std::fmt::Write as _;
+        let user = urlencoding::encode(user);
+        let mut url = secrecy::zeroize::Zeroizing::new(String::new());
+        let password = self
+            .database
+            .password
+            .as_ref()
+            .map(ExposeSecret::expose_secret);
+        let capacity = password
+            .map_or(0, str::len)
+            .checked_mul(3)
+            .and_then(|n| n.checked_add(32))
+            .and_then(|n| n.checked_add(user.len()))
+            .and_then(|n| n.checked_add(host.len()))
+            .and_then(|n| n.checked_add(db.len()))
+            .ok_or_else(|| anyhow::anyhow!("Database URL too long"))?;
+        url.try_reserve_exact(capacity)?;
+        write!(url, "postgres://{user}")?;
+        if let Some(pw) = password {
+            write!(url, ":{}", urlencoding::Encoded(pw))?;
+        }
+        write!(url, "@{host}:{port}/{db}")?;
         Ok(url)
     }
 
@@ -329,8 +334,7 @@ impl AppConfig {
                 let name =
                     pg.database.unwrap_or_else(|| "galadril_dev".to_string());
                 let user = pg.user.unwrap_or_else(|| "postgres".to_string());
-                let password =
-                    pg.password.map(|v| SecretString::new(v.into()));
+                let password = pg.password;
                 let graph_name =
                     pg.graph_name.unwrap_or_else(|| "galadril_dev".to_owned());
 
@@ -361,10 +365,9 @@ impl AppConfig {
 
         let (mut spicedb_endpoint, mut spicedb_token) =
             match r.connectors.spicedb {
-                Some(s) => (
-                    Some(normalize_spicedb_endpoint(&s.endpoint)),
-                    s.token.map(|v| SecretString::new(v.into())),
-                ),
+                Some(s) => {
+                    (Some(normalize_spicedb_endpoint(&s.endpoint)), s.token)
+                },
                 None => (None, None),
             };
 
@@ -644,6 +647,25 @@ mod tests {
     }
 
     #[test]
+    fn configuration_debug_redacts_credentials() -> anyhow::Result<()> {
+        let marker = "sensitive-test-marker";
+        let mut config = AppConfig::from_raw(RawConfig::default())?;
+        config.database.url = Some(marker.into());
+        config.s3 = Some(S3Config {
+            endpoint: "localhost".into(),
+            public_endpoint: None,
+            region: "region".into(),
+            bucket: "bucket".into(),
+            bucket_notifications: "events".into(),
+            staging_bucket: "staging".into(),
+            access_key: marker.into(),
+            secret_key: marker.into(),
+        });
+        assert!(!format!("{config:?}").contains(marker));
+        Ok(())
+    }
+
+    #[test]
     fn postgres_graph_name_is_shared_with_pipeline_workers()
     -> anyhow::Result<()> {
         let defaults = AppConfig::from_raw(RawConfig::default())?;
@@ -655,7 +677,7 @@ mod tests {
                     host: "postgres:5432".to_owned(),
                     database: Some("galadril".to_owned()),
                     user: Some("gateway".to_owned()),
-                    password: Some("secret".to_owned()),
+                    password: Some("secret".into()),
                     graph_name: Some("tenant_graph".to_owned()),
                 }),
                 ..RawConnectors::default()
