@@ -278,7 +278,7 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
             resource="https://mcp.example/law/mcp",
             jwks_url="https://auth.example/jwks",
             scopes=("legal:read",),
-            clients=("chatgpt-fixture",),
+            clients=("chatgpt-fixture", "galadril-pengolo"),
         )
         claims = {
             "iss": settings.issuer,
@@ -329,6 +329,7 @@ class MCPAuthTest(unittest.IsolatedAsyncioTestCase):
                 {"exp": 1},
                 {"scope": "mail:read"},
                 {"client_id": "foreign"},
+                {"client_id": "galadril-pengolo"},
                 {"sub": ""},
                 {"sub": None},
                 {"client_id": ""},

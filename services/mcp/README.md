@@ -4,15 +4,18 @@ The public MCP at https://mcp.gravitalia.com/ serves Galadril tools through the
 existing Envoy and Cloudflare Tunnel. The service also accepts legacy resource
 URLs and generation grants scoped to native Pengolo tools.
 
-## Law ChatGPT plugin package
+## ChatGPT client
 
-The optional Law distribution builds an archive that links the hosted Galadril
-app and bundles the icon and five Skills, including adapted LibreJustice
-procedures and references.
-Build it from the repository root.
+The [ChatGPT package](../../integrations/chatgpt/README.md) connects to the
+hosted Galadril workspace. Its two bundled Skills cover workspace discovery
+and LaTeX. Each server deployment advertises its authorized tools and
+provider-specific resources separately. Adding a provider leaves the
+client archive unchanged.
+
+Build the archive from the repository root.
 
 ```sh
-uv run --package galadril-plugin-law --extra client python -m galadril_plugins.law.package_plugin /tmp/galadril-chatgpt.zip
+uv run --package galadril-chatgpt galadril-chatgpt /tmp/galadril-chatgpt.zip
 ```
 
 To test the MCP tools in ChatGPT Web, use **Plugins → Add custom MCP server**
@@ -26,7 +29,7 @@ To link a different hosted Galadril app in ChatGPT, pass that connection's app I
 `plugin_asdk_app_…` form copied from the ChatGPT URL are accepted.
 
 ```sh
-uv run --package galadril-plugin-law --extra client python -m galadril_plugins.law.package_plugin \
+uv run --package galadril-chatgpt galadril-chatgpt \
   /tmp/galadril-chatgpt-linked.zip --chatgpt-app-id "$GALADRIL_CHATGPT_APP_ID"
 ```
 
@@ -53,16 +56,15 @@ request additional consent.
 ## Workspace tools
 
 Workspace MCP exposes authorized data search, template discovery and
-management, LaTeX compilation and job publication. A separate Law deployment
-adds legal search. Tool
-arguments have bounded schemas. Gateway derives the actor and tenant from
+management, LaTeX compilation and job publication. Operators can add
+providers to selected OAuth resources. Tool arguments have bounded schemas. Gateway derives the actor and tenant from
 verified identity, then checks current IAM for every operation. An OAuth scope
 places an additional restriction on the existing IAM grant.
 
 | Scope | Operations |
 | --- | --- |
 | `workspace:use` | Required for this MCP resource |
-| `legal:read` | Search public law and verify citations when the Law provider is deployed |
+| `legal:read` | Search public law and verify citations when the French administrative provider is deployed |
 | `documents:read` | Read permitted templates and request a document signature review |
 | `documents:write` | Manage templates, compile and publish artifacts |
 | `data:read` | Permission-filtered indexed data search and model-authorized plugin references |
@@ -80,11 +82,70 @@ Set `MCP_PUBLIC_ORIGIN` to the public HTTPS origin, for example
 Startup rejects a path prefix on the origin so OAuth audiences and the MCP
 router use the same path.
 
+### Composing providers
+
+The base [Compose service](../../infrastructure/docker/mcp.yaml) serves
+`workspace` alone. Each entry in `MCP_NAMESPACES` binds a path to an OAuth
+audience, clients and required scopes. The operator sets `provider` to a
+single reference or an ordered list of up to 16 references. Put the optional
+`workspace` first. Pin each plugin capability once by exact release version.
+The compatibility spelling `workspace+<capability>@<version>` is also
+accepted for one added provider.
+
+The [French research overlay](../../infrastructure/docker/law-provider.yaml)
+uses the single-provider spelling for compatibility. The equivalent root
+namespace uses this list.
+
+```json
+{
+  "provider": [
+    "workspace",
+    "recours_contentieux_administratif.mcp.research@0.4.0"
+  ],
+  "capability_id": "core.mcp.workspace",
+  "path": "/",
+  "scopes": ["workspace:use"],
+  "clients": ["galadril-mcp-chatgpt"],
+  "request_body_limit": 1048576
+}
+```
+
+To add another provider, append its pinned capability to that list.
+For example, the [composition test](tests/test_multi_provider.py) adds
+a synthetic index with its own `index:read` scope. It uses this value
+for `provider`.
+
+```json
+[
+  "workspace",
+  "recours_contentieux_administratif.mcp.research@0.4.0",
+  "example.mcp.index@1.2.0+build"
+]
+```
+
+Include each provider and its dependencies in the server image and in
+`GALADRIL_PLUGIN_ALLOWLIST`. Obtain client consent for the scopes of each
+requested tool. In this example a caller with `workspace:use` can discover
+the workspace. A call to `search_decisions` also requires `legal:read`.
+LibreJustice is reached through the research provider. The caller cannot
+supply an import path, select a provider through tool arguments or reuse a
+token issued for a different audience. Duplicate capability IDs or tool
+names stop startup. Combined audiences reject delegated Pengolo credentials.
+Keep `/workspace/mcp` and `/law/mcp` separate for native calls and clients
+with narrower grants.
+
+In Pengolo, select the administrative context and the research capability
+explicitly, either directly or through a Skill dependency. General chats
+and civil and criminal contexts do not inherit administrative tools.
+
 ### Plugin references and associative search
 
 Call `plugin_references` with a `selection` object containing `capability_id`,
 `version`, `revision` (activation UUID), `workspace_id` and `instance_id`
-(root UUID). The authenticated tenant and owner come from Gateway. Each call
+(root UUID). Use a bare workspace UUID for personal records or
+`project:<uuid>` for an explicitly selected project. Gateway resolves the
+authenticated tenant and principal and checks project membership separately.
+Each call
 requires `workspace:use`, `data:read`, the current approved installation and
 live model admission of the root, relationships and endpoints. The result
 contains `version: 1` and `references`, each limited to instance ID, revision,
@@ -94,21 +155,41 @@ Pengolo can bind a single model run through `sendPengolo` with
 `temporary: true` and the same coordinates in `pluginContext`, using GraphQL
 camelCase field names. Start a fresh chat without project, history, team, web
 search, attachments or Library access. The binding is fixed before generation.
-Scribe exposes `related_instances(query)` only for this run. The ranker reloads
+The scoped request excludes ambient personal instructions, project instructions,
+specialists and reviewer sharing. For this run Scribe exposes
+`current_references()` for exact revision, GOL definition pins and roles, and
+`related_instances(query)` for ranked suggestions. Neither tool accepts a new
+selector. The ranker reloads
 the admitted topology and tenant-approved embedding profile from Gateway
 before embedding, before graph traversal and before releasing suggestions.
 The host-only `plugin_context` response contains `context` and
 `embedding_profile`. Gateway resolves the profile through Registry on every
 request. Both encoder roles must support text in a v1 cosine space with 1024
-dimensions. Among compatible profiles the first space ID in lexical order
-wins. An unavailable or incompatible profile prevents ranking. Public
+dimensions. Gateway takes the first compatible space in Registry order. An unavailable or incompatible profile prevents ranking. Public
 and delegated MCP callers cannot request the host response. The
 `plugin_references` operation does not use or disclose the profile.
 Values, documents and assertions stay outside the graph.
 The model receives ranked references
 tagged `gol_association`. A suggestion cannot commit a change.
 
-The temporary generation pins a digest of the authorized topology, instance
+The optional `pluginContext.facts` input adds `current_facts()` to this run
+only. A user must review the displayed values and send `consent: true`,
+`selectedFields` (1 to 16 distinct names), `expectedRevision` and
+`expectedDigest` (the displayed GOL definition SHA-256). The request carries
+names and pins only. Each name must belong to the approved release's
+`business_context.model_fields` list for that root symbol. Only non-secret
+booleans and nonempty text up to 1024 UTF-8 bytes are eligible. Plugin
+reviewers must exclude sensitive fields. Users should leave any field
+containing private material unchecked.
+
+Gateway verifies the generation and repeats GOL transfer checks before
+returning just the selected fields, revision and definition digest through
+the host-only `plugin_facts` operation. Scribe rejects extra fields, metadata
+or different pins. The model cannot select fields, change roots or request
+neighbor values, files, vault slots or actor and tenant identities. Treat
+any returned text as untrusted evidence and cite the root revision.
+
+The temporary generation pins a digest of the consent, authorized topology, instance
 revisions and exact embedding profile. Gateway checks it on output delivery
 and transcript reads. A changed graph, changed profile or revoked release
 invalidates the run. These conversations cannot be continued or restored from
@@ -150,17 +231,40 @@ specialized-context restrictions before forwarding each native operation.
 
 ## Federated legal search
 
-The optional Law provider queries Légifrance and LibreJustice concurrently. It
-returns up to five hits in each provider’s ranking and skips cross-provider
-duplicates identified by official document ID. LibreJustice uses its reranker
+The optional French administrative provider queries Légifrance and
+LibreJustice concurrently. It returns up to five hits in each provider’s
+ranking and skips cross-provider duplicates identified by official document ID. LibreJustice uses its reranker
 for decisions and the requested version date for dated normative searches.
-Enable the separately built Law MCP image with
+Enable the separately built French administrative MCP image with
 `infrastructure/docker/law-provider.yaml` and its operator-owned MCP namespace
 configuration. The development CLI action `mcp-keys` can add the LibreJustice
-and PISTE keys. For LibreJustice configuration, the Law provider accepts
+and PISTE keys. For LibreJustice, set
 `LIBREJUSTICE_API_KEY_FILE` to a mounted private file or supply
 `LIBREJUSTICE_API_KEY` through the service environment. Send only public legal
 search terms to these services.
+
+After authentication, use `tools/list` to check availability. A minimal
+read-only request on the root resource with `workspace:use` and `legal:read`
+looks like this.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "search_decisions",
+    "arguments": {
+      "request": {
+        "query": "vice de procédure",
+        "seat": ["FR.CE"],
+        "solution": ["REJET"],
+        "sort": "date_desc"
+      }
+    }
+  }
+}
+```
 
 Use `search_decisions` for reproducible LibreJustice passes. Its `request`
 supports `solution`, `seat`, `formation`, `publication`, `legal_domain`,
@@ -179,15 +283,19 @@ re-fetches from Légifrance and never uses LibreJustice or Judilibre as proof.
 
 ### Optional PISTE credentials
 
-When Law is enabled, `/law/mcp` can remain registered without PISTE credentials so previously
-connected clients can recover gracefully. Missing, invalid or unavailable
-credentials produce a normal `status: unavailable` tool result, with no verified
+With the administrative extension enabled, `/law/mcp` can remain registered
+without PISTE credentials so previously connected clients can recover
+gracefully. Missing, invalid or unavailable credentials produce a normal `status: unavailable` tool result, with no verified
 source or citation. Other tools and agent iterations remain available.
 
-Use `infrastructure/docker/law-mcp.yaml` after the Law provider overlay to
-mount the PISTE credential files read-only. Enable the separate
+Use `infrastructure/docker/law-mcp.yaml` after the provider overlay to mount
+the PISTE credential files read-only. Enable the separate
 `infrastructure/docker/law-scribe.yaml` overlay when Scribe must load the
-reviewed Law implementation for local Skills, profiles or templates.
+reviewed Law foundation and `recours_contentieux_administratif` for local
+Skills, profiles and templates. The historical URLs, overlay names and
+credential variables remain stable for existing clients. The MCP overlay
+allows only these two plugins and resolves `recours_contentieux_administratif.mcp.research`.
+Law alone publishes no French provider or document template.
 Credentials are loaded lazily, outside discovery. After an initially missing
 configuration becomes available, a subsequent call can activate the provider.
 PISTE errors never include credential details in the tool result.
@@ -197,7 +305,8 @@ PISTE errors never include credential details in the tool result.
 Run the fixture scenario and regression suites on BuildBuddy.
 
 ```sh
-bazel test //services/mcp/tests:workspace_test //plugins/tests:law_mcp_test \
+bazel test //services/mcp/tests:workspace_test //services/mcp/tests:multi_provider_test \
+  //plugins/tests:law_mcp_test \
   //plugins/tests:mcp_auth_test //plugins/tests:document_templates_test \
   //plugins/tests:piste_test //plugins/tests:law_instruction_test
 ```
@@ -211,9 +320,10 @@ and wire contracts.
 
 ## Protocol integration boundaries
 
-The workflow package describes tool usage for both ChatGPT and Galadril clients.
-The same Markdown sources and references are served as MCP resources. Skill
-installation and MCP resource discovery do not grant access to workspace data.
+The generic client and server share workspace guidance. Each provider owns
+its specialized Skills and references, including the LibreJustice license
+and adapted procedures for French research. Skill installation and MCP
+resource discovery do not grant access to workspace data.
 
 | Convention | Integration and verification |
 | --- | --- |

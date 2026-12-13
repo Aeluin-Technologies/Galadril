@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import ssl
-from collections.abc import AsyncGenerator, MutableMapping
+from collections.abc import AsyncGenerator, Callable, MutableMapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
@@ -20,13 +20,19 @@ from galadril_mcp_core.provider import Provider
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.telemetry import telemetry
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.extension import Extension
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, InputRequiredResult, TextContent
+from mcp.types import (
+    CallToolResult,
+    Icon,
+    InputRequiredResult,
+    TextContent,
+    ToolAnnotations,
+)
 from mcp.types import Tool as MCPTool
 from opentelemetry import trace
 from pydantic import (
@@ -36,6 +42,7 @@ from pydantic import (
     Field,
     JsonValue,
     TypeAdapter,
+    field_validator,
 )
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
@@ -43,9 +50,8 @@ from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Send
 
 from galadril_mcp_service.providers import workspace
+from galadril_mcp_service.selection import Composition, Selection
 from galadril_mcp_service.skills import PackagedSkills, workspace_skill
-
-_PROVIDER = r"^(?:workspace|(?:workspace\+)?[a-z][a-z0-9_.-]{1,127}@[A-Za-z0-9._+-]{1,64})$"
 
 DOCUMENT_WORKFLOW = (
     "To produce a PDF, use document_templates to find and read the authorized "
@@ -57,23 +63,37 @@ DOCUMENT_WORKFLOW = (
 )
 
 
-def _providers(selection: str) -> tuple[Provider, ...]:
+class _ExternalOnly:
+    """Never expose another provider's instructions or resources to a native grant."""
+
+    def __init__(self, verifier: TokenVerifier) -> None:
+        self.verifier = verifier
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        identity = await self.verifier.verify_token(token)
+        if identity is None or identity.client_id == "galadril-pengolo":
+            return None
+        return identity
+
+
+def _providers(selection: Composition) -> tuple[Provider, ...]:
     """Resolve reviewed references without accepting an import path from a request."""
-    include_workspace = selection == "workspace" or selection.startswith(
-        "workspace+"
-    )
     providers: list[Provider] = []
-    if selection != "workspace":
-        identifier, _, version = selection.removeprefix("workspace+").partition(
-            "@"
-        )
-        extension = PluginRegistry.discover().mcp_provider(
-            identifier, version, workspace=include_workspace
-        )
-        if not isinstance(extension, Provider):
-            raise ValueError("Invalid installed MCP provider")
-        providers.append(extension)
-    if include_workspace:
+    if selection.plugins:
+        registry = PluginRegistry.discover()
+        for identifier, version in selection.plugins:
+            extension = registry.mcp_provider(
+                identifier, version, workspace=selection.workspace
+            )
+            if not isinstance(extension, Provider) or not extension.scopes:
+                raise ValueError("Invalid installed MCP provider")
+            if len(extension.scopes) > 32 or len(set(extension.scopes)) != len(
+                extension.scopes
+            ):
+                raise ValueError("Invalid MCP provider scopes")
+            MCPAuth.valid_scopes(extension.scopes)
+            providers.append(extension)
+    if selection.workspace:
         providers.append(
             Provider(
                 register=workspace.register,
@@ -93,7 +113,7 @@ def _providers(selection: str) -> tuple[Provider, ...]:
 class NamespaceServer(MCPServer[None]):
     def __init__(
         self,
-        provider: str,
+        composition: Composition,
         providers: tuple[Provider, ...],
         settings: MCPAuth,
         verifier: TokenVerifier,
@@ -101,14 +121,22 @@ class NamespaceServer(MCPServer[None]):
     ) -> None:
         skills = tuple(skill for item in providers for skill in item.skills)
         extensions: list[Extension] = [PackagedSkills(skills)]
-        if provider == "workspace" or provider.startswith("workspace+"):
+        if composition.workspace:
             extensions.append(workspace.document_apps())
         super().__init__(
-            provider,
+            "galadril"
+            if composition.combined
+            else (
+                "workspace"
+                if composition.workspace
+                else composition.plugins[0][0]
+            ),
             extensions=extensions,
             instructions="\n\n".join(item.instructions for item in providers),
             subscriptions=False,
-            token_verifier=verifier,
+            token_verifier=_ExternalOnly(verifier)
+            if composition.combined
+            else verifier,
             auth=AuthSettings(
                 issuer_url=AnyHttpUrl(settings.issuer),
                 resource_server_url=AnyHttpUrl(settings.resource),
@@ -116,12 +144,77 @@ class NamespaceServer(MCPServer[None]):
                 validate_token_resource=True,
             ),
         )
+        self._workspace = composition.workspace
+        self._tool_scopes: dict[str, tuple[str, ...]] = {}
+        self._registering: tuple[str, ...] | None = None
         self.supported_scopes = tuple(
-            dict.fromkeys(scope for item in providers for scope in item.scopes)
+            dict.fromkeys(
+                (
+                    *settings.scopes,
+                    *(scope for item in providers for scope in item.scopes),
+                )
+            )
         )
         self._resource = urlsplit(settings.resource)
         self._required_scopes = settings.scopes
         self._request_body_limit = request_body_limit
+
+    def install(self, item: Provider, http: httpx.AsyncClient) -> None:
+        """Bind each tool to the contributing provider's complete scope requirement."""
+        if self._registering is not None or not item.scopes:
+            raise ValueError("Invalid MCP provider registration")
+        self._registering = (
+            () if item.register is workspace.register else item.scopes
+        )
+        try:
+            item.register(self, http)
+        finally:
+            self._registering = None
+
+    def add_tool(
+        self,
+        fn: Callable[..., object],
+        name: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        annotations: ToolAnnotations | None = None,
+        icons: list[Icon] | None = None,
+        meta: dict[str, object] | None = None,
+        structured_output: bool | None = None,
+    ) -> None:
+        """Reject shadowing before the SDK silently keeps the first tool."""
+        key = name or fn.__name__
+        if (
+            self._registering is None
+            or key in self._tool_scopes
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", key)
+            or (key == "invoke_tool" and self._registering)
+        ):
+            raise ValueError("Invalid or duplicate MCP tool")
+        super().add_tool(
+            fn,
+            key,
+            title,
+            description,
+            annotations,
+            icons,
+            meta,
+            structured_output,
+        )
+        self._tool_scopes[key] = self._registering
+
+    def _visible(self, name: str) -> bool:
+        identity = get_access_token()
+        native = (
+            identity is not None and identity.client_id == "galadril-pengolo"
+        )
+        return name in self._tool_scopes and (
+            not self._workspace or (name == "invoke_tool") == native
+        )
+
+    def _tool_input_schema(self, name: str) -> dict[str, object] | None:
+        """Keep private tool schemas out of pre-dispatch validation diagnostics."""
+        return super()._tool_input_schema(name) if self._visible(name) else None
 
     async def call_tool(
         self,
@@ -130,17 +223,33 @@ class NamespaceServer(MCPServer[None]):
         context: Context[None, object] | None = None,
     ) -> CallToolResult | InputRequiredResult:
         """Let the client request additional consent for a verified caller."""
+        identity = get_access_token()
+        if identity is None or not self._visible(name):
+            raise ToolError("Unknown tool")
         try:
+            for scope in self._tool_scopes[name]:
+                if scope not in identity.scopes:
+                    raise ToolScopeRequired(scope)
             return await super().call_tool(name, arguments, context)
         except ToolError as failure:
-            error = failure.__cause__
+            error = (
+                failure
+                if isinstance(failure, ToolScopeRequired)
+                else failure.__cause__
+            )
             if not isinstance(error, ToolScopeRequired):
                 raise
             trace.get_current_span().add_event("mcp.tool.insufficient_scope")
             path = self._resource.path.rstrip("/")
             metadata = f"https://{self._resource.netloc}/.well-known/oauth-protected-resource{path}"
             scopes = " ".join(
-                dict.fromkeys((*self._required_scopes, error.scope))
+                dict.fromkeys(
+                    (
+                        *self._required_scopes,
+                        *self._tool_scopes[name],
+                        error.scope,
+                    )
+                )
             )
             challenge = (
                 f"Bearer resource_metadata={json.dumps(metadata)}, "
@@ -171,22 +280,14 @@ class NamespaceServer(MCPServer[None]):
     async def list_tools(self) -> list[MCPTool]:
         """Internal adapters are not part of the public workspace tool catalogue."""
         tools = await super().list_tools()
-        if not any(tool.name == "invoke_tool" for tool in tools):
-            return tools
-        identity = get_access_token()
-        native = (
-            identity is not None and identity.client_id == "galadril-pengolo"
-        )
-        return [
-            tool for tool in tools if (tool.name == "invoke_tool") == native
-        ]
+        return [tool for tool in tools if self._visible(tool.name)]
 
 
 def create_server(
     settings: MCPAuth,
     http: httpx.AsyncClient,
     *,
-    provider: str,
+    provider: Selection,
     verifier: TokenVerifier | None = None,
     request_body_limit: int = 65536,
 ) -> NamespaceServer:
@@ -205,20 +306,21 @@ def create_server(
     Raises:
         ValueError: The provider or request body limit is unsupported.
     """
-    if not re.fullmatch(_PROVIDER, provider):
-        raise ValueError("Invalid installed MCP provider")
+    composition = Composition.parse(provider)
+    if composition.workspace and "workspace:use" not in settings.scopes:
+        raise ValueError("Workspace requires workspace:use")
     if not 65536 <= request_body_limit <= 1024 * 1024:
         raise ValueError("Invalid MCP request body limit")
-    providers = _providers(provider)
+    providers = _providers(composition)
     server = NamespaceServer(
-        provider,
+        composition,
         providers,
         settings,
         verifier or OAuthVerifier(settings, http),
         request_body_limit,
     )
     for item in reversed(providers):
-        item.register(server, http)
+        server.install(item, http)
     return server
 
 
@@ -226,12 +328,19 @@ class Namespace(BaseModel):
     """Operator configuration for one independently authorized MCP audience."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: str = Field(pattern=_PROVIDER)
+    provider: Selection
     capability_id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,127}$")
     path: str = Field(pattern=r"^(?:/|/[a-z][a-z0-9_/-]{0,127}/mcp)$")
     scopes: tuple[str, ...] = Field(min_length=1, max_length=32)
     clients: tuple[str, ...] = Field(default=(), max_length=128)
     request_body_limit: int = Field(default=65536, ge=65536, le=1024 * 1024)
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, selection: Selection) -> Selection:
+        """Reject ambiguous selectors before opening an HTTP listener."""
+        Composition.parse(selection)
+        return selection
 
 
 class Hub:

@@ -7,11 +7,30 @@ py_test(
     main = "test_workspace.py",
     legacy_create_init = False,
     deps = [
-        "//services/mcp:lib", "//plugins:law",
+        "//services/mcp:lib",
+        "//plugins:law",
+        "//plugins:recours_contentieux_administratif",
         "@pip//httpx",
         "@pip//httpx2",
         "@pip//mcp",
         "@pip//pydantic",
         "@pip//starlette",
+    ],
+)
+
+py_test(
+    name = "multi_provider_test",
+    srcs = ["test_multi_provider.py"],
+    main = "test_multi_provider.py",
+    legacy_create_init = False,
+    deps = [
+        "//services/mcp:lib",
+        "//platform/mcp:galadril_mcp_core",
+        "//platform/plugin_runtime",
+        "//plugins:law",
+        "//plugins:recours_contentieux_administratif",
+        "@pip//httpx",
+        "@pip//mcp",
+        "@pip//pydantic",
     ],
 )

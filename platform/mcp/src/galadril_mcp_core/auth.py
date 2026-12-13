@@ -156,6 +156,8 @@ class OAuthVerifier:
 
         if not set(self.settings.scopes) <= set(claims.scopes):
             return None
+        if claims.client == "galadril-pengolo":
+            return None
         if self.settings.clients and claims.client not in self.settings.clients:
             return None
 

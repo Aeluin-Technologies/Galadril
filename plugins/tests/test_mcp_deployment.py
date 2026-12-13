@@ -71,20 +71,28 @@ class MCPDeploymentTest(unittest.TestCase):
         overlay = _OBJECT.validate_python(overlay_services["mcp"])
         environment = _OBJECT.validate_python(overlay["environment"])
         self.assertEqual(
+            environment["GALADRIL_PLUGIN_ALLOWLIST"],
+            "law,recours_contentieux_administratif",
+        )
+        self.assertEqual(
             environment["LAW_PISTE_API_KEY"],
             "${LAW_PISTE_API_KEY:-}",
         )
         namespaces = _OBJECTS.validate_json(
             _TEXT.validate_python(environment["MCP_NAMESPACES"])
         )
-        self.assertEqual(
-            {_TEXT.validate_python(item["provider"]) for item in namespaces},
-            {
-                "workspace+law.mcp.research@0.3.0",
-                "workspace",
-                "law.mcp.research@0.3.0",
-            },
-        )
+        by_path = {
+            _TEXT.validate_python(item["path"]): item for item in namespaces
+        }
+        self.assertEqual(set(by_path), {"/", "/workspace/mcp", "/law/mcp"})
+        research = "recours_contentieux_administratif.mcp.research"
+        pinned = research + "@0.4.0"
+        self.assertEqual(by_path["/"]["provider"], "workspace+" + pinned)
+        self.assertEqual(by_path["/"]["scopes"], ["workspace:use"])
+        self.assertEqual(by_path["/workspace/mcp"]["provider"], "workspace")
+        self.assertEqual(by_path["/law/mcp"]["provider"], pinned)
+        self.assertEqual(by_path["/law/mcp"]["capability_id"], research)
+        self.assertEqual(by_path["/law/mcp"]["scopes"], ["legal:read"])
         base = _configuration("infrastructure/docker/mcp.yaml")
         service = _OBJECT.validate_python(
             _OBJECT.validate_python(base["services"])["mcp"]
