@@ -39,78 +39,112 @@ struct Request {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum Operation {
-    Recover {},
-    Create {
-        value: SecretString,
-    },
-    Update {
-        reference: String,
-        revision: i64,
-        value: SecretString,
-    },
-    Pseudonymize {
-        reference: String,
-        revision: i64,
-        identifier: SecretString,
-    },
-    HumanRead {
-        reference: String,
-        revision: i64,
-    },
-    Rotate {
-        reference: String,
-        revision: i64,
-    },
-    Revoke {
-        reference: String,
-        revision: i64,
-    },
-    Delete {
-        reference: String,
-        revision: i64,
-    },
+#[serde(variant_identifier, rename_all = "snake_case")]
+enum Action {
+    Recover,
+    Create,
+    Update,
+    Pseudonymize,
+    HumanRead,
+    Rotate,
+    Revoke,
+    Delete,
 }
 
-impl Operation {
+// Deserialize only named scalar fields. An explicitly supplied null is not
+// equivalent to an absent field. Never buffer arbitrary tagged JSON content.
+fn present<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(input).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandFields {
+    operation: Action,
+    #[serde(default, deserialize_with = "present")]
+    reference: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    revision: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    value: Option<SecretString>,
+    #[serde(default, deserialize_with = "present")]
+    identifier: Option<SecretString>,
+}
+
+struct Operation(OwnerCommand);
+
+impl<'de> Deserialize<'de> for Operation {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Self, D::Error> {
+        struct CommandVisitor;
+        impl<'de> serde::de::Visitor<'de> for CommandVisitor {
+            type Value = Operation;
+
+            fn expecting(
+                &self,
+                out: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                out.write_str("a vault command object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Operation, M::Error> {
+                let fields = CommandFields::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                fields.parse().map(Operation).map_err(|_| {
+                    serde::de::Error::custom("Invalid vault command")
+                })
+            }
+        }
+        input.deserialize_map(CommandVisitor)
+    }
+}
+
+impl CommandFields {
     fn parse(self) -> Result<OwnerCommand> {
-        Ok(match self {
-            Self::Recover {} => OwnerCommand::Recover,
-            Self::Create { value } => OwnerCommand::Create(value),
-            Self::Update {
-                reference,
-                revision,
-                value,
-            } => OwnerCommand::Update(
-                Handle::parse(&reference, revision)?,
-                value,
-            ),
-            Self::Pseudonymize {
-                reference,
-                revision,
-                identifier,
-            } => OwnerCommand::Pseudonymize(
-                Handle::parse(&reference, revision)?,
-                identifier,
-            ),
-            Self::HumanRead {
-                reference,
-                revision,
-            } => OwnerCommand::HumanRead(Handle::parse(&reference, revision)?),
-            Self::Rotate {
-                reference,
-                revision,
-            } => OwnerCommand::Rotate(Handle::parse(&reference, revision)?),
-            Self::Revoke {
-                reference,
-                revision,
-            } => OwnerCommand::Revoke(Handle::parse(&reference, revision)?),
-            Self::Delete {
-                reference,
-                revision,
-            } => OwnerCommand::Delete(Handle::parse(&reference, revision)?),
-        })
+        let handle = match (self.reference, self.revision) {
+            (None, None) => None,
+            (Some(reference), Some(revision)) => {
+                Some(Handle::parse(&reference, revision)?)
+            },
+            _ => anyhow::bail!("Incomplete vault handle"),
+        };
+        let command =
+            match (self.operation, handle, self.value, self.identifier) {
+                (Action::Recover, None, None, None) => OwnerCommand::Recover,
+                (Action::Create, None, Some(value), None) => {
+                    OwnerCommand::Create(value)
+                },
+                (Action::Update, Some(h), Some(value), None) => {
+                    OwnerCommand::Update(h, value)
+                },
+                (Action::Pseudonymize, Some(h), None, Some(id)) => {
+                    OwnerCommand::Pseudonymize(h, id)
+                },
+                (Action::HumanRead, Some(h), None, None) => {
+                    OwnerCommand::HumanRead(h)
+                },
+                (Action::Rotate, Some(h), None, None) => {
+                    OwnerCommand::Rotate(h)
+                },
+                (Action::Revoke, Some(h), None, None) => {
+                    OwnerCommand::Revoke(h)
+                },
+                (Action::Delete, Some(h), None, None) => {
+                    OwnerCommand::Delete(h)
+                },
+                _ => anyhow::bail!("Invalid vault command fields"),
+            };
+        command.validate_payload()?;
+        Ok(command)
     }
 }
 
@@ -147,7 +181,7 @@ async fn execute(
         resource: coordinate(&request.resource_id)?,
         slot: &request.slot,
     };
-    let command = request.command.parse()?;
+    let command = request.command.0;
     if command.erases() {
         context
             .identity
@@ -230,7 +264,15 @@ pub(super) async fn owner(
     if content_type != Some("application/json") || bytes.len() > MAX_BYTES {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
+    let body = bytes.trim_ascii();
+    if !body.starts_with(b"{") || !body.ends_with(b"}") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(body);
+    let Ok(request) = Request::deserialize(&mut decoder) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if decoder.end().is_err() || !(1..=128).contains(&request.slot.len()) {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let context = request_context(&services, claims.clone());
@@ -264,6 +306,27 @@ pub(super) async fn owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_ambiguous_or_nested_vault_commands() {
+        assert!(matches!(
+            serde_json::from_str::<Operation>(
+                r#"{"value":"sample","operation":"create"}"#
+            ),
+            Ok(Operation(OwnerCommand::Create(_)))
+        ));
+        for input in [
+            r#"{"operation":{"recover":null}}"#,
+            r#"{"operation":"recover","operation":"delete"}"#,
+            r#"{"operation":"create","value":{"nested":"private"}}"#,
+            r#"{"operation":"recover","value":null}"#,
+            r#"{"operation":"create","value":""}"#,
+            r#"{"operation":"delete","revision":0,"reference":"invalid"}"#,
+            r#"["recover"]"#,
+        ] {
+            assert!(serde_json::from_str::<Operation>(input).is_err());
+        }
+    }
 
     #[test]
     fn external_purpose_cannot_select_another_sink() {

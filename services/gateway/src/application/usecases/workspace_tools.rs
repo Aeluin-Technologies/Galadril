@@ -25,12 +25,39 @@ pub struct WorkspaceIdentity {
     pub lifetime: Duration,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum PluginRequest {
-    PluginReferences {
-        selection: crate::domain::pengolo::PluginSelection,
-    },
+fn reference_selection(
+    input: &Value,
+) -> Result<crate::domain::pengolo::PluginSelection> {
+    let invalid = || anyhow::anyhow!("Invalid plugin reference request");
+    let request = input.as_object().ok_or_else(invalid)?;
+    ensure!(
+        request.len() == 2 &&
+            request.get("operation").and_then(Value::as_str) ==
+                Some("plugin_references"),
+        "Invalid plugin reference envelope"
+    );
+    let fields = request
+        .get("selection")
+        .and_then(Value::as_object)
+        .filter(|fields| fields.len() == 5)
+        .ok_or_else(invalid)?;
+    let field = |key: &str, limit: usize| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| (1..=limit).contains(&value.len()))
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    };
+    let selection = crate::domain::pengolo::PluginSelection {
+        capability_id: field("capability_id", 128)?,
+        version: field("version", 64)?,
+        revision: field("revision", 36)?,
+        workspace_id: field("workspace_id", 36)?,
+        instance_id: field("instance_id", 36)?,
+    };
+    selection.validate()?;
+    Ok(selection)
 }
 
 impl ChatTools {
@@ -243,8 +270,7 @@ impl ChatTools {
             Some("plugin_references")
         {
             ensure!(input.project_id.is_none(), "Project override denied");
-            let PluginRequest::PluginReferences { selection } =
-                serde_json::from_value(input.request)?;
+            let selection = reference_selection(&input.request)?;
             return self
                 .pengolo_service()?
                 .plugin_references(&actor, &selection)
@@ -528,4 +554,28 @@ fn workspace_public_origin() -> Result<String> {
         "Invalid MCP public origin"
     );
     Ok(origin)
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_complete_scoped_selection_is_accepted() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let selection = json!({"capability_id":"test.records","version":"1.0.0",
+            "revision":id,"workspace_id":id,"instance_id":id});
+        let mut input =
+            json!({"operation":"plugin_references","selection":selection});
+        assert!(reference_selection(&input).is_ok());
+        for key in
+            ["revision", "instance_id", "workspace_id", "tenant", "owner"]
+        {
+            let mut invalid = input.clone();
+            invalid["selection"][key] = json!("invalid");
+            assert!(reference_selection(&invalid).is_err());
+        }
+        input["project_id"] = json!(id);
+        assert!(reference_selection(&input).is_err());
+    }
 }

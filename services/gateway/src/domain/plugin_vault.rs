@@ -113,6 +113,21 @@ impl OwnerCommand {
         }
     }
 
+    pub(crate) fn validate_payload(&self) -> Result<()> {
+        match self {
+            Self::Create(value) | Self::Update(_, value) => ensure!(
+                (1..=16384).contains(&value.expose_secret().len()),
+                "Invalid vault value"
+            ),
+            Self::Pseudonymize(_, identifier) => ensure!(
+                (1..=1024).contains(&identifier.expose_secret().len()),
+                "Invalid pseudonymization request"
+            ),
+            _ => {},
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// Rejects undeclared effects. Credentials and secrets remain write-only
     /// even if a descriptor asks to reveal them.
@@ -121,18 +136,11 @@ impl OwnerCommand {
             self.erases() || requirement.purposes.contains(&self.purpose()),
             "Vault operation denied"
         );
+        self.validate_payload()?;
         match self {
-            Self::Create(value) | Self::Update(_, value) => {
+            Self::Pseudonymize(..) => {
                 ensure!(
-                    (1..=16384).contains(&value.expose_secret().len()),
-                    "Invalid vault value"
-                );
-            },
-            Self::Pseudonymize(_, identifier) => {
-                ensure!(
-                    requirement.kind == VaultKind::Secret &&
-                        (1..=1024)
-                            .contains(&identifier.expose_secret().len()),
+                    requirement.kind == VaultKind::Secret,
                     "Invalid pseudonymization request"
                 );
             },
