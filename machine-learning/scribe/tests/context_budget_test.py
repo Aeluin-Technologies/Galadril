@@ -111,6 +111,20 @@ class PlanningTests(unittest.TestCase):
             8192,
         )
 
+    def test_conclusion_signal_receives_the_writing_reserve(self) -> None:
+        for calls in (1, 2, 3, 4, 5):
+            plan = Forecast.plan(
+                limit=300000,
+                spent=168499,
+                incoming=26499,
+                maximum=8192,
+                calls=calls,
+                synthesis_limit=16384,
+            )
+            self.assertEqual(plan.final, calls <= 3)
+            self.assertEqual(plan.review, calls == 4)
+            self.assertEqual(plan.output, 16384 if calls <= 3 else 8192)
+
     def test_partial_overlap_preserves_new_sources(self) -> None:
         hit = {
             "text": "x" * 1500,

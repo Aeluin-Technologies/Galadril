@@ -44,6 +44,11 @@ from galadril_scribe.dependencies import Dependencies
 logger = get_logger(__name__)
 
 
+def conclusion_due(remaining: int | None) -> bool:
+    """Share the closing threshold between the prompt and the request planner."""
+    return remaining is not None and remaining <= 3
+
+
 def unique_blocks(blocks: tuple[str, ...]) -> tuple[str, ...]:
     """Preserve precedence. Only byte-identical coordination blocks are redundant."""
     return tuple(dict.fromkeys(blocks))
@@ -75,11 +80,16 @@ class Forecast:
         writing = synthesis_limit if synthesis_limit is not None else maximum
         closing = incoming + writing + max(512, incoming // 5)
         verification = incoming + min(maximum, 1536)
-        final = calls == 1 or available < closing + min(1024, maximum)
+        final = (
+            calls == 1
+            or available < closing + min(1024, maximum)
+            or (synthesis_limit is not None and conclusion_due(calls))
+        )
         reserve = 0 if final else closing
         if (
             not final
             and calls > 2
+            and not (synthesis_limit is not None and conclusion_due(calls - 1))
             and available >= closing + verification + maximum
         ):
             reserve += verification
@@ -483,7 +493,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 instruction_parts=[
                     *(parameters.instruction_parts or ()),
                     InstructionPart(
-                        "Last research turn. Check conflicting evidence and outstanding citations together. Finish now if ready. Reserve the next turn for the complete requested output."
+                        "Last research turn. Check conflicting evidence and outstanding citations together. Reserve the next turn for writing the complete requested output."
                     ),
                 ],
             )

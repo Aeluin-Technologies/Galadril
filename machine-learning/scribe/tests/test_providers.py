@@ -670,7 +670,7 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
     configured = Settings.model_validate(
         configuration("cloud").model_dump()
         | {
-            "research_model_requests": 2,
+            "research_model_requests": 4,
             "models": {
                 "cloud": {
                     **configuration("cloud").models["cloud"].model_dump(),
