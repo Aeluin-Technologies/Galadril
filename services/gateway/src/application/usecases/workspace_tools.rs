@@ -561,7 +561,7 @@ mod reference_tests {
     use super::*;
 
     #[test]
-    fn only_the_complete_scoped_selection_is_accepted() {
+    fn only_the_complete_scoped_selection_is_accepted() -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
         let selection = json!({"capability_id":"test.records","version":"1.0.0",
             "revision":id,"workspace_id":id,"instance_id":id});
@@ -572,10 +572,18 @@ mod reference_tests {
             ["revision", "instance_id", "workspace_id", "tenant", "owner"]
         {
             let mut invalid = input.clone();
-            invalid["selection"][key] = json!("invalid");
+            invalid
+                .get_mut("selection")
+                .and_then(Value::as_object_mut)
+                .context("Missing selection in test request")?
+                .insert(key.to_owned(), json!("invalid"));
             assert!(reference_selection(&invalid).is_err());
         }
-        input["project_id"] = json!(id);
+        input
+            .as_object_mut()
+            .context("Expected a test request object")?
+            .insert("project_id".to_owned(), json!(id));
         assert!(reference_selection(&input).is_err());
+        Ok(())
     }
 }
