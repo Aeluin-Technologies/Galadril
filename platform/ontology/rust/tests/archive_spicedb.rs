@@ -128,7 +128,14 @@ fn tuple(
 }
 
 fn update(operation: &str, relationship: Value) -> Value {
-    json!({"operation": operation, "relationship": relationship})
+    Value::Object(
+        [
+            ("operation".into(), Value::from(operation)),
+            ("relationship".into(), relationship),
+        ]
+        .into_iter()
+        .collect(),
+    )
 }
 
 fn object(access: &Access) -> Result<String, TestError> {

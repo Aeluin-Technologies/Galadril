@@ -114,7 +114,7 @@ fn postfix(pair: Token<'_>) -> Parsed<Node<Expression<'_>>> {
     let span = span(&pair);
     let mut children = Children::new(pair);
     let base = lower(children.required()?)?;
-    let fields: Vec<_> = children.rest().map(name).collect();
+    let fields: Vec<_> = children.rest().map(|pair| name(&pair)).collect();
     if fields.is_empty() {
         return Ok(base);
     }

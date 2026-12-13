@@ -37,6 +37,22 @@
 //! # }
 //! ```
 
+#![forbid(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::mem_forget
+)]
+// Pest emits allow(clippy::all) on its generated parser implementation.
+#![cfg_attr(
+    feature = "parser",
+    deny(clippy::disallowed_methods, clippy::disallowed_types)
+)]
+#![cfg_attr(
+    not(feature = "parser"),
+    forbid(clippy::disallowed_methods, clippy::disallowed_types)
+)]
 #![forbid(unsafe_code)]
 #![forbid(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 #![cfg_attr(not(feature = "parser"), forbid(clippy::missing_safety_doc))]

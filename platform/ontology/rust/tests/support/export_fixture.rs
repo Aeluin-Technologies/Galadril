@@ -36,7 +36,7 @@ pub fn project_with_order(reverse: bool) -> Result<Project, TestError> {
     let mut types = ExternalTypeRegistry::default();
     let id = instant()?;
     types.register(
-        id.clone(),
+        id,
         ExternalTypeDescriptor::new(
             AdapterContract::new(
                 VersionedName::new(

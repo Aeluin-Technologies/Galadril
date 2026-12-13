@@ -12,6 +12,8 @@
 
 #[rustfmt::skip]
 #[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
     unsafe_code,
     dead_code,
     clippy::extra_unused_lifetimes,

@@ -56,7 +56,7 @@ impl S3 {
                     .bucket(self.bucket.as_ref())
                     .send()
                     .await
-                    .map_err(sdk)
+                    .map_err(|error| sdk(&error))
             })
             .await?;
         if response.status().is_some() {
@@ -153,7 +153,7 @@ impl S3 {
             Condition::Matches(etag) => request.if_match(etag),
         };
         self.timed(async {
-            let result = request.send().await.map_err(sdk)?;
+            let result = request.send().await.map_err(|error| sdk(&error))?;
             unversioned(result.version_id())?;
             etag(result.e_tag())
         })
@@ -173,7 +173,7 @@ impl S3 {
                 .key(self.key(key))
                 .send()
                 .await
-                .map_err(sdk)
+                .map_err(|error| sdk(&error))
             {
                 Ok(response) => response,
                 Err(RemoteError::Missing) => return Ok(None),
@@ -207,7 +207,7 @@ impl S3 {
                 .if_match(etag)
                 .send()
                 .await
-                .map_err(sdk)?;
+                .map_err(|error| sdk(&error))?;
             unversioned(response.version_id())?;
             if response.e_tag() != Some(etag) ||
                 length(response.content_length())? != expected.len() ||
@@ -260,7 +260,7 @@ impl S3 {
                 .if_match(artifact.etag.as_ref())
                 .send()
                 .await
-                .map_err(sdk)?;
+                .map_err(|error| sdk(&error))?;
             unversioned(response.version_id())?;
             let expected = format!("bytes {offset}-{last}/{}", artifact.bytes);
             if response.e_tag() != Some(artifact.etag.as_ref()) ||
@@ -283,7 +283,7 @@ impl S3 {
                 .key(self.key(key))
                 .send()
                 .await
-                .map_err(sdk)?;
+                .map_err(|error| sdk(&error))?;
             unversioned(output.version_id())
         })
         .await
@@ -305,7 +305,7 @@ impl S3 {
                         .set_continuation_token(continuation.clone())
                         .send()
                         .await
-                        .map_err(sdk)
+                        .map_err(|error| sdk(&error))
                 })
                 .await?;
             for entry in page.contents() {
@@ -333,7 +333,7 @@ impl S3 {
     }
 }
 
-fn sdk<E>(error: SdkError<E>) -> RemoteError {
+fn sdk<E>(error: &SdkError<E>) -> RemoteError {
     match error
         .raw_response()
         .map(|response| response.status().as_u16())
@@ -477,7 +477,10 @@ impl Source {
             |group| async move {
                 let bytes = self
                     .object
-                    .download(group.start, (group.end - group.start) as usize)
+                    .download(
+                        group.start,
+                        relative_offset(group.start, group.end)?,
+                    )
                     .await?;
                 Ok::<_, RemoteError>((group, bytes))
             },
@@ -485,10 +488,12 @@ impl Source {
         .await?;
         for (group, bytes) in downloads {
             for (index, range) in group.members {
-                let start = (range.offset - group.start) as usize;
-                let slice = bytes
-                    .get(start..start + range.length)
+                let start = relative_offset(group.start, range.offset)?;
+                let end = start
+                    .checked_add(range.length)
                     .ok_or(RemoteError::Integrity)?;
+                let slice =
+                    bytes.get(start..end).ok_or(RemoteError::Integrity)?;
                 let slot =
                     results.get_mut(index).ok_or(RemoteError::Integrity)?;
                 *slot = Some(self.object.remember(range, slice).await?);
@@ -547,6 +552,11 @@ struct Group {
     start: u64,
     end: u64,
     members: Vec<(usize, RangeRequest)>,
+}
+
+fn relative_offset(start: u64, offset: u64) -> Result<usize, RemoteError> {
+    let distance = offset.checked_sub(start).ok_or(RemoteError::Integrity)?;
+    usize::try_from(distance).map_err(|_| RemoteError::Integrity)
 }
 
 fn group_ranges(mut misses: Vec<(usize, RangeRequest, u64)>) -> Vec<Group> {
