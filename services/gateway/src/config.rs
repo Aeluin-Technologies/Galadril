@@ -78,6 +78,8 @@ pub struct S3Config {
 
 #[derive(Debug, Clone)]
 pub struct ScribeRuntimeConfig {
+    /// Publish parsed evidence without scheduling model enrichment.
+    pub lexical_only: bool,
     pub enabled: bool,
     pub endpoint: String,
 }
@@ -181,6 +183,8 @@ struct RawSpiceDbOverrides {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawScribe {
+    #[serde(default)]
+    lexical_only: bool,
     #[serde(default)]
     enabled: Option<bool>,
     endpoint: Option<String>,
@@ -415,6 +419,10 @@ impl AppConfig {
             },
             s3,
             scribe: ScribeRuntimeConfig {
+                lexical_only: r
+                    .scribe
+                    .as_ref()
+                    .is_some_and(|s| s.lexical_only),
                 enabled: r
                     .scribe
                     .as_ref()
@@ -580,6 +588,7 @@ mod tests {
             },
             s3: None,
             scribe: ScribeRuntimeConfig {
+                lexical_only: false,
                 enabled: true,
                 endpoint: "http://127.0.0.1:8092".to_owned(),
             },
@@ -593,9 +602,11 @@ mod tests {
     {
         let default = AppConfig::from_raw(RawConfig::default())?;
         assert!(default.scribe.enabled);
+        assert!(!default.scribe.lexical_only);
 
         let disabled = AppConfig::from_raw(RawConfig {
             scribe: Some(RawScribe {
+                lexical_only: false,
                 enabled: Some(false),
                 endpoint: None,
             }),
@@ -609,10 +620,13 @@ mod tests {
     fn runtime_environment_preserves_underscores_in_secret_fields()
     -> anyhow::Result<()> {
         let source = runtime_environment().source(Some(
-            [(
-                "SCRIBE__ENDPOINT".to_owned(),
-                "http://scribe:8091".to_owned(),
-            )]
+            [
+                (
+                    "SCRIBE__ENDPOINT".to_owned(),
+                    "http://scribe:8091".to_owned(),
+                ),
+                ("SCRIBE__LEXICAL_ONLY".to_owned(), "true".to_owned()),
+            ]
             .into_iter()
             .collect(),
         ));
@@ -622,6 +636,7 @@ mod tests {
             .try_deserialize()?;
         let configured = AppConfig::from_raw(raw)?;
         assert_eq!(configured.scribe.endpoint, "http://scribe:8091");
+        assert!(configured.scribe.lexical_only);
         Ok(())
     }
 

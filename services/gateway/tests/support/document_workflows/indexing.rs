@@ -1,4 +1,32 @@
 use super::*;
+
+#[tokio::test]
+async fn lexical_only_publishes_without_enrichment_or_retries() -> Result<()> {
+    let (retrieval, journal) =
+        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
+    let retrieval = retrieval.with_lexical_only(true);
+    retrieval
+        .index_job(TENANT, &job(false, "text/plain"), None)
+        .await?;
+    let calls = journal.drain()?;
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::Parse { private: false }))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, Call::Stage(_, _, None)))
+    );
+    assert!(!calls.iter().any(|call| matches!(
+        call,
+        Call::Checkpoint(_) | Call::Extract(_) | Call::Embed(_, _)
+    )));
+    assert_eq!(calls.last(), Some(&Call::Publish(None, Vec::new())));
+    Ok(())
+}
+
 #[tokio::test]
 async fn warning_budget_preserves_retry_and_denial_signals() -> Result<()> {
     for (extraction, embedding, expected) in [

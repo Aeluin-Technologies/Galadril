@@ -701,7 +701,8 @@ async fn build_services(
             Arc::clone(&s3) as _,
             Arc::clone(&authorization),
             Arc::clone(&profiles),
-        ),
+        )
+        .with_lexical_only(config.scribe.lexical_only),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
     let pengolo = crate::application::usecases::pengolo::PengoloService::new(
@@ -901,6 +902,7 @@ mod startup_tests {
             },
             s3: None,
             scribe: ScribeRuntimeConfig {
+                lexical_only: false,
                 enabled: false,
                 endpoint: String::new(),
             },

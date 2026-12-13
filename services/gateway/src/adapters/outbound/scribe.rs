@@ -604,6 +604,7 @@ mod tests {
                 );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let config = ScribeRuntimeConfig {
+            lexical_only: false,
             enabled: true,
             endpoint: format!("http://{}/runs/", listener.local_addr()?),
         };
