@@ -46,7 +46,7 @@ def text(row: Instance, key: str, *, optional: bool = False) -> str:
         or len(value.encode()) > 32768
     ):
         raise ValueError("Invalid pleading field")
-    clean = value.replace("\n", "") if key == "body" else value
+    clean = value.replace("\n", "") if key in {"body", "relief"} else value
     if not clean.replace("\u00a0", " ").replace("\u202f", " ").isprintable():
         raise ValueError("Invalid control in pleading")
     return value

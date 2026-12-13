@@ -141,6 +141,14 @@ def inspect_pleading(
             or len(main[discussion:relief]) < 40
         ):
             raise ValueError("Missing or unordered pleading sections")
+        if "il est demandé au tribunal administratif" not in main[
+            relief:
+        ] and variables["court"].startswith("Tribunal administratif"):
+            raise ValueError("Missing address to the court")
+        if "[moyen]" in variables["body"] and (
+            "[moyen]" in main or "1. sur" not in main[discussion:relief]
+        ):
+            raise ValueError("Missing numbered ground")
         discussion_text = main[discussion:relief]
         for marker, heading in (
             ("[recevabilite]", "sur la recevabilité"),
@@ -194,9 +202,9 @@ if __name__ == "__main__":
                 "subject": "Annulation de l'acte de test",
                 "document_date": "13/12/2026",
                 "facts": "1|2 janvier 2026. Acte de test.\n\n2|3 janvier 2026. Notification.",
-                "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\nÉchantillon de vérification typographique.",
+                "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\n[moyen]Sur la qualification retenue\n\nÉchantillon de vérification typographique.",
                 "references": "",
-                "relief": "Annuler cet acte.",
+                "relief": "d’annuler cet acte ;\n\nde rejeter le surplus.",
                 "exhibits": "1. Acte de test\n\n2. Notification de test",
             },
             Path(directory),

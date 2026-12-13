@@ -56,7 +56,7 @@ def document_type(
 
 
 async def _capacity(
-    evidence: Evidence, appearance: Instance, *, opponent: bool
+    evidence: Evidence, appearance: Instance, *, opponent: bool, address: str
 ) -> str:
     capacity = await evidence.entity(
         role(appearance, "capacity"), "Participation"
@@ -72,13 +72,19 @@ async def _capacity(
         representative = await evidence.entity(
             role(appearance, "representative"), "Party"
         )
-        quality = ", ".join(
-            filter(
-                None,
-                (quality, "représentation par " + text(representative, "name")),
+        name = text(representative, "name")
+        if (
+            text(capacity, "representation", optional=True)
+            == "statutory_representative"
+        ):
+            prefix = "dont le siège est situé " + address if address else ""
+            return ", ".join(
+                filter(None, (quality, prefix, "représentée par " + name))
             )
+        quality = ", ".join(
+            filter(None, (quality, "représentation par " + name))
         )
-    return quality
+    return ", ".join(filter(None, (quality, address)))
 
 
 async def parties(
@@ -121,16 +127,18 @@ async def parties(
             if author in appearance.body.roles.get("representative", ()):
                 raise ValueError("Cannot publish signatory as representative")
             quality = await _capacity(
-                evidence, appearance, opponent=side == "opponents"
+                evidence,
+                appearance,
+                opponent=side == "opponents",
+                address=""
+                if party.instance_id == author
+                else text(party, "public_postal_address", optional=True),
             )
             if party.instance_id == author:
                 details["quality"] = quality
             else:
-                address = text(party, "public_postal_address", optional=True)
                 descriptions.append(
-                    ", ".join(
-                        filter(None, (text(party, "name"), quality, address))
-                    )
+                    ", ".join(filter(None, (text(party, "name"), quality)))
                 )
         details[side] = ". ".join(descriptions)
     return details
@@ -155,7 +163,9 @@ def challenged(acts: tuple[Instance, ...], procedure: str) -> str:
         title = text(act, "title")
         on = text(act, "date", optional=True)
         if on:
-            title += _date(on).strftime(" du %d/%m/%Y")
+            day = _date(on)
+            if not _has_date(title, day):
+                title += day.strftime(" du %d/%m/%Y")
         labels.append(title)
     return ". ".join(labels)
 
@@ -194,6 +204,33 @@ _MONTHS = (
 )
 
 
+def _written_date(day: date) -> str:
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+
+
+def _has_date(value: str, day: date) -> bool:
+    return any(
+        re.search(r"(?<!\d)" + re.escape(label) + r"(?!\d)", value.casefold())
+        for label in (
+            _written_date(day),
+            day.strftime("%d/%m/%Y"),
+            day.isoformat(),
+        )
+    )
+
+
+def _sentence(description: str, day: date) -> str:
+    if _has_date(description, day):
+        return description
+    article = re.match(
+        "^(?:Les?|La|Une?|Des|Ce|Cette|Ces|Au|Du|En|Il|Elle)\\b|^[LD][’']",
+        description,
+    )
+    if article:
+        description = description[0].lower() + description[1:]
+    return f"Le {_written_date(day)}, {description}"
+
+
 def chronology(
     entries: tuple[Instance, ...], exhibits: tuple[Instance, ...]
 ) -> str:
@@ -221,8 +258,7 @@ def chronology(
             (numbers[key] for key in entry.body.documents if key in numbers),
             "0",
         )
-        label = f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
-        paragraphs.append(f"{source}|{label}. {description}")
+        paragraphs.append(f"{source}|{_sentence(description, day)}")
     return "\n\n".join(paragraphs)
 
 

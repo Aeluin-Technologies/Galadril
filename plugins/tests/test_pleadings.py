@@ -213,7 +213,7 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             40,
             "TimelineEntry",
             occurred_on="2026-01-03",
-            description="Acte notifié.",
+            description="L’administration notifie l’acte.",
         )
         self.store.rows[uid(40)] = entry.model_copy(
             update={
@@ -227,13 +227,62 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
         )
         draft = await prepare_pleading(self.store, self.selection)
         self.assertEqual(
-            draft.variables["facts"], "2|3 janvier 2026. Acte notifié."
+            draft.variables["facts"],
+            "2|Le 3 janvier 2026, l’administration notifie l’acte.",
         )
         self.store.rows[uid(41)] = edge(
             41, "CaseTimeline", source=1, proceeding=2, filing=39, target=40
         )
         fresh = await prepare_pleading(self.store, self.selection)
         self.assertEqual(fresh.variables["facts"], "")
+
+    async def test_statutory_representation_and_dated_subject(self) -> None:
+        self.store.rows[uid(6)] = record(
+            6,
+            "Party",
+            name="Commune fictive",
+            public_postal_address="1 rue du Test",
+        )
+        self.store.rows[uid(8)] = record(
+            8,
+            "Participation",
+            quality="défenderesse",
+            representation="statutory_representative",
+        )
+        self.store.rows[uid(40)] = record(
+            40, "Party", name="son maire en exercice"
+        )
+        self.store.rows[uid(26)] = edge(
+            26,
+            "Appearance",
+            proceeding=2,
+            participant=6,
+            capacity=8,
+            representative=40,
+        )
+        self.store.rows[uid(9)] = record(
+            9,
+            "ContestedAct",
+            title="Refus du 3 janvier 2026 de délivrer le titre",
+            date="2026-01-03",
+        )
+        self.store.rows[uid(3)] = record(
+            3,
+            "Filing",
+            title="Annulation du refus du 3 janvier 2026 de délivrer le titre",
+            kind="requete",
+            revision_number="1",
+            body="Argument",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["subject"],
+            "Annulation du refus du 3 janvier 2026 de délivrer le titre",
+        )
+        self.assertEqual(
+            draft.variables["opponents"],
+            "Commune fictive, dont le siège est situé 1 rue du Test, représentée par son maire en exercice",
+        )
 
     async def test_numbered_inventory_is_order_independent(self) -> None:
         for order in permutations((10, 11, 12)):

@@ -138,7 +138,7 @@ niveaux du plan, enchaîne `\TitrePartie{texte}`, `\SousTitre{texte}`,
 `\SousSousTitre{texte}` et `\SousPoint{texte}` selon les besoins. Place
 `\label{clé}` après le titre et `\Renvoi{clé}` au point de renvoi.
 `\NumeroterParagraphes` active la numérotation des `\ParagrapheNumerote`.
-Récapitule les conclusions après `\ParCesMotifs`. Termine par
+Après `\ParCesMotifs`, utilise `\ConclusionsGOL{...}` avec une ligne vide entre les demandes. Termine par
 `\SignatureActe`, puis `\BordereauPieces` si des pièces sont produites, enfin
 `\end{document}`. La commande ouvre une page distincte. Les pages du
 bordereau conservent le pied de page avec la juridiction et le numéro

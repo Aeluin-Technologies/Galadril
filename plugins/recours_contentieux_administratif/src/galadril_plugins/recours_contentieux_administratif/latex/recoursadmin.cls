@@ -611,6 +611,8 @@
      {\ClassError{recoursadmin}{Invalid~timeline~row}{Check~the~GOL~projection.}}
    }
  }
+\cs_new_protected:Npn \ra_load_ground:w [moyen]#1\q_stop
+ {\ra@required{#1}\SousSousTitre{#1}}
 \NewDocumentCommand{\DiscussionGOL}{+m}
  {
   \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
@@ -623,8 +625,31 @@
       {[interne]}{\SousTitre{Sur~la~légalité~interne~de~la~décision~attaquée}}
       {[accessoires]}{\SousTitre{Sur~les~conclusions~accessoires}}
      }
-     {##1\par}
+     {
+      \regex_match:nnTF {\A\[moyen\]} {##1}
+       {\ra_load_ground:w ##1\q_stop}
+       {##1\par}
+     }
    }
+ }
+
+\tl_new:N \l_ra_court_tl
+\NewDocumentCommand{\ConclusionsGOL}{+m}
+ {
+  \tl_set_eq:NN \l_ra_court_tl \ra@juridiction
+  \regex_replace_once:nnN {\A[Tt]ribunal\b} {tribunal} \l_ra_court_tl
+  \regex_replace_once:nnN {\A[Cc]our\b} {cour} \l_ra_court_tl
+  Il~est~demandé~
+  \exp_args:NnV \regex_match:nnTF {\Acour\b} \l_ra_court_tl {à~la~}{au~}
+  \tl_use:N \l_ra_court_tl~:\par\nobreak
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \begin{itemize}[leftmargin=2.4em,labelsep=.55em,itemsep=.48em]
+   \seq_map_indexed_inline:Nn \l_ra_rows_seq
+    {
+     \ra@required{##2}
+     \item[##1\textsuperscript{o})] {##2}
+    }
+  \end{itemize}
  }
 
 \NewDocumentCommand{\BordereauPieces}{}

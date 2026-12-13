@@ -61,7 +61,11 @@ Si le contrat de restitution sépare ces rubriques, écris directement leur cont
 Référence les originaux dans les champs de sources, le plus probant en premier.
 Le modèle installé fournit les titres et charge `pieces.tex` depuis les pièces GOL.
 Il compose les renvois et le bordereau. N’insère ni code, ni numéro inventé.
-Ne compile pas une seconde fois lorsque le service assure déjà le rendu.
+Rédige les faits en phrases complètes. Qualifie l’acte et ses effets dès le récit.
+Donne à chaque moyen étayé un titre précis commençant par « Sur ».
+L’objet décrit uniquement l’annulation demandée, avec une seule date par acte.
+Le dispositif s’ouvre par « Il est demandé au tribunal administratif de [ville] ».
+Fournis une demande par élément, à l’infinitif. Le modèle imprime les ordinaux.
 
 ## Composition et révision
 
