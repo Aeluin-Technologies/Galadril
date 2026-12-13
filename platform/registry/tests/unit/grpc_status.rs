@@ -37,3 +37,22 @@ fn http_failure_cannot_reveal_repository_paths_or_signed_query_strings()
     assert!(!status.to_string().contains("signature"));
     Ok(())
 }
+
+#[test]
+fn gateway_metadata_preserves_wire_format_and_redacts_debug_output()
+-> Result<()> {
+    use tonic::service::Interceptor;
+
+    let mut credential = super::GatewayCredential::from_key(&[0xa5; 32])?;
+    let request = credential.call(tonic::Request::new(()))?;
+    let value = request
+        .metadata()
+        .get("x-galadril-registry-key")
+        .context("Missing Gateway credential")?;
+    let expected = "a5".repeat(32);
+    assert!(value.to_str()? == expected);
+    assert!(value.is_sensitive());
+    assert!(!format!("{request:?}").contains(&expected));
+    assert!(super::GatewayCredential::from_key(&[0; 31]).is_err());
+    Ok(())
+}

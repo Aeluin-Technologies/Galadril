@@ -9,12 +9,20 @@ use galadril_registry::gol::authorization_object_id;
 use galadril_registry::gol_service::MetadataProvisioner;
 use loth::spicedb::pb::authzed::api::v1::permissions_service_client::PermissionsServiceClient;
 use loth::spicedb::pb::authzed::api::v1::{self as pb};
+use secrecy::zeroize::Zeroizing;
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::{Channel, Endpoint};
 
 pub(crate) struct SpiceDbMetadata {
     client: PermissionsServiceClient<Channel>,
     bearer: MetadataValue<Ascii>,
+}
+
+fn bearer_metadata(token: &str) -> Result<MetadataValue<Ascii>> {
+    let encoded = Zeroizing::new(format!("Bearer {token}"));
+    let mut value = encoded.parse::<MetadataValue<Ascii>>()?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 impl SpiceDbMetadata {
@@ -39,7 +47,7 @@ impl SpiceDbMetadata {
             .context("metadata relationship authority unavailable")?;
         Ok(Self {
             client: PermissionsServiceClient::new(client),
-            bearer: format!("Bearer {token}").parse()?,
+            bearer: bearer_metadata(token)?,
         })
     }
 
@@ -154,6 +162,21 @@ impl MetadataProvisioner for SpiceDbMetadata {
             event.name = "registry.gol.schema_provisioned",
             candidate_count = candidates.len()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_is_sensitive_and_rejects_invalid_metadata() -> Result<()> {
+        let bearer = bearer_metadata("fixture-token")?;
+        assert!(bearer.to_str()? == "Bearer fixture-token");
+        assert!(bearer.is_sensitive());
+        assert!(!format!("{bearer:?}").contains("fixture-token"));
+        assert!(bearer_metadata("invalid\nvalue").is_err());
         Ok(())
     }
 }
