@@ -242,6 +242,23 @@ class TeamRegistry:
             raise ValueError("Invalid sealed reviewer")
         return self._skills[member.skill_ids[0]].instructions
 
+    def writing_instructions(
+        self,
+        team: TeamDefinition,
+        catalog: CapabilityCatalog,
+        context: str | None,
+    ) -> tuple[str, ...]:
+        """Apply selected public skills once to structured synthesis, never sealed reviews."""
+        identifiers = dict.fromkeys(
+            identifier
+            for member in team.agents
+            if not self.sealed_member(member)
+            for identifier in member.skill_ids
+        )
+        return tuple(
+            self.instructions((key,), catalog, context) for key in identifiers
+        )
+
     def orchestrator_instructions(
         self,
         team: TeamDefinition,

@@ -1428,6 +1428,13 @@ def test_orchestration_instructions_belong_only_to_selected_plugins() -> None:
         "selected:orchestrator",
     )
     assert registry.orchestrator_instructions(team(), catalog, None) == ()
+    assert registry.writing_instructions(selected, catalog, None) == (
+        "selected:specialist",
+    )
+    with pytest.raises(ValueError):
+        registry.writing_instructions(
+            selected, CapabilityCatalog(capabilities=()), None
+        )
 
 
 @pytest.mark.anyio

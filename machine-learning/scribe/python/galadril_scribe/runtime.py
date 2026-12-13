@@ -2304,11 +2304,12 @@ class Runtime:
                                 separators=(",", ":"),
                             )
                         )
-                        writing_mission += (
-                            "\nWhen citing a specialist report, use a descriptive Markdown link "
-                            "[Report title](#report-REPORT_ID), replacing REPORT_ID with its exact report_id. "
-                            "Never cite internal agent identifiers as references. Cite original external sources alongside the report when available."
-                        )
+                        if output_contract is None:
+                            writing_mission += (
+                                "\nWhen citing a specialist report, use a descriptive Markdown link "
+                                "[Report title](#report-REPORT_ID), replacing REPORT_ID with its exact report_id. "
+                                "Never cite internal agent identifiers as references. Cite original external sources alongside the report when available."
+                            )
                     coordination = unique_blocks(
                         (
                             *(
@@ -2318,6 +2319,16 @@ class Runtime:
                                     request.execution_context,
                                 )
                                 if team is not None
+                                else ()
+                            ),
+                            *(
+                                self.teams.writing_instructions(
+                                    team,
+                                    self.capabilities,
+                                    request.execution_context,
+                                )
+                                if team is not None
+                                and output_contract is not None
                                 else ()
                             ),
                             *(
