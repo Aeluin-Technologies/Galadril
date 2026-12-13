@@ -18,6 +18,7 @@ metadata in a dedicated update and review the resulting lockfile diff.
 | Intentional Python, coverage and architecture violations | `bazel test //build/quality:check_test` |
 | Intentional TypeScript and Vue TSC violations | `bazel test //front/dashboard:ui_policy_test` |
 
+The [Rust policy](RUST.md) describes the checks and exception boundaries.
 The CI workflow selects the Rust target set, runs the checks as required jobs
 for publication, and propagates command failures. The gate tests verify named
 diagnostics so that setup failures cannot satisfy the deliberate-violation cases.
