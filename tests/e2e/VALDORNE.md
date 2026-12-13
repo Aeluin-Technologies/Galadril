@@ -2,7 +2,7 @@
 
 The manual test drives the existing Pipeline E2E deployment. Utils and the
 test's lexical retrieval algorithm freeze the ranking before Pengolo starts.
-Only the authenticated assistant may supply events, grounds, exhibits and
+Only the authenticated assistant may supply events, grounds, citations and
 pleading text. There is no answer import, retry with corrected labels or model
 fallback. A malformed, partial or unsupported generation fails the trial.
 
@@ -222,6 +222,42 @@ field types only. The trial records its digest separately. It supplies no
 example answers, source choices or conclusions. A provider schema cannot
 replace validation by business_submission, business_references and the
 independent evaluator. Never complete or repair a partial generation by hand.
+
+### Case and document ownership
+
+The operator supplies the synthetic court and the two parties. The harness
+opens the Case and Proceeding, links the Court, parties, capacities and
+appearances and reads those exact revisions again before saving the filing.
+The case label describes the exercise. The subject prefixes the designation of
+the contested act with the requested remedy. The operator supplies fictional
+addresses and representatives. The Party and Appearance records hold the
+public seat, capacity and representative. The vault fixture supplies the
+claimant's address at binding time.
+The test signer is a late-bound fixture in the isolated renderer.
+
+The harness selects the installed writing and case-law specialists. Scribe
+applies their permitted instructions to the final structured response. Sealed
+instructions remain private to the reviewer. Dated, sourced events form the
+facts section. Admissibility and at least one supported branch of the merits
+are required for this annulment trial. The renderer omits unused branches.
+Each supported ground has its own heading and reasoning. The conclusions
+are an ordered list of requests, numbered by the class. These constraints do not determine
+which arguments succeed or whether any legal proposition is correct.
+
+The host binds referenced documents to their authorized Library originals
+and labels them from the uploaded file names. It assigns consecutive numbers
+in first citation order across events and grounds. The writer cannot propose
+an inventory or change the party and court fields. The evaluator repeats
+this transformation from the raw answer and frozen receipt. Message references
+retain their original links independently from the document inventory.
+
+Only timeline entries and exhibits related to the selected filing enter the
+private projection. The trusted compiler fills `pieces.tex` with escaped text.
+The class prints a callout for the first filed original linked to each event.
+The test reads the PDF back and checks the order of its main sections,
+the requested discussion headings, evidence callouts and continuous pagination.
+It renders before the isolated title lookup so a late failure leaves a
+diagnostic PDF. Only a complete sealed journey is eligible for grading.
 
 Keep the lexical results frozen. M01 and D01 denote the first admitted
 message and document. Both the solver and offline evaluator resolve the

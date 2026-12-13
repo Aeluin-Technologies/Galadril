@@ -210,15 +210,25 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             "claimant": "Association",
             "respondent": "Ville",
             "court": "Tribunal",
-            "court_address": "À confirmer",
+            "court_address": "3 rue du Palais",
+            "seat": "2 rue du Test",
+            "claimant_representative": "sa présidente",
+            "respondent_representative": "son maire",
         }
         labels = {first: "Acte", second: "Lettre"}
         data = {
             "events": [{"sources": ["M01", "D02"]}],
             "grounds": [{"sources": ["D01", "D02"]}],
+            "contested": "du refus du 3 janvier 2026 de délivrer le titre",
             "admissibility": "La requête est recevable pour les raisons suivantes.",
-            "external": "",
-            "internal": "L’appréciation doit être examinée au regard des pièces.",
+            "external": [],
+            "internal": [
+                {
+                    "heading": "Sur la qualification des faits",
+                    "body": "L’appréciation doit être examinée au regard des pièces.",
+                }
+            ],
+            "relief": ["d’annuler l’acte", "de rejeter le surplus"],
             "ancillary": "",
         }
         result = resolve(
@@ -232,15 +242,27 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(result["court"], owner["court"])
+        self.assertEqual(
+            result["title"],
+            "Annulation du refus du 3 janvier 2026 de délivrer le titre",
+        )
         self.assertIn("[interne]", str(result["discussion"]))
+        self.assertIn(
+            "[moyen]Sur la qualification des faits", str(result["discussion"])
+        )
+        self.assertEqual(
+            result["relief"], "d’annuler l’acte ;\n\nde rejeter le surplus."
+        )
         self.assertNotIn("[externe]", str(result["discussion"]))
-        for update in (
+        invalid: tuple[dict[str, object], ...] = (
             {"court": "Autre"},
             {"exhibits": [{"title": "Injected"}]},
             {"admissibility": " "},
-            {"internal": ""},
+            {"internal": []},
+            {"relief": []},
             {"discussion": "autre"},
-        ):
+        )
+        for update in invalid:
             with self.assertRaises(ValueError):
                 resolve(
                     {**data, **update},

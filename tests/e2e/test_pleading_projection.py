@@ -13,8 +13,8 @@ import httpx
 import pytest
 from authentication import login_user
 from business_library import Library
-from business_persistence import persist
-from business_submission import close_trial, model_output
+from business_persistence import open_case, persist
+from business_submission import Owner, close_trial, model_output
 from clients import UPLOADER_ID, gateway_tls_context
 from evidence_budget import EvidenceBudget
 from galadril_plugins.recours_contentieux_administratif.pleadings import (
@@ -115,25 +115,30 @@ async def _exercise() -> None:
             ),
         )
         print("E2E stage: authorized sources ready", flush=True)
+        owner_data = Owner(
+            claimant="Association témoin",
+            respondent="Commune fictive",
+            court="Tribunal administratif de test",
+            court_address="1 rue du Test",
+            seat="2 rue du Test",
+            claimant_representative="sa présidente",
+            respondent_representative="son maire",
+        )
+        opened = await open_case(app, owner_data, "Recours en annulation")
         proposal = json.dumps(
             {
-                "title": "Annulation du refus fictif",
-                "claimant": "Association témoin",
-                "respondent": "Commune fictive",
-                "court": "Tribunal administratif de test",
-                "court_address": "1 rue du Test",
-                "contested": "Refus fictif",
+                "contested": "du refus fictif du 4 mars 2026",
                 "decision_date": "2026-03-04",
                 "events": [
                     {
                         "date": "2026-03-05",
-                        "statement": "Réception du refus.",
-                        "sources": ["M01"],
+                        "statement": "L’association reçoit le refus.",
+                        "sources": ["D01", "M01"],
                     }
                 ],
-                "exhibits": [
-                    {"digest": "D01", "title": "Refus du 4 mars 2026"}
-                ],
+                "admissibility": "La réception du refus est documentée.",
+                "external": [],
+                "ancillary": "",
                 "grounds": [
                     {
                         "status": "weak",
@@ -142,15 +147,29 @@ async def _exercise() -> None:
                         "sources": ["M01"],
                     }
                 ],
-                "discussion": "Document de contrôle interne. Le refus a été reçu le 5 mars 2026. La pièce produite sert uniquement à contrôler la chaîne de génération.",
-                "relief": "Annuler le refus fictif.",
+                "internal": [
+                    {
+                        "heading": "Sur le motif retenu",
+                        "body": "Document de contrôle interne. La pièce produite sert uniquement à contrôler la chaîne de génération.",
+                    }
+                ],
+                "relief": [
+                    "d’annuler le refus fictif",
+                    "de rejeter le surplus",
+                ],
             }
         )
         draft = model_output(
-            proposal, tuple(library.mail.values()), library.selected_documents
+            proposal,
+            tuple(library.mail.values()),
+            library.selected_documents,
+            owner=owner_data,
+            titles={library.selected_documents[0]: "Refus du 4 mars 2026"},
         )
-        close_trial(library.budget, draft)
-        saved = await persist(app, draft, library, date(2026, 3, 6))
+        close_trial(library.budget, draft, documents=library.selected_documents)
+        saved = await persist(
+            app, draft, library, date(2026, 3, 6), opened=opened
+        )
         print("E2E stage: persisted independent control", flush=True)
         owner = await login_user(UPLOADER_ID)
         async with httpx.AsyncClient(
@@ -160,6 +179,11 @@ async def _exercise() -> None:
                 fresh, owner, app.installation, scope, workspace_kind="project"
             )
             projection = await prepare_pleading(reopened, saved.selection)
+            assert "son maire" in projection.variables["opponents"]
+            assert "sa présidente" in projection.variables["quality"]
+            assert projection.variables["facts"].startswith(
+                "1|Le 5 mars 2026, l’association"
+            )
             assert projection.variables["body"] == draft.discussion
             assert draft.exhibits[0].title in projection.variables["exhibits"]
             assert projection.variables["relief"] == draft.relief

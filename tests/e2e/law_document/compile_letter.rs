@@ -116,7 +116,10 @@ impl Authorizer for Authority {
                 "Wrong binding"
             );
             let (signer, address) = if self.synthetic_case {
-                ("Les Traverses de Valdorne", "Adresse à confirmer")
+                (
+                    "Les Traverses de Valdorne",
+                    "dont le siège est situé 8, rue des Ateliers, 99000 Valdorne",
+                )
             } else {
                 (NAME, ADDRESS)
             };

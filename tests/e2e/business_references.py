@@ -11,6 +11,63 @@ def _array(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
+def _prose(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or any(
+            tag in value
+            for tag in (
+                "[moyen]",
+                "[recevabilite]",
+                "[interne]",
+                "[externe]",
+                "[accessoires]",
+            )
+        )
+    ):
+        raise ValueError("Invalid discussion paragraph")
+    return value.strip()
+
+
+def _discussion(result: dict[str, object]) -> str:
+    paragraphs = ["[recevabilite]", _prose(result.pop("admissibility", None))]
+    for key, label in (("external", "externe"), ("internal", "interne")):
+        grounds = result.pop(key, None)
+        if not _array(grounds):
+            raise ValueError("Invalid grounds")
+        if grounds:
+            paragraphs.append(f"[{label}]")
+        for point in grounds:
+            if not _record(point) or set(point) != {"heading", "body"}:
+                raise ValueError("Missing supported ground")
+            heading = _prose(point["heading"])
+            if (
+                not heading.startswith("Sur ")
+                or not heading.isprintable()
+                or len(heading) > 180
+            ):
+                raise ValueError("Invalid ground heading")
+            paragraphs.extend(("[moyen]" + heading, _prose(point["body"])))
+    if len(paragraphs) == 2:
+        raise ValueError("Missing supported ground")
+    ancillary = result.pop("ancillary", None)
+    if ancillary != "":
+        paragraphs.extend(("[accessoires]", _prose(ancillary)))
+    return "\n\n".join(paragraphs)
+
+
+def _conclusions(value: object) -> str:
+    if not _array(value) or not value:
+        raise ValueError("Missing requests")
+    requests = [_prose(item).rstrip(" ;.") for item in value]
+    if len(set(requests)) != len(requests) or any(
+        not item or "\n" in item for item in requests
+    ):
+        raise ValueError("Invalid requests")
+    return " ;\n\n".join(requests) + "."
+
+
 def _filing(
     proposal: dict[str, object],
     owner: dict[str, str],
@@ -23,34 +80,21 @@ def _filing(
         "respondent",
         "court",
         "court_address",
+        "seat",
+        "claimant_representative",
+        "respondent_representative",
     } or set(titles) != set(documents):
         raise ValueError("Unexpected owner metadata")
-    if (owner.keys() | {"discussion", "exhibits"}) & proposal.keys():
+    if (owner.keys() | {"discussion", "exhibits", "title"}) & proposal.keys():
         raise ValueError("Writer cannot change filing metadata")
     result = {**proposal, **owner}
-    paragraphs: list[str] = []
-    for key, label in (
-        ("admissibility", "recevabilite"),
-        ("external", "externe"),
-        ("internal", "interne"),
-        ("ancillary", "accessoires"),
-    ):
-        body = result.pop(key, None)
-        if not isinstance(body, str) or (
-            key == "admissibility" and not body.strip()
-        ):
-            raise ValueError("Missing discussion section")
-        if body.strip():
-            if any(
-                line.strip()
-                in {"[recevabilite]", "[externe]", "[interne]", "[accessoires]"}
-                for line in body.splitlines()
-            ):
-                raise ValueError("Unexpected heading in prose")
-            paragraphs.extend((f"[{label}]", body.strip()))
-    if not {"[externe]", "[interne]"}.intersection(paragraphs):
-        raise ValueError("Missing supported ground")
-    result["discussion"] = "\n\n".join(paragraphs)
+    act = _prose(result.get("contested")).rstrip(".")
+    if not act.startswith(("du ", "de ", "des ", "d’", "d'")):
+        raise ValueError("Invalid contested act")
+    result["title"] = "Annulation " + act
+    result["contested"] = act
+    result["discussion"] = _discussion(result)
+    result["relief"] = _conclusions(result.get("relief"))
     aliases = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
     used: dict[str, str] = {}
     for group in ("events", "grounds"):

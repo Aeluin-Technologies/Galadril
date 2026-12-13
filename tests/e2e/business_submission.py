@@ -65,6 +65,9 @@ class Owner(Contract):
     respondent: Label
     court: Label
     court_address: Label
+    seat: Label | None = None
+    claimant_representative: Label | None = None
+    respondent_representative: Label | None = None
 
     def fields(self) -> dict[str, str]:
         """Keep host identity separate even when called on a completed draft."""
@@ -73,6 +76,18 @@ class Owner(Contract):
             "respondent": self.respondent,
             "court": self.court,
             "court_address": self.court_address,
+            **{
+                name: value
+                for name, value in (
+                    ("seat", self.seat),
+                    ("claimant_representative", self.claimant_representative),
+                    (
+                        "respondent_representative",
+                        self.respondent_representative,
+                    ),
+                )
+                if value is not None
+            },
         }
 
 

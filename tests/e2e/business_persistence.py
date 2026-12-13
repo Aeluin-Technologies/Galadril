@@ -79,15 +79,39 @@ async def open_case(
     )
     await link("ProceedingCourt", source=proceeding, target=court)
     claimant = await entity("Party", name=owner.claimant)
-    respondent = await entity("Party", name=owner.respondent)
+    respondent = (
+        await entity(
+            "Party", name=owner.respondent, public_postal_address=owner.seat
+        )
+        if owner.seat
+        else await entity("Party", name=owner.respondent)
+    )
     for symbol, who, capacity in (
         ("ProceedingClaimants", claimant, "requérante"),
         ("ProceedingDefendants", respondent, "défenderesse"),
     ):
         await link(symbol, source=proceeding, target=who)
-        role = await entity("Participation", quality=capacity)
+        agent = (
+            owner.claimant_representative
+            if who == claimant
+            else owner.respondent_representative
+        )
+        roles: dict[str, Instance] = {}
+        if agent:
+            roles["representative"] = await entity("Party", name=agent)
+            role = await entity(
+                "Participation",
+                quality=capacity,
+                representation="statutory_representative",
+            )
+        else:
+            role = await entity("Participation", quality=capacity)
         await link(
-            "Appearance", participant=who, capacity=role, proceeding=proceeding
+            "Appearance",
+            participant=who,
+            capacity=role,
+            proceeding=proceeding,
+            **roles,
         )
     return OpenCase(
         case, proceeding, claimant, Owner(**owner.fields()), tuple(writer.saved)
