@@ -202,6 +202,54 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             ready(profile="live", private=False)
 
+    def test_filing_uses_owner_identity_and_cited_originals_only(self) -> None:
+        from business_references import resolve
+
+        mail, first, second = "a" * 64, "b" * 64, "c" * 64
+        owner = {
+            "claimant": "Association",
+            "respondent": "Ville",
+            "court": "Tribunal",
+            "court_address": "À confirmer",
+        }
+        labels = {first: "Acte", second: "Lettre"}
+        data = {
+            "events": [{"sources": ["M01", "D02"]}],
+            "grounds": [{"sources": ["D01", "D02"]}],
+            "admissibility": "La requête est recevable pour les raisons suivantes.",
+            "external": "",
+            "internal": "L’appréciation doit être examinée au regard des pièces.",
+            "ancillary": "",
+        }
+        result = resolve(
+            data, (mail,), (first, second), owner=owner, titles=labels
+        )
+        self.assertEqual(
+            result["exhibits"],
+            [
+                {"digest": second, "title": "Lettre"},
+                {"digest": first, "title": "Acte"},
+            ],
+        )
+        self.assertEqual(result["court"], owner["court"])
+        self.assertIn("[interne]", str(result["discussion"]))
+        self.assertNotIn("[externe]", str(result["discussion"]))
+        for update in (
+            {"court": "Autre"},
+            {"exhibits": [{"title": "Injected"}]},
+            {"admissibility": " "},
+            {"internal": ""},
+            {"discussion": "autre"},
+        ):
+            with self.assertRaises(ValueError):
+                resolve(
+                    {**data, **update},
+                    (mail,),
+                    (first, second),
+                    owner=owner,
+                    titles=labels,
+                )
+
     def test_mixed_evidence_does_not_inflate_mail_ranking(self) -> None:
         from business_references import resolve
         from business_submission import Submission, close_trial

@@ -180,6 +180,18 @@ def sealed(folder: Path) -> dict[str, object]:
             _load(body),
             _keys(search["admitted"]),
             _keys(search["selected_documents"]),
+            owner={
+                key: _text(value)
+                for key, value in _record(search["owner"]).items()
+            }
+            if "owner" in search
+            else None,
+            titles={
+                key: _text(value)
+                for key, value in _record(search["titles"]).items()
+            }
+            if "titles" in search
+            else None,
         )
         != data["submission.json"]
     ):

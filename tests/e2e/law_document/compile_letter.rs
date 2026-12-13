@@ -82,6 +82,7 @@ impl ObjectStore for Objects {
 }
 
 struct Authority {
+    synthetic_case: bool,
     pin: TemplateRef,
     bound: AtomicBool,
     revoked: AtomicBool,
@@ -114,8 +115,13 @@ impl Authorizer for Authority {
                     !self.bound.swap(true, Ordering::AcqRel),
                 "Wrong binding"
             );
-            bindings.insert("vault_party_name".into(), json!(NAME));
-            bindings.insert("vault_party_address".into(), json!(ADDRESS));
+            let (signer, address) = if self.synthetic_case {
+                ("Les Traverses de Valdorne", "Adresse à confirmer")
+            } else {
+                (NAME, ADDRESS)
+            };
+            bindings.insert("vault_party_name".into(), json!(signer));
+            bindings.insert("vault_party_address".into(), json!(address));
         }
         Ok(Grant {
             tenant: TENANT.into(),
@@ -151,6 +157,9 @@ async fn main() -> Result<()> {
         serde_json::from_reader(io::stdin().lock())?;
     let template = package.installed(TENANT)?;
     let authority = Arc::new(Authority {
+        synthetic_case: public.is_some() &&
+            std::env::var("GALADRIL_TEST_SIGNER").as_deref() ==
+                Ok("valdorne"),
         pin: TemplateRef {
             template_id: template.id.clone(),
             version: template.version.clone(),

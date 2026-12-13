@@ -70,6 +70,7 @@ py_test(
     size = "large",
     srcs = ["dedicated_render_test.py"],
     data = glob(["render-input.json"], allow_empty = True),
+    env = {"GALADRIL_TEST_SIGNER": "valdorne"},
     exec_properties = {
         "test.EstimatedCPU": "2",
         "test.EstimatedMemory": "3GB",

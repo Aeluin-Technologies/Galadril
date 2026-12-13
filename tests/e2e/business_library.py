@@ -3,7 +3,8 @@
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import PurePath
 from time import perf_counter
 from uuid import uuid4
 
@@ -35,6 +36,17 @@ class Library:
     input_files: tuple[str, ...]
     selected_documents: tuple[str, ...]
     projection_count: int
+    titles: dict[str, str] = field(default_factory=dict)
+
+
+def _title(name: str) -> str:
+    """Keep local Library labels single-line and strip directory components."""
+    title = " ".join(
+        PurePath(name.replace("\\", "/")).stem.replace("_", " ").split()
+    )
+    if not title.isprintable() or not 1 <= len(title) <= 512:
+        raise ValueError("Invalid Library title")
+    return title
 
 
 async def ingest(
@@ -54,6 +66,7 @@ async def ingest(
     mail: dict[str, str] = {}
     permitted: dict[str, set[str]] = {}
     inputs: list[str] = []
+    titles: dict[str, str] = {}
 
     probes: set[tuple[str, str]] = set()
     projections: list[bytes] = []
@@ -83,6 +96,7 @@ async def ingest(
             "image/png" if name.lower().endswith(".png") else "application/pdf",
         )
         files[digest] = file
+        titles[digest] = _title(name)
         inputs.append(file)
     for key in admitted:
         evidence = index.messages[key]
@@ -93,6 +107,7 @@ async def ingest(
             permitted.setdefault(sha, set()).add(key)
             if sha not in files:
                 files[sha] = await put(descriptor.name, data, descriptor.mime)
+                titles[sha] = _title(descriptor.name)
         payload = json.dumps(
             {
                 "id": key,
@@ -181,6 +196,7 @@ async def ingest(
         tuple(inputs),
         tuple(selected),
         len(projected),
+        {key: titles[key] for key in selected},
     )
 
 

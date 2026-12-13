@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from business_library import Library
-from business_submission import Draft
+from business_submission import Draft, Owner
 from galadril_plugin_sdk.instances import Instance, InstanceBody
 from galadril_plugins.recours_contentieux_administratif.pleadings import (
     Selection,
@@ -21,8 +21,86 @@ class Saved:
     records: tuple[Instance, ...]
 
 
+@dataclass
+class Writer:
+    """Track only revisions returned by the current authenticated case session."""
+
+    app: ApplicationSession
+    saved: list[Instance]
+
+    async def entity(
+        self,
+        symbol: str,
+        *,
+        documents: tuple[str, ...] = (),
+        **fields: JsonValue,
+    ) -> Instance:
+        result = await self.app.create(
+            symbol, InstanceBody(fields=fields, documents=documents)
+        )
+        self.saved.append(result)
+        return result
+
+    async def link(
+        self, symbol: str, **roles: Instance | tuple[Instance, ...]
+    ) -> None:
+        body = InstanceBody(
+            roles={
+                key: tuple(
+                    row.instance_id
+                    for row in (value if isinstance(value, tuple) else (value,))
+                )
+                for key, value in roles.items()
+            }
+        )
+        self.saved.append(await self.app.create(symbol, body))
+
+
+@dataclass(frozen=True)
+class OpenCase:
+    case: Instance
+    proceeding: Instance
+    claimant: Instance
+    owner: Owner
+    records: tuple[Instance, ...]
+
+
+async def open_case(
+    app: ApplicationSession, owner: Owner, title: str
+) -> OpenCase:
+    """Persist the owner's case independently before any research or generation."""
+    writer = Writer(app, [])
+    entity, link = writer.entity, writer.link
+    case = await entity("Case", title=title)
+    proceeding = await entity("Proceeding", procedure="exces_pouvoir")
+    await link("CaseProceedings", source=case, target=proceeding)
+    court = await entity(
+        "Court", name=owner.court, postal_address=owner.court_address
+    )
+    await link("ProceedingCourt", source=proceeding, target=court)
+    claimant = await entity("Party", name=owner.claimant)
+    respondent = await entity("Party", name=owner.respondent)
+    for symbol, who, capacity in (
+        ("ProceedingClaimants", claimant, "requérante"),
+        ("ProceedingDefendants", respondent, "défenderesse"),
+    ):
+        await link(symbol, source=proceeding, target=who)
+        role = await entity("Participation", quality=capacity)
+        await link(
+            "Appearance", participant=who, capacity=role, proceeding=proceeding
+        )
+    return OpenCase(
+        case, proceeding, claimant, Owner(**owner.fields()), tuple(writer.saved)
+    )
+
+
 async def persist(
-    app: ApplicationSession, answer: Draft, library: Library, signed_on: date
+    app: ApplicationSession,
+    answer: Draft,
+    library: Library,
+    signed_on: date,
+    *,
+    opened: OpenCase | None = None,
 ) -> Saved:
     """Resolve each exhibit against the current actor's approved original bytes."""
     by_key = {
@@ -47,49 +125,20 @@ async def persist(
         ):
             raise ValueError("Unbound document")
         by_key[key] = library.files[key]
-    saved: list[Instance] = []
-
-    async def entity(
-        symbol: str, *, documents: tuple[str, ...] = (), **fields: JsonValue
-    ) -> Instance:
-        result = await app.create(
-            symbol, InstanceBody(fields=fields, documents=documents)
-        )
-        saved.append(result)
-        return result
-
-    async def link(
-        symbol: str, **roles: Instance | tuple[Instance, ...]
-    ) -> None:
-        body = InstanceBody(
-            roles={
-                key: tuple(
-                    row.instance_id
-                    for row in (value if isinstance(value, tuple) else (value,))
-                )
-                for key, value in roles.items()
-            }
-        )
-        saved.append(await app.create(symbol, body))
-
-    case = await entity("Case", title=answer.title)
-    proceeding = await entity("Proceeding", procedure="exces_pouvoir")
-    await link("CaseProceedings", source=case, target=proceeding)
-    court = await entity(
-        "Court", name=answer.court, postal_address=answer.court_address
+    initial = opened or await open_case(app, answer, answer.title)
+    if initial.owner.fields() != answer.fields():
+        raise ValueError("Altered owner fields")
+    for record in initial.records:
+        if await app.store.get(record.instance_id) != record:
+            raise ValueError("Changed case during drafting")
+    case, proceeding, claimant = (
+        initial.case,
+        initial.proceeding,
+        initial.claimant,
     )
-    await link("ProceedingCourt", source=proceeding, target=court)
-    claimant = await entity("Party", name=answer.claimant)
-    respondent = await entity("Party", name=answer.respondent)
-    for symbol, who, capacity in (
-        ("ProceedingClaimants", claimant, "requérante"),
-        ("ProceedingDefendants", respondent, "défenderesse"),
-    ):
-        await link(symbol, source=proceeding, target=who)
-        role = await entity("Participation", quality=capacity)
-        await link(
-            "Appearance", participant=who, capacity=role, proceeding=proceeding
-        )
+    saved = list(initial.records)
+    writer = Writer(app, saved)
+    entity, link = writer.entity, writer.link
     act = await entity(
         "ContestedAct",
         title=answer.contested,
@@ -142,6 +191,8 @@ async def persist(
         party=claimant,
         target=tuple(positions),
     )
+    facts: list[Instance] = []
+    entries: list[Instance] = []
     for event in answer.events:
         sources = tuple(by_key[key] for key in event.sources)
         fact = await entity(
@@ -151,7 +202,7 @@ async def persist(
             rationale=" ".join(event.sources),
             documents=sources,
         )
-        await link("CaseFacts", source=case, proceeding=proceeding, target=fact)
+        facts.append(fact)
         entry = await entity(
             "TimelineEntry",
             occurred_on=event.date,
@@ -159,8 +210,20 @@ async def persist(
             kind="other",
             documents=sources,
         )
+        entries.append(entry)
+    for offset in range(0, len(entries), 32):
         await link(
-            "CaseTimeline", source=case, proceeding=proceeding, target=entry
+            "CaseFacts",
+            source=case,
+            proceeding=proceeding,
+            target=tuple(facts[offset : offset + 32]),
+        )
+        await link(
+            "CaseTimeline",
+            source=case,
+            proceeding=proceeding,
+            filing=filing,
+            target=tuple(entries[offset : offset + 32]),
         )
     selection = Selection(
         case_id=case.instance_id,

@@ -58,14 +58,28 @@ class Exhibit(Contract):
     title: Label
 
 
-class Draft(Submission):
-    """Only proposed data. Authorization, identities and links belong to Gateway."""
+class Owner(Contract):
+    """Owner-entered identifying fields excluded from the generation contract."""
 
-    title: Label
     claimant: Label
     respondent: Label
     court: Label
     court_address: Label
+
+    def fields(self) -> dict[str, str]:
+        """Keep host identity separate even when called on a completed draft."""
+        return {
+            "claimant": self.claimant,
+            "respondent": self.respondent,
+            "court": self.court,
+            "court_address": self.court_address,
+        }
+
+
+class Draft(Submission, Owner):
+    """Only proposed data. Authorization, identities and links belong to Gateway."""
+
+    title: Label
     contested: Label
     decision_date: date
     grounds: list[Ground] = Field(min_length=1, max_length=12)
@@ -75,7 +89,12 @@ class Draft(Submission):
 
 
 def model_output(
-    text: str, mail: tuple[str, ...] = (), documents: tuple[str, ...] = ()
+    text: str,
+    mail: tuple[str, ...] = (),
+    documents: tuple[str, ...] = (),
+    *,
+    owner: Owner | None = None,
+    titles: dict[str, str] | None = None,
 ) -> Draft:
     """Parse only the assistant's final answer and report no model content on failure."""
     payload = text.strip()
@@ -84,7 +103,15 @@ def model_output(
     try:
         value = TypeAdapter(object).validate_json(payload)
         return Draft.model_validate_json(
-            json.dumps(resolve(value, mail, documents))
+            json.dumps(
+                resolve(
+                    value,
+                    mail,
+                    documents,
+                    owner=owner.fields() if owner else None,
+                    titles=titles,
+                )
+            )
         )
     except ValueError:
         raise ValueError("Invalid generated submission") from None
