@@ -902,6 +902,12 @@ class MailStore:
                     + " "
                     + message.sender
                     + " "
+                    + " ".join(message.recipients)
+                    + " "
+                    + " ".join(item.name for item in message.attachments)
+                    + " "
+                    + message.in_reply_to
+                    + " "
                     + message.body
                     + " "
                     + message.reference

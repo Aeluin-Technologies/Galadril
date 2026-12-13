@@ -11,17 +11,12 @@ import threading
 import unittest
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast, override
+from typing import override
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
 from galadril_plugin_runtime.credentials import CredentialClient, CredentialUse
 from galadril_plugin_sdk.instances import VaultReference
 from galadril_plugins.utils.accounts.mailbox import Mailbox
@@ -35,39 +30,18 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, Operation
 from galadril_plugins.utils.store import MailError, MailStore
-from pydantic import SecretStr, TypeAdapter
+from pydantic import SecretStr
 
 from plugins.tests.json_assertions import json_at
+from plugins.tests.mail_fixture import (
+    IMAPServer,
+    LocalAccount,
+    TLSMailServer,
+    certificates,
+)
 
 RAW = b"From: alice@example.org\r\nTo: me@example.org\r\nDate: Fri, 23 Oct 2026 12:00:00 +0000\r\nMessage-ID: <question@example.org>\r\nSubject: Delivery date\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nWhen will this ship?\r\n"
 DELIVERIES: list[bytes] = []
-_IPV4_ADDRESS = TypeAdapter(tuple[str, int])
-
-
-class TLSMailServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(
-        self,
-        handler: type[socketserver.BaseRequestHandler],
-        context: ssl.SSLContext,
-    ) -> None:
-        self.context = context
-        super().__init__(("127.0.0.1", 0), handler)
-
-    def get_request(self) -> tuple[ssl.SSLSocket, tuple[str, int]]:
-        request = super().get_request()
-        stream = request[0]
-        address = _IPV4_ADDRESS.validate_python(
-            cast(object, request[1]), strict=True
-        )
-        stream.settimeout(10)
-        return self.context.wrap_socket(stream, server_side=True), address
-
-    def endpoint(self) -> tuple[str, int]:
-        """Return the localhost IPv4 endpoint selected by the kernel."""
-        return _IPV4_ADDRESS.validate_python(self.server_address, strict=True)
 
 
 class FixtureCredentials(CredentialClient):
@@ -106,39 +80,6 @@ class FixtureMailService(MailService):
         yield self.client
 
 
-class IMAPHandler(socketserver.StreamRequestHandler):
-    def handle(self) -> None:
-        self.wfile.write(b"* OK ready\r\n")
-        while line := self.rfile.readline(8192):
-            parts = line.strip().split()
-            if len(parts) < 2:
-                return
-            tag, operation = parts[:2]
-            operation = operation.upper()
-            if operation == b"CAPABILITY":
-                self.wfile.write(b"* CAPABILITY IMAP4rev1 UIDPLUS\r\n")
-            elif operation == b"EXAMINE" or operation == b"SELECT":
-                self.wfile.write(
-                    b"* FLAGS (\\Seen)\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 77] stable\r\n* OK [UIDNEXT 2] next\r\n"
-                )
-            elif operation == b"UID" and parts[2].upper() == b"SEARCH":
-                self.wfile.write(b"* SEARCH 1\r\n")
-            elif operation == b"UID" and parts[2].upper() == b"FETCH":
-                self.wfile.write(
-                    b"* 1 FETCH (UID 1 RFC822.SIZE "
-                    + str(len(RAW)).encode()
-                    + b" BODY[] {"
-                    + str(len(RAW)).encode()
-                    + b"}\r\n"
-                    + RAW
-                    + b")\r\n"
-                )
-            elif operation == b"LOGOUT":
-                self.wfile.write(b"* BYE closing\r\n" + tag + b" OK logout\r\n")
-                return
-            self.wfile.write(tag + b" OK done\r\n")
-
-
 class SMTPHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         self.wfile.write(b"220 localhost ESMTP\r\n")
@@ -168,42 +109,6 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 self.wfile.write(b"500 unknown\r\n")
 
 
-def certificates(directory: Path) -> tuple[ssl.SSLContext, Path]:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
-    now = datetime.now(UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=1))
-        .not_valid_after(now + timedelta(hours=1))
-        .add_extension(
-            x509.BasicConstraints(ca=True, path_length=None), critical=True
-        )
-        .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName("localhost")]),
-            critical=False,
-        )
-        .sign(key, hashes.SHA256())
-    )
-    cert_file = directory / "cert.pem"
-    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    key_file = directory / "key.pem"
-    key_file.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert_file, key_file)
-    return context, cert_file
-
-
 class MailEndToEnd(unittest.TestCase):
     def test_real_collection_draft_human_approval_and_single_smtp_delivery(
         self,
@@ -212,7 +117,19 @@ class MailEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             context, ca = certificates(directory)
-            imap = TLSMailServer(IMAPHandler, context)
+            imap = IMAPServer(
+                context,
+                (
+                    (
+                        LocalAccount("fixture", {"INBOX": (RAW,)}),
+                        SecretStr("fixture-password"),
+                    ),
+                    (
+                        LocalAccount("me@example.org", {"INBOX": (RAW,)}),
+                        SecretStr("test-password"),
+                    ),
+                ),
+            )
             smtp = TLSMailServer(SMTPHandler, context)
             threads = [
                 threading.Thread(target=server.serve_forever, daemon=True)
