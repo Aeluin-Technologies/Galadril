@@ -79,6 +79,23 @@ class PlanningTests(unittest.TestCase):
         self.assertIn("other", payload)
         self.assertEqual(str(second).count("x" * 1500), 2)
 
+    def test_project_format_rejects_unbounded_or_executable_schemas(
+        self,
+    ) -> None:
+        from galadril_scribe.project_output import project_output
+
+        self.assertIsNone(project_output("Markdown and JSON"))
+        for raw in (
+            "{}",
+            '{"bad":"$ref"}',
+            '{"$ref":"string"}',
+            '{"key":["string","string"]}',
+            '{"key":42}',
+            '{"a":[[[[["string"]]]]]}',
+        ):
+            with self.assertRaises(ValueError):
+                project_output("application/json\n" + raw)
+
     def test_exact_repetition_only(self) -> None:
         self.assertEqual(
             unique_blocks(("safety", "skill", "safety", "Skill")),

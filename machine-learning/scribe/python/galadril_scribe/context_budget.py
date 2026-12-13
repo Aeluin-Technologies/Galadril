@@ -29,6 +29,7 @@ from pydantic_ai.models.openai import (
     OpenAIResponsesModel,
     OpenAIResponsesModelSettings,
 )
+from pydantic_ai.output import OutputObjectDefinition
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_ai.toolsets.wrapper import WrapperToolset
@@ -256,6 +257,12 @@ class Components:
             for tool in (*params.function_tools, *params.output_tools)
             if not tool.defer_loading or tool.name in params.revealed_tool_names
         )
+        if params.output_object is not None:
+            instructions += _size(
+                json.dumps(
+                    params.output_object.json_schema, separators=(",", ":")
+                )
+            )
         history = evidence = media = 0
         for message in context.messages:
             history += 6
@@ -296,6 +303,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
     limits: UsageLimits
     skills: tuple[str, ...] = ()
     recheck: Callable[[Dependencies], Awaitable[None]] | None = None
+    output: OutputObjectDefinition | None = None
     cache_key: str = field(
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
@@ -312,6 +320,16 @@ class ContextBudget(AbstractCapability[Dependencies]):
         projected = project_evidence(request_context.messages)
         context = replace(request_context, messages=projected)
         parameters = context.model_request_parameters
+        if (
+            self.output is not None
+            and parameters.output_mode == "text"
+            and isinstance(ctx.model, OpenAIResponsesModel)
+            and ctx.model.profile.get("supports_json_schema_output", False)
+        ):
+            parameters = replace(
+                parameters, output_mode="native", output_object=self.output
+            )
+            context = replace(context, model_request_parameters=parameters)
         components = Components.measure(context, self.skills)
         last = next(
             (
@@ -376,14 +394,14 @@ class ContextBudget(AbstractCapability[Dependencies]):
                 ],
             )
         if plan.final and parameters.allow_text_output:
+            settings["tool_choice"] = "none"
             parameters = replace(
                 parameters,
-                function_tools=[],
                 native_tools=[],
                 instruction_parts=[
                     *(parameters.instruction_parts or ()),
                     InstructionPart(
-                        "Final turn. Verify dates, contradictions, sources and requested output against available evidence. Respect the exact requested format. State unresolved gaps within that format and finish without new tools."
+                        "Research is closed. Do not output simulated tools, plans or internal actions. Answer the original request now. Verify dates, contradictions, sources and requested output against available evidence. Respect the exact requested format. State unresolved gaps within that format and finish without new tools."
                     ),
                 ],
             )
