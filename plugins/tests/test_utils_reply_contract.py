@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.utils.mime import parse_message
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import parse_message
+from galadril_plugins.utils.connectors.transport import MailTransport
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
@@ -20,7 +22,6 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, PipelineMail
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import MailTransport
 from pydantic import JsonValue, SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -77,7 +78,7 @@ class _DeliveryPort(MailTransport):
     def send(
         self,
         config: ConnectionInput,
-        credentials: Credentials,
+        credentials: Credentials | VaultLogin,
         recipients: tuple[str, ...],
         raw: bytes,
     ) -> None:

@@ -40,6 +40,33 @@ class Packaging(unittest.TestCase):
             any(entry.has_credentials for entry in frontend.entries)
         )
 
+    def test_communications_pages_bind_only_declared_resources(self) -> None:
+        manifest = PluginManifest.model_validate_json(
+            files("galadril_plugins.utils").joinpath("plugin.json").read_bytes()
+        )
+        frontend = manifest.frontend["utils.input.email"]
+        context = frontend.business_context
+        if context is None:
+            self.fail("An approved mailbox workspace is required")
+        self.assertEqual(context.ontology_id, "communication.mail")
+        self.assertTrue(context.documents)
+        pages = {
+            entry.id: entry.route
+            for entry in frontend.entries
+            if entry.kind == "page"
+        }
+        self.assertEqual(pages["message"], "/extensions/utils/messages")
+        self.assertEqual(pages["attachment"], "/extensions/utils/attachments")
+        self.assertEqual(set(pages), {name.lower() for name in context.roots})
+        self.assertIn("MessageInReplyTo", context.relations)
+        (credential,) = context.vault
+        self.assertEqual(credential.slot, "mailbox_credential")
+        self.assertEqual(credential.kind, "credential")
+        self.assertEqual(
+            set(credential.purposes),
+            {"create", "update", "rotate", "service_use", "revoke", "delete"},
+        )
+
     def test_email_schema_preserves_native_routing_metadata(self) -> None:
         resource = (
             Path(__file__).resolve().parents[2]
@@ -71,15 +98,28 @@ class Packaging(unittest.TestCase):
             )
             self.assertIsNone(json_at(attachment_fields[field], "default"))
 
-    def test_catalog_publishes_only_the_read_only_email_input(self) -> None:
+    def test_catalog_limits_mail_to_collection_and_isolated_proposals(
+        self,
+    ) -> None:
         registry = PluginRegistry.discover()
         utils = [
             cap
             for cap in registry.catalog.capabilities
             if cap.plugin_id == "utils"
         ]
-        self.assertEqual([cap.id for cap in utils], ["utils.input.email"])
-        self.assertEqual(utils[0].step_type, "source")
+        proposals = {
+            "utils.algorithm.message_observation",
+            "utils.algorithm.attachment_observation",
+        }
+        self.assertEqual(
+            {cap.id for cap in utils}, {"utils.input.email", *proposals}
+        )
+        for capability in utils:
+            if capability.id in proposals:
+                self.assertEqual(capability.step_type, "algorithm")
+                registry.proposal_contract(capability.id, "1.1.0")
+            else:
+                self.assertEqual(capability.step_type, "source")
         self.assertFalse(
             any(
                 skill.capability.plugin_id == "utils"

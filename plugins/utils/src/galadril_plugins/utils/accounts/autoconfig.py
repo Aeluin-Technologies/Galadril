@@ -12,9 +12,9 @@ from collections.abc import Callable
 from typing import Literal
 from urllib.parse import quote
 
+from galadril_plugins.utils.connectors.transport import resolve_host
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import Contract
-from galadril_plugins.utils.store import MailError
-from galadril_plugins.utils.transport import resolve_host
 from opentelemetry import trace
 from structlog.stdlib import get_logger
 
@@ -51,7 +51,7 @@ class NoDocumentTypes(ET.TreeBuilder):
 
 def parse_configuration(document: bytes, domain: str) -> PublishedConfig | None:
     """Reject ambiguous providers, non-TLS endpoints and XML entity declarations."""
-    from galadril_plugins.utils.discovery import normalize_domain
+    from galadril_plugins.utils.accounts.discovery import normalize_domain
 
     if len(document) > MAX_CONFIG_BYTES:
         return None
@@ -180,7 +180,7 @@ class AutoConfiguration:
         self._cache: dict[str, tuple[float, PublishedConfig]] = {}
 
     async def lookup(self, domain: str) -> PublishedConfig | None:
-        from galadril_plugins.utils.discovery import normalize_domain
+        from galadril_plugins.utils.accounts.discovery import normalize_domain
 
         domain = normalize_domain(domain)
         cached = self._cache.get(domain)

@@ -11,14 +11,17 @@ from email.utils import parseaddr
 from io import BytesIO
 from typing import Literal
 
-from galadril_plugins.utils.autoconfig import NoDocumentTypes, PinnedHTTPS
-from galadril_plugins.utils.discovery import normalize_domain
+from galadril_plugins.utils.accounts.autoconfig import (
+    NoDocumentTypes,
+    PinnedHTTPS,
+)
+from galadril_plugins.utils.accounts.discovery import normalize_domain
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import (
     Contract,
     Credentials,
     validate_address,
 )
-from galadril_plugins.utils.store import MailError
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from pydantic import Field, TypeAdapter, ValidationError, field_validator

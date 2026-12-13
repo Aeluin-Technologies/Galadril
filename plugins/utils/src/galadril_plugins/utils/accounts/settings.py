@@ -2,7 +2,10 @@
 
 from typing import Annotated, Literal
 
-from galadril_plugins.utils.discovery import DiscoveryResult, normalize_domain
+from galadril_plugins.utils.accounts.discovery import (
+    DiscoveryResult,
+    normalize_domain,
+)
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Contract,

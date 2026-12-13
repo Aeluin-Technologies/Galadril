@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Barrier
 
 import httpx
-from galadril_plugins.utils.mime import compose_reply
+from galadril_plugins.utils.connectors.mime import compose_reply
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
@@ -19,8 +19,8 @@ from galadril_plugins.utils.models import (
     Principal,
     ResponseProfile,
 )
+from galadril_plugins.utils.outgoing.tracking import OpenTracking
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.tracking import OpenTracking
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
@@ -57,8 +57,8 @@ class OpeningTrackingTest(unittest.TestCase):
     def test_ingestion_service_does_not_offer_open_tracking_or_history(
         self,
     ) -> None:
+        from galadril_plugins.utils.connectors.transport import MailTransport
         from galadril_plugins.utils.service import MailService, create_app
-        from galadril_plugins.utils.transport import MailTransport
 
         async def run() -> None:
             service = MailService(

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from galadril_plugin_sdk import MarketplaceDescriptor, PluginManifest
+from galadril_plugin_sdk.approval import merge_approval
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 _DEPLOY = Path(__file__).absolute().parent
@@ -63,7 +64,39 @@ def _publication_schema() -> str:
     return json.dumps(email, separators=(",", ":"), ensure_ascii=False)
 
 
-def approval(image_digest: str, existing_catalog: BinaryIO | None) -> str:
+def _proposal_releases(
+    manifest: PluginManifest, digest: str
+) -> list[dict[str, JsonValue]]:
+    """Bind the reviewed worker solely to the two minimized projections."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("Expected the reviewed proposal OCI manifest digest")
+    result: list[dict[str, JsonValue]] = []
+    for kind in ("message", "attachment"):
+        key = f"{kind}_observation"
+        identifier = f"utils.algorithm.{key}"
+        binding = manifest.bindings.get(identifier)
+        if binding is None or binding.proposal is None:
+            raise ValueError("Missing Utils proposal binding")
+        result.append(
+            {
+                "capability_id": identifier,
+                "capability_version": manifest.version,
+                "capability_binding": {
+                    "artifact_sha256": digest.removeprefix("sha256:"),
+                    "projection_version": 1,
+                    "input_path": f"record.raw_payload.metadata.{kind}_projection_v1",
+                    "output_key": key,
+                },
+            }
+        )
+    return result
+
+
+def approval(
+    image_digest: str,
+    existing_catalog: BinaryIO | None,
+    proposal_image_digest: str | None = None,
+) -> str:
     """Prepare an immutable approval for operator review without activating it."""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
         raise ValueError("Expected the reviewed collector OCI manifest digest")
@@ -83,17 +116,43 @@ def approval(image_digest: str, existing_catalog: BinaryIO | None) -> str:
             "publisher": "Aeluin Technologies",
             "origin": "official",
             "icon": "connection",
-            "category": "Ingestion",
+            "category": "Communications",
+            "compatibility": f"Utils {manifest.version} with communication.mail 1.2.0",
             "features": [
                 "Mailbox configuration and connection validation",
                 "OAuth when configured by the operator",
                 "Mailbox access settings and credential rotation",
                 "Read-only IMAP collection",
+                "Authorized messages, conversations and attachment records",
+                "Review of observations and delivery events",
             ],
-            "requirements": ["Operator-configured mailbox worker"],
+            "requirements": [
+                "Operator-configured mailbox worker",
+                "Published communication.mail package and workspace grants",
+                "Vault keyring and destination grants for managed credentials",
+            ],
             "permissions": [
-                "Configure mailboxes and collect authorized messages"
+                "Configure mailboxes and collect authorized messages",
+                "Read and update individually authorized communication records",
+                "Use account credentials only through approved connectors",
             ],
+            "installation": {
+                "version": 1,
+                "inputs": [
+                    {
+                        "id": "deployment_name",
+                        "label": "Installation name",
+                        "type": "text",
+                        "required": False,
+                    }
+                ],
+                "dependencies": [],
+                "outputs": [
+                    "Messages with separately authorized attachments",
+                    "Mailbox occurrences, correspondents and conversations",
+                    "Observations and delivery events",
+                ],
+            },
             "dataCategories": [
                 "Mailbox credentials",
                 "Message contents and metadata",
@@ -128,33 +187,10 @@ def approval(image_digest: str, existing_catalog: BinaryIO | None) -> str:
         ),
     }
     catalog = _read_record(existing_catalog) if existing_catalog else {}
-    releases = catalog.setdefault("capabilities", [])
-    legacy = catalog.get("legacy_capabilities", [])
-    if not isinstance(legacy, list):
-        raise ValueError("Invalid existing legacy approvals")
-    for entry in legacy:
-        if not isinstance(entry, dict):
-            raise ValueError("Invalid existing legacy approval")
-        if entry.get("capability_id") == _CAPABILITY:
-            raise ValueError(
-                "Operator review must replace the legacy Utils approval"
-            )
-    if not isinstance(releases, list):
-        raise ValueError("Invalid existing approval catalog")
-    for previous in releases:
-        if not isinstance(previous, dict):
-            raise ValueError("Invalid existing release")
-        if (
-            previous.get("capability_id") == _CAPABILITY
-            and previous.get("capability_version") == manifest.version
-        ):
-            if previous != release:
-                raise ValueError(
-                    "Changing an approved release requires a new version"
-                )
-            break
-    else:
-        releases.append(release)
+    merge_approval(catalog, release)
+    if proposal_image_digest is not None:
+        for proposal in _proposal_releases(manifest, proposal_image_digest):
+            merge_approval(catalog, proposal)
     output = json.dumps(catalog, indent=2, ensure_ascii=False) + "\n"
     if len(output.encode()) > _MAX_CATALOG_BYTES:
         raise ValueError("Approval catalog exceeds Registry size limit")
@@ -163,6 +199,7 @@ def approval(image_digest: str, existing_catalog: BinaryIO | None) -> str:
 
 class _Command(argparse.Namespace):
     image_digest: str
+    proposal_image_digest: str | None
     existing_catalog: bool
 
 
@@ -170,6 +207,10 @@ def main() -> None:
     """Render the approval as JSON for operator review."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image-digest", required=True)
+    parser.add_argument(
+        "--proposal-image-digest",
+        help="Also approve the independently reviewed proposal image",
+    )
     parser.add_argument(
         "--existing-catalog",
         action="store_true",
@@ -180,6 +221,7 @@ def main() -> None:
         output = approval(
             args.image_digest,
             sys.stdin.buffer if args.existing_catalog else None,
+            args.proposal_image_digest,
         )
     except ValidationError:
         parser.exit(1, "The release manifest or catalog did not validate\n")

@@ -1,11 +1,12 @@
 {
+  "schema_version": 1,
   "id": "utils",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "capabilities": [
     {
       "id": "utils.input.email",
       "plugin_id": "utils",
-      "plugin_version": "1.0.0",
+      "plugin_version": "1.1.0",
       "kind": "input",
       "targets": [
         "pipeline"
@@ -101,11 +102,171 @@
           "template": "email-{value}-[a-f0-9]+[.]json$"
         }
       }
+    },
+    {
+      "id": "utils.algorithm.message_observation",
+      "plugin_id": "utils",
+      "plugin_version": "1.1.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Propose a message",
+      "description": "Propose a message from an authorized collection record for independent review.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "utils.algorithm.attachment_observation",
+      "plugin_id": "utils",
+      "plugin_version": "1.1.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Propose an attachment",
+      "description": "Propose one attachment and its source fingerprint for an authorized message.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "index"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31
+          }
+        }
+      }
     }
   ],
   "bindings": {
     "utils.input.email": {
       "service": "email"
+    },
+    "utils.algorithm.message_observation": {
+      "proposal": "galadril_plugins.utils.pipelines.proposals.propose_message",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbol",
+          "body"
+        ],
+        "properties": {
+          "symbol": {
+            "const": "Message"
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fields"
+            ],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "subject",
+                  "date",
+                  "source_date",
+                  "occurrence_id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 998
+                  },
+                  "subject": {
+                    "type": "string",
+                    "maxLength": 998
+                  },
+                  "date": {
+                    "type": "null"
+                  },
+                  "source_date": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "occurrence_id": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "utils.algorithm.attachment_observation": {
+      "proposal": "galadril_plugins.utils.pipelines.proposals.propose_attachment",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbol",
+          "body"
+        ],
+        "properties": {
+          "symbol": {
+            "const": "Attachment"
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fields"
+            ],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "attachment_id",
+                  "message",
+                  "name",
+                  "mime",
+                  "sha256"
+                ],
+                "properties": {
+                  "attachment_id": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "message": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "mime": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "services": {
@@ -837,6 +998,62 @@
           ],
           "action": "settings_delete",
           "actionLabel": "Delete connection"
+        },
+        {
+          "id": "mailboxaccount",
+          "kind": "page",
+          "title": "Mailbox resources",
+          "route": "/extensions/utils/accounts",
+          "description": "Review server and synchronization settings. Manage the connection separately in Email accounts."
+        },
+        {
+          "id": "message",
+          "kind": "page",
+          "title": "Messages",
+          "route": "/extensions/utils/messages",
+          "description": "Inspect original message identities and the source document for each message."
+        },
+        {
+          "id": "conversation",
+          "kind": "page",
+          "title": "Conversations",
+          "route": "/extensions/utils/conversations",
+          "description": "Follow related messages through authorized conversation links."
+        },
+        {
+          "id": "correspondent",
+          "kind": "page",
+          "title": "Correspondents",
+          "route": "/extensions/utils/correspondents",
+          "description": "Review contacts and their recorded message roles."
+        },
+        {
+          "id": "attachment",
+          "kind": "page",
+          "title": "Attachments",
+          "route": "/extensions/utils/attachments",
+          "description": "Check the parent message and content fingerprint before opening a document."
+        },
+        {
+          "id": "messageoccurrence",
+          "kind": "page",
+          "title": "Mailbox history",
+          "route": "/extensions/utils/occurrences",
+          "description": "Locate an occurrence by mailbox, UID validity and UID."
+        },
+        {
+          "id": "messageobservation",
+          "kind": "page",
+          "title": "Observations",
+          "route": "/extensions/utils/observations",
+          "description": "Review derived assertions separately from original messages."
+        },
+        {
+          "id": "deliveryevent",
+          "kind": "page",
+          "title": "Delivery events",
+          "route": "/extensions/utils/delivery",
+          "description": "Inspect recorded delivery outcomes. Recording an event cannot send a message."
         }
       ],
       "actions": [
@@ -858,23 +1075,71 @@
         "settings_account_grants",
         "settings_grant",
         "settings_delete"
-      ]
+      ],
+      "business_context": {
+        "version": 1,
+        "ontology_id": "communication.mail",
+        "roots": [
+          "MailboxAccount",
+          "Message",
+          "Conversation",
+          "Correspondent",
+          "Attachment",
+          "MessageOccurrence",
+          "MessageObservation",
+          "DeliveryEvent"
+        ],
+        "relations": [
+          "MessageInReplyTo",
+          "ConversationMessage",
+          "MessageParticipant"
+        ],
+        "documents": true,
+        "max_nodes": 32,
+        "vault": [
+          {
+            "slot": "mailbox_credential",
+            "kind": "credential",
+            "purposes": [
+              "create",
+              "update",
+              "service_use",
+              "rotate",
+              "revoke",
+              "delete"
+            ],
+            "retention_days": 90
+          }
+        ]
+      }
     }
   },
   "ontologies": [
     {
       "id": "communication.mail",
       "name": "Email and documents",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "files": [
-        "mail.gol",
-        "delivery.gol"
+        "ontologies/mail.gol",
+        "ontologies/delivery.gol"
       ],
       "contracts": {
         "utils.input.email": {
           "mode": "optional",
           "targets": [
             "communication.mail::Message"
+          ]
+        },
+        "utils.algorithm.message_observation": {
+          "mode": "required",
+          "targets": [
+            "communication.mail::Message"
+          ]
+        },
+        "utils.algorithm.attachment_observation": {
+          "mode": "required",
+          "targets": [
+            "communication.mail::Attachment"
           ]
         }
       },

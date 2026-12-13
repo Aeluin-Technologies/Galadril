@@ -23,6 +23,13 @@ spec:
         - name: descriptor
           configMap:
             name: utils-descriptor
+            items:
+              - key: plugin.json
+                path: plugin.json
+              - key: mail.gol
+                path: ontologies/mail.gol
+              - key: delivery.gol
+                path: ontologies/delivery.gol
         - name: utils-service-key
           secret:
             secretName: utils-email-service-key

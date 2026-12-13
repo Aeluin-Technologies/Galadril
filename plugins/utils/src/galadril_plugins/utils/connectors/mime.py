@@ -14,13 +14,13 @@ from email.utils import formatdate, getaddresses, parseaddr
 from html import escape
 from html.parser import HTMLParser
 
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import (
     Attachment,
     DraftInput,
     MailMessage,
 )
-from galadril_plugins.utils.signature import render_signature
-from galadril_plugins.utils.store import MailError
+from galadril_plugins.utils.outgoing.signature import render_signature
 
 MAX_MESSAGE_BYTES = 12 * 1024 * 1024
 
@@ -131,6 +131,8 @@ def parse_message(raw: bytes) -> MailMessage:
         r"<[^<>\s]+>", references or str(message.get("In-Reply-To", ""))[:998]
     )
     reference = str(message.get("X-Galadril-Reference", ""))
+    primary = getaddresses(message.get_all("To", []))[:100]
+    copies = getaddresses(message.get_all("Cc", []))[: 100 - len(primary)]
     return MailMessage(
         reference=reference
         if re.fullmatch(r"GDR-[A-F0-9]{32}", reference)
@@ -139,12 +141,8 @@ def parse_message(raw: bytes) -> MailMessage:
         in_reply_to=str(message.get("In-Reply-To", ""))[:998],
         thread_id=roots[0] if roots else identifier,
         sender=sender[:320],
-        recipients=tuple(
-            value
-            for _, value in getaddresses(
-                message.get_all("To", []) + message.get_all("Cc", [])
-            )
-        )[:100],
+        recipients=tuple(address for _, address in primary + copies),
+        copy_count=len(copies),
         subject=str(message.get("Subject", ""))[:998],
         date=str(message.get("Date", ""))[:128],
         body=body,

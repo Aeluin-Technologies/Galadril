@@ -19,7 +19,11 @@ from socketserver import BaseRequestHandler, TCPServer
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.utils.contacts import ContactPage, ZimbraDirectory
+from galadril_plugins.utils.connectors.transport import MailTransport
+from galadril_plugins.utils.directory.contacts import (
+    ContactPage,
+    ZimbraDirectory,
+)
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
@@ -27,7 +31,6 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, Operation, Worker
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import MailTransport
 
 
 class _CredentialCountingStore(MailStore):

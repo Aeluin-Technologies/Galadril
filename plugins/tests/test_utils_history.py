@@ -18,7 +18,9 @@ from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from galadril_pipeline.telemetry_contract import VisionResourceClass
 from galadril_plugin_sdk import PluginScope
-from galadril_plugins.utils.mime import compose_reply, parse_message
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import compose_reply, parse_message
+from galadril_plugins.utils.connectors.transport import MailTransport
 from galadril_plugins.utils.models import (
     Attachment,
     ConnectionInput,
@@ -30,7 +32,6 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, Operation, create_app
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import MailTransport
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
@@ -53,7 +54,7 @@ class _RecordingTransport(MailTransport):
     def send(
         self,
         config: ConnectionInput,
-        credentials: Credentials,
+        credentials: Credentials | VaultLogin,
         recipients: tuple[str, ...],
         raw: bytes,
     ) -> None:
@@ -104,6 +105,168 @@ class History(unittest.TestCase):
         self.message_id = self.store.record_message(
             self.owner, self.account, "INBOX", 1, 1, self.message
         )
+
+    def test_cancelled_sync_discards_late_imap_results_before_releasing_account(
+        self,
+    ) -> None:
+        entered, release, stopped = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        message = self.message
+
+        class SlowTransport(MailTransport):
+            def sync(
+                self,
+                config: ConnectionInput,
+                credentials: Credentials | VaultLogin,
+                cursor: Callable[[str], tuple[int | None, int]],
+                consume: Callable[[str, int, int, MailMessage], None],
+                advance: Callable[[str, int, int], None],
+                *,
+                history_boundary: Callable[[str, int, int], int] | None = None,
+            ) -> int:
+                entered.set()
+                try:
+                    if not release.wait(5):
+                        raise TimeoutError
+                    consume("INBOX", 1, 2, message)
+                    advance("INBOX", 1, 2)
+                    return 1
+                finally:
+                    stopped.set()
+
+        async def run() -> None:
+            service = MailService(
+                self.store, SlowTransport(), "k" * 48, "http://scribe", {}
+            )
+            task = asyncio.create_task(service.sync(self.owner, self.account))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                task.cancel()
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(stopped.is_set())
+
+        asyncio.run(run())
+        self.assertEqual(
+            self.store.cursor(self.owner, self.account, "INBOX"), (1, 1)
+        )
+        self.assertEqual(len(self.store.messages(self.owner, self.account)), 1)
+
+    def test_attachment_receipt_survives_interrupted_upload_and_restart(
+        self,
+    ) -> None:
+        from galadril_plugin_runtime.ingestion import (
+            IngestionError,
+            IngestionSettings,
+        )
+
+        token = Path(self.directory.name) / "token"
+        token.write_text("test-only")
+        settings = IngestionSettings(
+            gateway_url="https://gateway.test/graphql",
+            storage_origins=("https://objects.test",),
+            tenant_id=self.owner.tenant,
+            subject=self.owner.user,
+            group_id="email",
+        )
+        uploads: list[bytes] = []
+        completed: list[str] = []
+        stages = 0
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal stages
+            if request.method == "PUT":
+                uploads.append(request.content)
+                return httpx.Response(200)
+            body = _JSON.validate_json(request.content)
+            if "requestStagingUpload" in json_at(body, "query", expected=str):
+                stages += 1
+                if stages == 2:
+                    return httpx.Response(503)
+                data = {
+                    "stagingKey": f"one/owner/email/{stages:032x}",
+                    "uploadUrl": "https://objects.test/staging",
+                }
+                return httpx.Response(
+                    200, json={"data": {"requestStagingUpload": data}}
+                )
+            name = json_at(body, "variables", "name", expected=str)
+            completed.append(name)
+            key = f"one/raw/email/{stages:032x}/{name}"
+            return httpx.Response(200, json={"data": {"completeUpload": key}})
+
+        async def run() -> None:
+            async with _history_http(respond):
+                for attempt in range(3):
+                    reopened = MailStore(
+                        self.store.path, {"one": b"h" * 32}, "one"
+                    )
+                    service = MailService(
+                        reopened,
+                        MailTransport(),
+                        "k" * 48,
+                        "http://scribe",
+                        {"one": (settings, token)},
+                    )
+                    pending = service.ingest(
+                        self.owner,
+                        self.account,
+                        self.config,
+                        pipeline_active=True,
+                    )
+                    if attempt == 0:
+                        with self.assertRaises(IngestionError):
+                            await pending
+                        self.assertFalse(
+                            reopened.messages(self.owner, self.account)[0][
+                                "ingested"
+                            ]
+                        )
+                    else:
+                        await pending
+
+        asyncio.run(run())
+        self.assertEqual(len(uploads), 2)
+        self.assertEqual(len(completed), 2)
+        self.assertEqual(uploads[0], b"Private attachment")
+        envelope = _JSON.validate_json(uploads[1])
+        self.assertEqual(
+            json_at(envelope, "resource_links", "secondary", 0, "key"),
+            f"one/raw/email/{1:032x}/{completed[0]}",
+        )
+        message = json_at(envelope, "metadata", "message_projection_v1")
+        self.assertEqual(json_at(message, "occurrence_id"), self.message_id)
+        self.assertNotIn("sender", json.dumps(message))
+        attachments = json_at(envelope, "metadata", "attachment_projection_v1")
+        self.assertNotIn("one/raw", json.dumps(attachments))
+        self.assertEqual(
+            json_at(attachments, "items", 0, "sha256"),
+            json_at(envelope, "resource_links", "secondary", 0, "sha256"),
+        )
+
+    def test_replayed_old_generation_cannot_rewind_an_imap_cursor(self) -> None:
+        self.store.record_message(
+            self.owner, self.account, "INBOX", 2, 10, self.message
+        )
+        for old_uid in (1, 2, 99):
+            with self.assertRaises(MailError):
+                self.store.record_message(
+                    self.owner, self.account, "INBOX", 1, old_uid, self.message
+                )
+            with self.assertRaises(MailError):
+                self.store.advance(
+                    self.owner, self.account, "INBOX", 1, old_uid
+                )
+            self.assertEqual(
+                self.store.cursor(self.owner, self.account, "INBOX"), (2, 10)
+            )
+        self.assertEqual(len(self.store.messages(self.owner, self.account)), 2)
 
     def test_history_paths_require_the_expected_json_containers(self) -> None:
         self.assertEqual(
@@ -1332,7 +1495,7 @@ class History(unittest.TestCase):
             EmailContextOptions,
             ReplyDecisionOptions,
         )
-        from galadril_plugins.utils.pipeline import email_reply
+        from galadril_plugins.utils.pipelines.actions import email_reply
 
         key_file = Path(self.directory.name) / "service-key"
         key_file.write_text("k" * 48)

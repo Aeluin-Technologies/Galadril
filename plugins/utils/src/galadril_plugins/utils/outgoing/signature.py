@@ -9,8 +9,8 @@ from html.parser import HTMLParser
 from typing import override
 from urllib.parse import urlsplit, urlunsplit
 
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import SIGNATURE_FIELD
-from galadril_plugins.utils.store import MailError
 from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererHTML
 from markdown_it.token import Token

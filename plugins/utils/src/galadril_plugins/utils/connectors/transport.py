@@ -9,13 +9,17 @@ import socket
 import ssl
 from collections.abc import Callable, Sequence
 
-from galadril_plugins.utils.mime import MAX_MESSAGE_BYTES, parse_message
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import (
+    MAX_MESSAGE_BYTES,
+    parse_message,
+)
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
     MailMessage,
 )
-from galadril_plugins.utils.store import MailError
 
 
 class SmtpAuthenticationError(MailError):
@@ -99,8 +103,13 @@ class SafeSMTP(smtplib.SMTP):
             raise
 
 
-def _login(client: SafeIMAP, credentials: Credentials) -> None:
+def _login(client: SafeIMAP, credentials: Credentials | VaultLogin) -> None:
     """Translate authentication errors without retaining provider responses."""
+    if isinstance(credentials, VaultLogin):
+        credentials.authenticate(
+            "synchronize", client.sock, lambda secret: _login(client, secret)
+        )
+        return
     try:
         if credentials.auth == "password":
             client.login(
@@ -117,8 +126,15 @@ def _login(client: SafeIMAP, credentials: Credentials) -> None:
         raise MailError("AUTHENTICATION_FAILED") from None
 
 
-def _smtp_login(client: SafeSMTP, credentials: Credentials) -> None:
+def _smtp_login(
+    client: SafeSMTP, credentials: Credentials | VaultLogin
+) -> None:
     """Keep authentication errors independent of sensitive provider responses."""
+    if isinstance(credentials, VaultLogin):
+        credentials.authenticate(
+            "submit", client.sock, lambda secret: _smtp_login(client, secret)
+        )
+        return
     try:
         if credentials.auth == "password":
             client.login(
@@ -194,7 +210,9 @@ class MailTransport:
         ):
             pass
 
-    def test(self, config: ConnectionInput, credentials: Credentials) -> None:
+    def test(
+        self, config: ConnectionInput, credentials: Credentials | VaultLogin
+    ) -> None:
         with SafeSMTP(
             config.smtp_host,
             config.smtp_port,
@@ -219,7 +237,7 @@ class MailTransport:
             pass
 
     def test_receiving(
-        self, config: ConnectionInput, credentials: Credentials
+        self, config: ConnectionInput, credentials: Credentials | VaultLogin
     ) -> None:
         """Verify inbound authentication without changing the mailbox."""
         if not config.imap_host:
@@ -236,7 +254,7 @@ class MailTransport:
     def sync(
         self,
         config: ConnectionInput,
-        credentials: Credentials,
+        credentials: Credentials | VaultLogin,
         cursor: Callable[[str], tuple[int | None, int]],
         consume: Callable[[str, int, int, MailMessage], None],
         advance: Callable[[str, int, int], None],
@@ -314,7 +332,7 @@ class MailTransport:
     def send(
         self,
         config: ConnectionInput,
-        credentials: Credentials,
+        credentials: Credentials | VaultLogin,
         recipients: tuple[str, ...],
         raw: bytes,
     ) -> None:

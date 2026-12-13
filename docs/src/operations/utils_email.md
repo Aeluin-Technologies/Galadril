@@ -1,4 +1,4 @@
-# Read-only Mail ingestion
+# Mail collection and communication records
 
 The optional Utils plugin collects messages and attachments from IMAP.
 Its `utils.input.email` release owns the `communication.mail` ontology,
@@ -15,9 +15,15 @@ when Gateway authorizes the active release for the current user.
 3. Apply the Utils deployment overlay and reload the operator catalogue in
    Registry. A tenant administrator reviews the marketplace entry and confirms
    activation of the exact approved release. The activation uses the existing
-   `setExecutableCapabilityActivation` operation. Subsequent changes use the
-   current activation revision.
-4. Verify the mailbox panel from an authorized user session. Deactivation
+   `setExecutableCapabilityActivation` operation. Pin `expectedReleaseSha256`
+   to the reviewed catalog entry. The optional `deployment_name` is a public
+   installation label. Never enter an account or secret in that input.
+   Subsequent changes use the current activation revision.
+4. Publish version 1.2.0 of the `communication.mail` package from Utils 1.1.0.
+   Provision the workspace, source, resource grants, Mailbox clearance and vault
+   policies described in the [communication model](../../../plugins/utils/src/galadril_plugins/utils/ontologies/README.md).
+   Follow the [managed worker configuration](../../../plugins/utils/README.md).
+5. Verify the mailbox panel from an authorized user session. Deactivation
    withdraws discovery and denies new operations without changing historical
    records or deleting connections.
 
@@ -31,6 +37,13 @@ uv run --package galadril-plugin-utils python plugins/utils/deploy/approval.py \
   --existing-catalog < /operator/executable-capabilities.json \
   > /release/executable-capabilities.json
 ~~~
+
+For isolated proposals add `--proposal-image-digest "$UTILS_PROPOSAL_DIGEST"`
+with the independently reviewed worker image digest. Approve and activate
+`utils.algorithm.message_observation` and `utils.algorithm.attachment_observation`
+separately. Their inputs are restricted to the corresponding versioned metadata
+projections. Omitting this option leaves existing approvals untouched and adds
+only the source release. The collector digest never selects a proposal image.
 
 Review the generated JSON before installation. If an already approved version
 needs a different artifact or descriptor, publish a new release. Saved pipeline
@@ -73,7 +86,7 @@ caller's rights for each account and operation.
       "binding": {
         "protocol": 1,
         "capability": "utils.input.email",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "resource": "mailbox",
         "group": "email",
         "issuer": "service:utils",
@@ -125,13 +138,18 @@ identity. Give mailbox SQLite a separate persistent data directory.
 The Kubernetes overlay uses `utils-email-private` for worker secrets and
 `utils-email-service-key` for the scoped service key. Gateway and Scribe
 receive the service key for the private bridge callbacks and document parser.
-Only the worker receives its mailbox encryption keyring. The current secret
-store remains in the worker. A future vault integration can preserve the
-credential input and authorization boundaries defined here.
+Only the worker receives its mailbox encryption keyring. Standalone accounts
+still use it for credentials. The [managed deployment](../../../plugins/utils/README.md#managed-deployment)
+uses a dedicated database and authenticates a password account with the
+central vault. The operator pins the GOL owner, mailbox, installation,
+activation and workspace. The owner enrolls a JSON login object in the
+credential slot using the private SDK. A plain password string is invalid.
+Keep the credential bridge key separate from the extension service key.
 
 | Setting | Purpose |
 | --- | --- |
 | `UTILS_DATABASE_PATH` | Persistent mailbox SQLite database |
+| `UTILS_MAILBOX_FILE` | Optional private managed account deployment descriptor |
 | `UTILS_KEYRING_FILE` | Private encryption keyring |
 | `UTILS_SERVICE_KEY_FILE` | Private service authentication key |
 | `UTILS_GATEWAY_URL` | Internal Gateway origin for live authorization |
@@ -141,7 +159,7 @@ credential input and authorization boundaries defined here.
 | `UTILS_INGESTION_STORAGE_ORIGINS` | Allowed origins for Gateway-issued storage uploads |
 | `UTILS_ALLOWED_NETWORKS` | Optional specific network ranges approved by the operator |
 
-## Connect a mailbox
+## Connect a standalone mailbox
 
 1. Open **Plugin catalog → Installed plugins → Utils → Open configuration** and select **Connect an email account**.
    The wizard discovers candidate servers from the address, then lets you
@@ -175,7 +193,7 @@ set the public Studio runtime variable `NUXT_PUBLIC_EXTENSION_CONSENT`
 Use the exact provider client ID and scope registered on the worker.
 
 ```json
-[{"capabilityId":"utils.input.email","version":"1.0.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
+[{"capabilityId":"utils.input.email","version":"1.1.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
 ```
 
 Never include the private client secret. Without a matching pin Studio

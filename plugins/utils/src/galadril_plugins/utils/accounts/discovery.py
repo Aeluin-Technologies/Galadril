@@ -13,13 +13,13 @@ import dns.resolver
 from dns.rdtypes.IN.A import A
 from dns.rdtypes.IN.AAAA import AAAA
 from dns.rdtypes.IN.SRV import SRV
-from galadril_plugins.utils.autoconfig import (
+from galadril_plugins.utils.accounts.autoconfig import (
     PublishedConfig,
     oauth_provider_for,
 )
+from galadril_plugins.utils.connectors.transport import validate_addresses
+from galadril_plugins.utils.errors import MailError
 from galadril_plugins.utils.models import Contract
-from galadril_plugins.utils.store import MailError
-from galadril_plugins.utils.transport import validate_addresses
 from pydantic import Field
 
 type Status = Literal[
@@ -92,8 +92,10 @@ class Resolver(Protocol):
 class DNSResolver:
     __slots__ = ("_resolver",)
 
-    def __init__(self) -> None:
-        self._resolver = dns.asyncresolver.Resolver()
+    def __init__(
+        self, resolver: dns.asyncresolver.Resolver | None = None
+    ) -> None:
+        self._resolver = resolver or dns.asyncresolver.Resolver()
         self._resolver.cache = dns.resolver.LRUCache(max_size=256)
 
     async def services(self, name: str) -> tuple[ServiceRecord, ...]:
