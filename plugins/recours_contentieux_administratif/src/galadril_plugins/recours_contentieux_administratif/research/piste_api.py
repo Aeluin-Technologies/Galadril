@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -175,6 +176,12 @@ class PisteClient:
     def throttled(self, provider: Provider) -> bool:
         """Share provider cooldowns across calls, never credentials or results."""
         return self.paused_until.get(provider, 0) > time.monotonic()
+
+    def retry_after(self, provider: Provider) -> int:
+        """Return the remaining provider cooldown, without a wall-clock dependency."""
+        return max(
+            0, math.ceil(self.paused_until.get(provider, 0) - time.monotonic())
+        )
 
     async def _json(
         self,

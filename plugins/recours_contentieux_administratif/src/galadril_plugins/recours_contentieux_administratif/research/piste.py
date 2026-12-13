@@ -112,6 +112,7 @@ def register(
         if client is not None and client.throttled(provider):
             return {
                 "status": "rate_limited",
+                "retry_after": client.retry_after(provider),
                 "verified": False,
                 "fallback": "Do not retry this provider now. Record a gap. Discovery alone cannot verify a citation.",
             }
@@ -230,6 +231,7 @@ def register(
             and client.throttled(provider)
         ):
             result["legifrance_status"] = "rate_limited"
+            result["retry_after"] = client.retry_after(provider)
             result["fallback"] = (
                 "Do not retry Légifrance now. Keep leads provisional."
             )

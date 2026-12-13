@@ -1625,17 +1625,16 @@ async def test_stream_closes_generation_in_its_producer_under_backpressure(
     assert closed_in is opened_in
 
 
-def test_execution_budgets_distinguish_chat_from_research_without_tool_quotas() -> (
-    None
-):
+def test_execution_budgets_distinguish_chat_and_research_tool_quotas() -> None:
     from galadril_scribe.execution import ExecutionBudget
 
     ordinary = ExecutionBudget.for_request(settings(), request())
     research = ExecutionBudget.for_request(
         settings(), request().model_copy(update={"execution_mode": "research"})
     )
-    assert ordinary.limits.tool_calls_limit is None
-    assert research.limits.tool_calls_limit is None
+    assert ordinary.limits.tool_calls_limit == settings().chat_tool_limit
+    assert research.limits.tool_calls_limit == settings().research_tool_limit
+    assert settings().research_tool_limit > settings().chat_tool_limit
     assert research.timeout_seconds >= 8 * 3600
     ordinary_requests = ordinary.limits.request_limit
     research_requests = research.limits.request_limit
@@ -2678,7 +2677,10 @@ async def test_document_generation_remains_discoverable_after_a_previous_refusal
             info.instructions or ""
         )
         assert "previous assistant" in (info.instructions or "")
-        assert "Remaining tool calls: unlimited" in (info.instructions or "")
+        assert (
+            f"Remaining tool calls: {settings().chat_tool_limit - len(calls)};"
+            in (info.instructions or "")
+        )
         assert "Remaining tool calls: None" not in (info.instructions or "")
         if any(
             isinstance(message, ModelRequest)

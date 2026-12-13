@@ -22,6 +22,7 @@ from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.teams import AgentDefinition, TeamRegistry
 from galadril_scribe.workflows import (
+    ProviderDeferred,
     StateAccess,
     TaskResult,
     TaskSpec,
@@ -209,6 +210,8 @@ class WorkflowExecutor:
             team_id=self.team_id,
             agent_id=agent_label,
         )
+        if spec.question is not None and deps.provider_delay is not None:
+            raise ProviderDeferred(deps.provider_delay)
         content = self.policy.public_text(report)
         identifier = sha256((spec.id + "\0" + content).encode()).hexdigest()
         await self.storage(

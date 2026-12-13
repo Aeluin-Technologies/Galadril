@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -11,6 +12,7 @@ from typing import Annotated, Literal
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic_ai import RunContext
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
@@ -129,10 +131,19 @@ class Consumption(BaseModel):
         self.cost += usage.cost or Decimal(0)
 
 
+class ProviderDeferred(Exception):
+    """Suspend one question until an unavailable provider can be retried."""
+
+    def __init__(self, seconds: int) -> None:
+        self.seconds = max(1, min(86400, seconds))
+        super().__init__("Provider unavailable")
+
+
 class TaskCheckpoint(Consumption):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     fingerprint: str
-    status: Literal["running", "interrupted", "complete"]
+    status: Literal["running", "interrupted", "complete", "waiting"]
+    retry_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     result: TaskResult | None = None
     spec: TaskSpec | None = None
 
@@ -141,6 +152,18 @@ ExecuteTask = Callable[
     [TaskSpec, tuple[TaskResult, ...], UsageLimits, RunUsage], Awaitable[str]
 ]
 StateAccess = Callable[[str, JsonValue | None], Awaitable[JsonValue]]
+
+
+def _pending_calls(ctx: RunContext[Dependencies]) -> int:
+    """Reserve this sequential call and subsequent tools until the framework bills them."""
+    for message in reversed(ctx.messages):
+        if isinstance(message, ModelResponse):
+            calls = message.tool_calls
+            for index, call in enumerate(calls):
+                if call.tool_call_id == ctx.tool_call_id:
+                    return len(calls) - index
+            return max(1, len(calls))
+    return 1
 
 
 class WorkflowToolset(FunctionToolset[Dependencies]):
@@ -181,21 +204,27 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
             raise ValueError("Unregistered workflow scope")
         if self.workers:
             self.workflow_instructions += (
-                "\nUse investigate_questions only for material gaps. Available roles: "
+                "\nWork iteratively on your own by default. Delegate only independent searches, specialist questions or adversarial verification. Never delegate a routine lookup. Available roles: "
                 + ", ".join(sorted(self.workers))
                 + ". Group independent work in one call. Check contrary sources and unresolved criteria before synthesis. Reopen a conclusion under a fresh id when new evidence challenges it. Do not duplicate resolved work."
             )
 
             @self.tool(sequential=True)
             async def investigate_questions(
-                ctx: RunContext[Dependencies], questions: tuple[Question, ...]
+                ctx: RunContext[Dependencies],
+                questions: tuple[Question, ...],
+                purpose: Literal["independent", "specialist", "adversarial"],
             ) -> list[dict[str, str]]:
                 """Investigate a frontier in dependency order. Only input_ids share specific previous findings. Parent and depends_on order work only. Give a fresh id and reopens for contradictions."""
+                if purpose == "independent" and len(questions) < 2:
+                    return [{"status": "perform the single lookup directly"}]
                 if ctx.deps.tasks is None:
                     return [{"status": "delegation unavailable"}]
                 try:
                     answers = await ctx.deps.tasks.investigate(
-                        questions, self.workers
+                        questions,
+                        self.workers,
+                        coordinator_calls=_pending_calls(ctx),
                     )
                 except ValueError:
                     return [
@@ -211,6 +240,15 @@ class WorkflowToolset(FunctionToolset[Dependencies]):
                         "complete_excerpt": str(len(row.content) <= 2048),
                     }
                     for row in answers
+                ] + [
+                    {
+                        "id": question.id,
+                        "status": "waiting_for_provider"
+                        if question.id in ctx.deps.tasks.waiting
+                        else "waiting_for_dependency",
+                    }
+                    for question in questions
+                    if question.id not in ctx.deps.tasks.results
                 ]
 
     def replayable_tools(self) -> tuple[str, ...]:
@@ -240,6 +278,9 @@ class TaskGraph:
         "pending_siblings",
         "held_requests",
         "held_tokens",
+        "held_tools",
+        "waiting",
+        "deadline",
         "held_cost",
         "prior",
         "recovered",
@@ -258,6 +299,7 @@ class TaskGraph:
         coordinator_reserve: int = 2,
         max_nodes: int = 4096,
         prior_consumption: Consumption | None = None,
+        deadline: float | None = None,
     ) -> None:
         if concurrency < 1 or max_nodes < 1:
             raise ValueError("Task limits must be positive")
@@ -274,6 +316,9 @@ class TaskGraph:
         self.specs: dict[str, TaskSpec] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.pending_siblings: set[str] = set()
+        self.waiting: dict[str, float] = {}
+        self.deadline = deadline
+        self.held_tools = 0
         self.held_requests = self.held_tokens = 0
         self.held_cost = Decimal(0)
         self.prior = prior_consumption or Consumption()
@@ -325,6 +370,22 @@ class TaskGraph:
                 current.pop(key)
 
     async def investigate(
+        self,
+        questions: tuple[Question, ...],
+        workers: dict[str, tuple[str, ...]],
+        *,
+        coordinator_calls: int = 0,
+    ) -> tuple[TaskResult, ...]:
+        """Reserve coordinator tools across all child waves, including failures."""
+        if coordinator_calls < 0:
+            raise ValueError("Invalid tool reservation")
+        self.held_tools += coordinator_calls
+        try:
+            return await self._frontier(questions, workers)
+        finally:
+            self.held_tools -= coordinator_calls
+
+    async def _frontier(
         self,
         questions: tuple[Question, ...],
         workers: dict[str, tuple[str, ...]],
@@ -384,7 +445,19 @@ class TaskGraph:
             raise ValueError("Question capacity exhausted")
         for level in levels:
             for start in range(0, len(level), self.concurrency):
-                batch = level[start : start + self.concurrency]
+                batch = tuple(
+                    spec
+                    for spec in level[start : start + self.concurrency]
+                    if spec.id not in self.results
+                    and self.waiting.get(spec.id, 0) <= time.time()
+                    and all(
+                        key in self.results
+                        for key in (*spec.depends_on, *spec.input_ids)
+                    )
+                )
+                if not batch:
+                    continue
+                self._require_capacity(len(batch))
                 available = (
                     (self.limits.request_limit or 65536)
                     - self.usage.requests
@@ -400,10 +473,34 @@ class TaskGraph:
                     spec.id for spec in batch if spec.id not in self.results
                 }
                 try:
-                    await self.run_many(batch)
+                    async with asyncio.TaskGroup() as group:
+                        for spec in batch:
+                            group.create_task(self._answer(spec))
                 finally:
                     self.pending_siblings.clear()
-        return tuple(self.results[q.id] for q in questions)
+        return tuple(
+            self.results[q.id] for q in questions if q.id in self.results
+        )
+
+    def _require_capacity(self, count: int) -> None:
+        if (
+            self.deadline is not None
+            and asyncio.get_running_loop().time() >= self.deadline
+        ):
+            raise ValueError("Generation time exhausted")
+        tools = self.limits.tool_calls_limit
+        if (
+            tools is not None
+            and tools - self.usage.tool_calls - self.held_tools < count
+        ):
+            raise ValueError("Tool budget exhausted")
+
+    async def _answer(self, spec: TaskSpec) -> None:
+        """A missing provider suspends a branch without cancelling independent work."""
+        try:
+            await self.run(spec)
+        except ProviderDeferred:
+            return
 
     async def run_many(
         self, specs: tuple[TaskSpec, ...]
@@ -462,11 +559,12 @@ class TaskGraph:
         return inputs
 
     def question_ids(self) -> tuple[str, ...]:
-        """Checkpoint only completed question keys in prerequisite order."""
+        """Checkpoint completed and suspended question keys in prerequisite order."""
         return tuple(
             key
             for key, spec in self.specs.items()
-            if spec.question is not None and key in self.results
+            if spec.question is not None
+            and (key in self.results or key in self.waiting)
         )
 
     async def restore_questions(
@@ -483,12 +581,26 @@ class TaskGraph:
             saved = await self._read_checkpoint(key)
             if (
                 saved is None
-                or saved.status != "complete"
+                or saved.status not in {"complete", "waiting"}
                 or saved.spec is None
             ):
                 raise ValueError("Question checkpoint unavailable")
             spec, result = saved.spec, saved.result
             question = spec.question
+            if saved.status == "waiting":
+                if (
+                    not question
+                    or question.bind(workers) != spec
+                    or spec.id != key
+                    or saved.retry_at is None
+                    or result is not None
+                ):
+                    raise ValueError("Invalid suspended question")
+                self._verify_checkpoint(spec, self._inputs(spec), saved)
+                self._task_lock(key)
+                self.specs[key] = spec
+                self.waiting[key] = saved.retry_at
+                continue
             if (
                 not question
                 or spec.id != key
@@ -556,9 +668,9 @@ class TaskGraph:
     def _reservation(self, spec: TaskSpec) -> UsageLimits:
         """Reserve model capacity before yielding so concurrent tasks cannot overspend.
 
-        Tool calls remain unlimited; model requests, tokens and cost retain their
-        independent ceilings and a small coordinator reserve.
+        Child tool allowances are released with their unused model capacity.
         """
+        self._require_capacity(1)
         available = (
             (self.limits.request_limit or 65536)
             - self.usage.requests
@@ -583,12 +695,26 @@ class TaskGraph:
         )
         tokens = self._token_allocation(fraction)
         cost = self._cost_allocation(fraction)
+        tools = None
+        if self.limits.tool_calls_limit is not None:
+            remaining = (
+                self.limits.tool_calls_limit
+                - self.usage.tool_calls
+                - self.held_tools
+            )
+            tools = min(
+                remaining - len(self.pending_siblings),
+                max(1, int(Decimal(remaining) * fraction)),
+            )
+            if tools < 1:
+                raise ValueError("Sibling tool budget exhausted")
         allocation = UsageLimits(
             request_limit=requests,
             total_tokens_limit=tokens,
             cost_limit=cost,
-            tool_calls_limit=None,
+            tool_calls_limit=tools,
         )
+        self.held_tools += tools or 0
         self.held_requests += requests
         self.held_tokens += tokens or 0
         self.held_cost += cost or Decimal(0)
@@ -631,22 +757,33 @@ class TaskGraph:
         allocation = self._reservation(spec)
         child_usage = RunUsage()
         checkpoint.status = "running"
+        checkpoint.retry_at = None
         self.charged.add(spec.id)
         try:
             await self.storage(
                 "native:task:" + spec.id, checkpoint.model_dump_json()
             )
-            result = await self._invoke(spec, inputs, allocation, child_usage)
+            async with asyncio.timeout_at(self.deadline):
+                result = await self._invoke(
+                    spec, inputs, allocation, child_usage
+                )
             checkpoint.result, checkpoint.status = result, "complete"
+            self.waiting.pop(spec.id, None)
             return result
+        except ProviderDeferred as error:
+            checkpoint.status = "waiting"
+            checkpoint.retry_at = time.time() + error.seconds
+            self.waiting[spec.id] = checkpoint.retry_at
+            raise
         finally:
+            self.held_tools -= allocation.tool_calls_limit or 0
             self.held_requests -= allocation.request_limit or 0
             self.held_tokens -= allocation.total_tokens_limit or 0
             self.held_cost -= allocation.cost_limit or Decimal(0)
             self.usage.incr(child_usage)
             self.spent.add(child_usage)
             checkpoint.add(child_usage)
-            if checkpoint.status != "complete":
+            if checkpoint.status not in {"complete", "waiting"}:
                 checkpoint.status = "interrupted"
             await self.storage(
                 "native:task:" + spec.id, checkpoint.model_dump_json()
@@ -703,6 +840,15 @@ class TaskGraph:
                 return self.results[spec.id]
             inputs = self._inputs(spec)
             checkpoint = await self._checkpoint(spec, inputs)
+            if (
+                checkpoint.status == "waiting"
+                and checkpoint.retry_at
+                and checkpoint.retry_at > time.time()
+            ):
+                self.waiting[spec.id] = checkpoint.retry_at
+                raise ProviderDeferred(
+                    int(checkpoint.retry_at - time.time()) + 1
+                )
             if (
                 checkpoint.status == "complete"
                 and checkpoint.result is not None

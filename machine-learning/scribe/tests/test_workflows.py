@@ -139,6 +139,116 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(_score("YES NO F1", "YES", ("F1",)), (False, 1, 1))
 
+    async def test_unavailable_questions_resume_without_charging_completed_siblings(
+        self,
+    ) -> None:
+        from galadril_scribe.workflows import ProviderDeferred
+
+        state: dict[str, JsonValue] = {}
+        attempts: list[str] = []
+
+        async def storage(key: str, value: JsonValue | None) -> JsonValue:
+            if value is not None:
+                state[key] = value
+            return state.get(key)
+
+        async def execute(
+            spec: TaskSpec,
+            inputs: tuple[TaskResult, ...],
+            limits: UsageLimits,
+            usage: RunUsage,
+        ) -> str:
+            self.assertIsNotNone(limits.tool_calls_limit)
+            self.assertIsNotNone(limits.cost_limit)
+            attempts.append(spec.id)
+            usage.requests += 1
+            usage.tool_calls += 1
+            usage.cost = Decimal("0.001")
+            if spec.id == "supplier" and attempts.count(spec.id) == 1:
+                raise ProviderDeferred(60)
+            return "checked"
+
+        limits = UsageLimits(
+            request_limit=16,
+            total_tokens_limit=40000,
+            tool_calls_limit=8,
+            cost_limit=Decimal("1"),
+        )
+        graph = TaskGraph(execute, storage, RunUsage(), limits, concurrency=2)
+
+        def question(name: str, parent: str | None = None) -> Question:
+            return Question(
+                id=name,
+                worker="check",
+                objective="Review evidence",
+                criterion="Verify source",
+                parent=parent,
+            )
+
+        tasks = (
+            question("supplier"),
+            question("independent"),
+            question("later", "supplier"),
+        )
+        workers = {"check": ("test.skill",)}
+        from unittest.mock import patch
+
+        with patch("galadril_scribe.workflows.time.time", return_value=1000):
+            results = await graph.investigate(tasks, workers)
+            self.assertEqual([row.id for row in results], ["independent"])
+            self.assertEqual(graph.usage.tool_calls, 2)
+            self.assertEqual(graph.usage.cost, Decimal("0.002"))
+            self.assertNotIn("later", attempts)
+            resumed = TaskGraph(execute, storage, RunUsage(), limits)
+            await resumed.restore_questions(graph.question_ids(), workers)
+            self.assertEqual(resumed.usage.requests, 2)
+            await resumed.investigate(tasks, workers)
+            self.assertEqual(len(attempts), 2)
+        with patch("galadril_scribe.workflows.time.time", return_value=1061):
+            await resumed.investigate(tasks, workers)
+        self.assertEqual(attempts.count("independent"), 1)
+        self.assertEqual(attempts.count("supplier"), 2)
+        self.assertEqual(attempts.count("later"), 1)
+        self.assertEqual(resumed.usage.requests, 4)
+        self.assertEqual(
+            resumed.current_results().keys(),
+            {"independent", "supplier", "later"},
+        )
+        for stop in (
+            UsageLimits(request_limit=10, tool_calls_limit=0),
+            UsageLimits(request_limit=10),
+        ):
+            expired = TaskGraph(
+                execute,
+                storage,
+                RunUsage(),
+                stop,
+                deadline=0.0 if stop.tool_calls_limit is None else None,
+            )
+            with self.assertRaises(ValueError):
+                await expired.investigate((question("exhausted"),), workers)
+        self.assertNotIn("exhausted", attempts)
+        # Framework charges the sequential tool and subsequent calls on return.
+        constrained = TaskGraph(
+            execute,
+            storage,
+            RunUsage(),
+            UsageLimits(
+                request_limit=10, tool_calls_limit=2, cost_limit=Decimal("1")
+            ),
+        )
+        with self.assertRaises(ValueError):
+            await constrained.investigate(
+                (question("exhausted"),), workers, coordinator_calls=2
+            )
+        self.assertNotIn("exhausted", attempts)
+        self.assertEqual(constrained.held_tools, 0)
+        await constrained.investigate(
+            (question("new"),), workers, coordinator_calls=1
+        )
+        self.assertEqual(constrained.held_tools, 0)
+        self.assertEqual(constrained.usage.tool_calls, 1)
+
     async def test_questions_reopen_without_sibling_grants_or_duplicate_spend(
         self,
     ) -> None:

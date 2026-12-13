@@ -496,6 +496,8 @@ class Settings(BaseSettings):
     max_workflow_nodes: int = Field(default=4096, ge=1, le=65536)
     max_output_tokens: int = Field(default=4096, ge=1, le=8192)
     max_tool_calls: int = Field(default=32, ge=1, le=32)
+    chat_tool_limit: int = Field(default=96, ge=1, le=65536)
+    research_tool_limit: int = Field(default=512, ge=1, le=65536)
     max_model_requests: int = Field(default=40, ge=1, le=64)
     run_timeout_seconds: int = Field(default=600, ge=1, le=86400)
     research_model_requests: int = Field(default=4096, ge=1, le=65536)

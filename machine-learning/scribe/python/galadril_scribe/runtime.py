@@ -2019,6 +2019,8 @@ class Runtime:
                             limits,
                             concurrency=self.settings.max_concurrent_tasks,
                             max_nodes=self.settings.max_workflow_nodes,
+                            deadline=asyncio.get_running_loop().time()
+                            + remaining,
                             prior_consumption=resumed.task_consumption
                             if resumed is not None
                             else None,

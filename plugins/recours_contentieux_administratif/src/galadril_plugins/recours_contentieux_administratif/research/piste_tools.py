@@ -62,8 +62,14 @@ def research_tools() -> FunctionToolset[Dependencies]:
                 "fallback": "Use authorized public web research. No source or citation has been verified by this failed call.",
             }
 
+        status = result.get("legifrance_status", result.get("status"))
+        if status in ("rate_limited", "unavailable"):
+            delay = result.get("retry_after")
+            ctx.deps.provider_delay = max(
+                ctx.deps.provider_delay or 0,
+                delay if type(delay) is int and 0 < delay <= 86400 else 60,
+            )
         if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
-            status = result.get("legifrance_status", result.get("status"))
             get_logger(__name__).info(
                 "scribe.context.provider",
                 consult=int(tool == "fetch"),

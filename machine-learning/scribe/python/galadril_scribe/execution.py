@@ -67,7 +67,9 @@ class ExecutionBudget:
                     if research
                     else settings.max_model_requests
                 ),
-                tool_calls_limit=None,
+                tool_calls_limit=settings.research_tool_limit
+                if research
+                else settings.chat_tool_limit,
                 cost_limit=settings.research_cost_limit_usd
                 if research
                 else settings.chat_cost_limit_usd,
