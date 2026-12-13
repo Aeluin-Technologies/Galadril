@@ -411,28 +411,34 @@ fn validate_resources(
         if path == "plugin.json" {
             continue;
         }
-        if path.ends_with(".gol") {
-            ensure!(
-                ontologies.contains(path.as_str()),
-                "Undeclared ontology source"
-            );
-            parse_source(path, text)
-                .map_err(|_| anyhow::anyhow!("Invalid ontology syntax"))?;
-        } else if path.ends_with(".md") {
-            ensure!(
-                inert_text(text),
-                "Active content in plugin documentation"
-            );
-        } else {
-            let _: UniqueJson = serde_json::from_str(text)
-                .context("Invalid plugin JSON resource")?;
-            let data: Value = serde_json::from_str(text)
-                .context("Invalid plugin JSON resource")?;
-            ensure!(
-                data.is_object() || data.is_array(),
-                "Invalid plugin data object"
-            );
-            validate_data(&data, 0)?;
+        // Match the ZIP allowlist exactly so each resource reaches its
+        // intended validator.
+        match path.rsplit_once('.') {
+            Some((_, "gol")) => {
+                ensure!(
+                    ontologies.contains(path.as_str()),
+                    "Undeclared ontology source"
+                );
+                parse_source(path, text)
+                    .map_err(|_| anyhow::anyhow!("Invalid ontology syntax"))?;
+            },
+            Some((_, "md")) => {
+                ensure!(
+                    inert_text(text),
+                    "Active content in plugin documentation"
+                );
+            },
+            _ => {
+                let _: UniqueJson = serde_json::from_str(text)
+                    .context("Invalid plugin JSON resource")?;
+                let data: Value = serde_json::from_str(text)
+                    .context("Invalid plugin JSON resource")?;
+                ensure!(
+                    data.is_object() || data.is_array(),
+                    "Invalid plugin data object"
+                );
+                validate_data(&data, 0)?;
+            },
         }
     }
     Ok(())

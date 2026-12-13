@@ -621,7 +621,7 @@ pub fn analyze_files(
 fn valid_path(path: &str) -> bool {
     !path.is_empty() &&
         path.len() <= 256 &&
-        path.ends_with(".gol") &&
+        matches!(path.rsplit_once('.'), Some((_, "gol"))) &&
         !path.contains('\\') &&
         path.split('/').all(|part| {
             !part.is_empty() &&

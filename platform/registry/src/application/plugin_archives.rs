@@ -32,9 +32,7 @@ impl<S: RevisionStore> Registry<S> {
         {
             return Err(ImportError::Invalid);
         }
-        let permit = self
-            .archive_import_slots
-            .clone()
+        let permit = std::sync::Arc::clone(&self.archive_import_slots)
             .try_acquire_owned()
             .map_err(|_| ImportError::Capacity)?;
         let (receipt, payload, _permit) =

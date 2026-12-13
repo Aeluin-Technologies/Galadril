@@ -157,7 +157,7 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let store = memory::MemoryStore::default();
-    let pinned_reads = store.pinned_reads.clone();
+    let pinned_reads = std::sync::Arc::clone(&store.pinned_reads);
     let publisher = registry(store.clone(), fixture.client.clone())?;
     let reader = registry(store, rustfs::client(&fixture.endpoint))?;
 

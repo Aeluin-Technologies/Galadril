@@ -40,7 +40,7 @@ async fn a_loopback_workload_cannot_read_source_without_the_gateway_credential()
             source_revision: None,
         })
     };
-    let disabled = RegistryGrpc::new(registry.clone());
+    let disabled = RegistryGrpc::new(Arc::clone(&registry));
     assert_eq!(
         disabled
             .get_gol_workspace(request())

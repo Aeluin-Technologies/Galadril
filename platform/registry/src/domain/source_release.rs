@@ -173,7 +173,7 @@ impl SourceRelease {
 
 fn valid_schema_path(path: &str) -> bool {
     path.len() <= 256 &&
-        path.ends_with(".avsc") &&
+        matches!(path.rsplit_once('.'), Some((_, "avsc"))) &&
         path.split('/').all(|segment| {
             !matches!(segment, "" | "." | "..") &&
                 segment.bytes().all(|byte| {

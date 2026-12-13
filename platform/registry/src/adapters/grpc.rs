@@ -1222,6 +1222,10 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, Status> {
     serde_json::to_vec(value).map_err(internal_status)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Result::map_err consumes the source error at this transport boundary"
+)]
 fn domain_status(error: anyhow::Error) -> Status {
     if error.is::<PipelineReleaseRetired>() {
         return Status::failed_precondition(error.to_string());

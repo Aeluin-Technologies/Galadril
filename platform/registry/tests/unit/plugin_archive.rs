@@ -74,6 +74,8 @@ fn platform_aliases_and_executable_resources_are_rejected() -> Result<()> {
         "docs/./data.json",
         "docs//data.json",
         "active.py",
+        "docs/review.MD",
+        "ontology.GOL",
         "active.wasm",
     ] {
         assert!(

@@ -164,7 +164,7 @@ async fn only_the_gateway_can_resolve_approved_profiles_for_an_existing_tenant()
         ),
     );
     let service =
-        RegistryGrpc::new(registry.clone()).with_gateway_key(&[7; 32])?;
+        RegistryGrpc::new(Arc::clone(&registry)).with_gateway_key(&[7; 32])?;
     let request = |tenant: &str| {
         Request::new(ListEmbeddingProfilesRequest {
             tenant_id: tenant.into(),
