@@ -11,12 +11,23 @@ seule publication active de `law.socle` en version `0.6.0`.
 | --- | --- |
 | Affaire, instance, écriture | `CaseProceedings` et `CaseFilings` doivent relier les trois identifiants choisis. `ProceedingCourt` désigne une seule juridiction. |
 | Régime | Renseigner `Proceeding.procedure` avec `exces_pouvoir`, `plein_contentieux`, `refere_suspension`, `refere_liberte`, `refere_mesures_utiles`, `refere_modification`, `fond`, `appel`, `cassation` ou `autre`. Le numéro de greffe est facultatif. En annulation pour excès de pouvoir et en suspension, le modèle exige une décision liée par `ProceedingContestedActs`. |
-| Parties | Relier les deux camps via `ProceedingClaimants` et `ProceedingDefendants`. Pour chaque partie, créer une `Appearance` avec sa qualité dans `Participation` et, le cas échéant, son représentant. |
-| Objet et développement | `Filing.title` fournit la demande. L’objet intègre les actes liés et leur date. Vérifier qu’aucune mention n’est répétée sous une autre forme. `Filing.body` contient les faits, la procédure et la discussion en texte brut relu, avec les titres et les renvois utiles. Séparer les paragraphes par une ligne vide. La classe ajoute le titre de l’acte, la formule finale et la signature. |
+| Parties | Relier les deux camps via `ProceedingClaimants` et `ProceedingDefendants`. Pour chaque partie, créer une `Appearance` avec sa qualité dans `Participation` et, le cas échéant, son représentant dans le rôle `representative`. Pour une personne morale, renseigner son siège public dans `Party.public_postal_address`, puis sa représentation statutaire dans `Participation.representation` avec `statutory_representative`. Vérifier le mandat et la qualité avant signature. |
+| Objet | `Filing.title` énonce la demande. Reprendre la désignation exacte de l’acte et sa date une seule fois. La date de l’acte peut être écrite en toutes lettres. Ne pas répéter les parties dans l’objet. |
+| Faits et procédure | Chaque `CaseTimeline` doit désigner l’affaire, l’instance et l’écriture. Chaque `TimelineEntry` indique la date ISO, une phrase et les documents qui l’étayent. Si la date manque dans la phrase, le client l’intègre au début. Qualifier les faits sans transformer une allégation en fait acquis. |
+| Discussion | Avec une chronologie liée, `Filing.body` contient la discussion. Séparer les paragraphes par une ligne vide. Pour un REP, le client peut insérer les repères autonomes `[recevabilite]`, `[externe]`, `[interne]` et `[accessoires]` selon les questions effectivement traitées. Un paragraphe `[moyen]Sur …` ouvre un moyen numéroté. Le modèle prend en charge les niveaux du plan. En l’absence de chronologie, les anciennes écritures conservent leur corps complet. |
 | Acte | `Filing.kind` accepte `requete`, `complementaire`, `replique`, `defense`, `duplique`, `recapitulatif` ou `observations`. Vérifier le camp de l’auteur. |
-| Conclusions | Lier les `Position` de l’auteur à cette écriture par `CasePositions`. Chaque texte distinct de `relief` est repris une fois. Si l’ordre compte, réunir les demandes hiérarchisées dans un seul texte. Les identifiants ne confèrent aucune priorité juridique. |
+| Conclusions | Lier les `Position` de l’auteur à cette écriture par `CasePositions`. Chaque texte distinct de `relief` est repris une fois. Si l’ordre compte, réunir les demandes hiérarchisées dans un seul texte. Séparer les demandes à l’infinitif par une ligne vide. La classe adresse les demandes à la juridiction et les numérote dans l’ordre. |
 | Sources | Relier chaque `ResearchNote` par `CaseResearch` à la position et à l’instance. Vérifier le texte officiel, la version, la date d’application et le passage cité. `AuthorityTreatment` fournit le lien vers `AuthorityCitation` et son repère. Employer des dates `AAAA-MM-JJ`. Le contrôle des dates ne vérifie pas lui-même l’autorité ni la portée de la source. |
 | Pièces | `CaseExhibits` doit préciser affaire, instance et écriture. Chaque `Exhibit` doit comporter au moins un document Library accessible dans `body.documents`. `Exhibit.number` va de 1 à 9999, sans zéro initial, doublon ni trou. Le premier numéro est 1 pour la requête. Vérifier la continuité avec les dépôts antérieurs pour chaque mémoire. |
+
+## Produire les renvois
+
+Le compilateur remplit `pieces.tex` avec les intitulés échappés du bordereau.
+Le fichier principal le charge avant la discussion. Pour chaque événement,
+placer le document décisif en premier dans `body.documents`. Le premier original
+commun avec une pièce de cette écriture déclenche un renvoi gris cliquable.
+Le client refuse un original associé à plusieurs numéros. Le bordereau commence
+sur une nouvelle page et conserve le pied de page et la pagination de l’acte.
 
 ## Relire puis compiler
 
