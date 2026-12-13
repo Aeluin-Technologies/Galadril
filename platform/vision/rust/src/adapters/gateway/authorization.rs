@@ -11,6 +11,7 @@ use opentelemetry::global;
 use opentelemetry::propagation::Injector;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
+use secrecy::zeroize::Zeroizing;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
@@ -226,17 +227,15 @@ impl GatewayGolClient {
             return Err(GolError::Denied);
         }
         let worker_key_path = Arc::clone(&self.worker_key_path);
-        let (mut credential, issuer) =
-            tokio::task::spawn_blocking(move || {
-                let credential = worker_key(&worker_key_path)?;
-                let issuer = attested
-                    .then(|| worker_key(Path::new(HANDOFF_ISSUER_PATH)))
-                    .transpose()?;
-                Ok::<_, GolError>((credential, issuer))
-            })
-            .await
-            .map_err(|_| GolError::Unavailable)??;
-        credential.set_sensitive(true);
+        let (credential, issuer) = tokio::task::spawn_blocking(move || {
+            let credential = worker_key(&worker_key_path)?;
+            let issuer = attested
+                .then(|| worker_key(Path::new(HANDOFF_ISSUER_PATH)))
+                .transpose()?;
+            Ok::<_, GolError>((credential, issuer))
+        })
+        .await
+        .map_err(|_| GolError::Unavailable)??;
 
         let mut endpoint = self.origin.clone();
         let path =
@@ -249,8 +248,7 @@ impl GatewayGolClient {
             HeaderValue::from_static("application/json"),
         );
         headers.insert(WORKLOAD_HEADER, credential);
-        if let Some(mut issuer) = issuer {
-            issuer.set_sensitive(true);
+        if let Some(issuer) = issuer {
             headers.insert(HANDOFF_HEADER, issuer);
         }
         let context = tracing::Span::current().context();
@@ -362,14 +360,42 @@ fn worker_key(path: &Path) -> Result<HeaderValue, GolError> {
         return Err(GolError::Denied);
     }
 
-    let mut key = [0; 32];
-    file.read_exact(&mut key).map_err(|_| GolError::Denied)?;
-    let mut overflow = [0];
-    if file.read(&mut overflow).map_err(|_| GolError::Denied)? != 0 {
+    read_worker_header(&mut file)
+}
+
+fn read_worker_header(file: &mut impl Read) -> Result<HeaderValue, GolError> {
+    let mut key = Zeroizing::new([0_u8; 32]);
+    file.read_exact(key.as_mut())
+        .map_err(|_| GolError::Denied)?;
+    let mut overflow = Zeroizing::new([0_u8]);
+    if file.read(overflow.as_mut()).map_err(|_| GolError::Denied)? != 0 {
         return Err(GolError::Denied);
     }
 
-    let mut encoded = [0; 64];
-    hex::encode_to_slice(key, &mut encoded).map_err(|_| GolError::Denied)?;
-    HeaderValue::from_bytes(&encoded).map_err(|_| GolError::Denied)
+    let mut encoded = Zeroizing::new([0_u8; 64]);
+    hex::encode_to_slice(key.as_slice(), encoded.as_mut())
+        .map_err(|_| GolError::Denied)?;
+    let mut header = HeaderValue::from_bytes(encoded.as_ref())
+        .map_err(|_| GolError::Denied)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_credentials_are_exact_and_sensitive() -> Result<(), GolError> {
+        let header = read_worker_header(&mut [0xab; 32].as_slice())?;
+        assert!(header.is_sensitive());
+        assert_eq!(header.as_bytes(), "ab".repeat(32).as_bytes());
+        for mut bytes in [[0xab; 31].as_slice(), [0xab; 33].as_slice()] {
+            assert!(matches!(
+                read_worker_header(&mut bytes),
+                Err(GolError::Denied)
+            ));
+        }
+        Ok(())
+    }
 }
