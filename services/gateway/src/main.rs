@@ -841,8 +841,8 @@ impl Maintenance {
                         Ok(true) => {
                             tokio::task::yield_now().await;
                             continue;
-                        }
-                        Ok(false) => {}
+                        },
+                        Ok(false) => {},
                         Err(_) => tracing::warn!(
                             event.name = "document.index.worker_deferred"
                         ),
