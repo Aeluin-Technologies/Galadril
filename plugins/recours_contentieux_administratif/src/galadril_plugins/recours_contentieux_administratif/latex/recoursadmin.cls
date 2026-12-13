@@ -1,5 +1,5 @@
 \NeedsTeXFormat{LaTeX2e}
-\ProvidesClass{recoursadmin}[2026/12/13 v3.0 Administrative litigation]
+\ProvidesClass{recoursadmin}[2026/12/13 v3.1 Administrative litigation]
 
 \LoadClass[a4paper,fontsize=11pt,DIV=12,BCOR=0mm,parskip=half,
   headings=normal,numbers=noenddot]{scrartcl}
@@ -22,7 +22,6 @@
 \RequirePackage{xcolor}
 \RequirePackage{needspace}
 \RequirePackage{lastpage}
-\RequirePackage{refcount}
 \RequirePackage{scrlayer-scrpage}
 \RequirePackage{etoolbox}
 \RequirePackage{xparse}
@@ -304,16 +303,8 @@
 \setkomafont{pageheadfoot}{\normalfont\footnotesize\color{MetaTexte}}
 \setkomafont{pagefoot}{\normalfont\footnotesize\color{MetaTexte}}
 \setkomafont{footsepline}{\color{Filet}}
-% Count only the filing. Preserve physical page numbers and PDF destinations.
-\makeatletter
-\newcommand{\ra@pagination}{%
-  \ifdefstring{\ra@nature}{bordereau}{}{%
-    \pagemark/%
-    \ifcsdef{r@ra-inventory-start}%
-      {\number\numexpr\getpagerefnumber{ra-inventory-start}-1\relax}%
-      {\pageref*{LastPage}}}}
-\ofoot*{\ra@pagination}
-\makeatother
+% One physical page count for the filing and its detached inventory.
+\ofoot*{\pagemark/\pageref*{LastPage}}
 \pagestyle{scrheadings}
 
 \makeatletter
@@ -336,12 +327,27 @@
   \ifdefstring{\ra@position}{defendeur}{\ra@adversaire}{\ra@demandeur}\ra@pour
   \ra@rubrique{CONTRE}%
   \ifdefstring{\ra@position}{defendeur}{\ra@demandeur}{\ra@adversaire}\ra@contre}
+\newcommand{\ra@catdossier}{%
+  \ifcsempty{ra@article@\ra@mode}{%
+    \ifboolexpr{test {\ifdefstring{\ra@mode}{fond}} or
+               test {\ifdefstring{\ra@mode}{rep}} or
+               test {\ifdefstring{\ra@mode}{plein-contentieux}}}%
+      {Fond}{\ra@nomregime}}{Référé}}
+\newcommand{\ra@ligneinstance}{%
+  \ifdefempty{\ra@numero}{%
+    \ifdefempty{\ra@qualifentete}{\ra@fondement}{\ra@qualifentete}%
+  }{%
+    Dossier \no~\ra@numero
+    \ifdefstring{\ra@mode}{autre}{}{~(\ra@catdossier)}%
+    \ifdefempty{\ra@qualifentete}{%
+      \ifcsempty{ra@article@\ra@mode}{}{%
+        \par Article \csuse{ra@article@\ra@mode} du code de justice administrative}%
+    }{\par\ra@qualifentete}%
+  }}
 \newcommand{\EnteteContentieux}{%
   \begin{center}
     {\large\bfseries\color{TitreTexte}\MakeUppercase{\ra@juridiction}\par}
-    {\small\color{MetaTexte}%
-      \ifdefempty{\ra@qualifentete}{\ra@fondement}{\ra@qualifentete}%
-      \ifdefempty{\ra@numero}{}{\quad Dossier \no~\ra@numero}\par}
+    {\small\color{MetaTexte}\ra@ligneinstance\par}
   \end{center}%
   \ifdefstring{\ra@nature}{bordereau}{%
     \ifdefempty{\ra@soustitre}{}{\begin{center}\small\ra@soustitre\end{center}}}{\ra@cartouchetitre}%
@@ -513,7 +519,6 @@
 \newcommand{\TitreBordereau}[1]{%
  % A standalone inventory already carries its own court and parties heading.
  \ifdefstring{\ra@nature}{bordereau}{}{\clearpage}%
- \ofoot*{}%
  \phantomsection\label{ra-inventory-start}%
  \addcontentsline{toc}{section}{#1}%
  \begin{center}{\large\bfseries\color{TitreTexte}\MakeUppercase{#1}}\end{center}

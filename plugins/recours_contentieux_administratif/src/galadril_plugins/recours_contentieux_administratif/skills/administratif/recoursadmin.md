@@ -45,7 +45,10 @@ Numérote les mémoires et les pièces de 1 à 9999 sans zéro initial.
    générique), `\ModeAutre` ou `\ModeRefere{suspension}`. Les autres
    valeurs de référé sont `liberte`, `mesures-utiles`, `conservatoire` et
    `modification`. Les modes de dossier `appel` et `cassation` distinguent
-   les voies de recours.
+   les voies de recours. La classe affiche « Dossier n° X (Fond) » ou
+   « Dossier n° X (Référé) » sous la juridiction. Sans numéro, elle affiche
+   la procédure seule. N’ajoute ni numéro fictif ni seconde ligne de dossier.
+   Réserve `\QualificationEntete{texte}` à une précision spécifique.
 3. Déclare `\NatureActe{requete}`, `memoire`, `courrier`, `note`,
    `note-delibere` ou `bordereau`. Pour un mémoire, précise
    `\TypeMemoire{replique}`, `defense`, `duplique`, `complementaire`,
@@ -133,8 +136,9 @@ Récapitule les conclusions après `\ParCesMotifs`. Termine par
 `\SignatureActe`, puis `\BordereauPieces` si des pièces sont produites, enfin
 `\end{document}`. La commande ouvre une page distincte. Les pages du
 bordereau conservent le pied de page avec la juridiction et le numéro
-d’instance lorsqu’il est connu. Elles restent sans pagination et ne comptent
-pas dans le total de l’écriture. Pour un bordereau autonome, utilise
+d’instance lorsqu’il est connu. La pagination est continue et le total inclut
+toutes les pages du bordereau. Ne réinitialise pas le compteur.
+Pour un bordereau autonome, utilise
 `\NatureActe{bordereau}` et garde l’en-tête sur la première page.
 
 Pour une lettre, précise au besoin `\DestinataireCourrier{adresse}` dans
