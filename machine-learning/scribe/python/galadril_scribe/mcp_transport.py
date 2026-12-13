@@ -18,6 +18,7 @@ _CONTROL = frozenset(
         "mcp_delegate",
         "mcp_authorize",
         "plugin_context",
+        "plugin_facts",
     }
 )
 

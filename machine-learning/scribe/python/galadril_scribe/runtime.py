@@ -1491,6 +1491,7 @@ class Runtime:
             for item in self.extensions.capabilities
             if request.execution_context is None
             and item.kind is CapabilityKind.MCP
+            and item.execution_profile.requires_context is None
             and item.plugin_version is not None
             and self.settings.legacy_chat_mcp.get(item.id)
             == item.plugin_version
@@ -1528,7 +1529,9 @@ class Runtime:
 
             return [
                 plugin_toolset(
-                    request.plugin_root, self.documents.rank_instances
+                    request.plugin_root,
+                    self.documents.rank_instances,
+                    request.plugin_consent,
                 )
             ]
         tool_ids = self.chat_tool_ids(request)

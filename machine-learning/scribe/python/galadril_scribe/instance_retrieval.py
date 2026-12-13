@@ -22,17 +22,32 @@ class ProfiledModelContext(Contract):
     embedding_profile: EmbeddingProfile = Field(repr=False)
 
 
-def _facts(
-    item: Instance, aliases: dict[str, str], entities: set[str]
-) -> tuple[Fact, ...]:
+def validate_topology(context: ModelContext, root_id: str) -> None:
+    """Check the host-selected root and role endpoints before any disclosure."""
+    entities = {
+        node.instance_id
+        for node in context.instances
+        if node.definition.kind == "entity"
+    }
+    if (
+        context.instances[0].instance_id != root_id
+        or root_id not in entities
+        or any(node.state != "active" for node in context.instances)
+    ):
+        raise ValueError("Invalid graph scope")
+    for item in context.instances:
+        for targets in item.body.roles.values():
+            if item.definition.kind != "relation" or not entities.issuperset(
+                targets
+            ):
+                raise ValueError("Role outside the authorized graph")
+
+
+def _facts(item: Instance, aliases: dict[str, str]) -> tuple[Fact, ...]:
     subject = aliases[item.instance_id]
     symbol = item.definition.symbol
     facts = [Fact(subject=subject, predicate="type", object=f"type {symbol}")]
     for role, targets in sorted(item.body.roles.items()):
-        if item.definition.kind != "relation" or not entities.issuperset(
-            targets
-        ):
-            raise ValueError("Role outside the authorized graph")
         facts.extend(
             Fact(
                 subject=subject,
@@ -54,15 +69,7 @@ class InstanceView:
     @classmethod
     def project(cls, context: ModelContext, root_id: str) -> InstanceView:
         """Reject inactive nodes and incomplete role bindings before embedding."""
-        entities = {
-            node.instance_id
-            for node in context.instances
-            if node.definition.kind == "entity"
-        }
-        if root_id not in entities or any(
-            node.state != "active" for node in context.instances
-        ):
-            raise ValueError("Invalid graph scope")
+        validate_topology(context, root_id)
         aliases = {
             node.instance_id: f"node {index}"
             for index, node in enumerate(context.instances)
@@ -70,7 +77,7 @@ class InstanceView:
         passages: list[Passage] = []
         sources: dict[str, tuple[str, int]] = {}
         for node in context.instances:
-            for facts in batched(_facts(node, aliases, entities), 8):
+            for facts in batched(_facts(node, aliases), 8):
                 if len(passages) >= 256:
                     raise ValueError("Graph exceeds passage budget")
                 key = str(len(passages))

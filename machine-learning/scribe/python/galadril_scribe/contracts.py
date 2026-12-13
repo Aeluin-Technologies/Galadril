@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from galadril_mcp_core.client import McpToolContract
 from galadril_pipeline.capabilities import CapabilityId
 from galadril_pipeline.embedding_profiles import Digest
-from galadril_plugin_sdk.instances import InstanceId
+from galadril_plugin_sdk.instances import InstanceId, Name
 from pydantic import (
     AfterValidator,
     AliasChoices,
@@ -222,7 +222,36 @@ class RegisteredMcpDescriptor(BaseModel):
         return self
 
 
+class FieldConsent(BaseModel):
+    """Explicit, one-generation permission for a pinned set of root field names."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        serialize_by_alias=True,
+    )
+    selected_fields: tuple[Name, ...] = Field(
+        alias="selectedFields", min_length=1, max_length=16
+    )
+    expected_revision: int = Field(
+        alias="expectedRevision", strict=True, ge=1, le=2**53 - 1
+    )
+    expected_digest: Digest = Field(alias="expectedDigest")
+    consent: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def explicit(self) -> "FieldConsent":
+        """Reject absent consent and ambiguous selections."""
+        if not self.consent or len(set(self.selected_fields)) != len(
+            self.selected_fields
+        ):
+            raise ValueError("Invalid field consent")
+        return self
+
+
 class GenerationRequest(RunRequest):
+    plugin_consent: FieldConsent | None = Field(default=None, repr=False)
     plugin_root: InstanceId | None = Field(default=None, repr=False)
     id: str = Field(pattern=r"^[a-f0-9]{32}$")
     registered_mcp: tuple[RegisteredMcpDescriptor, ...] = Field(
@@ -232,8 +261,12 @@ class GenerationRequest(RunRequest):
     @model_validator(mode="after")
     def isolated_plugin_context(self) -> "GenerationRequest":
         """Keep a model-authorized generation separate from replay and exports."""
+        if self.plugin_consent is not None and self.plugin_root is None:
+            raise ValueError("A field selection requires an isolated root")
         if self.plugin_root is not None and (
             self.history
+            or self.user_instructions
+            or self.project_instructions
             or self.attachments
             or self.graph_context
             or self.library_enabled
