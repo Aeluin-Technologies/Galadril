@@ -88,7 +88,7 @@ impl SourceWriters {
         })
         .await
         .map_err(|_| anyhow!("intake.avro.registry_request"))?
-        .map_err(avro_publication_error)?;
+        .map_err(|error| avro_publication_error(&error))?;
         ensure!(
             registration.references.is_empty(),
             "intake.avro.schema_reference"

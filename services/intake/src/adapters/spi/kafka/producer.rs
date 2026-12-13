@@ -443,7 +443,7 @@ impl Serialize for AvroJson<'_> {
     }
 }
 
-fn avro_publication_error(error: SRCError) -> anyhow::Error {
+fn avro_publication_error(error: &SRCError) -> anyhow::Error {
     // Registry errors can embed HTTP destinations, schema text or raw values.
     let reason = match error.error.as_str() {
         "Could not transform to apache_avro value" => {
@@ -490,7 +490,7 @@ impl EventProducer for KafkaProducerAdapter {
             self.encoder
                 .encode_struct(AvroJson(payload), &strategy)
                 .await
-                .map_err(avro_publication_error)?
+                .map_err(|error| avro_publication_error(&error))?
         } else {
             serde_json::to_vec(payload)?
         };

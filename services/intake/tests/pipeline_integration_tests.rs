@@ -40,14 +40,14 @@ mock! {
 }
 
 #[tokio::test]
-async fn test_intake_pipeline_e2e_lifecycle() {
+async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
     let mut storage_mock = MockBlobStorageMock::new();
     let mut producer_mock = MockEventProducerMock::new();
 
     let transaction_csv_data = b"id,amount,currency,status\ntx_201,99.99,EUR,settled\ntx_202,450.00,USD,pending";
     let identity_json_data = b"{\"user_id\": \"usr_abc123\", \"action\": \"login_attempt\", \"risk_score\": 0.12}";
-    let transaction_csv_size = transaction_csv_data.len() as i64;
-    let identity_json_size = identity_json_data.len() as i64;
+    let transaction_csv_size = i64::try_from(transaction_csv_data.len())?;
+    let identity_json_size = i64::try_from(identity_json_data.len())?;
 
     // Mock representation of the new PipelineConfig payload structure loaded
     // from the config bucket.
@@ -291,6 +291,7 @@ async fn test_intake_pipeline_e2e_lifecycle() {
         "The intake pipeline failed while processing native JSON telemetry frames: {:?}",
         json_pipeline_execution.err()
     );
+    Ok(())
 }
 
 #[tokio::test]
