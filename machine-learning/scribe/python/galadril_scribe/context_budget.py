@@ -1,0 +1,394 @@
+"""Bound the next turn using the actual request and the provider's cumulative usage."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Protocol
+from uuid import uuid4
+
+from pydantic import JsonValue, TypeAdapter
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.messages import (
+    InstructionPart,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.openai import (
+    OpenAIResponsesModel,
+    OpenAIResponsesModelSettings,
+)
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_ai.toolsets.wrapper import WrapperToolset
+from pydantic_ai.usage import UsageLimits
+from structlog.stdlib import get_logger
+
+from galadril_scribe.dependencies import Dependencies
+
+logger = get_logger(__name__)
+
+
+def unique_blocks(blocks: tuple[str, ...]) -> tuple[str, ...]:
+    """Preserve precedence. Only byte-identical coordination blocks are redundant."""
+    return tuple(dict.fromkeys(blocks))
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    """Reserve generation space before sending a request, including the closing turn."""
+
+    final: bool
+    output: int
+    reserved: int
+    review: bool
+
+    @classmethod
+    def plan(
+        cls, *, limit: int, spent: int, incoming: int, maximum: int, calls: int
+    ) -> Forecast:
+        available = limit - spent - incoming
+        if calls < 1 or available < min(maximum, 512):
+            raise UsageLimitExceeded("Insufficient budget for the next answer")
+        closing = incoming + maximum + max(512, incoming // 5)
+        verification = incoming + min(maximum, 1536)
+        final = calls == 1 or available < closing + min(1024, maximum)
+        reserve = 0 if final else closing
+        if (
+            not final
+            and calls > 2
+            and available >= closing + verification + maximum
+        ):
+            reserve += verification
+        return cls(
+            final,
+            min(maximum, available - reserve),
+            reserve,
+            not final and reserve == closing,
+        )
+
+
+class _WithMetadata(Protocol):
+    @property
+    def metadata(self) -> object: ...
+
+
+def _has_metadata(part: _WithMetadata) -> bool:
+    return part.metadata is not None
+
+
+def project_evidence(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """Use references for exact repeated results in this request, never across runs.
+
+    The first complete result keeps all citations, checksums and excerpts.
+    The persisted history and the evidence archive retain every original.
+    """
+    seen: dict[tuple[str, bytes], str] = {}
+
+    passages: dict[bytes, tuple[str, int]] = {}
+
+    def projected_page(part: ToolReturnPart, raw: bytes) -> ToolReturnPart:
+        # Never combine identical wording from different sources or revisions.
+        try:
+            page = TypeAdapter(dict[str, JsonValue]).validate_json(raw)
+        except ValueError:
+            return part
+        rows = page.get("hits")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 20:
+            return part
+        compacted: list[JsonValue] = []
+        changed = False
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str) and row[k]
+                for k in ("sourceId", "unitId", "sourceChecksum", "text")
+            ):
+                compacted.append(row)
+                continue
+            encoded = json.dumps(
+                row, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+            key = hashlib.sha256(encoded).digest()
+            if key not in passages or len(encoded) < 512:
+                passages[key] = (part.tool_call_id, index)
+                compacted.append(row)
+                continue
+            origin, position = passages[key]
+            compacted.append(
+                {
+                    "identical_hit_of": origin,
+                    "index": position,
+                    "sha256": key.hex(),
+                }
+            )
+            changed = True
+        if changed:
+            page["hits"] = compacted
+            return replace(part, content=page)
+        return part
+
+    def compact(part: ToolReturnPart) -> ToolReturnPart:
+        if part.tool_name not in {
+            "document_search",
+            "current_references",
+            "current_facts",
+        } or _has_metadata(part):
+            return part
+        raw = part.model_response_str().encode()
+        if len(raw) < 256:
+            return part
+        digest = hashlib.sha256(raw).digest()
+        key = (part.tool_name, digest)
+        if key not in seen:
+            seen[key] = part.tool_call_id
+            return (
+                projected_page(part, raw)
+                if part.tool_name == "document_search"
+                else part
+            )
+        return replace(
+            part,
+            content={"identical_result_of": seen[key], "sha256": digest.hex()},
+        )
+
+    return [
+        replace(
+            message,
+            parts=[
+                compact(part) if isinstance(part, ToolReturnPart) else part
+                for part in message.parts
+            ],
+        )
+        if isinstance(message, ModelRequest)
+        else message
+        for message in messages
+    ]
+
+
+def _size(text: str) -> int:
+    # Byte-based preflight only. The next turn calibrates against reported usage.
+    return (len(text.encode()) + 2) // 3
+
+
+class DeferredSchemas(WrapperToolset[Dependencies]):
+    """Let native tool search discover large schemas after normal policy resolution."""
+
+    async def get_tools(
+        self, ctx: RunContext[Dependencies]
+    ) -> dict[str, ToolsetTool[Dependencies]]:
+        tools = await self.wrapped.get_tools(ctx)
+        if not isinstance(ctx.model, OpenAIResponsesModel):
+            return tools
+        result: dict[str, ToolsetTool[Dependencies]] = {}
+        for name, tool in tools.items():
+            definition = tool.tool_def
+            if (
+                not definition.defer_loading
+                and not definition.sequential
+                and len(json.dumps(definition.parameters_json_schema)) >= 2500
+            ):
+                tool = replace(
+                    tool, tool_def=replace(definition, defer_loading=True)
+                )
+            result[name] = tool
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Components:
+    """Attribution estimates exclude provider framing and hidden reasoning."""
+
+    instructions: int
+    skills: int
+    tools: int
+    history: int
+    evidence: int
+    media: int
+
+    @property
+    def total(self) -> int:
+        return (
+            self.instructions
+            + self.skills
+            + self.tools
+            + self.history
+            + self.evidence
+            + self.media
+        )
+
+    @classmethod
+    def measure(
+        cls, context: ModelRequestContext, skills: tuple[str, ...]
+    ) -> Components:
+        params = context.model_request_parameters
+        instructions = sum(
+            _size(part.content) for part in params.instruction_parts or ()
+        )
+        skill_size = sum(
+            _size(block)
+            for block in skills
+            if any(
+                block in part.content for part in params.instruction_parts or ()
+            )
+        )
+        skill_size = min(skill_size, instructions)
+        tools = sum(
+            _size(tool.name)
+            + _size(tool.description or "")
+            + _size(
+                json.dumps(
+                    tool.parameters_json_schema,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+            for tool in (*params.function_tools, *params.output_tools)
+            if not tool.defer_loading or tool.name in params.revealed_tool_names
+        )
+        history = evidence = media = 0
+        for message in context.messages:
+            history += 6
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    evidence += _size(part.model_response_str())
+                elif isinstance(part, UserPromptPart):
+                    if isinstance(part.content, str):
+                        history += _size(part.content)
+                    else:
+                        for item in part.content:
+                            if isinstance(item, str):
+                                history += _size(item)
+                            else:
+                                media += 2048
+                elif isinstance(part, (SystemPromptPart, TextPart)):
+                    history += _size(part.content)
+                elif isinstance(part, ToolCallPart):
+                    history += _size(part.args_as_json_str()) + _size(
+                        part.tool_name
+                    )
+                else:
+                    history += 16
+        return cls(
+            instructions - skill_size,
+            skill_size,
+            tools,
+            history,
+            evidence,
+            media,
+        )
+
+
+@dataclass
+class ContextBudget(AbstractCapability[Dependencies]):
+    """Run-owned prediction. Cached inputs still count against the token ceiling."""
+
+    limits: UsageLimits
+    skills: tuple[str, ...] = ()
+    recheck: Callable[[Dependencies], Awaitable[None]] | None = None
+    cache_key: str = field(
+        default_factory=lambda: uuid4().hex, init=False, repr=False
+    )
+    previous: int = field(default=0, init=False)
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if self.recheck is not None:
+            await self.recheck(ctx.deps)
+        limits = self.limits
+        projected = project_evidence(request_context.messages)
+        context = replace(request_context, messages=projected)
+        parameters = context.model_request_parameters
+        components = Components.measure(context, self.skills)
+        last = next(
+            (
+                m.usage.input_tokens
+                for m in reversed(projected)
+                if isinstance(m, ModelResponse) and m.usage.input_tokens
+            ),
+            0,
+        )
+        estimate = components.total
+        if self.previous and last:
+            estimate = max(last, last + components.total - self.previous)
+        self.previous = components.total
+        estimate += max(128, estimate // 10)
+        settings: ModelSettings = {**(context.model_settings or {})}
+        if isinstance(ctx.model, OpenAIResponsesModel):
+            settings.update(
+                OpenAIResponsesModelSettings(
+                    openai_prompt_cache_key=self.cache_key
+                )
+            )
+        maximum = settings.get("max_tokens", 4096)
+        usage = ctx.usage
+        plan = Forecast.plan(
+            limit=limits.total_tokens_limit
+            if limits.total_tokens_limit is not None
+            else 2**53,
+            spent=usage.total_tokens,
+            incoming=estimate,
+            maximum=maximum,
+            calls=(
+                limits.request_limit
+                if limits.request_limit is not None
+                else 2**31
+            )
+            - usage.requests,
+        )
+        logger.info(
+            "scribe.context.budget",
+            instructions=components.instructions,
+            skills=components.skills,
+            tools=components.tools,
+            history=components.history,
+            evidence=components.evidence,
+            media=components.media,
+            estimate=estimate,
+            cache_read=usage.cache_read_tokens,
+            reserved=plan.reserved,
+            output=plan.output,
+            closing=int(plan.final),
+        )
+        if plan.output < maximum:
+            settings["max_tokens"] = plan.output
+        if plan.review:
+            parameters = replace(
+                parameters,
+                instruction_parts=[
+                    *(parameters.instruction_parts or ()),
+                    InstructionPart(
+                        "Last research turn. Check conflicting evidence and outstanding citations together. Finish now if ready. Reserve the next turn for the complete requested output."
+                    ),
+                ],
+            )
+        if plan.final and parameters.allow_text_output:
+            parameters = replace(
+                parameters,
+                function_tools=[],
+                native_tools=[],
+                instruction_parts=[
+                    *(parameters.instruction_parts or ()),
+                    InstructionPart(
+                        "Final turn. Verify dates, contradictions, sources and requested output against available evidence. Respect the exact requested format. State unresolved gaps within that format and finish without new tools."
+                    ),
+                ],
+            )
+        return replace(
+            context,
+            model_settings=settings,
+            model_request_parameters=parameters,
+        )

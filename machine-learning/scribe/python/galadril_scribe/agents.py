@@ -18,6 +18,8 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
+from galadril_scribe.context_budget import ContextBudget
+
 if TYPE_CHECKING:
     from galadril_scribe.dependencies import Dependencies
 
@@ -62,7 +64,10 @@ class NativeAgentBinding[Output]:
             model=invocation.model,
             model_settings=invocation.model_settings,
             toolsets=invocation.toolsets,
-            capabilities=invocation.capabilities,
+            capabilities=[
+                *invocation.capabilities,
+                ContextBudget(invocation.limits, (invocation.mission,)),
+            ],
             usage_limits=invocation.limits,
             usage=invocation.usage,
         )

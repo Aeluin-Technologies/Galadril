@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 import httpx
 from galadril_pipeline.embedding_profiles import Digest
@@ -66,6 +68,32 @@ async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
         return '{"status":"unavailable"}'
 
 
+@dataclass(frozen=True, slots=True)
+class WorkingFacts:
+    """Read the selected GOL revision afresh before each provider request.
+
+    Gateway rechecks installation, tenant, workspace, document grants and
+    transfer policy. Only the digest persists in this generation.
+    """
+
+    consent: FieldConsent
+    fingerprint: bytes = field(repr=False)
+
+    @classmethod
+    async def open(
+        cls, deps: Dependencies, consent: FieldConsent
+    ) -> tuple[WorkingFacts, str]:
+        record = await read_facts(deps, consent)
+        if record == '{"status":"unavailable"}':
+            raise ValueError("Selected facts unavailable")
+        return cls(consent, hashlib.sha256(record.encode()).digest()), record
+
+    async def check(self, deps: Dependencies) -> None:
+        current = await read_facts(deps, self.consent)
+        if hashlib.sha256(current.encode()).digest() != self.fingerprint:
+            raise ValueError("Selected facts changed or revoked")
+
+
 async def _load(deps: Dependencies) -> ProfiledModelContext:
     response = await dependency_request(
         deps, {"operation": "plugin_context"}, timeout=10
@@ -80,16 +108,26 @@ async def read_references(deps: Dependencies, root: str) -> str:
     try:
         context = (await _load(deps)).context
         validate_topology(context, root)
-        references = [
-            {
-                "instance_id": row.instance_id,
-                "revision": row.revision,
-                "definition": row.definition.model_dump(mode="json"),
-                "roles": row.body.roles,
-            }
-            for row in context.instances
-        ]
-        return json.dumps({"root": root, "references": references})
+        definitions: dict[str, int] = {}
+        pins: list[object] = []
+        references: list[dict[str, object]] = []
+        for row in context.instances:
+            definition = row.definition.model_dump_json()
+            pin = definitions.setdefault(definition, len(definitions))
+            if pin == len(pins):
+                pins.append(row.definition.model_dump(mode="json"))
+            references.append(
+                {
+                    "instance_id": row.instance_id,
+                    "revision": row.revision,
+                    "pin": pin,
+                    "roles": row.body.roles,
+                }
+            )
+        return json.dumps(
+            {"root": root, "definitions": pins, "references": references},
+            separators=(",", ":"),
+        )
     except (ValueError, httpx.HTTPError):
         return '{"status":"unavailable"}'
 
@@ -117,7 +155,7 @@ def plugin_toolset(
     """Bind the host-selected root outside tool arguments and replay history."""
 
     async def current_references(ctx: RunContext[Dependencies]) -> str:
-        """Read exact GOL references and roles for this run. Cite revisions, never infer missing facts."""
+        """Read exact GOL references and roles for this run. Resolve pin as a zero-based index into definitions. Cite revisions, never infer missing facts."""
         return await read_references(ctx.deps, root)
 
     async def related_instances(
