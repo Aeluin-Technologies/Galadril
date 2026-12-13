@@ -100,13 +100,17 @@ async def prepare_pleading(
     if not positions:
         raise ValueError("Missing author relief")
     relief = dict.fromkeys(text(position, "relief") for position in positions)
+    contested = challenged(acts, details["procedure"])
+    subject = text(filing, "title")
+    if contested and contested.casefold() not in subject.casefold():
+        subject = f"{subject} — {contested}"
     variables = {
         **details,
         "court": text(court, "name"),
         "number": text(proceeding, "number", optional=True),
         "document_date": selection.signed_on.strftime("%d/%m/%Y"),
-        "contested": challenged(acts, details["procedure"]),
-        "subject": text(filing, "title"),
+        "contested": contested,
+        "subject": subject,
         "body": text(filing, "body"),
         "exhibits": inventory(exhibits, initial=details["nature"] == "requete"),
         "references": await references(

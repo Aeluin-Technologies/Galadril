@@ -229,6 +229,11 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Association fictive", draft.variables["coparties"])
             self.assertIn("Commune fictive", draft.variables["opponents"])
             self.assertIn("Arrêté fictif", draft.variables["contested"])
+            self.assertNotIn("défenderesse", draft.variables["opponents"])
+            self.assertEqual(
+                draft.variables["subject"],
+                "Annulation — Arrêté fictif du 03/01/2026",
+            )
             self.assertIn("Règle fictive", draft.variables["references"])
             self.assertEqual(draft.variables["relief"], "Annuler l’arrêté.")
             self.assertNotIn("Tribunal", repr(draft))

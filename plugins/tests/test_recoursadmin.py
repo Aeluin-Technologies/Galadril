@@ -32,8 +32,7 @@ _EXAMPLES = {
     "requete": r"""
 \NatureActe{requete}
 \AjouterPartie{pour}{Collectif Exemple}{co-requérant}{Nantes}{représenté par son président}
-\DecisionAttaquee{Refus du 4 juin 2026 d'autoriser l'occupation de la place}
-\ObjetActe{Recours en annulation}
+\ObjetActe{Annulation du refus du 4 juin 2026 d'autoriser l'occupation de la place}
 \begin{document}
 \EnteteDocument
 \TitrePartie{Rappel des faits et de la procédure}
@@ -162,6 +161,7 @@ _REJECTIONS = (
     (r"\DeclarerPiece{3}{Plan}", "Nonconsecutive exhibit"),
     (r"\RefPiece{9}", "Unknown exhibit"),
     (r"\CitationPiece{9}", "Unknown exhibit"),
+    (r"\CitePiece{9}", "Unknown exhibit"),
     (r"\Norme{inconnue}", "Unknown norm"),
     (r"\DeclarerNorme{k}{L.~1}{code}[oops]", "Invalid identifier"),
     (r"\DeclarerArret{k}{CE}{date}{n}[url=file:local]", "Invalid identifier"),
@@ -233,6 +233,40 @@ class RecoursAdminTest(unittest.TestCase):
                     self.assertIn("TA Nantes", page)
                     self.assertIn("TEST", page)
                     self.assertNotRegex(page, r"\d+/\d+")
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "Requires Poppler")
+    def test_inline_parties_single_object_and_exhibit_attribution(self) -> None:
+        source = r"""
+\NatureActe{requete}
+\DecisionAttaquee{Refus du 4 juin}
+\ObjetActe{Annulation du refus du 4 juin}
+\begin{document}
+\EnteteDocument
+La demande a été rejetée.
+\CitePiece{1}
+\begin{citationjuridique}[{\CitePiece[p.~2]{2}}]
+Le site sera accessible.
+\end{citationjuridique}
+\BordereauPieces"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = _compile(root, "inline", source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pages = subprocess.check_output(
+                ["pdftotext", "-layout", root / "inline.pdf", "-"],
+                text=True,
+                timeout=30,
+            ).split("\f")
+            body = pages[0]
+            self.assertRegex(body, r"POUR[ ]*:[ ]+Association Exemple")
+            self.assertRegex(body, r"CONTRE[ ]*:[ ]+Commune Exemple")
+            self.assertNotIn("partie défenderesse", body)
+            self.assertNotIn("Décision attaquée", body)
+            self.assertEqual(body.lower().count("refus du 4 juin"), 1)
+            self.assertIn("Le site sera accessible.", body)
+            self.assertIn("plan du site (p. 2)", body)
+            self.assertIn("Refus d", body)
+            self.assertNotIn("??", body)
 
     def test_refuses_bad_settings_and_undeclared_references(self) -> None:
         for declaration, expected in _REJECTIONS:

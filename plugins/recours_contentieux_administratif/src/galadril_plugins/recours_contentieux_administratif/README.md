@@ -109,7 +109,7 @@ si l'administration du tenant a activé les modèles du plugin `recours_contenti
 
 Déclarer les pièces avec `\DeclarerPiece{numéro}{intitulé}` ou
 `\AjouterPiece{intitulé}`. Les citations autonomes, les renvois courts et
-le bordereau utilisent respectivement `\CitationPiece`, `\RefPiece` et
+le bordereau utilisent respectivement `\CitePiece` (ou `\CitationPiece`), `\RefPiece` et
 `\BordereauPieces`.
 
 Déclarer les décisions vérifiées avec

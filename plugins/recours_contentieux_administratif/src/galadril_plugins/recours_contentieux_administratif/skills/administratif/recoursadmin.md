@@ -62,17 +62,25 @@ Numérote les mémoires et les pièces de 1 à 9999 sans zéro initial.
    ou le premier argument `contre`. Ces deux rubriques sont explicites,
    quel que soit l’auteur. Garde `\AjouterParties{pour}{bloc}` et
    `\AjouterParties{contre}{bloc}` pour les blocs déjà préparés par
-   le modèle. Identifie la décision avec
-   `\DecisionAttaquee{texte}`. Réserve `\Signataire{nom}` au rendu autorisé.
+   le modèle. Place le nom sur la ligne de POUR ou CONTRE. Laisse la
+   définition du défendeur vide si elle répète sa seule qualité de partie.
+   Dans l’objet, indique la demande et identifie l’acte par son auteur, sa
+   date, sa référence et sa portée. Ne crée aucune rubrique supplémentaire.
+   La commande historique `\DecisionAttaquee` sert de repli sans objet.
+   Réserve `\Signataire{nom}` au rendu autorisé.
 
 ## Citer à partir des données vérifiées
 
 - Pièces. Déclare `\DeclarerPiece{numéro}{intitulé}` dans l’ordre du
   bordereau. Commence à 1 ou au prochain numéro établi pour les productions
   ultérieures. `\AjouterPiece{intitulé}` attribue le suivant.
-  `\DernierePiece` désigne la dernière déclaration. Cite avec
-  `\RefPiece{numéro}` dans la phrase ou `\CitationPiece[page]{numéro}`
-  pour un renvoi détaillé. Ne renumérote jamais une pièce déjà produite.
+  `\DernierePiece` désigne la dernière déclaration. Après le paragraphe,
+  mets en valeur la pièce déterminante avec `\CitePiece[p.~2]{numéro}`.
+  Le renvoi gris reprend son intitulé et pointe vers le bordereau. Omettre
+  le repère s’il est inconnu. Garde `\RefPiece{numéro}` dans la phrase
+  pour un appui secondaire. Évite de citer deux fois la même pièce au
+  même endroit. `\CitationPiece` reste compatible. Ne renumérote jamais
+  une pièce déjà produite.
 - Norme. Utilise `\DeclarerNorme{clé}{article}{code}[identifiant]` puis
   `\Norme{clé}`. L’identifiant Légifrance doit correspondre à la version
   vérifiée à la date utile.
@@ -85,7 +93,20 @@ Numérote les mémoires et les pièces de 1 à 9999 sans zéro initial.
   La forme étoilée supprime le lien. `\FicheArret{clé}` détaille la référence.
 - Verbatim. Place uniquement l’extrait exact entre
   `\begin{citationjuridique}[source]` et `\end{citationjuridique}`.
-  La classe contrôle la syntaxe. Vérifie séparément le fond et la portée.
+  Quand les termes mêmes d’une pièce commandent l’analyse, introduis un
+  bref passage puis explique son incidence. Remplace le renvoi autonome
+  par l’attribution intégrée. Les accolades protègent l’option imbriquée.
+
+~~~tex
+\begin{citationjuridique}[{\CitePiece[p.~2]{1}}]
+[Transcrire exactement le passage vérifié, sans ajouter de guillemets.]
+\end{citationjuridique}
+~~~
+
+Pour une norme ou un arrêt, attribue de même avec `[{\Norme{clé}}]` ou
+`[{\Arret[point]{clé}}]`. Une paraphrase reste dans le raisonnement.
+Dans le modèle GOL à champs littéraux, n’insère aucune commande TeX
+dans les données. Réserve ces commandes aux fragments LaTeX autorisés.
 
 Exemple de déclarations pour des sources effectivement pertinentes.
 Vérifie à nouveau la version et les motifs avant emploi.

@@ -55,16 +55,29 @@ def document_type(
     }
 
 
-async def _capacity(evidence: Evidence, appearance: Instance) -> str:
+async def _capacity(
+    evidence: Evidence, appearance: Instance, *, opponent: bool
+) -> str:
     capacity = await evidence.entity(
         role(appearance, "capacity"), "Participation"
     )
     quality = text(capacity, "quality")
+    if opponent and quality.casefold() in {
+        "partie défenderesse",
+        "défenderesse",
+        "défendeur",
+    }:
+        quality = ""
     if appearance.body.roles.get("representative"):
         representative = await evidence.entity(
             role(appearance, "representative"), "Party"
         )
-        quality += ", représentation par " + text(representative, "name")
+        quality = ", ".join(
+            filter(
+                None,
+                (quality, "représentation par " + text(representative, "name")),
+            )
+        )
     return quality
 
 
@@ -107,7 +120,9 @@ async def parties(
             )
             if author in appearance.body.roles.get("representative", ()):
                 raise ValueError("Cannot publish signatory as representative")
-            quality = await _capacity(evidence, appearance)
+            quality = await _capacity(
+                evidence, appearance, opponent=side == "opponents"
+            )
             if party.instance_id == author:
                 details["quality"] = quality
             else:

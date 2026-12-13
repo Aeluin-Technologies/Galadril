@@ -268,18 +268,19 @@
   }
 \ExplSyntaxOff
 \newcommand{\ra@partie}[4]{%
-  \textbf{#1}, #2\ifblank{#3}{}{, #3}\ifblank{#4}{}{, #4}.\par}
+  \textbf{#1}\ifstrequal{#2}{partie défenderesse}{}{, #2}\ifblank{#3}{}{, #3}\ifblank{#4}{}{, #4}.\par}
 \newcommand{\ra@demandeur}{%
   \ifdefempty{\ra@nom}{}{%
     \textbf{\ifdefempty{\ra@civilite}{}{\ra@civilite{} }\ra@nom}%
-    \ifdefempty{\ra@qualite}{, partie requérante}{, \ra@qualite}%
+    \ifdefempty{\ra@qualite}{}{, \ra@qualite}%
     \ifdefstring{\ra@nature}{requete}{%
       \ifdefempty{\ra@adresse}{}{, \ra@adresse}%
       \ifdefempty{\ra@email}{}{, courriel : \ra@email}}{}.\par}}
 \newcommand{\ra@adversaire}{%
   \ifdefempty{\ra@defendeur}{}{%
     \textbf{\ra@defendeur}%
-    \ifdefempty{\ra@definitiondefendeur}{, partie défenderesse}{, \ra@definitiondefendeur}%
+    \ifdefempty{\ra@definitiondefendeur}{}{%
+      \ifdefstring{\ra@definitiondefendeur}{partie défenderesse}{}{, \ra@definitiondefendeur}}%
     \ifdefstring{\ra@nature}{requete}{\ifdefempty{\ra@siege}{}{, \ra@siege}}{}%
     \ifdefempty{\ra@representation}{}{, \ra@representation}.\par}}
 \AtBeginDocument{%
@@ -328,13 +329,13 @@
  \endgroup\end{center}}
 
 \newcommand{\ra@rubrique}[1]{%
-  \par\needspace{3\baselineskip}\addvspace{.45em}{\bfseries\color{TitreTexte}#1 :}\par\nobreak\vspace{-.26em}}
+  \par\needspace{3\baselineskip}\addvspace{.45em}%
+  \noindent{\bfseries\color{TitreTexte}#1~:}\nobreak\enspace\ignorespaces}
 \newcommand{\ra@pourcontre}{%
   \ra@rubrique{POUR}%
   \ifdefstring{\ra@position}{defendeur}{\ra@adversaire}{\ra@demandeur}\ra@pour
   \ra@rubrique{CONTRE}%
-  \ifdefstring{\ra@position}{defendeur}{\ra@demandeur}{\ra@adversaire}\ra@contre
-  \ifdefempty{\ra@decision}{}{\textit{Décision attaquée :} \ra@decision\par}}
+  \ifdefstring{\ra@position}{defendeur}{\ra@demandeur}{\ra@adversaire}\ra@contre}
 \newcommand{\EnteteContentieux}{%
   \begin{center}
     {\large\bfseries\color{TitreTexte}\MakeUppercase{\ra@juridiction}\par}
@@ -345,7 +346,10 @@
   \ifdefstring{\ra@nature}{bordereau}{%
     \ifdefempty{\ra@soustitre}{}{\begin{center}\small\ra@soustitre\end{center}}}{\ra@cartouchetitre}%
   \ra@pourcontre
-  \ifdefempty{\ra@objet}{}{\ra@rubrique{OBJET}\ra@objet\par}%
+  % Legacy sources may identify the decision without supplying a subject.
+  \ifdefempty{\ra@objet}
+    {\ifdefempty{\ra@decision}{}{\ra@rubrique{OBJET}\ra@decision\par}}
+    {\ra@rubrique{OBJET}\ra@objet\par}%
   \vspace{.35em}}
 
 \newcommand{\ra@afficherenteteinst}{%
@@ -560,8 +564,8 @@
   \ifRecoursCitationAttribution
     \ra_citation_piece:nn {#1}{#2}
   \else
-    \par\addvspace{.38\baselineskip}
-    \begingroup
+    \par\nobreak\addvspace{.38\baselineskip}\nobreak
+    \begingroup\interlinepenalty=10000
       \raggedleft\footnotesize\itshape\color{MetaTexte}
       \ra_citation_piece:nn {#1}{#2}\par
     \endgroup
@@ -569,6 +573,7 @@
   \fi
  }
 \NewDocumentCommand{\CitationPiece}{o m}{\exp_args:Nx \ra_citation_piece_display:nn {#2}{#1}}
+\NewCommandCopy{\CitePiece}{\CitationPiece}
 \NewCommandCopy{\pieceint}{\CitationPiece}
 
 \NewDocumentCommand{\BordereauPieces}{}
@@ -588,7 +593,7 @@
       labelwidth=2.20cm,
       labelsep=.25cm,
       topsep=.20em,
-      itemsep=.45em,
+      itemsep=.90em,
       parsep=0pt,
       partopsep=0pt]
       \seq_map_inline:Nn \g_ra_pieces_seq
