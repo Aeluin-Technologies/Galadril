@@ -2,15 +2,17 @@
 
 import hashlib
 import re
-from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from business_documents import DocumentIndex
 from evidence_budget import EvidenceBudget
 from galadril_plugins.utils.models import MailMessage
+from galadril_plugins.utils.related_mail import (
+    SearchableMail,
+    rank_related_mail,
+)
 from galadril_plugins.utils.search import normalize
-from galadril_scribe.retrieval import fuse_ranks
 from pydantic import BaseModel, ConfigDict, Field
 from retrieval_benchmark import bm25_rank
 
@@ -182,7 +184,7 @@ class MailIndex:
         threads: bool,
         limit: int = 50,
     ) -> tuple[str, ...]:
-        """Run the existing BM25 reference with optional MIME text and thread fusion."""
+        """Rank within the account before disclosing a bounded selection."""
         if not 1 <= limit <= 120:
             raise ValueError("Invalid consultation request")
         return budget.admit(
@@ -195,11 +197,9 @@ class MailIndex:
         self, query: str, *, attachments: bool, threads: bool, limit: int
     ) -> list[str]:
         """Compute internal candidates before metering the actual tool response."""
-        texts: dict[str, str] = {}
-        groups: dict[str, list[str]] = defaultdict(list)
+        messages: dict[str, SearchableMail] = {}
         for key, evidence in self.messages.items():
             message = evidence.message
-            groups[message.thread_id or message.message_id].append(key)
             fields = [
                 message.subject,
                 message.sender,
@@ -213,17 +213,22 @@ class MailIndex:
                     for digest in evidence.digests
                     for unit in self.documents.units[digest]
                 )
-            texts[key] = normalize("\n".join(fields))
-        ranked = bm25_rank(texts, lexical_query(query))
-        if threads:
-            related: dict[str, None] = {}
-            for key in ranked[:limit]:
-                record = self.messages[key].message
-                members = groups[record.thread_id or record.message_id]
-                if len(members) > 1:
-                    related.update(dict.fromkeys(sorted(members)))
-            ranked = [
-                key
-                for key, _ in fuse_ranks([ranked[:256], list(related)[:256]])
-            ]
-        return ranked
+            messages[key] = SearchableMail(
+                lexical_query("\n".join(fields)),
+                message.thread_id or message.message_id,
+            )
+        library = (
+            {
+                digest: lexical_query(
+                    "\n".join(
+                        unit.text for unit in self.documents.units[digest]
+                    )
+                )
+                for digest in set(self.documents.library.values())
+            }
+            if attachments
+            else {}
+        )
+        return rank_related_mail(
+            messages, library, lexical_query(query), threads=threads
+        )[:limit]

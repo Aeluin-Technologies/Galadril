@@ -82,6 +82,97 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 ExtractionCache.load(path, hashlib.sha256(updated).hexdigest())
 
+    def test_related_mail_uses_only_query_connected_library_text(self) -> None:
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+        from galadril_scribe.retrieval_contracts import TextUnit
+
+        def mail(uid: int, body: str) -> bytes:
+            return sample(uid).replace(b"Test", body.encode())
+
+        rows = [
+            (str(i), parse_message(mail(i, body)))
+            for i, body in enumerate(
+                (
+                    "Orchid greenhouse renovation",
+                    "Invoice VX-801 pump replacement",
+                    "Invoice ZQ-533 campsite rental",
+                    "Payment reminder",
+                ),
+                1,
+            )
+        ]
+
+        def index(*texts: str) -> MailIndex:
+            units = {
+                str(n): (
+                    TextUnit(
+                        ordinal=0, text=text, start=0, end=len(text), page=1
+                    ),
+                )
+                for n, text in enumerate(texts)
+            }
+            return MailIndex.create(
+                rows,
+                DocumentIndex(
+                    units,
+                    {k: () for k, _ in rows},
+                    {k: k for k in units},
+                    0,
+                    0,
+                ),
+            )
+
+        query = "Orchid greenhouse"
+        cold = index()
+        scoped = index(
+            "Greenhouse Orchid tender VX-801 pump", "Campsite rental ZQ-533"
+        )
+        ids = tuple(scoped.messages)
+        selected = scoped.search(
+            query, EvidenceBudget(), attachments=True, threads=True
+        )
+        self.assertEqual(selected, ids[:2])
+        self.assertEqual(
+            cold.rank(query, attachments=True, threads=True, limit=50), [ids[0]]
+        )
+        self.assertEqual(
+            scoped.rank(query, attachments=False, threads=True, limit=50),
+            [ids[0]],
+        )
+        self.assertEqual(
+            scoped.rank("copper", attachments=True, threads=True, limit=50), []
+        )
+
+    def test_replies_do_not_displace_stronger_direct_evidence(self) -> None:
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+        from galadril_plugins.utils.models import MailMessage
+
+        rows: list[tuple[str, MailMessage]] = []
+        for i, body in enumerate(
+            (b"turbine failure overheating", b"turbine", b"turbine", b"turbine")
+        ):
+            message = parse_message(sample(i).replace(b"Test", body))
+            if i:
+                message = message.model_copy(update={"thread_id": "shared"})
+            rows.append((str(i), message))
+        documents = DocumentIndex({}, {key: () for key, _ in rows}, {}, 0, 0)
+        index = MailIndex.create(rows, documents)
+        expected = next(iter(index.messages))
+        for order in (rows, list(reversed(rows))):
+            selected = MailIndex.create(order, documents).search(
+                "turbine failure overheating",
+                EvidenceBudget(),
+                attachments=True,
+                threads=True,
+                limit=2,
+            )
+            self.assertEqual(selected[0], expected)
+            self.assertEqual(len(selected), 2)
+
     def test_library_receipts_distinguish_partial_and_private_indexes(
         self,
     ) -> None:

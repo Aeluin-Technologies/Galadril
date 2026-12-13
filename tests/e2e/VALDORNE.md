@@ -149,9 +149,16 @@ after revocation must fail before inference. Usage and cost come from
 Scribe's cumulative activity records. Unknown charges remain null.
 
 The host searches all authenticated primary mail using normalized headers,
-unquoted body, attachment names and extracted spans. BM25 and reciprocal
-rank fusion with thread members select at most 50 unique messages. The
-budget counts all admitted messages, even those never returned to the model.
+unquoted body, attachment names and extracted spans. Utils computes BM25
+on this account only. The optional Library expansion uses documents with at
+least two query terms (one for a single-term query). It selects at most
+256 additional terms by document relevance and inverse mail frequency.
+Two distinct expansion terms must match before a mail receives indirect
+credit. Its score includes half the indirect score and at most half the
+best original score of another message in its thread. This is a single
+pass, so repeated replies cannot recursively amplify one another.
+The budget counts all admitted messages, including those never returned
+to the model. The same 50-message limit applies to both selection paths.
 The ownership project retains originals and separate mail records. Integrity
 and replay probes run once per project and MIME type, plus the foreign marker.
 Every upload still uses signed staging, checksums and commit verification.
