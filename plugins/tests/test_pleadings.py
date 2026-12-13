@@ -208,6 +208,33 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_chronology_is_scoped_to_the_selected_filing(self) -> None:
+        entry = record(
+            40,
+            "TimelineEntry",
+            occurred_on="2026-01-03",
+            description="Acte notifié.",
+        )
+        self.store.rows[uid(40)] = entry.model_copy(
+            update={
+                "body": InstanceBody(
+                    fields=entry.body.fields, documents=(f"{11:032x}",)
+                )
+            }
+        )
+        self.store.rows[uid(41)] = edge(
+            41, "CaseTimeline", source=1, proceeding=2, filing=3, target=40
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["facts"], "2|3 janvier 2026. Acte notifié."
+        )
+        self.store.rows[uid(41)] = edge(
+            41, "CaseTimeline", source=1, proceeding=2, filing=39, target=40
+        )
+        fresh = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(fresh.variables["facts"], "")
+
     async def test_numbered_inventory_is_order_independent(self) -> None:
         for order in permutations((10, 11, 12)):
             self.store.rows[uid(28)] = edge(

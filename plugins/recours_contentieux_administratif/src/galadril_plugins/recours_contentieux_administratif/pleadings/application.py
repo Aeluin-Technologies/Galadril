@@ -13,6 +13,7 @@ from galadril_plugins.recours_contentieux_administratif.litigation.letter_reques
 )
 from galadril_plugins.recours_contentieux_administratif.pleadings.details import (
     challenged,
+    chronology,
     inventory,
     parties,
     references,
@@ -112,6 +113,10 @@ async def prepare_pleading(
         "contested": contested,
         "subject": subject,
         "body": text(filing, "body"),
+        "facts": chronology(
+            await evidence.targets("CaseTimeline", "TimelineEntry", **scope),
+            exhibits,
+        ),
         "exhibits": inventory(exhibits, initial=details["nature"] == "requete"),
         "references": await references(
             evidence,

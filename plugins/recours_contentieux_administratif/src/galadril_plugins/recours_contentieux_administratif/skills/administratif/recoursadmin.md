@@ -14,6 +14,12 @@ avant de régénérer le projet. Ne recopie pas les métadonnées à la main.
   au client. Laisse au client la requête privée et les liaisons au coffre.
   Pour les autres parties, utilise les seules données publiques ou
   pseudonymisées.
+- Dans le modèle privé `pleadings`, rattache les événements retenus à
+  l’écriture par `CaseTimeline` et les pièces par `CaseExhibits`. Vérifie les
+  originaux dans Library. Le compilateur remplit `pieces.tex` et le charge
+  avant le corps. La classe déclare les pièces dans l’ordre, cite la première
+  pièce produite qui étaye chaque fait avec `\CitePiece` et imprime le bordereau
+  paginé à part. Ne reconstruis ni ces commandes ni leurs numéros dans la prose.
 - Pour un dossier complet pseudonymisé, `validate_dossier` contrôle la
   structure. `render_litigation_filing` sélectionne une écriture par
   `filing_id`. Distingue le fichier complet du fragment attendu par Pengolo.

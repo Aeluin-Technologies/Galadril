@@ -1,4 +1,9 @@
-<<galadril:body>>
+\ifblank{<<galadril:facts>>}{}{%
+  \TitrePartie{Rappel des faits et de la procédure}
+  \ChronologieGOL{<<galadril:facts>>}
+  \TitrePartie{Discussion}}
+\DiscussionGOL{<<galadril:body>>}
+
 
 \ifblank{<<galadril:references>>}{}{%
   \subsection*{Sources citées}
@@ -7,6 +12,4 @@
 <<galadril:relief>>
 \SignatureActe
 
-\ifblank{<<galadril:exhibits>>}{}{%
-  \TitreBordereau{Bordereau des pièces}
-  {\setlength{\parskip}{.90em}<<galadril:exhibits>>\par}}
+\ifnum\DernierePiece>0\relax\BordereauPieces\fi

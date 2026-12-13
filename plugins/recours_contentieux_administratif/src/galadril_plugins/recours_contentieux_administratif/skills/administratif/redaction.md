@@ -49,6 +49,20 @@ les variables project_ et profile_ et les échappe. Ne fournis pas ces
 variables dans la requête de compilation. Utilise uniquement les autorités
 vérifiées et présente le résultat comme un projet à relire.
 
+## Requête structurée depuis GOL
+
+Pour un recours pour excès de pouvoir, distingue le rappel des faits et de la
+procédure, la discussion et les conclusions. Expose la recevabilité. Sépare les
+causes de légalité externe et interne lorsqu’elles sont étayées. N’ajoute aucun
+moyen pour remplir le plan. Qualifie le grief, donne le critère vérifié, applique-le
+aux faits, examine l’objection décisive et déduis la conséquence demandée.
+
+Si le contrat de restitution sépare ces rubriques, écris directement leur contenu.
+Référence les originaux dans les champs de sources, le plus probant en premier.
+Le modèle installé fournit les titres et charge `pieces.tex` depuis les pièces GOL.
+Il compose les renvois et le bordereau. N’insère ni code, ni numéro inventé.
+Ne compile pas une seconde fois lorsque le service assure déjà le rendu.
+
 ## Composition et révision
 
 Utilise cette compétence uniquement pour composer, réviser ou produire les

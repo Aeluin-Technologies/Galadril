@@ -383,6 +383,7 @@ Autre extrait.
             "recoursadmin.cls": source / "recoursadmin.cls",
             "main.tex": source / "pleadings/main.tex",
             "draft.tex": source / "pleadings/draft.tex",
+            "pieces.tex": source / "pleadings/pieces.tex",
         }
         for asset in assets:
             assert isinstance(asset, dict)

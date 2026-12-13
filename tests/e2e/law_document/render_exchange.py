@@ -21,6 +21,7 @@ _PUBLIC_FIELDS = frozenset(
         "document_date",
         "contested",
         "subject",
+        "facts",
         "body",
         "exhibits",
         "references",

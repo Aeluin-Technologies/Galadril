@@ -65,6 +65,7 @@
 \widowpenalty=10000
 \clubpenalty=10000
 \displaywidowpenalty=10000
+\setkomafont{descriptionlabel}{\normalfont\bfseries}
 \setkomafont{disposition}{\normalfont\bfseries\color{TitreTexte}}
 \setkomafont{section}{\normalfont\bfseries\large\color{TitreTexte}}
 \setkomafont{subsection}{\normalfont\bfseries\normalsize\color{TitreTexte}}
@@ -242,7 +243,7 @@
   \ifdefempty{\ra@titrelibre}{\MakeUppercase{\csuse{ra@acte@\ra@nature}}%
     \ifdefstring{\ra@nature}{memoire}{\ifdefempty{\ra@nummemoire}{}{~\No~\ra@nummemoire}}{}}{\MakeUppercase{\ra@titrelibre}}}
 \newcommand{\ra@piedauto}{%
-  \parbox[b]{.83\textwidth}{\raggedright\ra@titrebas
+  \parbox[t]{.83\textwidth}{\raggedright\ra@titrebas
     \ifdefempty{\ra@juridictioncourte}{}{ -- \ra@juridictioncourte}%
     \ifdefempty{\ra@numero}{}{\space\no~\ra@numero}}}
 \newcommand{\ra@decision}{}
@@ -580,6 +581,51 @@
 \NewDocumentCommand{\CitationPiece}{o m}{\exp_args:Nx \ra_citation_piece_display:nn {#2}{#1}}
 \NewCommandCopy{\CitePiece}{\CitationPiece}
 \NewCommandCopy{\pieceint}{\CitationPiece}
+
+% The compiler escapes all text. Only the class can select commands.
+\seq_new:N \l_ra_rows_seq
+\cs_new_protected:Npn \ra_load_piece:w #1.#2\q_stop
+ {\DeclarerPiece{#1}{#2}}
+\NewDocumentCommand{\ChargerPiecesGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \tl_if_blank:nF {##1}
+     {
+      \regex_match:nnTF {\A[1-9][0-9]{0,3}\.} {##1}
+       {\ra_load_piece:w ##1\q_stop}
+       {\ClassError{recoursadmin}{Invalid~inventory~row}{Check~the~GOL~projection.}}
+     }
+   }
+ }
+\cs_new_protected:Npn \ra_load_fact:w #1|#2\q_stop
+ {\needspace{5\baselineskip}#2\par\int_compare:nNnT {#1}>{0}{\CitePiece{#1}}}
+\NewDocumentCommand{\ChronologieGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \regex_match:nnTF {\A[0-9]{1,4}\|} {##1}
+     {\ra_load_fact:w ##1\q_stop}
+     {\ClassError{recoursadmin}{Invalid~timeline~row}{Check~the~GOL~projection.}}
+   }
+ }
+\NewDocumentCommand{\DiscussionGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \str_case:nnF {##1}
+     {
+      {[recevabilite]}{\SousTitre{Sur~la~recevabilité~de~la~requête}}
+      {[externe]}{\SousTitre{Sur~la~légalité~externe~de~la~décision~attaquée}}
+      {[interne]}{\SousTitre{Sur~la~légalité~interne~de~la~décision~attaquée}}
+      {[accessoires]}{\SousTitre{Sur~les~conclusions~accessoires}}
+     }
+     {##1\par}
+   }
+ }
 
 \NewDocumentCommand{\BordereauPieces}{}
  {

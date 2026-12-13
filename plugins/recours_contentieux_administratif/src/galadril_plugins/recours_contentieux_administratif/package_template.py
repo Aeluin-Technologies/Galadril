@@ -101,6 +101,7 @@ def main() -> None:
                 "subject",
                 "document_date",
                 "body",
+                "facts",
                 "references",
                 "relief",
                 "exhibits",

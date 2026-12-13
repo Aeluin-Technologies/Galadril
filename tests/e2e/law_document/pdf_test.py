@@ -84,7 +84,7 @@ def compile_pleading(variables: dict[str, str], output: Path) -> None:
     ):
         raise ValueError("Invalid public variables")
     if spool := os.environ.get("GALADRIL_RENDER_DIR"):
-        inspect_pleading(exchange(Path(spool), variables), output)
+        inspect_pleading(exchange(Path(spool), variables), output, variables)
         return
     resources = (
         Path(__file__)
@@ -101,19 +101,23 @@ def compile_pleading(variables: dict[str, str], output: Path) -> None:
             *(Path(path).resolve() for path in resources),
             pleading=variables,
         )
-    inspect_pleading(content, output)
+    inspect_pleading(content, output, variables)
 
 
-def inspect_pleading(content: bytes, output: Path) -> None:
+def inspect_pleading(
+    content: bytes, output: Path, variables: dict[str, str]
+) -> None:
     """Verify page numbers and a detached inventory on either compilation path."""
     document = pdfium.PdfDocument(content)
     try:
         if len(document) < 2:
             raise ValueError("Missing detached inventory")
         inventories: list[int] = []
+        pages: list[str] = []
         for index in range(len(document)):
             page = document[index]
             text = page.get_textpage().get_text_range().casefold()
+            pages.append(" ".join(text.split()))
             if "bordereau des pièces" in " ".join(text.split()):
                 inventories.append(index)
             if f"{index + 1}/{len(document)}" not in "".join(text.split()):
@@ -123,6 +127,39 @@ def inspect_pleading(content: bytes, output: Path) -> None:
             )
         if len(inventories) != 1 or inventories[0] == 0:
             raise ValueError("Missing or repeated inventory")
+        main = " ".join(pages[: inventories[0]])
+        facts, discussion, relief = (
+            main.find(heading)
+            for heading in (
+                "rappel des faits et de la procédure",
+                "discussion",
+                "par ces motifs",
+            )
+        )
+        if (
+            not (0 <= facts < discussion < relief)
+            or len(main[discussion:relief]) < 40
+        ):
+            raise ValueError("Missing or unordered pleading sections")
+        discussion_text = main[discussion:relief]
+        for marker, heading in (
+            ("[recevabilite]", "sur la recevabilité"),
+            ("[externe]", "sur la légalité externe"),
+            ("[interne]", "sur la légalité interne"),
+            ("[accessoires]", "sur les conclusions accessoires"),
+        ):
+            if marker in variables["body"].splitlines() and (
+                heading not in discussion_text or marker in discussion_text
+            ):
+                raise ValueError("Missing discussion heading")
+        if (
+            any(
+                not entry.startswith("0|")
+                for entry in variables["facts"].split("\n\n")
+            )
+            and "pièce n" not in main[facts:discussion]
+        ):
+            raise ValueError("Missing evidence callout")
         with (output / "requete.pdf").open("xb") as stream:
             stream.write(content)
     finally:
@@ -156,7 +193,8 @@ if __name__ == "__main__":
                 "contested": "Acte de test",
                 "subject": "Annulation de l'acte de test",
                 "document_date": "13/12/2026",
-                "body": "Échantillon de vérification typographique.",
+                "facts": "1|2 janvier 2026. Acte de test.\n\n2|3 janvier 2026. Notification.",
+                "body": "[recevabilite]\n\nTexte de contrôle.\n\n[interne]\n\nÉchantillon de vérification typographique.",
                 "references": "",
                 "relief": "Annuler cet acte.",
                 "exhibits": "1. Acte de test\n\n2. Notification de test",

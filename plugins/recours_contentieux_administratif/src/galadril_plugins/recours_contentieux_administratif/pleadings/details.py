@@ -178,6 +178,54 @@ def inventory(exhibits: tuple[Instance, ...], *, initial: bool) -> str:
     )
 
 
+_MONTHS = (
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+)
+
+
+def chronology(
+    entries: tuple[Instance, ...], exhibits: tuple[Instance, ...]
+) -> str:
+    """Bind the first cited filed original to each dated paragraph, without inferring facts."""
+    numbers: dict[str, str] = {}
+    for exhibit in exhibits:
+        for document in exhibit.body.documents:
+            number = text(exhibit, "number")
+            if numbers.setdefault(document, number) != number:
+                raise ValueError("Ambiguous filed original")
+    paragraphs: list[str] = []
+    for entry in sorted(
+        entries,
+        key=lambda row: (
+            text(row, "occurred_on"),
+            text(row, "description"),
+            row.instance_id,
+        ),
+    ):
+        day = _date(text(entry, "occurred_on"))
+        description = text(entry, "description")
+        if not entry.body.documents:
+            raise ValueError("Missing timeline evidence")
+        source = next(
+            (numbers[key] for key in entry.body.documents if key in numbers),
+            "0",
+        )
+        label = f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+        paragraphs.append(f"{source}|{label}. {description}")
+    return "\n\n".join(paragraphs)
+
+
 async def _citations(
     evidence: Evidence, note: Instance, signed_on: date
 ) -> set[str]:
