@@ -298,6 +298,21 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(assessments), 12)
         self.assertEqual(assessments[1].body.documents, ("b" * 32,))
         await graph.recheck(self.store)
+        self.assertEqual(len(graph.questions), 4)
+        self.assertNotIn("Une attestation manque", repr(graph.questions))
+        note = await graph.recall(self.store, "q1")
+        self.assertEqual(note["support"], ["D01"])
+        self.assertEqual(note["against"], ["D02"])
+        self.assertEqual(note["gap"], "Une attestation manque")
+        self.assertNotIn("a" * 32, json.dumps(note))
+        self.assertNotIn("Secret title", json.dumps(note))
+        self.assertNotIn("merits", json.dumps(note))
+        with self.assertRaises(ValueError):
+            await graph.recall(self.store, "absent")
+        self.store.revoked.add("b" * 32)
+        with self.assertRaises(PermissionError):
+            await graph.recall(self.store, "q1")
+        self.store.revoked.clear()
         self.store.rows[uid(1)] = case.model_copy(update={"revision": 2})
         with self.assertRaises(ValueError):
             await graph.recheck(self.store)

@@ -153,7 +153,7 @@ The user-facing stopwatch starts when the deployment is ready. Track runner
 queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
 It is a failure boundary, not a measured runtime guarantee. Scribe has up to
-12 model requests per generation and 240 seconds. The metered drafting
+12 model requests, 64 tool calls, USD 1.00 and 240 seconds per generation. The metered drafting
 overlay reserves 250,000 tokens for analysis and another 250,000 for writing
 and verification, including repeated instructions and tool responses. All
 workers compete for reservations within their current generation. Unused
@@ -327,17 +327,16 @@ address fields. The native worker and TeX isolation are real.
 ## Knowledge and delegation
 
 Run a fresh isolated stack for each architecture with
-`--test_env=GALADRIL_RESEARCH_ARCHITECTURE=single` or
+`--test_env=GALADRIL_RESEARCH_ARCHITECTURE=single` (default) or
 `--test_env=GALADRIL_RESEARCH_ARCHITECTURE=adaptive`. The latter enables
-delegation without requiring it. Record actual worker phases. Do not compare
+delegation for independent, specialist or adversarial work. An unavailable provider suspends a delegated question and its dependents. Resubmit the same scope after the retry time to resume. Completed sibling checkpoints retain consumption and findings. Record actual worker phases. Do not compare
 a run without delegation as evidence of multiple agents. Match the provider,
 model, date, limits, mission, schema and protocol hashes. No oracle, grading
 outputs, conversation history or previous answers are mounted.
 
 The inquiry links positions to conditions, contrary documents and open
 questions via CaseFacts and to versioned ResearchNote records via CaseResearch.
-Recheck saved revisions before reusing the analysis. Only the assistant's
-bounded propositions are reindexed under private processing. No private GOL
+Each question has its own projection. Recheck access and revisions for its participants before indexing the bounded proposal under private processing. Only closed validation codes and aggregate counts may enter diagnostics. No private GOL
 record is copied into a prompt. The model consults the original evidence by
 asking for another scoped search.
 

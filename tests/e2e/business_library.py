@@ -19,8 +19,9 @@ from business_retrieval import (
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
-from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
-    Inquiry,
+from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+    ReadingPort,
+    WorkingRecord,
 )
 from galadril_plugins.utils.sync.envelope import attachment_bytes
 from gateway_scenario import GatewayScenario
@@ -313,21 +314,20 @@ async def ingest(
 
 
 async def index_working_note(
-    scenario: GatewayScenario, project: str, inquiry: Inquiry
+    scenario: GatewayScenario,
+    project: str,
+    graph: WorkingRecord,
+    store: ReadingPort,
 ) -> None:
-    """Reindex only the assistant's scoped analysis through the same private worker."""
-    rows = (
-        json.dumps(
-            {
-                "kind": "instruction préparatoire",
-                "finding": issue.model_dump(mode="json"),
-            },
-            ensure_ascii=False,
-        ).encode()
-        for issue in inquiry.issues
-    )
+    """Keep authorized questions independently searchable after private indexing."""
     identifiers: set[str] = set()
-    for data in private_batches(rows):
+    for question in graph.questions:
+        finding = await graph.recall(store, question.key)
+        data = json.dumps(
+            {"kind": "instruction préparatoire", "finding": finding},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,

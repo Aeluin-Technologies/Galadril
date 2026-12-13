@@ -67,6 +67,32 @@ class InstructionTest(unittest.TestCase):
             plan = Inquiry.model_validate_json(json.dumps(data))
             hashes = {plan.versions[0].fingerprint(): "a" * 64}
             plan.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            invalid_cases: tuple[tuple[dict[str, JsonValue], str], ...] = (
+                ({"support": ["D02"]}, "evidence_not_delivered"),
+                ({"on": "2026-03-01"}, "future_assessment"),
+                ({"support": ["M01"]}, "duplicate_evidence"),
+                ({"authorities": ["private-secret"]}, "unknown_version"),
+                ({"gap": "", "authorities": []}, "unmarked_gap"),
+                ({"on": "2020-03-01"}, "inapplicable_version"),
+            )
+            for invalid, reason in invalid_cases:
+                changed = Inquiry.model_validate_json(
+                    json.dumps(
+                        {
+                            **data,
+                            "issues": [
+                                {**issue, **invalid},
+                                {**issue, "topic": "venue"},
+                                {**issue, "topic": "power"},
+                                {**issue, "topic": "merits"},
+                            ],
+                        }
+                    )
+                )
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    changed.validate_record(
+                        {"D01", "M01"}, hashes, date(2024, 2, 1)
+                    )
             for delivered, consulted, day in (
                 ({"D01"}, hashes, date(2024, 2, 1)),
                 ({"D01", "M01"}, {}, date(2024, 2, 1)),

@@ -795,7 +795,7 @@ class ComposeEnvironment:
         if "scribe" not in self._images:
             raise ValueError("Missing isolated Scribe credential")
         architecture = os.environ.get(
-            "GALADRIL_RESEARCH_ARCHITECTURE", "adaptive"
+            "GALADRIL_RESEARCH_ARCHITECTURE", "single"
         )
         if architecture not in ("adaptive", "single"):
             raise ValueError("Invalid delegation policy")

@@ -13,4 +13,8 @@ services:
       SCRIBE_WORKFLOW_DELEGATION: "${E2E_WORKFLOW_DELEGATION:?}"
       # Two separately authorized generations share a hard ceiling of 500,000.
       SCRIBE_RESEARCH_TOKEN_LIMIT: "250000"
+      SCRIBE_CHAT_TOOL_LIMIT: "64"
+      SCRIBE_RESEARCH_TOOL_LIMIT: "64"
+      SCRIBE_RESEARCH_COST_LIMIT_USD: "1.00"
+      SCRIBE_CHAT_COST_LIMIT_USD: "1.00"
       GALADRIL_E2E_QUALIFICATION: "draft"

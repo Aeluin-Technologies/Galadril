@@ -1,5 +1,6 @@
 """Validate legal propositions independently from the prose of a pleading."""
 
+import re
 from datetime import date
 from typing import Annotated, Literal
 
@@ -11,6 +12,34 @@ from pydantic import BaseModel, ConfigDict, Field
 type EvidenceKey = Annotated[str, Field(pattern=r"^[MD]\d{2,3}$")]
 type Statement = Annotated[str, Field(min_length=1, max_length=900)]
 type Question = Annotated[str, Field(min_length=2, max_length=180)]
+
+
+type Rejection = Literal[
+    "future_assessment",
+    "evidence_not_delivered",
+    "duplicate_evidence",
+    "unmarked_gap",
+    "duplicate_authority",
+    "unknown_version",
+    "inapplicable_version",
+    "duplicate_version",
+    "missing_consultation",
+    "invalid_receipt",
+    "missing_axis",
+    "unbound_source",
+    "missing_original",
+    "ambiguous_original",
+    "stale_scope",
+    "no_verified_basis",
+]
+
+
+class PreparationRejected(ValueError):
+    """Report only a closed code. Never propagate proposal text into telemetry."""
+
+    def __init__(self, reason: Rejection) -> None:
+        self.reason = reason
+        super().__init__(reason)
 
 
 class AnalysisRecord(BaseModel):
@@ -47,21 +76,21 @@ class Issue(AnalysisRecord):
     ) -> None:
         """Check evidence membership separately from temporal applicability."""
         references = self.support + self.against
-        if (
-            self.on > day
-            or not set(references) <= delivered
-            or len(set(references)) != len(references)
-        ):
-            raise ValueError("Unseen, duplicate or forward-dated evidence")
+        if self.on > day:
+            raise PreparationRejected("future_assessment")
+        if not set(references) <= delivered:
+            raise PreparationRejected("evidence_not_delivered")
+        if len(set(references)) != len(references):
+            raise PreparationRejected("duplicate_evidence")
         if not self.gap and (not self.support or not self.authorities):
-            raise ValueError(
-                "A proposition without support requires an explicit gap"
-            )
-        if len(set(self.authorities)) != len(self.authorities) or any(
-            key not in versions or not versions[key].applies(self.on)
-            for key in self.authorities
-        ):
-            raise ValueError("Missing or inapplicable version")
+            raise PreparationRejected("unmarked_gap")
+        if len(set(self.authorities)) != len(self.authorities):
+            raise PreparationRejected("duplicate_authority")
+        for key in self.authorities:
+            if key not in versions:
+                raise PreparationRejected("unknown_version")
+            if not versions[key].applies(self.on):
+                raise PreparationRejected("inapplicable_version")
 
 
 class Inquiry(AnalysisRecord):
@@ -76,20 +105,24 @@ class Inquiry(AnalysisRecord):
     ) -> None:
         """Require complete review axes and scope-bound independent lookup receipts."""
         versions = {row.identifier: row for row in self.versions}
-        if len(versions) != len(self.versions) or any(
-            version.fingerprint() not in consulted for version in self.versions
-        ):
-            raise ValueError("Unverified official consultation")
+        if len(versions) != len(self.versions):
+            raise PreparationRejected("duplicate_version")
+        for version in self.versions:
+            receipt = consulted.get(version.fingerprint())
+            if receipt is None:
+                raise PreparationRejected("missing_consultation")
+            if not re.fullmatch(r"[a-f0-9]{64}", receipt):
+                raise PreparationRejected("invalid_receipt")
         if not {"venue", "admissibility", "power", "merits"} <= {
             issue.topic for issue in self.issues
         }:
-            raise ValueError("Missing review axis")
+            raise PreparationRejected("missing_axis")
         for issue in self.issues:
             issue.verify(delivered, versions, day)
         if set(versions) != {
             key for issue in self.issues for key in issue.authorities
         }:
-            raise ValueError("Unbound official source")
+            raise PreparationRejected("unbound_source")
 
     def evidence(self) -> set[str]:
         """Count evidence once even if it supports several propositions."""
