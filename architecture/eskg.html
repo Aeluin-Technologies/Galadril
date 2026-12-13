@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
+            window.path_to_searchindex_js = "../searchindex-22771229.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-6c991cad.js"></script>
+        <script src="../toc-f8bba198.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -184,6 +184,8 @@
 <p>The instance graph records evidence, identities, and temporal structure.
 Registry owns ontology definitions and their immutable revisions. An ontology
 resource is never an instance-graph vertex label or an authorization namespace.</p>
+<p>See <a href="embedding-profiles.html">embedding profiles</a> for role compatibility,
+provenance, revocation and reindexing.</p>
 <h2 id="vertices"><a class="header" href="#vertices">Vertices</a></h2>
 <p>Every vertex has one structural kind, a non-empty opaque <code>id</code>, and a <code>tenant_id</code>.
 Identity is <code>(tenant_id, id)</code>; identifiers do not encode a vertex’s kind.
@@ -266,9 +268,12 @@ Unknown relation names and invalid endpoint pairs are rejected before mutation.<
 </table>
 </div>
 <p>The last five rows are Galadril extensions. In particular, metric influence is
-distinct from the base ESKG’s Event → Entity influence. A business link type
-does not become an AGE relation label; adding business-link instances requires
-a separate versioned-reference contract and is not supported by v1.</p>
+distinct from the base ESKG’s Event → Entity influence. Gateway stores a GOL
+business relation as its own revisioned instance with named roles, bound to
+one compiled definition. Its endpoints use the tenant, owner, installation
+and workspace of that instance. Such a relation adds no AGE label and confers
+no ESKG access. <a href="library_retrieval.html#associative-lookup-of-gol-instances">Associative lookup</a>
+keeps role bindings separate from observations, extracted triples and causal edges.</p>
 <h2 id="reads-and-authorization"><a class="header" href="#reads-and-authorization">Reads and authorization</a></h2>
 <p>Traversal accepts only the relation vocabulary above, checks endpoint kinds
 and edge/vertex tenants, and preserves stored direction. Event discovery selects

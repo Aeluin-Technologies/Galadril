@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
+            window.path_to_searchindex_js = "../searchindex-22771229.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-6c991cad.js"></script>
+        <script src="../toc-f8bba198.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -189,9 +189,13 @@ or pending security compilation before writing any artifact.</p>
 <h2 id="container-format-v1"><a class="header" href="#container-format-v1">Container format v1</a></h2>
 <p>The 64-byte little-endian header contains the <code>GOLC</code> magic, format revision
 (<code>u32</code>), archive length (<code>u64</code>), root offset (<code>u64</code>), root length (<code>u32</code>),
-reserved zero word, and SHA-256 of the root. The publisher supplies the SHA-256
+content word (<code>u32</code>), and SHA-256 of the root. The publisher supplies the SHA-256
 of this header independently of the bytes to open. A caller that computes an
-<code>ArchivePin</code> solely from an untrusted file has established no provenance.</p>
+<code>ArchivePin</code> solely from an untrusted file has established no provenance.
+Existing compiled definitions retain the zero content word and their original
+byte layout. Content 1 denotes one committed instance revision and content 2
+denotes a snapshot. All readers reject unknown content. The definition reader
+only accepts zero, so uploading instance bytes cannot activate a definition.</p>
 <p>The root is the last block. Every independent FlatBuffer has the <code>GOLB</code> file
 identifier and the schema in <code>platform/ontology/rust/wire/block.fbs</code>. Directory
 pages use up to 32 sorted entries with inclusive upper keys and absolute
@@ -215,7 +219,37 @@ The forward and inverse disclosure indexes use exact endpoint keys.</p>
 rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
   platform/ontology/rust/wire/src/block_generated.rs
 </code></pre>
-<h2 id="local-reader-boundary"><a class="header" href="#local-reader-boundary">Local reader boundary</a></h2>
+<h2 id="instance-revisions-and-snapshots"><a class="header" href="#instance-revisions-and-snapshots">Instance revisions and snapshots</a></h2>
+<p>The <code>archive</code> feature includes <code>archive::instances</code> without the source parser.
+The host selects an <code>ArchiveScope</code> from authenticated tenant, workspace,
+installation, owner and capability. The storage adapter can encode one
+<code>InstanceArchive::revision(&amp;scope, &amp;row)</code> or an
+<code>InstanceArchive::snapshot(&amp;scope, &amp;rows)</code> from a consistent database read.
+As in the revision ledger, each row’s actor must match the selected owner.
+The host validates against the pinned GOL definition before committing.
+PostgreSQL owns concurrency and the committed history. The caller selects
+rows, verifies references and retains the independent publication pin.
+GOLC is a derived copy with no mutable pointer to business state.</p>
+<p>Both content types reuse the FlatBuffer directory, verifier and sparse range
+reader. The module block at <code>instance-manifest</code> binds scope, ontology,
+module version, source revision, generation and definition header digest.
+Each definition block in this namespace holds one canonical instance record
+including the declaration identity, actor, state, values, evidence and links.
+Its lookup key is <code>i/</code> followed by lowercase SHA-256 hex of the canonical
+UUID text and big-endian <code>u64</code> revision. Directory pages contain no field
+values. Snapshots contain one revision per identity, sorted by identity,
+from exactly one compiled generation. Each artifact contains 1–4096 rows,
+fits within 64 MiB and retains the 8 MiB block limit. Split larger exports
+using a consistent database snapshot and distinct trusted pins.</p>
+<p>Use <code>InstanceReader::open(source, pin, &amp;scope).await</code> inside the trusted
+storage adapter. Verify <code>is_snapshot()</code> against the requested operation.
+<code>read(id, revision).await</code> checks the exact identity, revision and generation
+on the authenticated path. Neither a digest nor a historical row authorizes
+disclosure. Enforce current permissions and IFC at each use, including a
+cache hit or a later import. Keep these unencrypted bytes, their pins and
+raw errors inaccessible to plugins. Store only opaque vault references in
+instance values.</p>
+<h2 id="local-definition-reader-boundary"><a class="header" href="#local-definition-reader-boundary">Local definition reader boundary</a></h2>
 <p>A trusted host opens <code>ArchiveReader::open(LocalFile::open(path)?, pin)</code>, using
 the immutable pin selected for its deployment. <code>RangeReader</code> also allows an
 instrumented source. Opening reads the manifest, directory path to the
@@ -258,6 +292,7 @@ It compares sparse reads with the in-memory gate, checks byte-for-byte
 determinism, and records byte counts, offsets and range counts before and
 after the index cache warms. Run it with:</p>
 <pre><code class="language-sh">cargo test --locked -p galadril-ontology --test archive -- --nocapture
+cargo test --locked -p galadril-ontology --lib archive::instance_tests
 </code></pre>
 <p>The Docker suite uses Testcontainers with SpiceDB <code>v1.56.2</code> and
 <code>serve-testing</code>, isolated in-memory state, and a loopback-only HTTP port.

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
+            window.path_to_searchindex_js = "../searchindex-22771229.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-6c991cad.js"></script>
+        <script src="../toc-f8bba198.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -261,6 +261,7 @@ publisher, including Galadril. Studio owns navigation and rendering.</p>
 <tr><td><code>entries</code></td><td>Bounded list of entries with local <code>id</code>, <code>kind</code> and <code>title</code>. Optional properties declare text, host layout and icon, bound children, steps, typed fields, a route and registered actions.</td></tr>
 <tr><td><code>actions</code></td><td>Explicit operation names the host can send to the approved extension service.</td></tr>
 <tr><td><code>permission</code></td><td>Live tenant permission required for disclosure and invocation. Use <code>view</code>, <code>ingest</code> or <code>manage</code>.</td></tr>
+<tr><td><code>business_context</code></td><td>Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release.</td></tr>
 </tbody>
 </table>
 </div>
@@ -312,6 +313,44 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.</p>
+<h3 id="declaring-a-business-context"><a class="header" href="#declaring-a-business-context">Declaring a business context</a></h3>
+<p>Set <code>frontend[capability_id].business_context</code> on an owned capability. The SDK
+exports <code>BusinessContext</code> and <code>VaultRequirement</code> for authors who construct a
+manifest in Python. The following JSON is the value of <code>business_context</code>.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "ontology_id": "fixture.assets",
+  "roots": ["Asset", "Location"],
+  "relations": ["Assignment"],
+  "documents": true,
+  "max_nodes": 12,
+  "vault": [
+    {
+      "slot": "annotation",
+      "kind": "private",
+      "purposes": ["create", "update", "human_read"],
+      "retention_days": 7
+    }
+  ]
+}
+</code></pre>
+<p>The manifest must package exactly one ontology with that ID. Use a qualified
+lowercase module name of at most 128 characters. Declare 1–64 root entities
+and up to 64 traversable relations by case-sensitive local GOL name. Each
+name can appear once across both lists and is limited to 128 characters.
+<code>documents</code> is a required boolean. The required <code>max_nodes</code> bounds one
+projection to 1–64 nodes. Both <code>relations</code> and <code>vault</code> default to empty lists.</p>
+<p>Declare up to 32 slots with distinct frontend identifiers. Each requires a
+kind (<code>secret</code>, <code>credential</code>, <code>private</code> or <code>restricted</code>) and a nonempty list of
+distinct <a href="plugin-vault.html">vault purposes</a>. Retention ranges from 1 to 365
+days and defaults to 30. Include only metadata. A reserved purpose has no
+effect until the host provides an authorized implementation.</p>
+<p>Registry includes the normalized declaration in the release digest. Changing
+a purpose, traversal limit or other effective setting invalidates the old
+activation. Omitting the context preserves existing descriptor fingerprints.
+The host resolves the exact published generation and checks live
+<a href="gol-instance-authorization.html">instance authorization</a> for each operation.
+An approved descriptor cannot grant access to data or provision a resource.</p>
 <h2 id="plugin-marketplace"><a class="header" href="#plugin-marketplace">Plugin marketplace</a></h2>
 <p>The marketplace lists releases through <code>pluginMarketplace</code> for current
 authorized members. It reads operator-reviewed Registry metadata on exact

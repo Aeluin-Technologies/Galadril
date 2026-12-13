@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-1d70437b.js";
+            window.path_to_searchindex_js = "../searchindex-22771229.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-6c991cad.js"></script>
+        <script src="../toc-f8bba198.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -198,6 +198,7 @@ workspace’s existing <code>semver</code> and <code>tracing</code> dependencies
 <tr><td><code>external_type</code></td><td><code>ExternalTypeId</code>, <code>ExternalTypeRegistry</code>, <code>ExternalTypeDescriptor</code>, <code>ExternalSchema</code>, <code>TypeCapability</code>, <code>AdapterContract</code></td></tr>
 <tr><td><code>expression</code></td><td><code>Reference</code>, <code>FieldRef</code>, <code>Expression</code>, <code>TypedExpression</code>, <code>Predicate</code>, <code>Invariant</code>, <code>Derivation</code>, <code>View</code>, <code>Action</code>, <code>Effect</code>, <code>Idempotence</code></td></tr>
 <tr><td><code>security</code></td><td><code>SecurityContract</code>, <code>AccessBinding</code>, <code>RelationshipPermission</code>, <code>ContextPolicy</code>, <code>IfcLabel</code>, <code>Classification</code>, <code>FlowContract</code>, <code>TransferConstraint</code></td></tr>
+<tr><td><code>instance</code></td><td><code>DefinitionPin</code>, <code>Instance</code>, <code>InstanceBody</code>, <code>Assertion</code>, <code>InstanceReference</code>, <code>Validated</code>, <code>transition</code>, <code>validate</code>, <code>validate_with_definitions</code></td></tr>
 <tr><td><code>error</code></td><td><code>ModelError</code></td></tr>
 </tbody>
 </table>
@@ -240,8 +241,66 @@ types belongs to semantic analysis.</p>
 <p>Registry still owns tenant context, immutable revisions, and publication.
 An <code>OntologyVersion</code> is the version declared by GOL, while Registry and ESKG
 pin server-owned immutable revisions in the existing tenant-scoped contract.
-A future integration must map these explicitly. See <a href="ontology.html">Registry</a>
-and the <a href="eskg.html">ESKG contract</a>.</p>
+See <a href="gol-registry.html">Registry publication</a> and the <a href="eskg.html">ESKG contract</a>.</p>
+<h2 id="concrete-instances"><a class="header" href="#concrete-instances">Concrete instances</a></h2>
+<p>The <a href="../../../platform/ontology/rust/src/instance/mod.rs">instance module</a>
+uses the <code>archive</code> feature for wire records and lifecycle checks. The <code>export</code>
+feature enables value validation against a complete, authorized description.
+Neither operation requires the parser. Updating an instance leaves the
+published ontology unchanged.</p>
+<p>A record carries its tenant, workspace, installation, actor, instance UUID,
+revision, lifecycle state, definition pin and body. The host resolves the
+scope and actor. The pin identifies one entity or relation by module, exact
+semantic version, local name, category, source commit, generation and SHA-256
+of the GOLC header. <code>DefinitionPin::check</code> checks the logical symbol and
+pin syntax. The host compares all seven values with the active publication
+before interpreting a body. See <a href="gol-instance-authorization.html">instance authorization</a>
+for admission, migration and disclosure rules.</p>
+<p>The following illustrative replacement asserts the field <code>count</code> using one
+attached document. The actual field names and types come from the release.</p>
+<pre><code class="language-json">{
+  "fields": {"count": "42", "enabled": true},
+  "roles": {},
+  "documents": ["0123456789abcdef0123456789abcdef"],
+  "assertions": [{"field": "count", "document": "0123456789abcdef0123456789abcdef"}]
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Member</th><th>Admitted representation</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fields</code></td><td>Up to 64 declared values. Integers use canonical decimal strings at their exact Rust width. Booleans and floats use JSON booleans and numbers. A character is one Unicode scalar. Optional fields allow omission or null. Lists and owned attributes use arrays within the declared bounds.</td></tr>
+<tr><td><code>roles</code></td><td>Up to 32 declared relation roles. Each maps to distinct participant UUIDs within its cardinality. A <code>Ref&lt;T&gt;</code> field also uses a UUID. The definition supplies the expected entity type. The combined reference limit is 128.</td></tr>
+<tr><td><code>documents</code></td><td>Up to 32 distinct Library IDs of 32 lowercase hexadecimal digits.</td></tr>
+<tr><td><code>assertions</code></td><td>Up to 64 distinct pairs of a supplied field and an attached document. The actor and revision identify who recorded the assertion and when in the revision history.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Omitted collections default to empty. Compact serialized bodies have a
+64 KiB limit. Instance IDs use nonzero lowercase hyphenated UUIDs.
+<code>validate_with_definitions</code> resolves named enums, aliases and owned attributes
+from authorized definitions. Structured and external values and unsupported
+invariant operations fail closed. For an entity or relation, the host uses
+<code>describe_instance_checked</code> to reject a partial field or role projection.
+The <a href="../../../platform/ontology/rust/src/instance/check.rs">validator</a>
+checks the complete shape and the owner-pinned invariant contract. It
+returns typed endpoint obligations and a SHA-256 digest of the composite
+key, encoded as compact JSON with sorted member names. Floating-point,
+optional and list keys are rejected.</p>
+<p>The store checks endpoint existence, scope, type, generation and business
+key uniqueness transactionally. <code>transition</code> checks the locked predecessor.
+Creation starts at active revision one. Each replacement advances exactly
+one revision within the same scope. Ordinary writes preserve the business
+key and definition. Explicit migration requires a different generation
+of the same logical symbol. Retirement preserves the final body and is
+terminal. An archive or snapshot cannot authorize a transition.</p>
+<p>The <a href="../../../platform/ontology/rust/tests/support/instances/mod.rs">instance tests</a>
+cover state changes, identity substitutions, exact numeric ranges, Unicode,
+cardinalities, evidence links and predicate failures. The
+<a href="../../../platform/ontology/rust/tests/export.rs">export tests</a> exercise
+incomplete field and role disclosure against compiled archives.</p>
 <h2 id="external-types-and-security"><a class="header" href="#external-types-and-security">External types and security</a></h2>
 <p>The host explicitly registers an <code>ExternalTypeDescriptor</code> keyed by an exact
 <code>ExternalTypeId</code>. A descriptor can carry a schema and fingerprint, a canonical

@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-1d70437b.js";
+            window.path_to_searchindex_js = "searchindex-22771229.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-6c991cad.js"></script>
+        <script src="toc-f8bba198.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -3442,6 +3442,133 @@ workspace Bazel run stopped during analysis of the Linux ARM compiler image
 because the macOS runner had no matching C++ toolchain. The native tests use
 self-signed certificates.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="embedding-profiles"><a class="header" href="#embedding-profiles">Embedding profiles</a></h1>
+<h2 id="authority-and-identity"><a class="header" href="#authority-and-identity">Authority and identity</a></h2>
+<p><a href="../../platform/registry/README.html">Registry</a> resolves the ordered set of
+active contracts for an authenticated tenant. The default set is empty. A
+plugin may select a published space. It cannot register a model by supplying
+metadata or vector coordinates. Preserve each version of the operator manifest
+with the signed deployment inputs, including after withdrawing an approval.
+The digest stored with a feature identifies its contract even after withdrawal.
+An archived contract cannot authorize inference.</p>
+<p>The <a href="../../platform/registry/src/domain/embedding/profile.rs">Rust contract</a>
+and <a href="../../platform/pipeline/src/galadril_pipeline/embedding_profiles.py">Python contract</a>
+use the same <a href="../../platform/pipeline/tests/fixtures/embedding_profile.json">wire fixture</a>.
+Version 1 distinguishes four identities.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Identifier</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>Model and revision</td><td>Logical model at an exact revision</td></tr>
+<tr><td>Artifact SHA-256</td><td>Executable assets including weights, tokenizer and preprocessing files</td></tr>
+<tr><td>Execution ID</td><td>Hash of the encoder contract including those assets, supported modalities, preprocessing, tokenizer, pooling, normalization, effective parameters and instruction</td></tr>
+<tr><td>Space ID</td><td>Hash of the format version, dimension, metric and <strong>ordered</strong> query and index contracts</td></tr>
+</tbody>
+</table>
+</div>
+<p>The two roles may have different executions. Pairing is an explicit operator
+decision. Equal dimensions, equal model names or equal artifacts alone convey
+no compatibility. A change to either execution produces a new space even if
+the other execution remains identical. Pinning protects identity. Qualifying
+the semantic quality of a pair remains a separate evaluation.</p>
+<p><a href="../../machine-learning/scribe/README.html#shared-entity-embedding-profile">Scribe</a>
+measures the loaded assets and effective runtime settings. The private
+inference request specifies the approved execution for one role. The response
+identifies the observed execution and carries its complete encoder contract.
+The caller checks both, cardinality, dimension and finite unit length. The
+workload proxy authenticates the peer. An effect ID correlates completion
+inside a bounded transfer. These checks rely on the trusted worker and
+inference service. They provide no hardware attestation.</p>
+<h2 id="storage-and-retrieval-invariants"><a class="header" href="#storage-and-retrieval-invariants">Storage and retrieval invariants</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Invariant</th><th>Enforcement</th></tr>
+</thead>
+<tbody>
+<tr><td>Idempotence</td><td>ESKG keys each observation by tenant, entity, event and event time. The profiled vector ID binds the event, entity, GOL target and space. A conflicting replay fails even if the timestamp changes. An identical replay preserves the original receipt. The document worker fences writes by source checksum, work revision and lease.</td></tr>
+<tr><td>Coexistence</td><td>Separate vector IDs share a single ESKG observation. Document features add the space ID to the passage or fact key. GOL graph projections can use two spaces in one request.</td></tr>
+<tr><td>Compatibility</td><td>Select a single approved space before distance evaluation. A multi-space graph combines positions via reciprocal rank fusion. Legacy vectors without verifiable lineage remain outside these comparisons.</td></tr>
+<tr><td>Provenance</td><td>ESKG signs the vector proposal with its model revision, artifact digest, index execution and space. A document feature pins the space and index execution alongside the revision of its source unit. The complete contract resolves the artifact and other encoder.</td></tr>
+<tr><td>Security</td><td>Enforce the authenticated tenant, live release and source permissions, effect checks and database RLS. Recheck approval before releasing results. Never turn similarity, an old receipt or a cursor into a grant.</td></tr>
+</tbody>
+</table>
+</div>
+<p><a href="../../platform/vision/README.html#registry-approved-entity-embeddings">Vision</a>
+indexes admitted inline text via the private Vision-only POST
+<code>/pipeline/embed</code>. The published inference block declares a space and GOL
+transfer selector. A sink must trace its single input back to that inference
+through trusted resolution steps. Gateway checks the current tenant catalog
+at transfer and persistence. Business relations are never inferred from
+vector similarity.</p>
+<p>The profiled branch derives an entity from the admitted source and record.
+It never uses an index vector as a query for probabilistic identity matching.
+The separate native identity resolver must present signed evidence from the
+same pipeline, revision and producing block. Historical prototypes without
+that binding must be regenerated. A native prototype is never eligible for
+Registry-backed semantic retrieval.</p>
+<p><code>searchEmbeddings(queryText:, embeddingProfile:, modality:, k:)</code> uses the
+first eligible approved space with indexed observations when the selector
+is absent. The optional selector accepts a lowercase 64-digit space hash.
+Results carry <code>embeddingProfile</code> and a distance, with smaller values closer.
+Entity vectors currently have 1,024 components. Gateway checks both the
+entity and originating event before disclosure. Global search can still
+return exact matches if inference is unavailable. Continuations for vector
+results pin the space. <a href="#document-retrieval-and-eskg">Document retrieval</a> exposes
+cosine similarity, with larger values closer.</p>
+<p><a href="#explicit-multi-space-ranking">GOL instance retrieval</a>
+builds request-local embeddings from authorized graph labels. The same
+instance can participate in two spaces without persisting private context.
+Changing a projection or withdrawing a grant discards the result. Shared
+Scribe processes keep no cross-request cache of these vectors.</p>
+<h2 id="migration-and-rotation"><a class="header" href="#migration-and-rotation">Migration and rotation</a></h2>
+<p>Apply the <a href="../../platform/vision/src/galadril_vision/connectors/postgres/sql/008_embedding_profile.sql">entity migration</a>,
+<a href="../../schemas/postgres/gateway_migrations/202612120004_document_embedding_spaces.sql">document migration</a>
+and <a href="../../schemas/postgres/gateway_migrations/202612120005_pipeline_evidence_projection.sql">evidence migration</a>
+before starting the new services. The evidence sink persists authorized text
+and facts. It clears the old vector and profile together on replacement.
+Gateway reads neither column. HippoRAG encodes the admitted view on demand
+under its current profile. No migration assigns provenance to old data.</p>
+<p>Dimension-wide ANN graphs compare incompatible vectors during
+construction or traversal. The migrations remove them and keep the typed
+pgvector columns, scoped B-tree filters and exact ranking. Plan for database
+locks during migration and measure search latency against the tenant’s
+largest space before rollout.</p>
+<p>Provision both executions, approve the new contract alongside the old one,
+then replay the authorized Vision projection and request <code>indexDocument</code> for
+authorized sources. Verify counts per space and exercise pinned queries
+before changing the primary selection. Remove the old approval and drain
+replicas with stale manifests. Revocation is effective once the live
+authority observes it. No distributed transaction spans Registry, the
+policy engines, model execution and PostgreSQL.</p>
+<h2 id="qualification"><a class="header" href="#qualification">Qualification</a></h2>
+<p>The <a href="https://app.buildbuddy.io/invocation/45ecb078-c03e-47c7-8f44-bf226ccb9be6">Vision regression run</a>
+passed all five targets. The <a href="../../platform/vision/tests/postgres/profiled_branch.py">PostgreSQL and AGE scenario</a>
+executes the worker branch with isolated Gateway and Scribe transports.
+It verifies an unchanged receipt on replay, rejects changes to the state and
+vector, and retains one observation and one grant for two indexed spaces.
+It then inserts rows with conflicting revision and event metadata and
+checks the exact result set across both tenants. The
+<a href="https://app.buildbuddy.io/invocation/7325cadb-ee42-46cb-a24c-46d2fb4cf26e">negative run</a>
+failed both the SQL contract and the database scenario before the read
+predicate was tightened.</p>
+<p>The <a href="../../platform/pipeline/tests/test_embedding_profiles.py">shared profile tests</a>
+reject stale digests, invalid dimensions and inconsistent role widths.
+<a href="../../machine-learning/scribe/tests/test_profiled_embeddings.py">Scribe tests</a>
+exercise asymmetric roles, text and image inputs, stale executions, response
+shape and request-local cache isolation. These tests use fixtures. They
+do not measure the relevance, latency or memory footprint of production weights.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/f24fd327-592c-4aca-a8b6-a403f2a5c7ff">service run</a>
+passed both Prism and <a href="../../tests/e2e/test_embedding_spaces.py">embedding spaces</a>.
+The latter seeds entity observations with fixture receipts, uses recorded
+model outputs, shares and withdraws a real SpiceDB event grant, and uploads a
+file through Gateway. It checks both document execution pins and the distance
+or similarity of each selected space. This scenario does not verify signature
+issuance for the seeded rows. The <a href="https://app.buildbuddy.io/invocation/b745bf9d-103f-4a82-8902-9fe432848175">evidence sink checks</a>
+also require projection to complete without requesting an unpinned embedding.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="document-retrieval-and-eskg"><a class="header" href="#document-retrieval-and-eskg">Document retrieval and ESKG</a></h1>
 <p>Document search is a separate, rebuildable projection of authorized evidence. ESKG
 continues to model entities, states, events and causal relationships. Document
@@ -3486,13 +3613,13 @@ only the same authorized, live source scope.</p>
 numbers and serializes native calls. Structural chunking prefers paragraph,
 line and sentence boundaries with bounded overlap. A missing parser or model
 produces a visible warning.</p>
-<p>Document embeddings use pinned local <strong>Qwen3-VL-Embedding-2B</strong>, with 1024-dimensional
-MRL vectors normalized after trained last-token pooling. The repository revision,
-precision, instructions, dimensions and preprocessing bounds identify the profile.
-Queries, text passages and image-plus-OCR inputs share this profile. Inference uses
-the Transformers backbone directly, without remote Python or a generative head.
-Inputs exceeding the 8192-token runtime budget are rejected instead of truncated.
-Standalone images retain a searchable visual unit even when OCR finds no text.</p>
+<p>Document workers index each compatible <a href="#embedding-profiles">Registry space</a>.
+An approved space pairs a text query encoder with a passage encoder.
+Image indexing additionally requires support for image input. Scribe’s
+built-in Qwen3-VL-Embedding-2B adapter uses the Transformers backbone,
+last-token pooling and normalized MRL vectors. The adapter rejects inputs
+exceeding its 8192-token budget. Standalone images retain a searchable
+visual unit even when OCR finds no text.</p>
 <p>Native PDFium extraction retains PDF page numbers and source spans. Pages without
 extractable text and PNG/JPEG/WebP images use RapidOCR with ONNX Runtime on CPU.
 The pinned wheel includes the models. Images are bounded to
@@ -3546,14 +3673,12 @@ tests retain a text-search fallback. Semantic mode uses the exact embedding prof
 and an explicit cosine threshold. Hybrid mode fuses lexical and dense ranks before
 local reranking. Scores retain distinct meanings: cosine similarity, reranker
 relevance and graph score are not calibrated probabilities of correctness.</p>
-<p>StreamingDiskANN supports 1024, 2048, 2560 and 4096 dimensions. Queries order directly
-by the distance operator. The installed extension failed at execution on expression
-indexes (<code>attnum &gt; 0</code>), so nullable typed generated columns provide physical index
-attributes, with dimension-specific partial indexes. Only the matching column is
-populated. This currently stores one additional vector representation per feature;
-measure its storage cost when scaling. Unsupported dimensions use exact cosine.
-The database regression executes <code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)</code> and checks
-for the expected <code>Index Scan</code> for every supported dimension.</p>
+<p>The optional <code>embeddingProfile</code> selects one approved space. Without it
+Gateway follows Registry preference order. Only features with the matching
+space, index execution, dimension and authorized source revision participate.
+Typed pgvector columns support exact cosine ranking at widths 1024, 2048,
+2560 and 4096. Other widths use the exact SQL cosine function. Dimension-wide
+DiskANN indexes are retired because their construction crosses spaces.</p>
 <p>Associative mode runs the pinned official HippoRAG indexing and retrieval engine
 with Galadril’s grounded facts, local embeddings and recognition adapters. It uses
 passage/phrase nodes, synonym edges, upstream seed weighting and personalized
@@ -3568,6 +3693,66 @@ provenance retains those permissions for later replay. Phrase strings remain
 retrieval hypotheses, separate from canonical ESKG identities. Temporal propagation
 and whole-corpus persistent HippoRAG indexing are outside this bounded integration.
 See <a href="#retrieval-audit-and-projection-boundaries">the retrieval audit</a> for the exact scope and benchmarks.</p>
+<h2 id="associative-lookup-of-gol-instances"><a class="header" href="#associative-lookup-of-gol-instances">Associative lookup of GOL instances</a></h2>
+<h3 id="explicit-multi-space-ranking"><a class="header" href="#explicit-multi-space-ranking">Explicit multi-space ranking</a></h3>
+<p>The <code>pluginContext</code> GraphQL query accepts a JSON request with
+<code>operation: "graph_search"</code>, an entity <code>instance_id</code>, a <code>query</code> of up to
+2048 UTF-8 bytes, one or two distinct <code>space_ids</code>, and an optional <code>limit</code>
+within the installation’s node budget. Each ID must select a current
+tenant-approved Registry space with 1024 dimensions and text support in
+both encoders. Unknown or revoked spaces invalidate the whole request.
+The host SDK exposes this operation as <code>graph_search(InstanceGraphSearch(...))</code>.</p>
+<p>Gateway builds a fresh model-authorized projection. An entity label combines
+its symbol with its incident relation symbols and roles. A relation label
+combines its symbol with each role and the corresponding entity symbols.
+Gateway sends the question to the pinned query encoder with purpose
+<code>entity</code>. It sends distinct labels in batches of up to 32 to the pinned
+index encoder with purpose <code>document</code>. Both use Scribe’s authenticated
+<code>/documents/embed</code> route. No images, durable IDs, field values, document
+contents or cached vectors participate. The host checks both the exact graph
+and the approved profiles before and after each call, then checks again
+before releasing results.
+Each response must match the requested encoder’s execution identity, profile,
+dimension, count and unit norm.</p>
+<p>Gateway ranks by cosine distance or squared L2 within each space and sums
+reciprocal ranks with constant 60. Equal distances share a position. UUIDs
+break final ties deterministically. Each hit carries the same four reference
+fields as the delegated lookup below. At most 64 labels require two batches
+and one query call per space. A missing vector in any batch, a revocation or
+expiry of the 30-second budget discards the entire ranking. The exact
+<code>search</code> operation and ordinary context reads do not trigger inference.</p>
+<h3 id="delegated-hipporag-lookup"><a class="header" href="#delegated-hipporag-lookup">Delegated HippoRAG lookup</a></h3>
+<p>Gateway chooses the first eligible 1024-dimensional cosine profile in the
+tenant’s Registry order. Both encoders must accept text. The delegated
+context binds the complete profile together with the graph so changing
+either invalidates a prior selection.</p>
+<p>Scribe’s <code>DocumentRuntime.rank_instances</code> accepts a question, a root instance ID
+and a host-owned loader for Gateway’s <code>model_context</code> operation. The loader
+must request the same delegated installation, workspace and root on every
+call. A browser projection or a stored context cannot substitute for this call.
+The SDK checks that up to 64 distinct instances share the actor, tenant,
+installation, workspace and exact compiled ontology. Scribe requires an active
+entity root and active participants for every projected relation role.</p>
+<p>The local embedding model receives the query and synthetic text made from
+symbol names, role names and temporary node numbers. The projection omits
+business values, durable IDs and files. Each relation has its own node.
+Role bindings join it to the corresponding entity nodes. The projection
+allows eight triples per passage and 256 passages per request. Exceeding
+either the graph budget or the 30-second operation deadline fails closed.
+Local native work drains before the next request can use the engine.</p>
+<p>After embedding, Scribe requests the live context again before building
+the upstream HippoRAG graph and running personalized PageRank. The index
+uses a fresh temporary directory and the operation bypasses both shared
+document caches. A final live read must still match the whole projection.
+Denial, revision drift, missing graph seeds or an incomplete ranking
+discard the entire result. A hit contains only <code>instance_id</code>, <code>revision</code>,
+<code>rank</code> and the marker <code>source: gol_association</code>. Ranking neither writes
+GOL instances nor creates <a href="#eskg-graph-contract-v1">ESKG events or structural edges</a>.
+Exact field queries and subsequent reads go back through Gateway.</p>
+<p>The target <code>//machine-learning/scribe/tests:instance_retrieval_test</code> runs
+the pinned graph implementation with synthetic local vectors and exercises
+revocation at each admission point. It checks isolation and provenance.
+It does not measure semantic relevance with deployed weights.</p>
 <h2 id="configuration-and-validation"><a class="header" href="#configuration-and-validation">Configuration and validation</a></h2>
 <p>Compose enables a persistent local model cache. With
 <code>SCRIBE_DOCUMENT_REMOTE_RELATIONS=true</code> (the default), Scribe never constructs,
@@ -3591,15 +3776,11 @@ Interactive embedding and ranking requests take priority between native calls.
 The HTTP admission limit reserves capacity for interactive work while accepting
 up to two background operations. This bounds resident weights at the cost of
 checkpoint reloads when work alternates between OCR, embedding and ranking.
-<code>SCRIBE_DOCUMENT_EMBEDDING_COMPUTE_TYPE=bf16</code> preserves the existing vector profile.
-<code>int8</code> enables CPU weight-only quantization through TorchAO during checkpoint
-loading, with FP32 activation arithmetic to avoid slow BF16 vision kernels on
-ARM CPUs without BF16 acceleration. Quantized and reference
-profiles are distinct: remove and reupload documents when changing this setting;
-no automatic reindex or data migration is performed. Never merge their vectors.
-The model keeps at most 128 cached embeddings, keyed by
-hashes of the complete text, query flag and image bytes, to avoid repeated native
-inference during retries without retaining image payloads.</p>
+The <a href="../../machine-learning/scribe/README.html#provisioning">Scribe execution map</a>
+defines the effective precision and instruction for each approved execution.
+Quantization changes the execution fingerprint. Use <code>indexDocument</code> to
+populate a new space for an existing file. Shared model workers retain no
+text or image vector cache across requests.</p>
 <p>The local Compose envelope defaults to 5 GiB without swap and three CPUs. Configure
 <code>SCRIBE_MEMORY_LIMIT</code>, <code>SCRIBE_CPUS</code> and <code>SCRIBE_INFERENCE_THREADS</code> to fit the host;
 BLAS and ONNX pools default to two threads to limit oversubscription. The envelope
@@ -4213,7 +4394,7 @@ publishers. Plugin metadata cannot supply code, templates, styles or
 external content. The <a href="#plugin-marketplace">marketplace</a>
 discloses approved release metadata separately from active UI and exposes
 activation only to an authorized tenant administrator after confirmation.</p>
-<h2 id="qualification"><a class="header" href="#qualification">Qualification</a></h2>
+<h2 id="qualification-1"><a class="header" href="#qualification-1">Qualification</a></h2>
 <p>Use the repository’s pinned BuildBuddy configuration for architecture and
 integration checks. The relevant evidence spans several independent tests.</p>
 <ul>
@@ -4391,6 +4572,388 @@ passed all 35 selected targets, including plugin, Scribe, Registry, Gateway and
 dashboard contracts. This does not establish a whole-workspace CI result:
 <code>bazel test //...</code> on the macOS host stops at the native document compiler’s
 unavailable toolchain. Vault and pseudonymization profiles above remain proposals.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="plugin-application-data"><a class="header" href="#plugin-application-data">Plugin application data</a></h1>
+<p>An operator approves a versioned plugin release. Registry activates that
+release for one tenant and publishes its GOL package. An authenticated owner
+then works in a private workspace with a bounded set of root entities,
+relations, documents and vault slots. The <a href="#galadril-plugin-api">release descriptor</a>
+contains the choices. GOL defines the fields, types, keys, participants and
+invariants. Gateway does not dispatch on business names.</p>
+<p>See <a href="#embedding-profiles">embedding profiles</a> for role compatibility,
+provenance, revocation and reindexing.</p>
+<h2 id="starting-an-installation"><a class="header" href="#starting-an-installation">Starting an installation</a></h2>
+<ol>
+<li>Package a manifest, GOL source and any proposal worker. See the
+<a href="../../tests/e2e/fixtures/prism/README.html">Prism package</a> and
+<a href="../../platform/plugin_sdk/README.html">SDK contracts</a>.</li>
+<li>Approve the artifact and its presentation contract. Activate the exact
+release, publish the ontology and obtain the activation revision from
+Registry. Keep the workspace UUID stable across requests. A fresh
+activation isolates all prior records, including after reinstallation.</li>
+<li>Provision the <a href="#gol-instance-authorization">existing instance grants</a>
+for each UUID and its trusted source. Provisioning is an operator
+responsibility. Selecting a UUID has no effect on access control.</li>
+<li>Use the authorized schema to build the editor or validate a reviewed
+pipeline proposal. Configure the <a href="#plugin-vault">vault</a> separately.
+A secret must never enter a GOL body, a prompt or a diagnostic.</li>
+</ol>
+<h2 id="wire-contract"><a class="header" href="#wire-contract">Wire contract</a></h2>
+<p>Both operations use GraphQL variables. The JSON scalar takes and returns a
+JSON string. The authenticated request provides tenant, principal and
+policy context. The caller supplies four selectors and one bounded request.
+Only the opaque activation revision identifies the installation.</p>
+<pre><code class="language-graphql">query Read($capability: String!, $version: String!, $revision: String!,
+           $workspace: String!, $request: JSON!) {
+  pluginContext(capabilityId: $capability, version: $version, revision: $revision,
+                workspaceId: $workspace, request: $request)
+}
+
+mutation Save($capability: String!, $version: String!, $revision: String!,
+              $workspace: String!, $request: JSON!) {
+  commitPluginInstance(capabilityId: $capability, version: $version,
+                       revision: $revision, workspaceId: $workspace,
+                       request: $request)
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Read operation</th><th>Additional request members</th><th>Response</th></tr>
+</thead>
+<tbody>
+<tr><td><code>describe</code></td><td><code>symbol</code></td><td>The current definition pin and authorized field and role metadata</td></tr>
+<tr><td><code>get</code></td><td><code>instance_id</code></td><td>A revision with its pin, lifecycle, body and scope</td></tr>
+<tr><td><code>entity_reference</code></td><td><code>instance_id</code></td><td>The existing ESKG <code>GolReference</code> for an active GOL entity</td></tr>
+<tr><td><code>search</code></td><td><code>symbol</code>, optional <code>fields</code>, <code>document_id</code>, <code>related_to</code>, <code>after</code>, <code>limit</code></td><td>Active revisions in ID order, with exact conjunctive equality including full arrays</td></tr>
+<tr><td><code>context</code></td><td><code>instance_id</code></td><td>Version 1 with the root and a bounded neighborhood</td></tr>
+<tr><td><code>model_context</code></td><td><code>instance_id</code></td><td>Independently transfer-authorized neighborhood with only roles in each body</td></tr>
+</tbody>
+</table>
+</div>
+<p>Use <code>after</code> with the last returned instance ID. A page is limited by the
+approved <code>max_nodes</code> (1 through 64). Gateway checks field equality after
+admission and scans at most 256 candidates per request. A larger unresolved
+scan fails closed. Narrow it by document or direct link. A denied row or an
+expired file cannot match a field predicate. A provider outage fails the
+request. The context includes direct entity references and incoming declared
+relations with all participants that fit together. An inaccessible participant
+aborts traversal. Every returned node is checked again for revision and
+authorization before disclosure. No client snapshot conveys access.</p>
+<p>A mutation takes <code>request_id</code>, <code>instance_id</code>, <code>expected_revision</code>, <code>definition</code>,
+<code>state</code> and <code>body</code>. Use a canonical UUID for each request and instance. Supply
+the exact <code>definition</code> object returned by <code>describe</code>. Creation expects revision
+zero and state <code>active</code>. Replacement sends the full body at the last observed
+revision. Empty maps or lists may be omitted. All GOL integers are decimal
+strings. Role values are arrays of instance UUIDs. Document identifiers are
+32 lowercase hexadecimal characters. Assertions bind a field to a linked
+document. <code>retired</code> is terminal and freezes the previous body.</p>
+<p>The mutation accepts an additional <code>migrate_from</code> pin for a reviewed full
+replacement after publication changes. The previous pin must equal the
+locked head. The new pin must be current. Migrate targets before their
+sources where the module version is unchanged. Reads across generations
+fail closed. Incoming links prevent migration to a different module version
+and prevent retirement. This interface performs one aggregate transaction
+at a time. It does not migrate cyclic groups as a single transaction.</p>
+<p>Retry an ambiguous result with the same request ID and identical input.
+Gateway rechecks permissions even for an accepted replay. A stale revision
+or reused ID with different input produces <code>INSTANCE_CONFLICT</code>. A malformed
+request produces <code>INSTANCE_INVALID</code>. Other failures use a generic denial.
+The caller must discard protected state on loss of access.</p>
+<h2 id="ownership-and-evidence"><a class="header" href="#ownership-and-evidence">Ownership and evidence</a></h2>
+<p><a href="../../schemas/postgres/README.html">PostgreSQL</a> stores the immutable revision
+ledger, head, live indexes and publication work in a single transaction with
+forced row-level security. A writer rechecks the previous locked revision,
+the replacement, participants, file permissions and current activation.
+The archive worker <a href="#remote-golc-publication-and-reads">publishes a derivative</a> through conditional
+writes and verified immutable pins. The <a href="#golc-local-archives">GOLC snapshot codec</a>
+accepts a trusted consistent read. A snapshot never becomes a second active
+pointer. Storage and credentials stay inside trusted adapters.</p>
+<p>An <a href="#eskg-graph-contract-v1">ESKG reference</a> describes the compiled symbol. It cannot
+materialize a business relation as a structural edge or establish that a
+particular observation is authoritative. The <a href="#document-retrieval-and-eskg">HippoRAG projection</a>
+uses temporary aliases, strips fields and files and rechecks the authorized
+neighborhood before returning ranked references. MCP and Pengolo also
+recheck the binding for the temporary generation. See the
+<a href="../../services/mcp/README.html">tool contract</a>.</p>
+<p>The <a href="../../platform/ontology/rust/proofs/ifc.rs">Verus harness</a> checks
+that combining two independent relationship, contextual and flow decisions
+allows a release only when both inputs satisfy the sink. This is a scalar
+property of the shared executable kernel. It says nothing about network
+freshness, database isolation, generated policy correctness or a race after
+the last check. Runtime tests cover those boundaries separately.</p>
+<h2 id="reproducing-qualification"><a class="header" href="#reproducing-qualification">Reproducing qualification</a></h2>
+<p>Use the Linux BuildBuddy runner with the repository’s <code>ci</code>, <code>release</code> and
+<code>ci-test</code> configurations. The integration targets require isolated Docker
+daemons. The <a href="../../tests/e2e/test_plugin_instances.py">Prism operator</a>
+creates its own ephemeral catalog, grants and keys. No production database
+or installation is required.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Target</th><th>Evidence to inspect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>//tests/e2e/fixtures/prism:prism_test</code> and <code>//plugins/tests:instance_sdk_test</code></td><td>Package discovery, proposal validation, exact approval, bounded transport and response binding</td></tr>
+<tr><td><code>//platform/ontology/rust:syntax_unit_test</code>, <code>:archive_test</code> and <code>:remote_security_test</code></td><td>Instance validation, identity pins, GOLC corruption and remote reads</td></tr>
+<tr><td><code>//services/gateway:gateway_test</code></td><td>Live authorization, database isolation, contention, outbox recovery, authenticated encryption and erasure</td></tr>
+<tr><td><code>//tests/e2e:plugin_instances_test</code></td><td>Activation, GOL publication, worker proposal, writes and replay, linked Library file, vault, denied traversal and reinstallation</td></tr>
+<tr><td><code>//machine-learning/scribe/tests:instance_retrieval_test</code>, <code>:plugin_context_tool_test</code> and <code>//services/mcp/tests:workspace_test</code></td><td>Authorized projection and revocation across graph and tool boundaries</td></tr>
+<tr><td><code>//front/dashboard:extension_ui_test</code></td><td>Schema-driven editing, reference validation and rejection of inconsistent responses</td></tr>
+</tbody>
+</table>
+</div>
+<p>Prism exercises the packaged proposal worker in the test host. The fixture
+constructs the Vision output envelope and checks the independent approval.
+It does not deploy an OCI image or demonstrate scheduling on a Vision cluster.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/1af20024-765b-4296-b4d2-0479133c4c7a">database migration regression</a>
+passed after making the table, index and policy setup repeatable.
+The <a href="https://app.buildbuddy.io/invocation/50ed9276-e21c-4fca-aeb9-0625d46b8ebe">Gateway and receipt run</a>
+passed with the default stack size.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/c54bf739-d22a-4baf-b9ab-8c7c525ee1d7">extended Prism run</a>
+passed all three targets. The operator observed four distinct verified pins
+and no pending work for the three objects. The entity supplied the expected
+compiled provenance and the relationship was refused as an ESKG entity.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/3040a875-a711-49d4-9b61-929b576bf435">engineering checks</a>
+passed architecture, Python CI, Rust, negative controls and Rustdoc.
+The <a href="https://app.buildbuddy.io/invocation/b0bbfd0f-4016-4131-8ba8-954e5837b5b6">coverage run</a>
+passed all 399 targets and collected the CRAP report in CI warning mode.
+The <a href="https://app.buildbuddy.io/invocation/65c67e25-a3f8-4a11-be24-f268c84c439f">Python report</a>
+had no diagnostics in the changed Python files. There were 125 diagnostics
+elsewhere in the repository. See <a href="#qualification">embedding qualification</a>
+for the separate profile, database and inference checks.</p>
+<p>The BuildBuddy presubmit ran in groups. The <a href="https://app.buildbuddy.io/invocation/a22ceffa-1cc9-41cf-9702-37034a294776">main group</a>
+passed all 405 targets. Runs for targets tagged <code>exclusive-if-local</code> covered
+<a href="https://app.buildbuddy.io/invocation/b745bf9d-103f-4a82-8902-9fe432848175">Vision coverage</a>,
+<a href="https://app.buildbuddy.io/invocation/da878246-600a-4188-b17c-d1272cc51b66">authentication, proxy and storage</a>,
+<a href="https://app.buildbuddy.io/invocation/643157b5-c8eb-44db-93c1-ed514bfd817a">pipeline grants and publication</a>,
+<a href="https://app.buildbuddy.io/invocation/0851a43f-fe4b-47c5-b807-24f56a07063a">pipeline lifecycle</a>,
+<a href="https://app.buildbuddy.io/invocation/0dc6562c-bff1-4967-a813-333c7fe84f21">dashboard, Pengolo and GOL</a>
+and <a href="https://app.buildbuddy.io/invocation/f24fd327-592c-4aca-a8b6-a403f2a5c7ff">Prism and embedding retrieval</a>.
+These runs cover successive working revisions. They do not include manual
+benchmarks, periodic jobs or image layout checks.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="gol-instance-authorization"><a class="header" href="#gol-instance-authorization">GOL instance authorization</a></h1>
+<p>Gateway binds each record to the authenticated tenant and owner, the current
+installation revision, a private workspace UUID, the record UUID and an exact
+published GOL symbol. A plugin cannot supply a principal, a SpiceDB object,
+an IFC label or a storage destination. Registry publication provides schema
+metadata. It does not create business instance grants.</p>
+<h2 id="deployment-and-creation"><a class="header" href="#deployment-and-creation">Deployment and creation</a></h2>
+<p>The existing <a href="../../schemas/spicedb/schema.zed">SpiceDB contract</a> requires a
+source and current object authority for writes. An administrator must provision
+each concrete <code>gol_resource</code> before the first write. This includes relations.
+Installing a plugin, selecting a workspace or attaching a Library document
+cannot provision those grants. A deployment without a qualifying source
+cannot create records under this policy.</p>
+<ol>
+<li>Publish the GOL package with its read, write, describe and transfer
+contracts. Activate the approved release. Give the user tenant membership,
+the required ontology access, GOL IAM clearance and metadata access to the
+declaration, all fields and each referenced definition. Registry creates
+the publisher’s <code>__schema</code> tuples at publication.</li>
+<li>Select the workspace and reserve a new lowercase hyphenated UUID for each
+instance. Use the actual activation revision as the installation ID. The
+administrator and the caller must use exactly the same identifiers.</li>
+<li>Derive the logical data ID in trusted provisioning code. Serialize the
+ordered array <code>[owner_id, installation_id, workspace_id, instance_id]</code> as
+compact UTF-8 JSON with the escaping of Rust <code>serde_json::to_vec</code>. Prefix
+the lowercase hexadecimal SHA-256 digest of those bytes with <code>instance:</code>.
+Use the <a href="../../infrastructure/gol/bridge.json">canonical GOL bridge</a>
+to encode the authenticated tenant, ontology module, local symbol and this
+logical ID. The four UTF-8 components are hex-encoded separately in
+lowercase and joined by hyphens. The implementation is
+<a href="../../services/gateway/src/application/usecases/gol/instances/policy.rs">resource</a>
+followed by <code>authorization::Instance::object_id</code>.</li>
+<li>Bind the concrete resource’s <code>scope</code> to the tenant, <code>ontology</code> to the
+tenant-qualified ontology, and <code>source</code> to a trusted raw source the owner
+can view. Use the deployment IAM encoding for user and source identities.
+Grant <code>writers</code> to the actor for ordinary create, read and replacement.
+The current policy requires ontology edit for writes. An independent
+<code>readers</code> or <code>owner</code> grant can also allow transfer. Keep the grant set
+minimal. Never copy schema metadata tuples onto data objects.</li>
+<li>Supply the reserved UUID to Studio or the SDK with the exact definition pin
+returned by the describe query. A different owner, workspace, installation,
+module or local symbol selects another object. Re-activation changes the
+installation revision and requires provisioning that distinct namespace.</li>
+</ol>
+<h2 id="decision-boundaries"><a class="header" href="#decision-boundaries">Decision boundaries</a></h2>
+<p>Each admission verifies authentication and live ontology access, opens the
+current manifest, checks authority versions and starts a fresh SpiceDB
+snapshot. A snapshot is reused only across checks for that admission.
+The SHA-256 pin identifies the authenticated GOLC header. The remaining pins
+identify the source commit, generation, ontology, module version, local name
+and declaration kind. No compilation or source loading occurs in this path.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Request</th><th>Required GOL access</th><th>Destination and purpose</th></tr>
+</thead>
+<tbody>
+<tr><td>Describe</td><td>Complete metadata projection</td><td>Deployment metadata sink</td></tr>
+<tr><td>Read</td><td>Root and every property</td><td><code>browser</code> / <code>ontology_exploration</code></td></tr>
+<tr><td>Create or replace</td><td>Read, aggregate write and every mutable property write</td><td><code>registry</code> / <code>persistence</code></td></tr>
+<tr><td>Model context</td><td>Read, transfer of each value and transfer of the complete schema</td><td><code>llm</code> / <code>extraction</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Cedar decisions, trusted context, current clearance and accumulated IFC
+restrictions apply to each operation. Incomplete projections fail closed.
+A key is created with the record and has no direct write route. Ordinary
+replacements preserve it. The relation declaration controls its roles.
+Metadata covers participant types and cardinalities. The application checks
+each concrete participant separately under its own current grant before using
+a relation. No edge confers a participant permission.</p>
+<p>Retired GOLC generations cannot be reopened as live authority. A migration
+checks the caller’s previous pin against the stored head and requires access
+to the same logical resource under the current generation. It validates a
+full replacement under that generation. The old payload is neither disclosed
+nor implicitly converted. Revoking the concrete grant denies the next check
+even if a compiled GOLC page remains cached. The PostgreSQL commit guard
+rechecks dependencies and authority while the row is locked. SpiceDB and
+PostgreSQL do not share a distributed transaction.</p>
+<h2 id="qualification-2"><a class="header" href="#qualification-2">Qualification</a></h2>
+<p>The <a href="../../platform/registry/tests/plugins.rs">Registry regression test</a>
+compiles a key-bearing entity and checks that read and transfer have routes
+while direct key writes remain unavailable. The <a href="../../services/gateway/tests/support/gol_effects/revocation.rs">Gateway live fixture</a>
+publishes the neutral Prism package with RustFS and exercises SpiceDB grants,
+model denial and approval, independent relation checks, wrong workspaces,
+pin substitution and revocation. Run <code>//platform/registry:plugins_test</code> and
+<code>//services/gateway:gateway_test</code> with the repository toolchain. The latter
+requires Docker. These checks cover separate authorization decisions. They
+do not establish atomicity across external authorities.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="plugin-vault"><a class="header" href="#plugin-vault">Plugin vault</a></h1>
+<p>Gateway owns the keyring and the PostgreSQL vault. A plugin describes its needs
+in its approved frontend business context. A declaration gives no authority
+by itself. The plugin can retain an opaque reference and a revision. It never
+receives an encryption key, a storage locator or an unrestricted read method.</p>
+<h2 id="declaration-and-purpose"><a class="header" href="#declaration-and-purpose">Declaration and purpose</a></h2>
+<p>The following example is the <code>vault</code> member of a business context.</p>
+<pre><code class="language-json">[
+  {
+    "slot": "annotation",
+    "kind": "private",
+    "purposes": ["create", "update", "human_read", "rotate"],
+    "retention_days": 7
+  },
+  {
+    "slot": "alias_key",
+    "kind": "secret",
+    "purposes": ["create", "update", "service_use", "rotate"],
+    "retention_days": 30
+  }
+]
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Purpose</th><th>Current host effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>create</code></td><td>Enroll a UTF-8 value of 1 through 16,384 bytes. There is one current entry per scope.</td></tr>
+<tr><td><code>update</code></td><td>Replace a value at the exact current revision.</td></tr>
+<tr><td><code>human_read</code></td><td>Reveal only to the authenticated owner, for <code>private</code> or <code>restricted</code> slots. <code>secret</code> and <code>credential</code> slots cannot be read.</td></tr>
+<tr><td><code>service_use</code></td><td>The trusted pseudonymization service accepts a <code>secret</code> slot with a dedicated standard Base64 key containing at least 32 random bytes. It returns a scoped pseudonym. The owner selects the identifier.</td></tr>
+<tr><td><code>rotate</code></td><td>Authenticate and re-encrypt the value under the active host key.</td></tr>
+<tr><td><code>revoke</code></td><td>Discard the encrypted value and preserve a tombstone with an incremented revision.</td></tr>
+<tr><td><code>delete</code></td><td>Remove the current entry or tombstone and its retention record.</td></tr>
+<tr><td><code>document_inject</code>, <code>export</code>, <code>transmit</code>, <code>model</code></td><td>Separate reserved purposes. No generic release sink is enabled for these purposes.</td></tr>
+</tbody>
+</table>
+</div>
+<p>An owner can revoke and delete even after the plugin is disabled. Authentication,
+active identity, tenant view permission and an exact scope and handle remain
+mandatory for both actions. Other operations also require current release
+admission through Registry, tenant authorization through SpiceDB and Cedar,
+and an exact declared purpose. Gateway rechecks activation before returning
+private or derived data. Independent authorization services and PostgreSQL do
+not share an atomic commit. A response already handed to a recipient cannot
+be recalled.</p>
+<h2 id="owner-endpoint"><a class="header" href="#owner-endpoint">Owner endpoint</a></h2>
+<p>Send a JSON body to <code>POST /plugin-vault/v1</code> through the same authenticated
+proxy as GraphQL. Browser cookie authentication requires the trusted origin.
+The endpoint accepts at most 32 KiB. No secret belongs in a URL, a tool call,
+a GOL field, a descriptor or a model prompt. Use server-issued UUIDs for the
+installation and handle, and canonical nonzero UUIDs for workspace and resource.</p>
+<pre><code class="language-json">{
+  "capability_id": "example.algorithm.catalog",
+  "version": "1.0.0",
+  "installation_id": "bb496cd3-d39c-41d0-ac18-45f2c37b45ff",
+  "workspace_id": "05a292fb-7610-4807-a85a-49e643d42a79",
+  "resource_id": "9dde068c-cf7e-4779-b479-f02f4cba7262",
+  "slot": "annotation",
+  "command": {"operation": "create", "value": "synthetic fixture"}
+}
+</code></pre>
+<p>A successful create returns <code>{"reference":"…","revision":1}</code>. Preserve the
+reference and revision outside logs. An owner with create authority can
+recover the current handle after an interrupted request by sending
+<code>{"operation":"recover"}</code> as the command on that exact slot. Recovery reveals
+no value and cannot reactivate a revoked entry. All other subsequent commands include both
+fields inside <code>command</code>. An update also includes <code>value</code>. A <code>pseudonymize</code>
+command includes an <code>identifier</code> of 1 through 1,024 UTF-8 bytes. The two
+nonmutating commands return the same handle with either <code>value</code> for
+<code>human_read</code> or <code>pseudonym</code> for <code>pseudonymize</code>. The latter is unpadded Base64url
+of HMAC-SHA256 over a versioned domain, the fixed-width scope digest, the
+entry UUID and the exact identifier bytes. It remains stable across host
+re-encryption. Changing the service key changes the pseudonym. Use dedicated
+random keys to prevent dictionary attacks. Pseudonyms remain sensitive.</p>
+<p>Responses carrying data are marked <code>private, no-store</code>. Invalid envelopes
+and authorization, revision or storage failures return generic errors. A successful deletion returns a
+final revision receipt, which cannot be used to recreate the entry.</p>
+<h2 id="isolation-and-persistence"><a class="header" href="#isolation-and-persistence">Isolation and persistence</a></h2>
+<p>The scope is a versioned SHA-256 digest of a canonical tuple of tenant,
+owner, capability, release version, activation UUID, workspace UUID,
+resource UUID and slot. The verified session supplies tenant and owner.
+The workspace and resource are personal namespace coordinates. Using a UUID
+here grants no access to the named instance, project or document. A new
+activation has a separate namespace.</p>
+<p>The current entry, retention deadline and metadata-only audit use forced RLS.
+Every regular transaction installs tenant and scope with transaction-local
+settings. AES-256-GCM binds tenant, scope, reference, revision, key identifier
+and deadline as authenticated data. A fresh 96-bit random nonce precedes
+each ciphertext and tag. Pengolo profile and signature envelopes share the
+same encoding and retain their existing key and authenticated context.
+Existing Pengolo template injection still uses its separate compiler grant.
+A plugin handle cannot be substituted into that grant.</p>
+<p>The adapter rechecks the predecessor revision and deadline under row locks and
+commits the audit record in the same transaction. A lost audit write prevents
+disclosure. PostgreSQL stores only the latest ciphertext. The audit retains
+the tenant, pseudonymous scope, event and reference UUIDs, revision, purpose
+and timestamp. The value and its digest never enter audit. Revocation and
+deletion discard active ciphertext immediately. Database backups and WAL
+follow operator retention policies.</p>
+<p>The slot deadline is fixed at creation using <code>retention_days</code> (1 through 365,
+default 30). Replacements and key rotations never extend it. Live checks
+enforce the deadline even if cleanup is delayed. Every minute Gateway
+reclaims at most 100 expired locators per worker, with cascading deletion.
+The maintenance policy sees only expired locators and grants no envelope read.</p>
+<h2 id="key-provisioning"><a class="header" href="#key-provisioning">Key provisioning</a></h2>
+<p>Only Gateway consumes <code>GALADRIL_VAULT_KEYS</code>. The configuration is a JSON object
+with an <code>active</code> key identifier and a <code>keys</code> mapping of up to 16 identifiers to
+standard Base64-encoded 32-byte AES keys. Use independent random keys and
+unique identifiers. The local bootstrap persists a development key. Kubernetes
+reads the optional Secret <code>gateway-plugin-vault</code>, key <code>GALADRIL_VAULT_KEYS</code>.
+Absence disables value operations while preserving erasure and retention.
+An invalid configured keyring blocks startup.</p>
+<p>To rotate, provision old and new keys on all replicas first. Then change
+<code>active</code> and roll out Gateway. Use the authorized <code>rotate</code> command for live
+handles, recording each returned revision. Retire a key only after all
+dependent entries have been re-encrypted, removed or expired, and account
+for backup restoration. No background job can decrypt values to rotate them.</p>
+<h2 id="qualification-3"><a class="header" href="#qualification-3">Qualification</a></h2>
+<p>The Gateway test target includes tamper checks for every envelope byte,
+binding changes and malformed keyrings. Its PostgreSQL lifecycle test covers
+two tenants, independent owners and namespaces, compare-and-set contention,
+stale reads, rotation and old-key removal, disclosure restrictions,
+pseudonymization, revocation, deletion, audit and expiration. Proxy contract
+and bootstrap tests cover authenticated routing and development key stability.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/50ed9276-e21c-4fca-aeb9-0625d46b8ebe">BuildBuddy Gateway run</a>
+passed both Gateway and the receipt tests, including the container-backed
+vault lifecycle. The <a href="https://app.buildbuddy.io/invocation/c54bf739-d22a-4baf-b9ab-8c7c525ee1d7">Prism integration</a>
+exercised the owner route through the service stack. Deployments still need
+their own key custody, rotation, retention and restore procedures.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="native-pipeline-branch-routing"><a class="header" href="#native-pipeline-branch-routing">Native pipeline branch routing</a></h1>
 <p>Branch routing belongs to the current pipeline and works without plugins.
@@ -4762,6 +5325,7 @@ workspace’s existing <code>semver</code> and <code>tracing</code> dependencies
 <tr><td><code>external_type</code></td><td><code>ExternalTypeId</code>, <code>ExternalTypeRegistry</code>, <code>ExternalTypeDescriptor</code>, <code>ExternalSchema</code>, <code>TypeCapability</code>, <code>AdapterContract</code></td></tr>
 <tr><td><code>expression</code></td><td><code>Reference</code>, <code>FieldRef</code>, <code>Expression</code>, <code>TypedExpression</code>, <code>Predicate</code>, <code>Invariant</code>, <code>Derivation</code>, <code>View</code>, <code>Action</code>, <code>Effect</code>, <code>Idempotence</code></td></tr>
 <tr><td><code>security</code></td><td><code>SecurityContract</code>, <code>AccessBinding</code>, <code>RelationshipPermission</code>, <code>ContextPolicy</code>, <code>IfcLabel</code>, <code>Classification</code>, <code>FlowContract</code>, <code>TransferConstraint</code></td></tr>
+<tr><td><code>instance</code></td><td><code>DefinitionPin</code>, <code>Instance</code>, <code>InstanceBody</code>, <code>Assertion</code>, <code>InstanceReference</code>, <code>Validated</code>, <code>transition</code>, <code>validate</code>, <code>validate_with_definitions</code></td></tr>
 <tr><td><code>error</code></td><td><code>ModelError</code></td></tr>
 </tbody>
 </table>
@@ -4804,8 +5368,66 @@ types belongs to semantic analysis.</p>
 <p>Registry still owns tenant context, immutable revisions, and publication.
 An <code>OntologyVersion</code> is the version declared by GOL, while Registry and ESKG
 pin server-owned immutable revisions in the existing tenant-scoped contract.
-A future integration must map these explicitly. See <a href="architecture/ontology.html">Registry</a>
-and the <a href="#eskg-graph-contract-v1">ESKG contract</a>.</p>
+See <a href="#registry-gol-lifecycle">Registry publication</a> and the <a href="#eskg-graph-contract-v1">ESKG contract</a>.</p>
+<h2 id="concrete-instances"><a class="header" href="#concrete-instances">Concrete instances</a></h2>
+<p>The <a href="../../platform/ontology/rust/src/instance/mod.rs">instance module</a>
+uses the <code>archive</code> feature for wire records and lifecycle checks. The <code>export</code>
+feature enables value validation against a complete, authorized description.
+Neither operation requires the parser. Updating an instance leaves the
+published ontology unchanged.</p>
+<p>A record carries its tenant, workspace, installation, actor, instance UUID,
+revision, lifecycle state, definition pin and body. The host resolves the
+scope and actor. The pin identifies one entity or relation by module, exact
+semantic version, local name, category, source commit, generation and SHA-256
+of the GOLC header. <code>DefinitionPin::check</code> checks the logical symbol and
+pin syntax. The host compares all seven values with the active publication
+before interpreting a body. See <a href="#gol-instance-authorization">instance authorization</a>
+for admission, migration and disclosure rules.</p>
+<p>The following illustrative replacement asserts the field <code>count</code> using one
+attached document. The actual field names and types come from the release.</p>
+<pre><code class="language-json">{
+  "fields": {"count": "42", "enabled": true},
+  "roles": {},
+  "documents": ["0123456789abcdef0123456789abcdef"],
+  "assertions": [{"field": "count", "document": "0123456789abcdef0123456789abcdef"}]
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Member</th><th>Admitted representation</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fields</code></td><td>Up to 64 declared values. Integers use canonical decimal strings at their exact Rust width. Booleans and floats use JSON booleans and numbers. A character is one Unicode scalar. Optional fields allow omission or null. Lists and owned attributes use arrays within the declared bounds.</td></tr>
+<tr><td><code>roles</code></td><td>Up to 32 declared relation roles. Each maps to distinct participant UUIDs within its cardinality. A <code>Ref&lt;T&gt;</code> field also uses a UUID. The definition supplies the expected entity type. The combined reference limit is 128.</td></tr>
+<tr><td><code>documents</code></td><td>Up to 32 distinct Library IDs of 32 lowercase hexadecimal digits.</td></tr>
+<tr><td><code>assertions</code></td><td>Up to 64 distinct pairs of a supplied field and an attached document. The actor and revision identify who recorded the assertion and when in the revision history.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Omitted collections default to empty. Compact serialized bodies have a
+64 KiB limit. Instance IDs use nonzero lowercase hyphenated UUIDs.
+<code>validate_with_definitions</code> resolves named enums, aliases and owned attributes
+from authorized definitions. Structured and external values and unsupported
+invariant operations fail closed. For an entity or relation, the host uses
+<code>describe_instance_checked</code> to reject a partial field or role projection.
+The <a href="../../platform/ontology/rust/src/instance/check.rs">validator</a>
+checks the complete shape and the owner-pinned invariant contract. It
+returns typed endpoint obligations and a SHA-256 digest of the composite
+key, encoded as compact JSON with sorted member names. Floating-point,
+optional and list keys are rejected.</p>
+<p>The store checks endpoint existence, scope, type, generation and business
+key uniqueness transactionally. <code>transition</code> checks the locked predecessor.
+Creation starts at active revision one. Each replacement advances exactly
+one revision within the same scope. Ordinary writes preserve the business
+key and definition. Explicit migration requires a different generation
+of the same logical symbol. Retirement preserves the final body and is
+terminal. An archive or snapshot cannot authorize a transition.</p>
+<p>The <a href="../../platform/ontology/rust/tests/support/instances/mod.rs">instance tests</a>
+cover state changes, identity substitutions, exact numeric ranges, Unicode,
+cardinalities, evidence links and predicate failures. The
+<a href="../../platform/ontology/rust/tests/export.rs">export tests</a> exercise
+incomplete field and role disclosure against compiled archives.</p>
 <h2 id="external-types-and-security"><a class="header" href="#external-types-and-security">External types and security</a></h2>
 <p>The host explicitly registers an <code>ExternalTypeDescriptor</code> keyed by an exact
 <code>ExternalTypeId</code>. A descriptor can carry a schema and fingerprint, a canonical
@@ -5379,9 +6001,13 @@ or pending security compilation before writing any artifact.</p>
 <h2 id="container-format-v1"><a class="header" href="#container-format-v1">Container format v1</a></h2>
 <p>The 64-byte little-endian header contains the <code>GOLC</code> magic, format revision
 (<code>u32</code>), archive length (<code>u64</code>), root offset (<code>u64</code>), root length (<code>u32</code>),
-reserved zero word, and SHA-256 of the root. The publisher supplies the SHA-256
+content word (<code>u32</code>), and SHA-256 of the root. The publisher supplies the SHA-256
 of this header independently of the bytes to open. A caller that computes an
-<code>ArchivePin</code> solely from an untrusted file has established no provenance.</p>
+<code>ArchivePin</code> solely from an untrusted file has established no provenance.
+Existing compiled definitions retain the zero content word and their original
+byte layout. Content 1 denotes one committed instance revision and content 2
+denotes a snapshot. All readers reject unknown content. The definition reader
+only accepts zero, so uploading instance bytes cannot activate a definition.</p>
 <p>The root is the last block. Every independent FlatBuffer has the <code>GOLB</code> file
 identifier and the schema in <code>platform/ontology/rust/wire/block.fbs</code>. Directory
 pages use up to 32 sorted entries with inclusive upper keys and absolute
@@ -5405,7 +6031,37 @@ The forward and inverse disclosure indexes use exact endpoint keys.</p>
 rustup run nightly-2026-06-30 rustfmt --edition 2024 --config-path rustfmt.toml \
   platform/ontology/rust/wire/src/block_generated.rs
 </code></pre>
-<h2 id="local-reader-boundary"><a class="header" href="#local-reader-boundary">Local reader boundary</a></h2>
+<h2 id="instance-revisions-and-snapshots"><a class="header" href="#instance-revisions-and-snapshots">Instance revisions and snapshots</a></h2>
+<p>The <code>archive</code> feature includes <code>archive::instances</code> without the source parser.
+The host selects an <code>ArchiveScope</code> from authenticated tenant, workspace,
+installation, owner and capability. The storage adapter can encode one
+<code>InstanceArchive::revision(&amp;scope, &amp;row)</code> or an
+<code>InstanceArchive::snapshot(&amp;scope, &amp;rows)</code> from a consistent database read.
+As in the revision ledger, each row’s actor must match the selected owner.
+The host validates against the pinned GOL definition before committing.
+PostgreSQL owns concurrency and the committed history. The caller selects
+rows, verifies references and retains the independent publication pin.
+GOLC is a derived copy with no mutable pointer to business state.</p>
+<p>Both content types reuse the FlatBuffer directory, verifier and sparse range
+reader. The module block at <code>instance-manifest</code> binds scope, ontology,
+module version, source revision, generation and definition header digest.
+Each definition block in this namespace holds one canonical instance record
+including the declaration identity, actor, state, values, evidence and links.
+Its lookup key is <code>i/</code> followed by lowercase SHA-256 hex of the canonical
+UUID text and big-endian <code>u64</code> revision. Directory pages contain no field
+values. Snapshots contain one revision per identity, sorted by identity,
+from exactly one compiled generation. Each artifact contains 1–4096 rows,
+fits within 64 MiB and retains the 8 MiB block limit. Split larger exports
+using a consistent database snapshot and distinct trusted pins.</p>
+<p>Use <code>InstanceReader::open(source, pin, &amp;scope).await</code> inside the trusted
+storage adapter. Verify <code>is_snapshot()</code> against the requested operation.
+<code>read(id, revision).await</code> checks the exact identity, revision and generation
+on the authenticated path. Neither a digest nor a historical row authorizes
+disclosure. Enforce current permissions and IFC at each use, including a
+cache hit or a later import. Keep these unencrypted bytes, their pins and
+raw errors inaccessible to plugins. Store only opaque vault references in
+instance values.</p>
+<h2 id="local-definition-reader-boundary"><a class="header" href="#local-definition-reader-boundary">Local definition reader boundary</a></h2>
 <p>A trusted host opens <code>ArchiveReader::open(LocalFile::open(path)?, pin)</code>, using
 the immutable pin selected for its deployment. <code>RangeReader</code> also allows an
 instrumented source. Opening reads the manifest, directory path to the
@@ -5448,6 +6104,7 @@ It compares sparse reads with the in-memory gate, checks byte-for-byte
 determinism, and records byte counts, offsets and range counts before and
 after the index cache warms. Run it with:</p>
 <pre><code class="language-sh">cargo test --locked -p galadril-ontology --test archive -- --nocapture
+cargo test --locked -p galadril-ontology --lib archive::instance_tests
 </code></pre>
 <p>The Docker suite uses Testcontainers with SpiceDB <code>v1.56.2</code> and
 <code>serve-testing</code>, isolated in-memory state, and a loopback-only HTTP port.
@@ -5510,6 +6167,40 @@ manifest reads and clocks that track elapsed time. Opening a fresh snapshot
 is required when the existing window expires. There is no automatic cleanup
 worker in the library. The backend holding the namespace must schedule the
 observer and sweeper.</p>
+<h2 id="instance-archive-publication"><a class="header" href="#instance-archive-publication">Instance archive publication</a></h2>
+<p>The Gateway projects committed revisions into the same private
+<code>GOL_ARTIFACT_BUCKET</code> under <code>gol/instances/v1/</code>. It uses the internal
+S3 client. Keep this prefix outside upload, notification and document
+download routes. Only the trusted host needs object access. The
+<a href="#golc-local-archives">instance codec</a> also accepts consistent multi-row
+snapshots. The background worker publishes individual ledger revisions.</p>
+<p>PostgreSQL owns the authoritative revision, the archive identity and the
+verified header pin. A trigger reserves a unique random UUID and enqueues it
+in the revision transaction. Tenant, owner, workspace, capability,
+installation, instance and revision select a single active reservation.
+Clients cannot choose the bucket, UUID or path. The maintenance inventory
+can inspect due scheduling envelopes only. A live lease within a tenant
+resolves the corresponding scope. Reading the revision and settling its
+pin both require the complete transaction-local RLS context.</p>
+<p>Each Gateway polls up to 32 tenants in deadline order and works on at most
+four concurrently. It releases SQL connections before S3 I/O. Failed or
+interrupted 45-second attempts are eligible for retry after a 60-second
+lease. Each attempt writes directly to the reserved key with
+<code>If-None-Match: *</code> and verifies the entire response by reading it back.
+An interrupted attempt leaves a tracked reservation. A replay accepts
+identical bytes and never overwrites a conflict. Only the current lease
+can commit the pin and dequeue the job in one transaction. Business reads
+always use current PostgreSQL state and authorization.</p>
+<p>Retiring an instance retains its immutable history. An authorized future
+physical purge of a revision fences publication and queues its object for
+deletion after five minutes. This assumes outstanding S3 operations finish
+within that interval. An interrupted deletion keeps its durable job.
+Keep object versioning disabled and use transactional row deletion for
+purges. The worker does not sweep out-of-band bucket writes or database
+restores. Investigate repeated <code>gol.instance.archive.deferred</code> events by
+checking storage health and conditional-write support. For a byte conflict,
+compare the reserved object privately with the authoritative revision.
+Never replace the ledger from an unverified object.</p>
 <h2 id="sparse-access"><a class="header" href="#sparse-access">Sparse access</a></h2>
 <p>The adapter sends an exact HTTP range and <code>If-Match</code> pinned to the manifest
 artifact ETag. It validates the response ETag, <code>Content-Range</code>, declared
@@ -5532,6 +6223,8 @@ and projections apply equally to the remote reader.</p>
 <h2 id="reproduction"><a class="header" href="#reproduction">Reproduction</a></h2>
 <pre><code class="language-sh">cargo test --locked -p galadril-ontology --features remote --test remote -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_rustfs_spicedb -- --ignored
+cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_instance_archive -- --ignored
+cargo test --locked -p gateway transactions_isolate_revisions_and_recheck_authority
 cargo test --locked -p galadril-ontology --features remote --lib http_incomplete_or_non_range -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_rustfs_benchmark -- --ignored --nocapture
 bazel test //platform/ontology/rust:all
@@ -6403,6 +7096,8 @@ of atomicity or implementations of a general distributed transaction manager.</p
 <p>The instance graph records evidence, identities, and temporal structure.
 Registry owns ontology definitions and their immutable revisions. An ontology
 resource is never an instance-graph vertex label or an authorization namespace.</p>
+<p>See <a href="#embedding-profiles">embedding profiles</a> for role compatibility,
+provenance, revocation and reindexing.</p>
 <h2 id="vertices"><a class="header" href="#vertices">Vertices</a></h2>
 <p>Every vertex has one structural kind, a non-empty opaque <code>id</code>, and a <code>tenant_id</code>.
 Identity is <code>(tenant_id, id)</code>; identifiers do not encode a vertex’s kind.
@@ -6485,9 +7180,12 @@ Unknown relation names and invalid endpoint pairs are rejected before mutation.<
 </table>
 </div>
 <p>The last five rows are Galadril extensions. In particular, metric influence is
-distinct from the base ESKG’s Event → Entity influence. A business link type
-does not become an AGE relation label; adding business-link instances requires
-a separate versioned-reference contract and is not supported by v1.</p>
+distinct from the base ESKG’s Event → Entity influence. Gateway stores a GOL
+business relation as its own revisioned instance with named roles, bound to
+one compiled definition. Its endpoints use the tenant, owner, installation
+and workspace of that instance. Such a relation adds no AGE label and confers
+no ESKG access. <a href="#associative-lookup-of-gol-instances">Associative lookup</a>
+keeps role bindings separate from observations, extracted triples and causal edges.</p>
 <h2 id="reads-and-authorization"><a class="header" href="#reads-and-authorization">Reads and authorization</a></h2>
 <p>Traversal accepts only the relation vocabulary above, checks endpoint kinds
 and edge/vertex tenants, and preserves stored direction. Event discovery selects
@@ -7077,6 +7775,7 @@ publisher, including Galadril. Studio owns navigation and rendering.</p>
 <tr><td><code>entries</code></td><td>Bounded list of entries with local <code>id</code>, <code>kind</code> and <code>title</code>. Optional properties declare text, host layout and icon, bound children, steps, typed fields, a route and registered actions.</td></tr>
 <tr><td><code>actions</code></td><td>Explicit operation names the host can send to the approved extension service.</td></tr>
 <tr><td><code>permission</code></td><td>Live tenant permission required for disclosure and invocation. Use <code>view</code>, <code>ingest</code> or <code>manage</code>.</td></tr>
+<tr><td><code>business_context</code></td><td>Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release.</td></tr>
 </tbody>
 </table>
 </div>
@@ -7128,6 +7827,44 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.</p>
+<h3 id="declaring-a-business-context"><a class="header" href="#declaring-a-business-context">Declaring a business context</a></h3>
+<p>Set <code>frontend[capability_id].business_context</code> on an owned capability. The SDK
+exports <code>BusinessContext</code> and <code>VaultRequirement</code> for authors who construct a
+manifest in Python. The following JSON is the value of <code>business_context</code>.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "ontology_id": "fixture.assets",
+  "roots": ["Asset", "Location"],
+  "relations": ["Assignment"],
+  "documents": true,
+  "max_nodes": 12,
+  "vault": [
+    {
+      "slot": "annotation",
+      "kind": "private",
+      "purposes": ["create", "update", "human_read"],
+      "retention_days": 7
+    }
+  ]
+}
+</code></pre>
+<p>The manifest must package exactly one ontology with that ID. Use a qualified
+lowercase module name of at most 128 characters. Declare 1–64 root entities
+and up to 64 traversable relations by case-sensitive local GOL name. Each
+name can appear once across both lists and is limited to 128 characters.
+<code>documents</code> is a required boolean. The required <code>max_nodes</code> bounds one
+projection to 1–64 nodes. Both <code>relations</code> and <code>vault</code> default to empty lists.</p>
+<p>Declare up to 32 slots with distinct frontend identifiers. Each requires a
+kind (<code>secret</code>, <code>credential</code>, <code>private</code> or <code>restricted</code>) and a nonempty list of
+distinct <a href="#plugin-vault">vault purposes</a>. Retention ranges from 1 to 365
+days and defaults to 30. Include only metadata. A reserved purpose has no
+effect until the host provides an authorized implementation.</p>
+<p>Registry includes the normalized declaration in the release digest. Changing
+a purpose, traversal limit or other effective setting invalidates the old
+activation. Omitting the context preserves existing descriptor fingerprints.
+The host resolves the exact published generation and checks live
+<a href="#gol-instance-authorization">instance authorization</a> for each operation.
+An approved descriptor cannot grant access to data or provision a resource.</p>
 <h2 id="plugin-marketplace"><a class="header" href="#plugin-marketplace">Plugin marketplace</a></h2>
 <p>The marketplace lists releases through <code>pluginMarketplace</code> for current
 authorized members. It reads operator-reviewed Registry metadata on exact
@@ -7312,7 +8049,7 @@ and component interfaces. It informs explicit dependency and capability
 boundaries. The current qualification uses the existing worker and service
 runtimes. A new component runtime requires a concrete workload and measured
 benefit. <a href="https://component-model.bytecodealliance.org/design/worlds.html">WIT worlds</a></p>
-<h2 id="qualification-1"><a class="header" href="#qualification-1">Qualification</a></h2>
+<h2 id="qualification-4"><a class="header" href="#qualification-4">Qualification</a></h2>
 <ul>
 <li>Build and run the kernel without the Utils and Law packages in its dependency
 closure.</li>
