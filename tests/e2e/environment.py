@@ -792,6 +792,14 @@ class ComposeEnvironment:
         """Bind only the runner secret file to Scribe and verify the privacy model."""
         if "scribe" not in self._images:
             raise ValueError("Missing isolated Scribe credential")
+        architecture = os.environ.get(
+            "GALADRIL_RESEARCH_ARCHITECTURE", "adaptive"
+        )
+        if architecture not in ("adaptive", "single"):
+            raise ValueError("Invalid delegation policy")
+        self._environment["E2E_WORKFLOW_DELEGATION"] = (
+            "true" if architecture == "adaptive" else "false"
+        )
         model = os.environ["GALADRIL_DRAFT_MODEL"]
         if not re.fullmatch(r"gpt-[a-z0-9.-]{1,60}", model):
             raise ValueError("Invalid OpenAI model")
@@ -1139,6 +1147,42 @@ class ComposeEnvironment:
             input_bytes=json.dumps(context).encode(),
             timeout_seconds=60,
         )
+
+    async def research_receipts(self) -> tuple[set[str], dict[str, str]]:
+        """Read only anonymous passage receipts and digest pairs from this disposable stack."""
+        if not isinstance(self._qualification_key, Path):
+            raise ValueError("A live private stack is required")
+        (container,) = await self.cpu_vision_container_ids(("scribe",))
+        logs = await _run(
+            ("docker", "logs", "--tail", "2000", container),
+            check=True,
+            timeout_seconds=5,
+        )
+        delivered: set[str] = set()
+        sources: dict[str, str] = {}
+        for line in logs.splitlines():
+            if len(line) > 2048 or "scribe.context." not in line:
+                continue
+            try:
+                row = _JSON.validate_json(line)
+            except ValidationError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            receipt = row.get("receipt")
+            if not isinstance(receipt, str) or not re.fullmatch(
+                "[a-f0-9]{64}", receipt
+            ):
+                continue
+            if row.get("event") == "scribe.context.delivery":
+                delivered.add(receipt)
+            elif row.get("event") == "scribe.context.authority":
+                source = row.get("source")
+                if isinstance(source, str) and re.fullmatch(
+                    "[a-f0-9]{64}", source
+                ):
+                    sources[receipt] = source
+        return delivered, sources
 
     async def inference_resources(self) -> dict[str, dict[str, str]]:
         """Report per-service Docker samples at the measurement boundary, without identifiers."""

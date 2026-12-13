@@ -4,9 +4,11 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from time import perf_counter
 
@@ -18,6 +20,23 @@ from galadril_plugins.utils.sync.envelope import attachment_bytes
 from plugins.tests.mail_fixture import LocalAccount
 
 _MANIFEST = "42789ba16bda2adaf56f5cf1672d4e80caa5b04c4915833294b8b40e45fe5776"
+
+
+def reference_day(mission: str) -> date:
+    """Parse the single operator-authored civil date without consulting the host clock."""
+    months: tuple[str, ...] = tuple(
+        "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
+    )
+    dates = list(
+        re.finditer(
+            r"(?im)^Date de référence *: *(\d{1,2}) +([a-zéû]+) +(\d{4})(?=,|$)",
+            mission,
+        )
+    )
+    if len(dates) != 1:
+        raise ValueError("Missing or conflicting reference date")
+    day, month, year = dates[0].group(1), dates[0].group(2), dates[0].group(3)
+    return date(int(year), months.index(month.lower()) + 1, int(day))
 
 
 @dataclass(frozen=True)

@@ -3,7 +3,7 @@
 import re
 from typing import TypeIs
 
-_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2}(?!\w)", re.IGNORECASE)
+_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2,3}(?!\w)", re.IGNORECASE)
 
 
 def _record(value: object) -> TypeIs[dict[str, object]]:
@@ -34,8 +34,36 @@ def _prose(value: object) -> str:
     return value.strip()
 
 
-def _discussion(result: dict[str, object]) -> str:
-    paragraphs = ["[recevabilite]", _prose(result.pop("admissibility", None))]
+def cite(value: object, labels: dict[str, str] | None) -> str:
+    """Replace only explicit, verified version keys and reject unbound citations."""
+    text = _prose(value)
+    if labels is None:
+        return text
+
+    def expand(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in labels:
+            raise ValueError("Unknown official reference")
+        return "(" + labels[key] + ")"
+
+    printed, count = re.subn(
+        r"\[\[((?:LEGIARTI|CETATEXT|JURITEXT)\d{12})\]\]", expand, text
+    )
+    if not count or any(
+        tag in printed
+        for tag in ("[[", "]]", "LEGIARTI", "CETATEXT", "JURITEXT")
+    ):
+        raise ValueError("Incomplete legal basis")
+    return printed
+
+
+def _discussion(
+    result: dict[str, object], labels: dict[str, str] | None
+) -> str:
+    paragraphs = [
+        "[recevabilite]",
+        cite(result.pop("admissibility", None), labels),
+    ]
     for key, label in (("external", "externe"), ("internal", "interne")):
         grounds = result.pop(key, None)
         if not _array(grounds):
@@ -54,7 +82,9 @@ def _discussion(result: dict[str, object]) -> str:
                 or len(heading) > 180
             ):
                 raise ValueError("Invalid ground heading")
-            paragraphs.extend(("[moyen]" + heading, _prose(point["body"])))
+            paragraphs.extend(
+                ("[moyen]" + heading, cite(point["body"], labels))
+            )
     if len(paragraphs) == 2:
         raise ValueError("Missing supported ground")
     ancillary = result.pop("ancillary", None)
@@ -62,7 +92,7 @@ def _discussion(result: dict[str, object]) -> str:
     if isinstance(ancillary, str) and _REFERENCE.search(ancillary):
         result["review_note"] = ancillary
     elif ancillary != "":
-        paragraphs.extend(("[accessoires]", _prose(ancillary)))
+        paragraphs.extend(("[accessoires]", cite(ancillary, labels)))
     return "\n\n".join(paragraphs)
 
 
@@ -121,9 +151,10 @@ def _filing(
     owner: dict[str, str],
     titles: dict[str, str],
     documents: tuple[str, ...],
+    labels: dict[str, str] | None,
 ) -> dict[str, object]:
     """Freeze the supplied parties and derive the plan and inventory from cited sources."""
-    if set(owner) != {
+    if set(owner) | {"seat"} != {
         "claimant",
         "respondent",
         "court",
@@ -134,7 +165,8 @@ def _filing(
     } or set(titles) != set(documents):
         raise ValueError("Unexpected owner metadata")
     if (
-        owner.keys() | {"discussion", "exhibits", "title", "review_note"}
+        owner.keys()
+        | {"seat", "discussion", "exhibits", "title", "review_note"}
     ) & proposal.keys():
         raise ValueError("Writer cannot change filing metadata")
     result = {**proposal, **owner}
@@ -143,7 +175,7 @@ def _filing(
         raise ValueError("Invalid contested act")
     result["title"] = "Annulation " + act
     result["contested"] = act
-    result["discussion"] = _discussion(result)
+    result["discussion"] = _discussion(result, labels)
     result["relief"] = _conclusions(result.get("relief"))
     aliases = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
     used: dict[str, str] = {}
@@ -172,8 +204,10 @@ def resolve(
     mail: tuple[str, ...],
     documents: tuple[str, ...],
     *,
+    additional: tuple[str, ...] = (),
     owner: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
+    labels: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Bind short citations to ordered, pre-generation lexical results."""
     if not _record(value) or "ranking" in value or not 1 <= len(mail) <= 50:
@@ -181,16 +215,18 @@ def resolve(
     if (owner is None) != (titles is None):
         raise ValueError("Incomplete filing context")
     if owner is not None and titles is not None:
-        value = _filing(value, owner, titles, documents)
+        value = _filing(value, owner, titles, documents, labels)
     result = dict(value)
     result["ranking"] = list(mail)
-    messages = {f"M{i:02}": key for i, key in enumerate(mail, 1)}
+    consulted = mail + additional
+    messages = {f"M{i:02}": key for i, key in enumerate(consulted, 1)}
     exhibits = {f"D{i:02}": key for i, key in enumerate(documents, 1)}
     if (
-        len(documents) > 12
-        or len(set(mail)) != len(mail)
+        len(documents) > 120
+        or len(consulted) > 120
+        or len(set(consulted)) != len(consulted)
         or len(set(documents)) != len(documents)
-        or set(mail).intersection(documents)
+        or set(consulted).intersection(documents)
     ):
         raise ValueError("Ambiguous evidence scope")
     citations = {**messages, **exhibits}

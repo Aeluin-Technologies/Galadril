@@ -13,11 +13,15 @@ from business_documents import private_batches
 from business_retrieval import (
     MailIndex,
     complete_index,
+    followup_mail,
     original_text,
     select_passages,
 )
 from clients import GatewayClient, GraphQLOperationError
 from evidence_budget import EvidenceBudget
+from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+    Inquiry,
+)
 from galadril_plugins.utils.sync.envelope import attachment_bytes
 from gateway_scenario import GatewayScenario
 from gateway_scenario import require_nonempty_string_field as string
@@ -37,6 +41,24 @@ class Library:
     selected_documents: tuple[str, ...]
     projection_count: int
     titles: dict[str, str] = field(default_factory=dict)
+    receipts: dict[str, str] = field(default_factory=dict, repr=False)
+    writing_project: str = ""
+    initial: tuple[str, ...] = ()
+    all_titles: dict[str, str] = field(default_factory=dict, repr=False)
+
+    def delivered(self, observed: set[str]) -> set[str]:
+        """Recover aliases only from the random markers minted for this project."""
+        return {self.receipts[key] for key in observed if key in self.receipts}
+
+    def aliases(self) -> dict[str, str]:
+        """Resolve session-local aliases to authorized original files."""
+        return {
+            **{f"M{i:02}": file for i, file in enumerate(self.mail, 1)},
+            **{
+                f"D{i:02}": self.files[key]
+                for i, key in enumerate(self.selected_documents, 1)
+            },
+        }
 
 
 def _title(name: str) -> str:
@@ -56,18 +78,58 @@ async def ingest(
     mission: str,
     project: str,
     legal_project: str,
+    *,
+    supplemental: tuple[str, ...] = (),
+    previous: Library | None = None,
 ) -> Library:
     """Publish original bytes unchanged and charge every mail projection before upload."""
-    budget = EvidenceBudget()
-    admitted = index.search(
-        mission, budget, attachments=True, threads=True, limit=50
+    if previous is not None and (
+        previous.project != project
+        or previous.writing_project != legal_project
+        or not supplemental
+    ):
+        raise ValueError("Changed search scope or missing follow-up")
+    budget = previous.budget if previous else EvidenceBudget()
+    prior = tuple(previous.mail.values()) if previous else ()
+    files = previous.files.copy() if previous else {}
+    mail = previous.mail.copy() if previous else {}
+    permitted = (
+        {key: set(rows) for key, rows in previous.permitted.items()}
+        if previous
+        else {}
     )
-    files: dict[str, str] = {}
-    mail: dict[str, str] = {}
-    permitted: dict[str, set[str]] = {}
-    inputs: list[str] = []
-    titles: dict[str, str] = {}
-
+    inputs = list(previous.input_files) if previous else []
+    titles = previous.all_titles.copy() if previous else {}
+    if previous:
+        matches = select_passages(
+            {
+                key: [unit.text for unit in parts]
+                for key, parts in index.documents.units.items()
+            },
+            "",
+            supplemental=supplemental,
+        )
+        owners: dict[str, str] = {}
+        for key, row in index.messages.items():
+            for digest in row.digests:
+                if digest not in files and digest in matches:
+                    owners.setdefault(digest, key)
+        questions = [
+            key
+            for question in supplemental
+            for key in index.rank(
+                question, attachments=True, threads=True, limit=6
+            )
+        ]
+        admitted = prior + tuple(
+            key
+            for key in budget.admit([*owners.values(), *questions])
+            if key not in prior
+        )
+    else:
+        admitted = index.search(
+            mission, budget, attachments=True, threads=True, limit=50
+        )
     probes: set[tuple[str, str]] = set()
     projections: list[bytes] = []
     projected: set[str] = set()
@@ -90,6 +152,8 @@ async def ingest(
 
     for name, data in documents.items():
         digest = hashlib.sha256(data).hexdigest()
+        if digest in files:
+            continue
         file = await put(
             name,
             data,
@@ -98,7 +162,7 @@ async def ingest(
         files[digest] = file
         titles[digest] = _title(name)
         inputs.append(file)
-    for key in admitted:
+    for key in admitted[len(prior) :]:
         evidence = index.messages[key]
         message = evidence.message
         for part in message.attachments:
@@ -133,17 +197,34 @@ async def ingest(
             key: [unit.text for unit in index.documents.units[key]]
             for key in files
         },
-        mission,
+        "" if previous else mission,
+        supplemental=supplemental,
     )
+    receipts = previous.receipts.copy() if previous else {}
+    if previous:
+        selected = {
+            **{key: [] for key in previous.selected_documents},
+            **selected,
+        }
+        if len(selected) > 120:
+            raise ValueError("Too many distinct passages for this trial")
+
+    def marker(alias: str) -> str:
+        value = "trace" + uuid4().hex
+        receipts[hashlib.sha256(value.encode()).hexdigest()] = alias
+        return value
+
     aliases = {key: f"D{i:02}" for i, key in enumerate(selected, 1)}
-    for number, key in enumerate(admitted, 1):
+    for number, key in enumerate(admitted[len(prior) :], 1 + len(prior)):
         row = index.messages[key]
         projections.append(
             json.dumps(
                 {
                     "id": f"M{number:02}",
+                    "receipt": marker(f"M{number:02}"),
                     "date": row.message.date,
                     "subject": row.message.subject[:200],
+                    "batch": "complément" if previous else "initial",
                     "text": original_text(row.message.body)[:800],
                     "attachments": [
                         aliases[v] for v in row.digests if v in aliases
@@ -152,12 +233,39 @@ async def ingest(
                 ensure_ascii=False,
             ).encode()
         )
+    if previous:
+        passages = followup_mail(
+            {
+                key: original_text(index.messages[key].message.body)
+                for key in admitted
+            },
+            supplemental,
+        )
+        for number, key in enumerate(admitted, 1):
+            for excerpt in passages.get(key, []):
+                row = index.messages[key]
+                if excerpt in original_text(row.message.body)[:800]:
+                    continue
+                projections.append(
+                    json.dumps(
+                        {
+                            "id": f"M{number:02}",
+                            "date": row.message.date,
+                            "batch": "complément",
+                            "text": excerpt,
+                            "receipt": marker(f"M{number:02}"),
+                        },
+                        ensure_ascii=False,
+                    ).encode()
+                )
     for key, spans in selected.items():
         for text in spans:
             projections.append(
                 json.dumps(
                     {
                         "digest": aliases[key],
+                        "batch": "complément" if previous else "initial",
+                        "receipt": marker(aliases[key]),
                         "text": text,
                     },
                     ensure_ascii=False,
@@ -195,8 +303,47 @@ async def ingest(
         permitted,
         tuple(inputs),
         tuple(selected),
-        len(projected),
+        len(projected) + (previous.projection_count if previous else 0),
         {key: titles[key] for key in selected},
+        receipts,
+        legal_project,
+        previous.initial if previous else admitted,
+        titles,
+    )
+
+
+async def index_working_note(
+    scenario: GatewayScenario, project: str, inquiry: Inquiry
+) -> None:
+    """Reindex only the assistant's scoped analysis through the same private worker."""
+    rows = (
+        json.dumps(
+            {
+                "kind": "instruction préparatoire",
+                "finding": issue.model_dump(mode="json"),
+            },
+            ensure_ascii=False,
+        ).encode()
+        for issue in inquiry.issues
+    )
+    identifiers: set[str] = set()
+    for data in private_batches(rows):
+        record = await upload_pengolo_file(
+            scenario.gateway,
+            content=data,
+            name=hashlib.sha256(data).hexdigest() + ".txt",
+            mime="text/plain",
+            project=project,
+        )
+        if record.get("projectId") != project:
+            raise ValueError("Changed writing scope")
+        identifiers.add(string(record, "id"))
+    await indexed(
+        scenario.gateway,
+        scenario.uploader_token,
+        project,
+        identifiers,
+        private=True,
     )
 
 

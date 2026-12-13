@@ -31,6 +31,11 @@ class EvidenceBudget:
         self.returned += len(admitted)
         return tuple(admitted)
 
+    def require_admitted(self, references: Sequence[str]) -> None:
+        """Refuse references outside this open trial even when issued after initial ranking."""
+        if self._sealed or not self._seen.issuperset(references):
+            raise ValueError("Unmetered reference")
+
     def select(self, ranking: Sequence[str]) -> tuple[str, ...]:
         """Reject guesses, duplicate padding and overflow before closing the trace."""
         if (

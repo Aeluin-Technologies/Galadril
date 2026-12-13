@@ -154,14 +154,16 @@ queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
 It is a failure boundary, not a measured runtime guarantee. Scribe has up to
 12 model requests per generation and 240 seconds. The metered drafting
-overlay permits 500,000 cumulative tokens for research, including repeated
-instructions and tool responses. The title lookup retains its 90,000 token
+overlay reserves 250,000 tokens for analysis and another 250,000 for writing
+and verification, including repeated instructions and tool responses. All
+workers compete for reservations within their current generation. Unused
+capacity returns to that generation. Neither phase can borrow from the other. The title lookup retains its 90,000 token
 chat ceiling. Scribe forecasts the next request, reserves a closing
 turn, then checks provider usage after each response. Estimates can differ
 from billed usage. Do not waive a provider-side overshoot. Neither ceiling changes the number
 of messages or document excerpts exposed to the writer. The test records
 the original mission digest separately from the format and tool protocol.
-A second, isolated title lookup has a 60-second polling limit. The attempt
+A separate, isolated title lookup has a 60-second polling limit. The attempt
 after revocation must fail before inference. Usage and cost come from
 Scribe's cumulative activity records. Unknown charges remain null.
 
@@ -170,7 +172,7 @@ line lists estimated instruction, Skill, tool, history, evidence and media
 tokens, the calibrated forecast including headroom, cumulative cache reads,
 reserved tokens, output allowance and a final-turn flag. Each `ctx totals`
 line reports actual input, output, cached input and elapsed milliseconds.
-Treat the second chat as a separate generation. Cached input is a subset
+Keep the analysis, drafting and title lookup counters separate. Cached input is a subset
 of input. Never sum cumulative snapshots. The attribution measures visible
 payloads before provider framing. Specialist missions count as Skill text.
 Use the same model, effort, mission, protocol, retrieval settings and limits
@@ -188,7 +190,10 @@ credit. Its score includes half the indirect score and at most half the
 best original score of another message in its thread. This is a single
 pass, so repeated replies cannot recursively amplify one another.
 The budget counts all admitted messages, including those never returned
-to the model. The same 50-message limit applies to both selection paths.
+to the model. Freeze the first 50 results for scoring. Later questions can
+search all authorized messages and original attachments. Meter at most 120
+distinct disclosed messages across all requests. New identifiers are appended
+after the initial ranking. The judge rejects changes to that ranking.
 The ownership project retains originals and separate mail records. Integrity
 and replay probes run once per project and MIME type, plus the foreign marker.
 Every upload still uses signed staging, checksums and commit verification.
@@ -197,7 +202,10 @@ The isolated writing project contains a maximum of 200 subject characters
 and 800 body characters per selected message, its date and short references.
 It excludes sender and recipient fields, message identifiers and thread IDs.
 BM25 selects at most two matching spans of 1,200 characters per document,
-up to twelve documents. Only this project exposes pseudonymized text through
+up to twelve documents for the initial window. On follow-up, interleave the
+questions across the full index. Project up to 24 matching originals per
+window and check matching mail passages beyond the initial prefix, including
+previously seen messages. Only this project exposes pseudonymized text through
 document_search. No raw file tool is available in this context. Each published
 private batch must carry the pseudonymization receipt. The GLiNER worker
 runs locally on the executor. Indexing has no inference provider, embedding
@@ -225,12 +233,13 @@ independent evaluator. Never complete or repair a partial generation by hand.
 
 ### Case and document ownership
 
-The operator supplies the synthetic court and the two parties. The harness
+The court and two parties are operator-confirmed test inputs. Court selection
+is not independently scored. The simulated day comes from the pinned input
+manifest's mission. An ambiguous date fails before inference. The harness
 opens the Case and Proceeding, links the Court, parties, capacities and
 appearances and reads those exact revisions again before saving the filing.
 The case label describes the exercise. The subject prefixes the designation of
-the contested act with the requested remedy. The operator supplies fictional
-addresses and representatives. The Party and Appearance records hold the
+the contested act with the requested remedy. The trial omits the unsupported municipal street address. The owner provides the representatives. The Party and Appearance records hold the
 public seat, capacity and representative. The vault fixture supplies the
 claimant's raw address at binding time. The owner selects the party kinds
 and confirms the place of signature. An omitted place produces the date alone.
@@ -265,7 +274,7 @@ the requested discussion headings, evidence callouts and continuous pagination.
 It renders before the isolated title lookup so a late failure leaves a
 diagnostic PDF. Only a complete sealed journey is eligible for grading.
 
-Keep the lexical results frozen. M01 and D01 denote the first admitted
+Keep the initial ranking frozen. M01 and D01 denote the first admitted
 message and document. Both the solver and offline evaluator resolve the
 same short references using the ordered receipt. The writer cannot reorder
 results, add evidence or choose raw source IDs. GOL creation resolves document
@@ -275,6 +284,32 @@ admits the Legal compartment for extraction only and excludes Mailbox.
 The test revokes grants and checks that a second request is refused.
 The compiler uses a synthetic late-binding authority for signature and
 address fields. The native worker and TeX isolation are real.
+
+## Knowledge and delegation
+
+Run a fresh isolated stack for each architecture with
+`--test_env=GALADRIL_RESEARCH_ARCHITECTURE=single` or
+`--test_env=GALADRIL_RESEARCH_ARCHITECTURE=adaptive`. The latter enables
+delegation without requiring it. Record actual worker phases. Do not compare
+a run without delegation as evidence of multiple agents. Match the provider,
+model, date, limits, mission, schema and protocol hashes. No oracle, grading
+outputs, conversation history or previous answers are mounted.
+
+The inquiry links positions to conditions, contrary documents and open
+questions via CaseFacts and to versioned ResearchNote records via CaseResearch.
+Recheck saved revisions before reusing the analysis. Only the assistant's
+bounded propositions are reindexed under private processing. No private GOL
+record is copied into a prompt. The model consults the original evidence by
+asking for another scoped search.
+
+Indices count distinct messages and extracted originals. Retrieved counts
+cover authorized projection candidates. A transmitted source needs a random
+marker inside an actual search hit in a completed provider request. This is
+a lower bound on transmission, never a claim about comprehension. Exploited
+sources are the union of provenance links from propositions, grounds and
+events. Count filed exhibits separately. Authority receipts bind a successful
+official lookup and the stated validity interval. They do not prove the
+material applicability of the holding or the accuracy of paraphrased prose.
 
 ## Separate evaluation
 

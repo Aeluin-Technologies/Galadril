@@ -20,6 +20,84 @@ def sample(uid: int) -> bytes:
 
 
 class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
+    def test_supplementary_queries_preserve_primary_and_find_distinct_records(
+        self,
+    ) -> None:
+        from business_retrieval import select_passages
+
+        units = {str(i): ["permis accordé"] for i in range(15)}
+        units.update(
+            registry=["délégation de pouvoirs"], other=["compte bancaire"]
+        )
+        primary = select_passages(units, "permis")
+        selected = select_passages(
+            units, "permis", supplemental=("délégation",)
+        )
+        self.assertIn("registry", selected)
+        self.assertNotIn("other", selected)
+        self.assertTrue(primary.keys() <= selected.keys())
+        self.assertEqual(len(selected), 13)
+
+    def test_later_mail_is_citable_without_changing_the_frozen_ranking(
+        self,
+    ) -> None:
+        from business_references import resolve
+
+        first, later = "e" * 64, "f" * 64
+        proposal = {
+            "events": [{"sources": ["M02"]}],
+            "grounds": [],
+            "exhibits": [],
+        }
+        result = resolve(proposal, (first,), (), additional=(later,))
+        self.assertEqual(result["ranking"], [first])
+        self.assertEqual(result["events"], [{"sources": [later]}])
+        with self.assertRaises(ValueError):
+            resolve(proposal, (first,), (), additional=(first,))
+
+    def test_each_submission_section_must_bind_its_official_sources(
+        self,
+    ) -> None:
+        from business_references import cite
+
+        labels = {"LEGIARTI000000000123": "Article 12 du code fictif"}
+        self.assertEqual(
+            cite("La condition est remplie [[LEGIARTI000000000123]].", labels),
+            "La condition est remplie (Article 12 du code fictif).",
+        )
+        for value in (
+            "Aucune référence.",
+            "Faute [[LEGIARTI000000000333]].",
+            "[[LEGIARTI000000000123]] [[FAUX]]",
+        ):
+            with self.assertRaises(ValueError):
+                cite(value, labels)
+
+    def test_follow_up_can_retrieve_the_end_of_an_already_seen_message(
+        self,
+    ) -> None:
+        from business_retrieval import followup_mail
+
+        units = {
+            "seen": "entête " * 400 + "constat contradictoire du laboratoire",
+            "other": "chronologie",
+        }
+        passages = followup_mail(units, ("laboratoire",))
+        self.assertIn("laboratoire", passages["seen"][0])
+        self.assertNotIn("other", passages)
+        self.assertLessEqual(len(passages["seen"][0]), 800)
+
+    def test_simulation_clock_is_explicit_and_unambiguous(self) -> None:
+        from datetime import date
+
+        from valdorne_inputs import reference_day
+
+        line = "Date de référence : 29 février 2024, 17 h (Europe/Paris)."
+        self.assertEqual(reference_day(line), date(2024, 2, 29))
+        for value in ("", line + "\n" + line, line.replace("2024", "2025")):
+            with self.assertRaises(ValueError):
+                reference_day(value)
+
     async def test_paged_sync_sent_replay_and_cross_tenant_denial(self) -> None:
         with TemporaryDirectory() as work:
             alice = LocalAccount(

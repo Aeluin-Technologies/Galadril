@@ -178,8 +178,15 @@ def sealed(folder: Path) -> dict[str, object]:
     if (
         resolve(
             _load(body),
-            _keys(search["admitted"]),
+            _keys(search["admitted"])[:50],
             _keys(search["selected_documents"]),
+            additional=_keys(search["admitted"])[50:],
+            labels={
+                key: _text(value)
+                for key, value in _record(search["official_labels"]).items()
+            }
+            if "official_labels" in search
+            else None,
             owner={
                 key: _text(value)
                 for key, value in _record(search["owner"]).items()
@@ -197,6 +204,12 @@ def sealed(folder: Path) -> dict[str, object]:
     ):
         raise ValueError("Altered submission")
     return data
+
+
+def _rows_of_ids(value: object) -> tuple[str, ...]:
+    if not _array(value):
+        raise ValueError("Missing GOL target")
+    return tuple(map(_text, value))
 
 
 def _verify_timeline(
@@ -222,10 +235,19 @@ def _verify_timeline(
     entries = [
         _record(row["body"]) for row in rows if row["symbol"] == "TimelineEntry"
     ]
+    assessments = {
+        identifier
+        for row in rows
+        if row["symbol"] == "CaseFacts"
+        for roles in [_record(_record(row["body"])["roles"])]
+        if roles.get("position")
+        for identifier in _rows_of_ids(roles["target"])
+    }
     facts = [
         _record(row["body"])
         for row in rows
         if row["symbol"] == "FactAssessment"
+        and row.get("id") not in assessments
     ]
     if not events:
         raise ValueError("Missing timeline")
@@ -253,18 +275,18 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
     data = sealed(folder)
     search = _record(data["search.json"])
     admitted = set(_keys(search["admitted"]))
-    if len(admitted) > 50 or len(admitted) != search["consulted"]:
+    if len(admitted) > 120 or len(admitted) != search["consulted"]:
         raise ValueError("Unmetered retrieval")
     submission = _record(data["submission.json"])
     ranking = _keys(submission["ranking"])
-    if not ranking or not admitted.issuperset(ranking):
+    if not ranking or len(ranking) > 50 or not admitted.issuperset(ranking):
         raise ValueError("Unseen evidence")
     documents = set(_keys(search["selected_documents"]))
     if not documents.issubset(
         _record(search["originals"])
     ) or documents.intersection(admitted):
         raise ValueError("Invalid document provenance")
-    authorized = set(ranking) | documents
+    authorized = admitted | documents
     matches = total = document_count = 0
     events = _rows(submission["events"])
     _verify_timeline(data, search, events)

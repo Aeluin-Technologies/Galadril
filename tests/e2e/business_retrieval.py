@@ -105,9 +105,12 @@ def lexical_query(query: str) -> str:
 
 
 def select_passages(
-    units: dict[str, list[str]], query: str
+    units: dict[str, list[str]],
+    query: str,
+    *,
+    supplemental: tuple[str, ...] = (),
 ) -> dict[str, list[str]]:
-    """Limit disclosure to matching spans from at most twelve approved documents."""
+    """Keep the leading twelve, then interleave independent questions within a second twelve."""
     candidates: dict[str, tuple[str, str]] = {}
     for digest, parts in units.items():
         for text in parts:
@@ -117,6 +120,8 @@ def select_passages(
                     candidates[str(len(candidates))] = (digest, span)
     texts = {key: normalize(text) for key, (_, text) in candidates.items()}
     ranked = bm25_rank(texts, lexical_query(query))
+    if len(supplemental) > 12:
+        raise ValueError("Too many research questions")
     selected: dict[str, list[str]] = {}
     for key in ranked:
         digest, text = candidates[key]
@@ -125,7 +130,34 @@ def select_passages(
         spans = selected.setdefault(digest, [])
         if len(spans) < 2 and text not in spans:
             spans.append(text)
+    queues = [
+        bm25_rank(texts, lexical_query(question)) for question in supplemental
+    ]
+    for depth in range(max(map(len, queues), default=0)):
+        for queue in queues:
+            if depth >= len(queue):
+                continue
+            digest, text = candidates[queue[depth]]
+            if digest not in selected and len(selected) >= 24:
+                continue
+            spans = selected.setdefault(digest, [])
+            if len(spans) < 2 and text not in spans:
+                spans.append(text)
     return selected
+
+
+def followup_mail(
+    messages: dict[str, str], questions: tuple[str, ...]
+) -> dict[str, list[str]]:
+    """Rank overlapping body windows, including beyond a previously disclosed prefix."""
+    return select_passages(
+        {
+            key: [text[n : n + 800] for n in range(0, len(text), 704)]
+            for key, text in messages.items()
+        },
+        "",
+        supplemental=questions,
+    )
 
 
 def original_text(body: str) -> str:

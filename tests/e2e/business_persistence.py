@@ -7,6 +7,9 @@ from typing import Literal
 from business_library import Library
 from business_submission import Draft, Owner
 from galadril_plugin_sdk.instances import Instance, InstanceBody
+from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+    WorkingRecord,
+)
 from galadril_plugins.recours_contentieux_administratif.pleadings import (
     Selection,
     prepare_pleading,
@@ -141,12 +144,11 @@ async def persist(
     signed_on: date,
     *,
     opened: OpenCase | None = None,
+    research: WorkingRecord | None = None,
     signature_city: str | None = None,
 ) -> Saved:
     """Resolve each exhibit against the current actor's approved original bytes."""
-    by_key = {
-        key: file for file, key in library.mail.items() if key in answer.ranking
-    }
+    by_key = {key: file for file, key in library.mail.items()}
     cited = {
         key for row in (*answer.events, *answer.grounds) for key in row.sources
     }
@@ -160,7 +162,7 @@ async def persist(
             or (
                 library.files[key] not in library.input_files
                 and not library.permitted.get(key, set()).intersection(
-                    answer.ranking
+                    library.mail.values()
                 )
             )
         ):
@@ -178,6 +180,9 @@ async def persist(
         initial.claimant,
     )
     saved = list(initial.records)
+    if research is not None:
+        await research.recheck(app.store)
+        saved.extend(research.records)
     writer = Writer(app, saved)
     entity, link = writer.entity, writer.link
     act = await entity(
@@ -232,6 +237,31 @@ async def persist(
         party=claimant,
         target=tuple(positions),
     )
+    if research is not None:
+        cited_notes: set[str] = set()
+        for position in positions:
+            links: list[Instance] = []
+            for key, note in research.notes.items():
+                if research.labels[
+                    key
+                ] in answer.discussion and research.source_sets[
+                    key
+                ].intersection(position.body.documents):
+                    links.append(note)
+                    cited_notes.add(key)
+            if links:
+                await link(
+                    "CaseResearch",
+                    source=case,
+                    proceeding=proceeding,
+                    position=position,
+                    target=tuple(links),
+                )
+        if not cited_notes or any(
+            label in answer.discussion and key not in cited_notes
+            for key, label in research.labels.items()
+        ):
+            raise ValueError("Missing linked authority for final brief")
     facts: list[Instance] = []
     entries: list[Instance] = []
     for event in answer.events:

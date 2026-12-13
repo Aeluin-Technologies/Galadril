@@ -109,8 +109,10 @@ def model_output(
     mail: tuple[str, ...] = (),
     documents: tuple[str, ...] = (),
     *,
+    additional: tuple[str, ...] = (),
     owner: Owner | None = None,
     titles: dict[str, str] | None = None,
+    labels: dict[str, str] | None = None,
 ) -> Draft:
     """Parse only the assistant's final answer and report no model content on failure."""
     payload = text.strip()
@@ -124,8 +126,10 @@ def model_output(
                     value,
                     mail,
                     documents,
+                    additional=additional,
                     owner=owner.fields() if owner else None,
                     titles=titles,
+                    labels=labels,
                 )
             )
         )
@@ -138,13 +142,15 @@ def close_trial(
     answer: Submission,
     *,
     documents: tuple[str, ...] = (),
+    additional: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     """Seal after checking membership of all sources and chronological ordering."""
-    selected = set(answer.ranking)
+    budget.require_admitted(additional)
+    selected = set(answer.ranking) | set(additional)
     if (
         selected.intersection(documents)
         or len(set(documents)) != len(documents)
-        or len(documents) > 12
+        or len(documents) > 120
     ):
         raise ValueError("Invalid source selection")
     selected.update(documents)
