@@ -12,13 +12,16 @@ export interface FixtureRelease {
 }
 
 const capabilityId = "utils.input.email";
-const version = "1.0.0";
+
 const revision = "3ff07a7e-1626-41cd-a932-99e428702c60";
 
 /** Discover the descriptor shipped in the Utils manifest. */
 export const utilsExtension = async (): Promise<FixtureRelease> => {
   const manifest = await readFile("utils-manifest.json", "utf8");
   const manifestData: unknown = JSON.parse(manifest);
+  const version = record(manifestData).version;
+  if (typeof version !== "string")
+    throw new Error("Missing packaged release version");
   const frontend = record(record(record(manifestData).frontend)[capabilityId]);
   expect(frontend).toMatchObject({
     version: 1,

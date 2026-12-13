@@ -107,12 +107,31 @@ export interface BusinessContext {
   relations: string[];
   documents: boolean;
   maxNodes: number;
+  vault: VaultSlot[];
+  modelFields?: Record<string, string[]>;
+  documentImports?: {
+    capabilityId: string;
+    version: string;
+    symbol: string;
+    target: string;
+    sourceDigestField?: string;
+  }[];
+}
+
+/** Only a host-owned form may use this metadata to enroll a value. */
+export interface VaultSlot {
+  slot: string;
+  kind: string;
+  purposes: string[];
+  retentionDays: number;
 }
 
 export interface ExtensionRelease {
   capabilityId: string;
   version: string;
   revision: string;
+  installationId: string;
+  installationVersion: string;
   frontend: {
     version: 1;
     entries: ExtensionEntry[];
@@ -674,10 +693,11 @@ function validateEntries(entries: readonly ExtensionEntry[]): boolean {
   );
 }
 
-const vaultSlot = (raw: unknown): string | undefined => {
+const vaultSlot = (raw: unknown): VaultSlot | undefined => {
   const request = closed(raw, ["slot", "kind", "purposes", "retention_days"]);
   if (
     !request ||
+    typeof request.kind !== "string" ||
     !member(["secret", "credential", "private", "restricted"], request.kind)
   )
     return;
@@ -713,7 +733,23 @@ const vaultSlot = (raw: unknown): string | undefined => {
     days > 365
   )
     return;
-  return parseIdentifier(request.slot);
+  const slot = parseIdentifier(request.slot);
+  return slot
+    ? { slot, kind: request.kind, purposes, retentionDays: days }
+    : undefined;
+};
+
+/** Mirror Registry's forbidden identifiers before offering fields for disclosure. */
+const isPublicField = (field: string, vault: VaultSlot[]) => {
+  const name = field.toLowerCase();
+  const normalized = name.replaceAll("_", "");
+  return (
+    !vault.some(({ slot }) => slot.toLowerCase() === name) &&
+    !/actor|tenant|owner|workspace|installation|principal|credential|token|password|passphrase|secret|vault|apikey|privatekey/.test(
+      normalized,
+    ) &&
+    !["id", "userid", "documentid", "fileid"].includes(normalized)
+  );
 };
 
 const contextSymbol = (value: unknown) =>
@@ -728,9 +764,12 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
     "documents",
     "max_nodes",
     "vault",
+    "document_imports",
+    "model_fields",
   ]);
   if (!context || context.version !== 1) return;
   const { ontology_id: ontologyId, documents, max_nodes: maxNodes } = context;
+  const vault = optionalList(context.vault, 32, vaultSlot, ({ slot }) => slot);
   const roots = mapList(context.roots, 64, contextSymbol, (name) => name);
   const relations = optionalList(
     context.relations,
@@ -748,10 +787,69 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
     !Number.isInteger(maxNodes) ||
     maxNodes < 1 ||
     maxNodes > 64 ||
-    !optionalList(context.vault, 32, vaultSlot, (slot) => slot)
+    !vault
   )
     return;
-  return { ontologyId, roots, relations, documents, maxNodes };
+  const imports = optionalList(
+    context.document_imports,
+    16,
+    (raw) => {
+      const binding = closed(raw, [
+        "capability_id",
+        "version",
+        "symbol",
+        "target",
+        "source_digest_field",
+      ]);
+      if (
+        !binding ||
+        !documents ||
+        !matches(binding.capability_id, 128, capability) ||
+        !matches(binding.version, 64, /^[a-zA-Z0-9._+-]+$/)
+      )
+        return;
+      const symbol = contextSymbol(binding.symbol);
+      const target = contextSymbol(binding.target);
+      const sourceDigestField = contextSymbol(binding.source_digest_field);
+      if (binding.source_digest_field != null && !sourceDigestField) return;
+      if (!symbol || !target || !roots.includes(target)) return;
+      return {
+        capabilityId: binding.capability_id,
+        version: binding.version,
+        symbol,
+        target,
+        ...(sourceDigestField ? { sourceDigestField } : {}),
+      };
+    },
+    ({ capabilityId, version, symbol, target }) =>
+      JSON.stringify([capabilityId, version, symbol, target]),
+  );
+  if (!imports) return;
+  const declarations = closed(
+    context.model_fields === undefined ? {} : context.model_fields,
+    roots,
+  );
+  if (!declarations) return;
+  const approved: [string, string[]][] = [];
+  for (const [name, fields] of Object.entries(declarations)) {
+    const labels = mapList(fields, 16, contextSymbol, (label) => label);
+    if (
+      !labels?.length ||
+      !labels.every((label) => isPublicField(label, vault))
+    )
+      return;
+    approved.push([name, labels]);
+  }
+  return {
+    ontologyId,
+    roots,
+    relations,
+    documents,
+    maxNodes,
+    vault,
+    ...(approved.length ? { modelFields: Object.fromEntries(approved) } : {}),
+    ...(imports.length ? { documentImports: imports } : {}),
+  };
 };
 
 const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
@@ -759,10 +857,19 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     "capabilityId",
     "version",
     "revision",
+    "installationId",
+    "installationVersion",
     "frontend",
   ]);
   if (!release) return undefined;
-  const { capabilityId, version, revision, frontend } = release;
+  const {
+    capabilityId,
+    version,
+    revision,
+    frontend,
+    installationId,
+    installationVersion,
+  } = release;
   const contract = closed(frontend, [
     "version",
     "permission",
@@ -784,7 +891,10 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     !actions ||
     !matches(capabilityId, 128, capability) ||
     !matches(version, 64, /^[a-zA-Z0-9._+-]+$/) ||
-    !matches(revision, 36, revisionId)
+    !matches(revision, 36, revisionId) ||
+    ((installationId !== undefined || installationVersion !== undefined) &&
+      (!matches(installationId, 36, revisionId) ||
+        !matches(installationVersion, 64, /^[a-zA-Z0-9._+-]+$/)))
   )
     return undefined;
   const entries = mapList(
@@ -808,7 +918,14 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     actions,
     permission,
   } satisfies ExtensionRelease["frontend"];
-  return { capabilityId, version, revision, frontend: normalized };
+  return {
+    capabilityId,
+    version,
+    revision,
+    installationId: installationId ?? revision,
+    installationVersion: installationVersion ?? version,
+    frontend: normalized,
+  };
 };
 
 /** Decode the JSON scalar. Ambiguous identities and invalid releases stay hidden. */

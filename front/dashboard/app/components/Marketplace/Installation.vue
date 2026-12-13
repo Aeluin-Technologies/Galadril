@@ -20,7 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   save: [parameters: InstallationParameters];
-  confirm: [parameters: InstallationParameters];
+  confirm: [parameters: InstallationParameters, resume: boolean];
 }>();
 const { t } = useI18n();
 const installation = computed(() => props.release.marketplace.installation);
@@ -34,6 +34,14 @@ const formId = useId();
 const heading = ref<HTMLElement>();
 const reviewing = ref(false);
 const approved = ref(false);
+const recovery = ref("");
+const recoverable = computed(
+  () =>
+    props.release.state === "disabled" &&
+    !!props.release.installationId &&
+    !props.replacing,
+);
+const ready = computed(() => !recoverable.value || !!recovery.value);
 const attempted = ref<"none" | "save" | "review">("none");
 const startingValues: InstallationParameters = {};
 for (const { id } of inputs.value) {
@@ -176,11 +184,12 @@ const confirm = () => {
     !allowed.value ||
     !reviewing.value ||
     !approved.value ||
+    !ready.value ||
     !valid.value ||
     !dependenciesReady.value
   )
     return;
-  emit("confirm", { ...review.value.parameters });
+  emit("confirm", { ...review.value.parameters }, recovery.value === "resume");
 };
 
 const display = (value: InstallationParameters[string] | undefined) =>
@@ -477,6 +486,11 @@ const submitLabel = computed(() =>
         <UiAlert v-if="!dependenciesReady" tone="warning">
           {{ $t("marketplace.draft.dependenciesRequired") }}
         </UiAlert>
+        <MarketplaceRecovery
+          v-if="recoverable"
+          v-model="recovery"
+          :pending="pending"
+        />
         <UiCheckbox
           v-model="approved"
           :label="$t('marketplace.draft.consent')"
@@ -512,7 +526,9 @@ const submitLabel = computed(() =>
       </UiButton>
       <UiButton
         v-if="reviewing"
-        :disabled="!approved || !valid || !dependenciesReady || !allowed"
+        :disabled="
+          !ready || !approved || !valid || !dependenciesReady || !allowed
+        "
         :loading="pending"
         @click="confirm"
       >

@@ -5,13 +5,22 @@ import type {
   InstanceRow,
   LinkedRecord,
 } from "~/utils/plugin-instances";
-defineProps<{
+import { orderPage } from "~/utils/plugin-instances";
+
+const props = defineProps<{
   schema: InstanceSchema;
   rows: InstanceRow[];
   linked: LinkedRecord[];
   pending: boolean;
   documents: boolean;
 }>();
+const { t } = useI18n();
+const sortField = ref("");
+const orderOptions = computed(() => [
+  { label: t("instances.record"), value: "" },
+  ...props.schema.fields.map(({ name }) => ({ label: name, value: name })),
+]);
+const ordered = computed(() => orderPage(props.rows, sortField.value));
 const emit = defineEmits<{
   edit: [row: InstanceRow];
   context: [row: InstanceRow];
@@ -20,6 +29,12 @@ const emit = defineEmits<{
 <template>
   <p v-if="!rows.length">{{ $t("extensionUi.noResults") }}</p>
   <div v-else class="studio-extension-table">
+    <UiSelect
+      v-if="rows.length > 1 && schema.fields.length"
+      v-model="sortField"
+      :label="t('instances.pageOrder')"
+      :options="orderOptions"
+    />
     <UiTable :aria-label="schema.definition.symbol">
       <thead>
         <tr>
@@ -37,7 +52,7 @@ const emit = defineEmits<{
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="row.id">
+        <tr v-for="row in ordered" :key="row.id">
           <td>
             <UiButton
               variant="ghost"
@@ -84,7 +99,18 @@ const emit = defineEmits<{
       >
         <UiBadge>{{ item.symbol }}</UiBadge
         ><bdi class="studio-extension-identity">{{ item.id }}</bdi>
+        <UiBadge>{{
+          $t("instances.version", { revision: item.revision })
+        }}</UiBadge>
         <ExtensionDocumentLinks :ids="item.documents" />
+        <dl class="studio-extension-stack studio-extension-columns w-full">
+          <div v-for="field in item.values" :key="field.name">
+            <dt class="studio-extension-label">{{ field.name }}</dt>
+            <dd class="studio-extension-value">
+              <bdi>{{ field.value }}</bdi>
+            </dd>
+          </div>
+        </dl>
       </li>
     </ul>
   </section>

@@ -308,3 +308,25 @@ test("disallowed installation inputs are rejected while available releases can o
     [],
   );
 });
+
+test("recovery requires a complete durable installation and a current revision", async () => {
+  const disabled = {
+    ...capability,
+    state: "disabled",
+    revision: crypto.randomUUID(),
+    installationId: crypto.randomUUID(),
+    installationVersion: "0.1.0",
+  };
+  const [release] = await parsePluginMarketplace([disabled]);
+  assert.equal(release?.installationId, disabled.installationId);
+  for (const change of [
+    { revision: undefined },
+    { state: "available" },
+    { installationVersion: undefined },
+    { installationId: "bad" },
+  ])
+    assert.deepEqual(
+      await parsePluginMarketplace([{ ...disabled, ...change }]),
+      [],
+    );
+});

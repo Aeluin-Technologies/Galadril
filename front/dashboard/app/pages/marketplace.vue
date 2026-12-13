@@ -158,12 +158,15 @@ const saveDraft = (initial: InstallationParameters) => {
   clearReview();
   notice.value = "saved";
 };
-const confirm = async (parameters?: InstallationParameters) => {
+const confirm = async (
+  parameters: InstallationParameters | undefined,
+  resume: boolean,
+) => {
   const request = preparation.value;
   if (!request || pending.value) return;
   const { target, editing, replacing } = request;
   const enable = editing || target.state !== "active";
-  const result = await setActive(target, enable, parameters, replacing);
+  const result = await setActive(target, enable, parameters, replacing, resume);
   if (result === "invalidated" || request !== preparation.value) return;
   clearReview();
   if (result !== "failed") drafts.delete(draftKey(target));
@@ -194,6 +197,8 @@ const currentReview = ({ target, replacing }: Review) =>
       row.capabilityId === target.capabilityId &&
       row.version === target.version &&
       row.revision === target.revision &&
+      row.installationId === target.installationId &&
+      row.installationVersion === target.installationVersion &&
       row.canManage &&
       row.state === target.state &&
       row.releaseSha256 === target.releaseSha256 &&

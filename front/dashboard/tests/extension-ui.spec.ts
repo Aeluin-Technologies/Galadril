@@ -498,6 +498,8 @@ test("approved instance page edits a pinned record and discards links after revo
   const documentId = "e".repeat(32);
   const release = {
     ...weatherExtension,
+    installationId: "66e1fe70-cdef-4574-98de-99fadd46641d",
+    installationVersion: "0.1",
     frontend: {
       version: 1,
       permission: "ingest",
@@ -513,11 +515,19 @@ test("approved instance page edits a pinned record and discards links after revo
       business_context: {
         version: 1,
         ontology_id: "fixture.weather",
+        model_fields: { Station: ["serial"] },
         roots: ["Station"],
         relations: [],
         documents: true,
         max_nodes: 12,
-        vault: [],
+        vault: [
+          {
+            slot: "station_key",
+            kind: "credential",
+            purposes: ["create", "update", "rotate"],
+            retention_days: 7,
+          },
+        ],
       },
     },
   };
@@ -533,13 +543,16 @@ test("approved instance page edits a pinned record and discards links after revo
   const schema = {
     name: "Station",
     kind: "entity",
-    properties: [{ name: "serial", type_name: "U128" }],
+    properties: [
+      { name: "serial", type_name: "U128" },
+      { name: "notes", type_name: "Option<String>" },
+    ],
     roles: [],
   };
   const instance = {
     tenant_id: "lab",
     actor_id: "reader",
-    installation_id: release.revision,
+    installation_id: release.installationId,
     workspace_id: workspaceId,
     definition,
     instance_id: "f7522106-eb73-4e16-bd50-9812ff071cce",
@@ -558,8 +571,155 @@ test("approved instance page edits a pinned record and discards links after revo
   );
   await page.route("**/graphql", (route) => {
     const input = graphQL(route.request().postDataJSON());
+    expect(JSON.stringify(input)).not.toContain("synthetic-value");
     const discovery = extensionQuery(route, input, approved ? [release] : []);
     if (discovery) return discovery;
+    if (input.query.includes("reservePluginInstance")) {
+      expectExtensionOperation(input, release);
+      expect(input.variables).toMatchObject({ workspaceId, symbol: "Station" });
+      return route.fulfill({
+        json: { data: { reservePluginInstance: provisioned } },
+      });
+    }
+    if (
+      input.query.includes("pengoloModels") &&
+      !input.query.includes("pengoloIdentity")
+    ) {
+      return route.fulfill({
+        json: {
+          data: {
+            pengoloModels: {
+              defaultModel: "fixture",
+              models: [
+                {
+                  alias: "fixture",
+                  model: "fixture",
+                  provider: "fixture",
+                  reasoningEfforts: ["medium"],
+                },
+              ],
+            },
+          },
+        },
+      });
+    }
+    if (input.query.includes("sendPengolo(")) {
+      expect(input.variables.input).toMatchObject({
+        temporary: true,
+        pluginContext: {
+          capabilityId: release.capabilityId,
+          version: release.version,
+          revision: release.revision,
+          workspaceId,
+          instanceId: instance.instance_id,
+          facts: {
+            selectedFields: ["serial"],
+            consent: true,
+            expectedRevision: 7,
+            expectedDigest: definition.sha256,
+          },
+        },
+      });
+      expect(JSON.stringify(input.variables)).not.toContain(
+        instance.body.fields.serial,
+      );
+      return route.fulfill({
+        json: {
+          data: {
+            sendPengolo: {
+              chat: { id: "a".repeat(32) },
+              generation: {
+                id: "b".repeat(32),
+                data: { chatId: "a".repeat(32) },
+              },
+            },
+          },
+        },
+      });
+    }
+    if (input.query.includes("pengoloEvents(")) {
+      return route.fulfill({
+        json: {
+          data: {
+            pengoloEvents: {
+              generationId: "b".repeat(32),
+              events: [],
+              status: "completed",
+              message: {
+                id: "response",
+                role: "assistant",
+                generationId: "b".repeat(32),
+                text: "Temporary answer",
+              },
+              chatUpdatedAt: 1,
+              chatRevision: 1,
+            },
+          },
+        },
+      });
+    }
+    if (input.query.includes("pengoloLibrary(")) {
+      return route.fulfill({
+        json: {
+          data: {
+            pengoloLibrary: {
+              items: [
+                {
+                  id: documentId,
+                  ownerId: "reader",
+                  projectId: null,
+                  data: {
+                    name: "Field notes",
+                    status: "ready",
+                    temporarySession: null,
+                  },
+                },
+              ],
+              after: null,
+            },
+          },
+        },
+      });
+    }
+    if (input.query.includes("documentSearch(")) {
+      expect(input.variables.input).toEqual({
+        query: "weather",
+        mode: "hipporag2",
+        includeEskg: true,
+        limit: 8,
+        pluginContext: {
+          capabilityId: release.capabilityId,
+          version: release.version,
+          revision: release.revision,
+          workspaceId,
+          instanceId: instance.instance_id,
+        },
+      });
+      return route.fulfill({
+        json: {
+          data: {
+            documentSearch: {
+              engine: "hipporag2",
+              warnings: [],
+              embeddingProfile: "approved",
+              hits: [
+                {
+                  file: { id: documentId },
+                  sourceId: documentId,
+                  sourceChecksum: "sha",
+                  unitId: "unit",
+                  text: "Weather observations",
+                  page: 1,
+                  start: 1,
+                  end: 21,
+                  eskgRefs: [],
+                },
+              ],
+            },
+          },
+        },
+      });
+    }
     const commit = input.query.includes("commitPluginInstance");
     if (!commit && !input.query.includes("pluginContext"))
       return route.fulfill({ json: { data: {} } });
@@ -568,6 +728,7 @@ test("approved instance page edits a pinned record and discards links after revo
     const request = parseObject(input.variables.request);
     if (commit && request.expected_revision === 0) {
       expect(request.instance_id).toBe(provisioned);
+      expect(request.body).toMatchObject({ documents: [documentId] });
       return route.fulfill({
         json: { errors: [{ extensions: { code: "INSTANCE_INVALID" } }] },
       });
@@ -578,7 +739,7 @@ test("approved instance page edits a pinned record and discards links after revo
         instance_id: instance.instance_id,
         expected_revision: 7,
         body: {
-          fields: { serial: "9007199254740994" },
+          fields: { serial: "9007199254740994", notes: "Rain\nWind" },
           documents: [documentId],
         },
       });
@@ -598,6 +759,24 @@ test("approved instance page edits a pinned record and discards links after revo
       json: { data: { pluginContext: JSON.stringify(response) } },
     });
   });
+  let creating = false;
+  await page.route("**/plugin-vault/v1", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      capability_id: release.capabilityId,
+      version: release.version,
+      installation_id: release.revision,
+      workspace_id: workspaceId,
+      resource_id: creating ? provisioned : instance.instance_id,
+      slot: "station_key",
+      command: {
+        operation: "create",
+        value: creating
+          ? JSON.stringify({ username: "reader", password: "synthetic-value" })
+          : "synthetic-value",
+      },
+    });
+    return route.fulfill({ json: { reference: provisioned, revision: 1 } });
+  });
   await page.goto(path);
   await page.getByRole("textbox", { name: "Workspace ID" }).fill(workspaceId);
   await page.getByRole("button", { name: "Load records" }).click();
@@ -612,9 +791,52 @@ test("approved instance page edits a pinned record and discards links after revo
   await expect(
     page.getByRole("heading", { name: "Related records" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Ask Pengolo" }).click();
+  await page
+    .getByRole("textbox", { name: "Question for Pengolo" })
+    .fill("Compare records");
+  const share = page.getByRole("checkbox", {
+    name: /serial.*9007199254740993/,
+  });
+  await expect(share).not.toBeChecked();
+  await share.check();
+  const send = page.getByRole("button", { name: "Send question" });
+  await expect(send).toBeDisabled();
+  await page.getByRole("checkbox", { name: /I agree to share/ }).check();
+  await send.click();
+  await expect(page.getByText("Temporary answer")).toBeVisible();
+  await expect(share).not.toBeChecked();
+  await page.getByRole("button", { name: "Search linked documents" }).click();
+  await page.getByRole("textbox", { name: "Document query" }).fill("weather");
+  await page.getByRole("button", { name: "Search with HippoRAG" }).click();
+  await expect(page.getByText("Weather observations")).toBeVisible();
+  await page.getByRole("button", { name: "Manage vault" }).click();
+  const secret = page.getByLabel("Private value");
+  await secret.fill("synthetic-value");
+  await page.getByRole("button", { name: "Store in vault" }).click();
+  await expect(page.getByText(provisioned)).toBeVisible();
+  await expect(secret).toHaveValue("");
   await page.getByRole("button", { name: "New record" }).click();
   const id = page.getByRole("textbox", { name: "Record ID" });
-  await id.fill(provisioned);
+  await page.getByRole("button", { name: "Reserve record ID" }).click();
+  await expect(id).toHaveValue(provisioned);
+  creating = true;
+  await page.getByRole("button", { name: "Manage vault" }).click();
+  await page
+    .getByRole("checkbox", { name: "Store a username and password" })
+    .check();
+  await page
+    .getByRole("textbox", { name: "Connector username" })
+    .fill("reader");
+  await secret.fill("synthetic-value");
+  await page.getByRole("button", { name: "Store in vault" }).click();
+  await expect(page.getByText(provisioned, { exact: true })).toBeVisible();
+  await expect(secret).toHaveValue("");
+  await page.getByRole("button", { name: "Choose from Library" }).click();
+  await page.getByRole("button", { name: /Field notes/ }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Linked documents" }),
+  ).toHaveValue(documentId);
   await page.getByLabel("serial", { exact: true }).fill("45");
   await page.getByRole("button", { name: "Save record" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
@@ -622,6 +844,7 @@ test("approved instance page edits a pinned record and discards links after revo
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await table.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("serial", { exact: true }).fill("9007199254740994");
+  await page.getByLabel("notes", { exact: true }).fill("Rain\nWind");
   await page.getByRole("button", { name: "Save record" }).click();
   await expect(table).toContainText("9007199254740994");
   await expect

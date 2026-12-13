@@ -4,8 +4,15 @@ const props = defineProps<{
   release: MarketplaceRelease;
   pending: boolean;
 }>();
-const emit = defineEmits<{ close: []; confirm: [] }>();
+const emit = defineEmits<{
+  close: [];
+  confirm: [parameters: undefined, resume: boolean];
+}>();
 const approved = ref(false);
+const recovery = ref("");
+const recoverable = computed(
+  () => props.release.state === "disabled" && !!props.release.installationId,
+);
 const enable = computed(() => props.release.state !== "active");
 </script>
 
@@ -110,6 +117,11 @@ const enable = computed(() => props.release.state !== "active");
             </dd>
           </div>
         </dl>
+        <MarketplaceRecovery
+          v-if="recoverable"
+          v-model="recovery"
+          :pending="pending"
+        />
         <UiCheckbox
           v-model="approved"
           :label="$t('marketplace.approve')"
@@ -124,9 +136,9 @@ const enable = computed(() => props.release.state !== "active");
       </UiButton>
       <UiButton
         :variant="enable ? 'primary' : 'danger'"
-        :disabled="enable && !approved"
+        :disabled="enable && (!approved || (recoverable && !recovery))"
         :loading="pending"
-        @click="emit('confirm')"
+        @click="emit('confirm', undefined, recovery === 'resume')"
         >{{
           $t(enable ? "marketplace.activate" : "marketplace.deactivate")
         }}</UiButton
