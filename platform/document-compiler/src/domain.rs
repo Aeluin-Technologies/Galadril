@@ -112,6 +112,12 @@ pub fn validate_tenant(value: &str) -> Result<()> {
     Ok(())
 }
 
+// Validation and rendering must agree on exact, case-sensitive project
+// extensions.
+fn asset_extension(path: &str) -> Option<&str> {
+    path.rsplit_once('.').map(|(_, extension)| extension)
+}
+
 /// Restricts asset paths to relative names inside the virtual project.
 ///
 /// # Errors
@@ -132,10 +138,8 @@ pub fn validate_path(path: &str) -> Result<()> {
             matches!(c, b'_' | b'-' | b'.' | b'/')),
         "Invalid asset alphabet"
     );
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .context("Asset requires an extension")?;
+    let extension =
+        asset_extension(path).context("Asset requires an extension")?;
     ensure!(
         matches!(
             extension,
@@ -272,7 +276,10 @@ impl Template {
             "Template cardinality exceeds limit"
         );
         validate_path(&self.entrypoint)?;
-        ensure!(self.entrypoint.ends_with(".tex"), "Entrypoint must be TeX");
+        ensure!(
+            asset_extension(&self.entrypoint) == Some("tex"),
+            "Entrypoint must be TeX"
+        );
         let mut paths = BTreeSet::new();
         let mut size = 0_usize;
         for asset in &self.assets {
@@ -472,7 +479,7 @@ impl Template {
             {
                 ProjectFile::Draft(body)
             } else if matches!(
-                asset.path.rsplit_once('.').map(|(_, e)| e),
+                asset_extension(&asset.path),
                 Some("tex" | "cls" | "sty")
             ) {
                 ProjectFile::tex(&asset.data)?

@@ -22,6 +22,34 @@ _KERNEL_TEST_EXEC_PROPERTIES = {
     "test.workload-isolation-type": "firecracker",
 }
 
+_API_CRATES = [
+    "anyhow",
+    "aws-config",
+    "aws-sdk-s3",
+    "diesel",
+    "diesel-libsql",
+    "opentelemetry",
+    "reqwest",
+    "serde",
+    "serde_json",
+    "sha2",
+    "tempfile",
+    "tokio",
+    "tonic",
+    "tonic-health",
+    "tracing",
+    "uuid",
+]
+
+_WORKER_CRATES = [
+    "landlock",
+    "seccompiler",
+    "tectonic",
+    "tectonic_bundles",
+    "tectonic_io_base",
+    "tectonic_status_base",
+]
+
 rust_library(
     name = "document_compiler_lib",
     crate_features = ["supervisor"],
@@ -31,30 +59,33 @@ rust_library(
     compile_data = glob(["migrations/*.sql"]),
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(
-        [
-            "anyhow",
-            "aws-config",
-            "aws-sdk-s3",
-            "diesel",
-            "diesel-libsql",
-            "opentelemetry",
-            "nix",
-            "reqwest",
-            "serde",
-            "serde_json",
-            "sha2",
-            "tempfile",
-            "tokio",
-            "tonic",
-            "tonic-health",
-            "tracing",
-            "uuid",
-        ]
-    )
+    deps = crate_deps(_API_CRATES + ["nix"])
     + ["//platform/document-compiler", "//platform/telemetry"],
     visibility = ["//visibility:public"],
 )
+
+# Exercise Cargo's feature combinations without linking the engine into the API.
+[
+    rust_library(
+        name = name,
+        testonly = True,
+        crate_features = features,
+        crate_name = "document_compiler",
+        crate_root = "src/lib.rs",
+        srcs = glob(["src/**/*.rs"], exclude = ["src/main.rs", "src/bin/*.rs"]),
+        compile_data = glob(["migrations/*.sql"]),
+        aliases = aliases(),
+        proc_macro_deps = all_crate_deps(proc_macro = True),
+        deps = crate_deps(_API_CRATES + extra_crates)
+        + ["//platform/document-compiler", "//platform/telemetry"],
+        visibility = ["//visibility:private"],
+    )
+    for name, features, extra_crates in [
+        ("cargo_default_lib", ["default", "supervisor", "worker"], ["nix"] + _WORKER_CRATES),
+        ("cargo_no_features_lib", [], []),
+        ("cargo_worker_lib", ["worker"], ["nix"] + _WORKER_CRATES),
+    ]
+]
 
 rust_binary(
     name = "document-compiler",
@@ -133,20 +164,7 @@ rust_library(
         "src/kernel.rs",
     ],
     deps = ["//platform/document-compiler"]
-    + crate_deps(
-        [
-            "anyhow",
-            "landlock",
-            "seccompiler",
-            "nix",
-            "serde_json",
-            "tempfile",
-            "tectonic",
-            "tectonic_bundles",
-            "tectonic_io_base",
-            "tectonic_status_base",
-        ]
-    ),
+    + crate_deps(["anyhow", "nix", "serde_json", "tempfile"] + _WORKER_CRATES),
 )
 rust_library(
     name = "supervisor_lib",

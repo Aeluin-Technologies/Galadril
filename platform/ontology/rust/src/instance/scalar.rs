@@ -50,6 +50,10 @@ pub fn decode_primitive(
         Primitive::U128 => {
             decode_integer(value, Value::as_u64).map(Scalar::U128)
         },
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "The schema requires binary32 and scalar_float checks the finite range before rounding"
+        )]
         Primitive::F32 => scalar_float(value, f64::from(f32::MAX))
             .map(|number| Scalar::F32(number as f32)),
         Primitive::F64 => scalar_float(value, f64::MAX).map(Scalar::F64),

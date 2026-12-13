@@ -160,13 +160,13 @@ pub(super) fn only_child(pair: Token<'_>) -> Parsed<Token<'_>> {
     Children::new(pair).required()
 }
 
-pub(super) fn name(pair: Token<'_>) -> Name<'_> {
-    Node::new(span(&pair), pair.as_str())
+pub(super) fn name<'a>(pair: &Token<'a>) -> Name<'a> {
+    Node::new(span(pair), pair.as_str())
 }
 
 pub(super) fn path_parts(pair: Token<'_>) -> Path<'_> {
     Path {
-        segments: pair.into_inner().map(name).collect(),
+        segments: pair.into_inner().map(|pair| name(&pair)).collect(),
     }
 }
 
@@ -226,7 +226,7 @@ fn import(pair: Token<'_>) -> Parsed<Import<'_>> {
         ImportSelection::All,
         |selection| {
             ImportSelection::Symbols(
-                selection.into_inner().map(name).collect(),
+                selection.into_inner().map(|pair| name(&pair)).collect(),
             )
         },
     );
@@ -241,7 +241,7 @@ fn import(pair: Token<'_>) -> Parsed<Import<'_>> {
         version,
         alias: children
             .optional(Rule::import_alias)
-            .map(|pair| only_child(pair).map(name))
+            .map(|pair| only_child(pair).map(|pair| name(&pair)))
             .transpose()?,
     })
 }
@@ -249,7 +249,7 @@ fn import(pair: Token<'_>) -> Parsed<Import<'_>> {
 fn record(pair: Token<'_>) -> Parsed<Record<'_>> {
     let mut children = Children::new(pair);
     Ok(Record {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         members: children
             .rest()
             .map(|pair| node(pair, member))
@@ -271,7 +271,7 @@ fn member(pair: Token<'_>) -> Parsed<Member<'_>> {
         Rule::role_decl => {
             let mut children = Children::new(pair);
             Ok(Member::Role(Role {
-                name: name(children.required()?),
+                name: name(&children.required()?),
                 target: path(children.required()?),
                 cardinality: node(children.required()?, cardinality)?,
             }))
@@ -284,7 +284,7 @@ fn field(pair: Token<'_>, kind: FieldKind) -> Parsed<Field<'_>> {
     let mut children = Children::new(pair);
     Ok(Field {
         kind,
-        name: name(children.required()?),
+        name: name(&children.required()?),
         ty: node(children.required()?, value_type)?,
         annotations: children
             .rest()
@@ -307,7 +307,7 @@ fn annotation(pair: Token<'_>) -> Parsed<Annotation<'_>> {
 
 fn cardinality(pair: Token<'_>) -> Parsed<Cardinality<'_>> {
     let mut children = Children::new(pair);
-    let min = name(children.required()?);
+    let min = name(&children.required()?);
     let max = node(children.required()?, |pair| match pair.as_rule() {
         Rule::unbounded => Ok(UpperBound::Unbounded),
         Rule::digits => Ok(UpperBound::Count(pair.as_str())),
@@ -319,7 +319,7 @@ fn cardinality(pair: Token<'_>) -> Parsed<Cardinality<'_>> {
 fn typed_name(pair: Token<'_>) -> Parsed<TypedName<'_>> {
     let mut children = Children::new(pair);
     Ok(TypedName {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         ty: node(children.required()?, value_type)?,
     })
 }
@@ -327,13 +327,13 @@ fn typed_name(pair: Token<'_>) -> Parsed<TypedName<'_>> {
 fn enumeration(pair: Token<'_>) -> Parsed<Enumeration<'_>> {
     let mut children = Children::new(pair);
     Ok(Enumeration {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         variants: children
             .rest()
             .map(|pair| {
                 node(pair, |pair| {
                     Ok(EnumVariant {
-                        name: name(only_child(pair)?),
+                        name: name(&only_child(pair)?),
                     })
                 })
             })
@@ -381,7 +381,7 @@ fn primitive(pair: &Token<'_>) -> Parsed<Primitive> {
 fn invariant(pair: Token<'_>) -> Parsed<Invariant<'_>> {
     let mut children = Children::new(pair);
     Ok(Invariant {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         target: path(children.required()?),
         condition: expression::lower(children.required()?)?,
     })
@@ -390,7 +390,7 @@ fn invariant(pair: Token<'_>) -> Parsed<Invariant<'_>> {
 fn derivation(pair: Token<'_>) -> Parsed<Derivation<'_>> {
     let mut children = Children::new(pair);
     Ok(Derivation {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         target: path(children.required()?),
         ty: node(children.required()?, value_type)?,
         value: expression::lower(children.required()?)?,
@@ -399,7 +399,7 @@ fn derivation(pair: Token<'_>) -> Parsed<Derivation<'_>> {
 
 fn view(pair: Token<'_>) -> Parsed<View<'_>> {
     let mut children = Children::new(pair);
-    let name = name(children.required()?);
+    let name = name(&children.required()?);
     let source = path(children.required()?);
     let mut projections = Vec::new();
     while let Some(pair) = children.optional(Rule::projection) {
@@ -421,13 +421,13 @@ fn projection(pair: Token<'_>) -> Parsed<Projection<'_>> {
     let mut children = Children::new(pair);
     Ok(Projection {
         expression: expression::lower(children.required()?)?,
-        alias: children.optional(Rule::ident).map(name),
+        alias: children.optional(Rule::ident).map(|pair| name(&pair)),
     })
 }
 
 fn action(pair: Token<'_>) -> Parsed<Action<'_>> {
     let mut children = Children::new(pair);
-    let name = name(children.required()?);
+    let name = name(&children.required()?);
     let parameters = children
         .required()?
         .into_inner()
@@ -482,7 +482,7 @@ fn retry(pair: Token<'_>) -> Parsed<Retry<'_>> {
     Ok(match pair.as_rule() {
         Rule::idempotent => Retry::Idempotent,
         Rule::non_idempotent => Retry::NonIdempotent,
-        Rule::deduplicated => Retry::Deduplicated(name(only_child(pair)?)),
+        Rule::deduplicated => Retry::Deduplicated(name(&only_child(pair)?)),
         _ => return Err(internal(&pair)),
     })
 }

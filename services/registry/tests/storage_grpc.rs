@@ -836,7 +836,7 @@ async fn verify_pinned_sources(
     for _ in 0..8 {
         let mut reader = client.clone();
         let request = request.clone();
-        let start = start.clone();
+        let start = Arc::clone(&start);
         reads.spawn(async move {
             start.wait().await;
             reader.get_gol_workspace(request).await

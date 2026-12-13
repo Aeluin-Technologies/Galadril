@@ -177,10 +177,10 @@ mod tests {
         let service = IamAdminService::new(
             Arc::new(MemoryIamStore::default()),
             identity(true),
-            auth.clone(),
+            Arc::clone(&auth) as _,
             audit,
         )
-        .with_plugin_archive(quarantine.clone());
+        .with_plugin_archive(Arc::clone(&quarantine) as _);
         let context = QueryContext::default();
         let can_import =
             || service.can_import_plugin("tenant", "user", &context);
@@ -243,10 +243,10 @@ mod tests {
         let service = IamAdminService::new(
             Arc::new(MemoryIamStore::default()),
             identity(true),
-            auth.clone(),
+            Arc::clone(&auth) as _,
             audit,
         )
-        .with_plugin_archive(quarantine.clone());
+        .with_plugin_archive(Arc::clone(&quarantine) as _);
         let context = QueryContext::default();
         let pending =
             || service.pending_plugin_archives("tenant", "user", &context);

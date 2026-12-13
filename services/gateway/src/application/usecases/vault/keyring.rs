@@ -22,10 +22,11 @@ struct KeyConfig {
 }
 
 impl Keyring {
-    pub(super) fn parse(config: SecretString) -> Result<Self> {
+    pub(super) fn parse(encoded: SecretString) -> Result<Self> {
         let invalid = |_| anyhow::anyhow!("Invalid vault key configuration");
         let config: KeyConfig =
-            serde_json::from_str(config.expose_secret()).map_err(invalid)?;
+            serde_json::from_str(encoded.expose_secret()).map_err(invalid)?;
+        drop(encoded);
         ensure!(
             (1..=16).contains(&config.keys.len()) &&
                 config.keys.contains_key(&config.active),

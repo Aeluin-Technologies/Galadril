@@ -56,6 +56,32 @@ rust_library(
     ] + all_crate_deps(normal = True),
 )
 
+# Compile the Cargo default and minimal library surfaces as well as both
+# deployed variants above. These libraries are never linked into services.
+[
+    rust_library(
+        name = name,
+        testonly = True,
+        srcs = glob(["src/**/*.rs"]),
+        compile_data = ["src/syntax/gol.pest"] if "parser" in features else [],
+        crate_features = features,
+        crate_name = "galadril_ontology",
+        proc_macro_deps = all_crate_deps(proc_macro = True),
+        rustc_flags = [
+            "--check-cfg=cfg(verus_keep_ghost)",
+            "--check-cfg=cfg(test)",
+            '--check-cfg=cfg(feature,values("archive","authorization","export","outlines-compat","parser","remote"))',
+        ],
+        deps = all_crate_deps(normal = True) + (["//platform/ontology/rust/wire:golc_wire"] if "archive" in features else []),
+    )
+    for name, features in [
+        ("cargo_default_lib", ["archive", "authorization", "parser"]),
+        ("cargo_no_features_lib", []),
+        ("cargo_authorization_lib", ["authorization"]),
+        ("cargo_parser_lib", ["parser"]),
+    ]
+]
+
 rust_test(
     name = "validation_test",
     srcs = ["tests/validation.rs"],

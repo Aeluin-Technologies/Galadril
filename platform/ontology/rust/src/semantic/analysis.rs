@@ -589,12 +589,10 @@ fn assemble(
     facts: Facts,
     project: &mut Project,
 ) -> CheckedResult<()> {
-    for (id, scope) in &scopes {
+    for (id, scope) in scopes {
         project.modules.insert(id.clone(), scope.canonical()?);
         if !scope.external.is_empty() {
-            project
-                .external_imports
-                .insert(id.clone(), scope.external.clone());
+            project.external_imports.insert(id, scope.external);
         }
     }
     security_dependencies(project);

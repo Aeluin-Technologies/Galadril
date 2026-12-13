@@ -187,7 +187,7 @@ fn artifact_retention_is_seven_days_and_does_not_delete_running_jobs()
 
 #[test]
 fn reopening_waits_for_existing_wal_lock() -> anyhow::Result<()> {
-    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
     use std::time::Duration;
 
     use anyhow::Context;
@@ -206,8 +206,8 @@ fn reopening_waits_for_existing_wal_lock() -> anyhow::Result<()> {
         "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; \
          UPDATE compilation_jobs SET created_at=created_at; COMMIT",
     )?;
-    let (opening, started) = channel();
-    let (settled, outcome) = channel();
+    let (opening, started) = sync_channel(1);
+    let (settled, outcome) = sync_channel(1);
     let recovered = std::thread::scope(|scope| {
         let path = &path;
         let tenant = item.tenant.as_str();

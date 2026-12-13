@@ -74,6 +74,7 @@ fn release_rejects_an_invalid_avro_graph_and_nonlocal_locator() -> Result<()> {
             r#"{"type":"record","name":"Reading","fields":[]}"#,
         ),
         ("schema_path", "signalprobe/../other.avsc"),
+        ("schema_path", "signalprobe/events/v1.AVSC"),
         ("schema_path", "https://example.invalid/schema.avsc"),
         ("parser", "unsupported"),
     ] {

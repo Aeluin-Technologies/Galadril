@@ -1,6 +1,15 @@
 //! Registry gRPC service backed exclusively by lakeFS-managed S3 storage.
 
 #![forbid(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::mem_forget,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+#![forbid(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
     clippy::missing_safety_doc

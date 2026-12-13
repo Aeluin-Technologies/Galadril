@@ -135,10 +135,11 @@ pub(super) fn primitive(
         // maximum. Changing to strings requires the explicit encoding option.
         return Err(ExportError::Profile);
     }
-    let minimum = negative.map_or(0, |magnitude| -(magnitude as i64));
-    Ok(
-        json!({"type": "integer", "minimum": minimum, "maximum": maximum as u64}),
-    )
+    let minimum = -i64::try_from(negative.unwrap_or(0))
+        .map_err(|_| ExportError::Precision)?;
+    let maximum =
+        u64::try_from(maximum).map_err(|_| ExportError::Precision)?;
+    Ok(json!({"type": "integer", "minimum": minimum, "maximum": maximum}))
 }
 
 fn up_to(maximum: u128, zero: bool) -> String {

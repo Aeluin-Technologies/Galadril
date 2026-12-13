@@ -116,7 +116,7 @@ pub fn compile_archive(
             ))?,
         )?;
         let kind = definition.kind();
-        writer.symbol(Symbol {
+        writer.symbol(&Symbol {
             target,
             kind,
             primitive: None,
@@ -241,7 +241,7 @@ impl Writer {
             Some(TypeRef::Primitive(primitive)) => Some(*primitive),
             _ => None,
         };
-        self.symbol(Symbol {
+        self.symbol(&Symbol {
             target,
             kind,
             primitive,
@@ -274,7 +274,7 @@ impl Writer {
         self.add(kind, key, &[])
     }
 
-    fn symbol(&mut self, symbol: Symbol) -> Result<(), ArchiveError> {
+    fn symbol(&mut self, symbol: &Symbol) -> Result<(), ArchiveError> {
         let declaration = DECLARATIONS
             .iter()
             .find_map(|(tag, kind)| (*kind == symbol.kind).then_some(*tag))

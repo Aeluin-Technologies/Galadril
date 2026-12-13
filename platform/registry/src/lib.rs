@@ -1,5 +1,14 @@
 //! Registry client, storage, and canonical semantic validation.
 
+#![forbid(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::mem_forget,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 #![deny(missing_docs)]
 #![forbid(clippy::missing_panics_doc, clippy::missing_safety_doc)]
 
@@ -62,8 +71,11 @@ pub mod storage {
 }
 
 #[rustfmt::skip]
-#[allow(missing_docs)]
 #[expect(
+    clippy::clone_on_ref_ptr,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    missing_docs,
     clippy::missing_errors_doc,
     reason = "prost and tonic generate RPC declarations from the Registry schema"
 )]

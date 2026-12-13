@@ -18,6 +18,10 @@ fn unavailable(code: &'static str) -> FieldError {
     )
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Result::map_err consumes the source error at this transport boundary"
+)]
 fn failure(error: anyhow::Error) -> FieldError {
     if error.is::<Conflict>() {
         unavailable("INSTANCE_CONFLICT")

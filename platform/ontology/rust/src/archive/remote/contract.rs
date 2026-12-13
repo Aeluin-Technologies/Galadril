@@ -53,7 +53,7 @@ impl RemoteOptions {
         let valid_window = |window: Duration| {
             (Duration::from_millis(1)..=Duration::from_secs(3_600))
                 .contains(&window) &&
-                window == Duration::from_millis(window.as_millis() as u64)
+                window.subsec_nanos().is_multiple_of(1_000_000)
         };
         if !valid_window(self.reader_window) ||
             !valid_window(self.publication_window) ||

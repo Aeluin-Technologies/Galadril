@@ -10,7 +10,7 @@ use crate::application::ports::entity_state_store::{
     EntityStateRow, EntityStateStore,
 };
 
-const HARD_LIMIT: usize = 50;
+const HARD_LIMIT: i64 = 50;
 
 pub struct PgEntityStateStore {
     database: Database,
@@ -24,7 +24,9 @@ impl PgEntityStateStore {
 
     /// Bounds SQL result counts to the stable public search contract.
     fn clamp_limit(limit: usize) -> i64 {
-        (limit.clamp(1, HARD_LIMIT)) as i64
+        i64::try_from(limit)
+            .unwrap_or(i64::MAX)
+            .clamp(1, HARD_LIMIT)
     }
 
     /// Trims and validates free-text state searches.
@@ -37,7 +39,7 @@ impl PgEntityStateStore {
     }
 
     /// Preserves SQL NULL and releases the wire buffer after decoding the row.
-    fn decode_state(row: PgRow) -> Result<EntityStateRow> {
+    fn decode_state(row: &PgRow) -> Result<EntityStateRow> {
         let event_time: Option<OffsetDateTime> = row.try_get("event_time")?;
 
         Ok(EntityStateRow {
@@ -97,7 +99,9 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant search transaction")?;
 
-        rows.into_iter().map(Self::decode_state).collect()
+        rows.into_iter()
+            .map(|row| Self::decode_state(&row))
+            .collect()
     }
 
     /// Loads recent state rows for one tenant-local entity.
@@ -144,7 +148,9 @@ impl EntityStateStore for PgEntityStateStore {
             .await
             .context("Failed to commit tenant latest_states transaction")?;
 
-        rows.into_iter().map(Self::decode_state).collect()
+        rows.into_iter()
+            .map(|row| Self::decode_state(&row))
+            .collect()
     }
 }
 
@@ -290,7 +296,7 @@ mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        let state = PgEntityStateStore::decode_state(nullable)?;
+        let state = PgEntityStateStore::decode_state(&nullable)?;
         assert_eq!(state.state_type, None);
         assert_eq!(state.created_at_ms, None);
 
@@ -299,7 +305,7 @@ mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        assert!(PgEntityStateStore::decode_state(incompatible).is_err());
+        assert!(PgEntityStateStore::decode_state(&incompatible).is_err());
         Ok(())
     }
 

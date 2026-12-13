@@ -679,14 +679,14 @@ fn fixture(
         embedding_profile,
     });
     let index = Box::new(Arc::clone(&journal));
-    let objects = journal.clone();
+    let objects = std::sync::Arc::clone(&journal);
     (
         DocumentRetrieval::new(
             index,
             agent,
             objects,
             TestAuthorization::new(AuthorizationDecision::Allow),
-            journal.clone(),
+            std::sync::Arc::clone(&journal) as _,
         ),
         journal,
     )

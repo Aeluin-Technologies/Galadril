@@ -683,6 +683,10 @@ impl GqlPipelineDefinition {
 
     /// Computes a merge preview without writing or resolving any conflict
     /// implicitly.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Juniper provides owned GraphQL string arguments"
+    )]
     fn merge_preview(
         &self,
         source_branch: String,
@@ -1592,6 +1596,10 @@ const ADMINISTRATION_FALLBACK: (&str, &str) = (
 
 /// Returns actionable public errors without exposing storage or provider
 /// details.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Result::map_err consumes the source error at this transport boundary"
+)]
 fn administration_error(error: anyhow::Error) -> FieldError {
     let messages = error.chain().map(ToString::to_string).collect::<Vec<_>>();
     let (code, message) = ADMINISTRATION_ERRORS
@@ -1647,7 +1655,7 @@ impl AdministrationQuery {
                 &ctx.user_id,
                 &ctx.authz_context,
                 &filter,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await
             .map_err(administration_error)?;
@@ -1683,7 +1691,7 @@ impl AdministrationQuery {
                 &ctx.user_id,
                 &ctx.authz_context,
                 search.as_deref().unwrap_or_default(),
-                limit.unwrap_or(20).clamp(1, 100) as usize,
+                bounded_limit(limit, 20, 100)?,
                 after.as_deref(),
             )
             .await
@@ -1708,7 +1716,7 @@ impl AdministrationQuery {
                 &ctx.user_id,
                 &ctx.authz_context,
                 search.as_deref().unwrap_or_default(),
-                limit.unwrap_or(20).clamp(1, 100) as usize,
+                bounded_limit(limit, 20, 100)?,
                 after.as_deref(),
             )
             .await
@@ -1730,7 +1738,7 @@ impl AdministrationQuery {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await
             .map_err(administration_error)?;
@@ -1750,7 +1758,7 @@ impl AdministrationQuery {
                 &ctx.user_id,
                 &ctx.authz_context,
                 search.as_deref().unwrap_or_default(),
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await
             .map_err(administration_error)?;
@@ -1823,7 +1831,8 @@ impl Query {
         #[graphql(context)] ctx: &AppContext,
         limit: Option<i32>,
     ) -> FieldResult<DynamicJson> {
-        super::plugin_archive::pending(ctx, control_plane_limit(limit)).await
+        super::plugin_archive::pending(ctx, bounded_limit(limit, 50, 100)?)
+            .await
     }
 
     /// Describes trusted installed blocks without granting pipeline execution.
@@ -1891,7 +1900,7 @@ impl Query {
             .await
             .map_err(FieldError::from)?;
 
-        let lim = limit.unwrap_or(20).clamp(1, 50) as usize;
+        let lim = bounded_limit(limit, 20, 50)?;
 
         let hits = ctx
             .explore
@@ -1977,7 +1986,7 @@ impl Query {
                 &ctx.user_id,
                 &ctx.authz_context,
                 &query,
-                limit.unwrap_or(20).clamp(1, 50) as usize,
+                bounded_limit(limit, 20, 50)?,
                 after.as_deref(),
             )
             .await?;
@@ -2010,7 +2019,7 @@ impl Query {
                     event_type: input.event_type.as_deref(),
                     modality: input.modality.as_deref(),
                 },
-                input.limit.unwrap_or(20).clamp(1, 50) as usize,
+                bounded_limit(input.limit, 20, 50)?,
                 after.as_deref(),
             )
             .await?;
@@ -2033,7 +2042,7 @@ impl Query {
             .await
             .map_err(FieldError::from)?;
 
-        let lim = limit.unwrap_or(20).clamp(1, 50) as usize;
+        let lim = bounded_limit(limit, 20, 50)?;
 
         let hits = ctx
             .search
@@ -2060,7 +2069,7 @@ impl Query {
             .verify_user(&ctx.tenant_id, &ctx.user_id)
             .await
             .map_err(FieldError::from)?;
-        let limit = input.limit.unwrap_or(20).clamp(1, 50) as usize;
+        let limit = bounded_limit(input.limit, 20, 50)?;
         let query = StructuredSearchQuery {
             text: input.text.as_deref(),
             entity_id: input.entity_id.as_deref(),
@@ -2092,7 +2101,7 @@ impl Query {
             .await
             .map_err(FieldError::from)?;
 
-        let lim = limit.unwrap_or(20).clamp(1, 50) as usize;
+        let lim = bounded_limit(limit, 20, 50)?;
 
         let rows = ctx
             .search
@@ -2133,7 +2142,7 @@ impl Query {
             .await
             .map_err(FieldError::from)?;
 
-        let kk = k.unwrap_or(10).clamp(1, 50) as usize;
+        let kk = bounded_limit(k, 10, 50)?;
 
         let rows = ctx
             .search
@@ -2178,8 +2187,8 @@ impl Query {
             .await
             .map_err(FieldError::from)?;
 
-        let d = depth.unwrap_or(1).clamp(1, 3) as u8;
-        let lim = limit.unwrap_or(30).clamp(1, 50) as usize;
+        let d = u8::try_from(depth.unwrap_or(1).clamp(1, 3))?;
+        let lim = bounded_limit(limit, 30, 50)?;
 
         let g = ctx
             .explore
@@ -2254,7 +2263,7 @@ impl Query {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await
             .map(|values| values.into_iter().map(Into::into).collect())
@@ -2357,7 +2366,7 @@ impl Query {
                 &ctx.user_id,
                 &ctx.authz_context,
                 pipeline_id.as_deref(),
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await?;
         Ok(bindings
@@ -2379,7 +2388,7 @@ impl Query {
                 &ctx.user_id,
                 &ctx.authz_context,
                 pipeline_id.as_deref(),
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await?;
         Ok(executions.into_iter().map(GqlPipelineExecution).collect())
@@ -2619,7 +2628,7 @@ impl Query {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await?;
         Ok(conversations.into_iter().map(GqlConversation).collect())
@@ -2704,7 +2713,7 @@ impl Query {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await
             .map(|items| {
@@ -2777,13 +2786,17 @@ impl Query {
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                control_plane_limit(limit),
+                bounded_limit(limit, 50, 100)?,
             )
             .await?;
         Ok(pipelines.into_iter().map(GqlPipelineDefinition).collect())
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Result::map_err consumes the source error at this transport boundary"
+)]
 fn pipeline_error(error: anyhow::Error) -> FieldError {
     if error.chain().any(|cause| {
         cause.to_string().contains("head changed") ||
@@ -2807,8 +2820,12 @@ fn pipeline_error(error: anyhow::Error) -> FieldError {
 }
 
 /// Applies the public control-plane pagination boundary consistently.
-fn control_plane_limit(limit: Option<i32>) -> usize {
-    limit.unwrap_or(50).clamp(1, 100) as usize
+fn bounded_limit(
+    limit: Option<i32>,
+    default: i32,
+    maximum: i32,
+) -> FieldResult<usize> {
+    Ok(usize::try_from(limit.unwrap_or(default).clamp(1, maximum))?)
 }
 
 /// Converts GraphQL attachment inputs into persistence-safe domain values.

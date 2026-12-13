@@ -71,16 +71,20 @@ pub struct Cleanup {
 }
 
 impl Manifest {
-    fn new(options: &RemoteOptions) -> Self {
-        Self {
+    fn new(options: &RemoteOptions) -> Result<Self, RemoteError> {
+        Ok(Self {
             version: 2,
-            reader_ms: options.reader_window.as_millis() as u64,
-            publisher_ms: options.publication_window.as_millis() as u64,
+            reader_ms: u64::try_from(options.reader_window.as_millis())
+                .map_err(|_| RemoteError::Configuration)?,
+            publisher_ms: u64::try_from(
+                options.publication_window.as_millis(),
+            )
+            .map_err(|_| RemoteError::Configuration)?,
             revision: Generation::new(),
             fence: Generation::new(),
             active: None,
             pending: BTreeMap::new(),
-        }
+        })
     }
 
     fn validate(&self, options: &RemoteOptions) -> Result<(), RemoteError> {
@@ -126,7 +130,7 @@ impl RemoteStore {
                 })
             },
             None => Ok(Current {
-                state: Manifest::new(&self.options),
+                state: Manifest::new(&self.options)?,
                 etag: None,
             }),
         }

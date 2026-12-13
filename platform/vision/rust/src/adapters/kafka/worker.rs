@@ -247,11 +247,12 @@ impl VisionKafka {
         &self,
         delivery: CommandDelivery<'_>,
     ) -> Result<(), BrokerError> {
-        if delivery.assignment_epoch() != self.assignment_epoch() {
+        let CommandDelivery { message, epoch } = delivery;
+        if epoch != self.assignment_epoch() {
             return Ok(());
         }
         self.consumer
-            .commit_message(&delivery.message, CommitMode::Async)
+            .commit_message(&message, CommitMode::Async)
             .map_err(|_| BrokerError::Commit)
     }
 }

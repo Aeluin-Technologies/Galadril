@@ -19,6 +19,6 @@ expect_failure() {
 }
 
 expect_failure 'Diff in ' bazel build //build/quality/fixtures:format_violation --config=engineering-rust --output_groups=rustfmt_checks "$@"
-expect_failure $'clippy::unwrap-used\nclippy::missing-errors-doc\nclippy::missing-panics-doc\nclippy::missing-safety-doc' bazel build //build/quality/fixtures:lint_violation --config=engineering-rust --output_groups=clippy_checks "$@"
+expect_failure $'clippy::unwrap-used\nclippy::missing-errors-doc\nclippy::missing-panics-doc\nclippy::missing-safety-doc\nclippy::allow-attributes\nclippy::indexing-slicing\nclippy::cast-possible-truncation\nclippy::disallowed-methods\nclippy::disallowed-types\nclippy::mem-forget\nthis lint expectation is unfulfilled' bazel build //build/quality/fixtures:lint_violation --config=engineering-rust --output_groups=clippy_checks "$@"
 expect_failure 'mismatched types' bazel build //build/quality/fixtures:type_violation "$@"
 expect_failure 'unresolved link' bazel build //build/quality/fixtures:documentation_violation "$@"

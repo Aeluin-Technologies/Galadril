@@ -23,6 +23,7 @@ fn pseudonymize(
         .decode(secret.expose_secret())
         .map_err(|_| anyhow::anyhow!("Invalid pseudonymization key"))?
         .into();
+    drop(secret);
     ensure!(
         key.expose_secret().len() >= 32,
         "Inadequate pseudonymization key"
@@ -33,6 +34,7 @@ fn pseudonymize(
     mac.update(address.digest.as_bytes());
     mac.update(handle.reference.as_bytes());
     mac.update(identifier.expose_secret().as_bytes());
+    drop(identifier);
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(mac.sign().as_ref()))
 }

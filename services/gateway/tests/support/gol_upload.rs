@@ -103,11 +103,11 @@ async fn authorization_provider_failure_prevents_promotion() -> Result<()> {
     let auth = TestAuthorization::new(AuthorizationDecision::Fail);
     let (audit, events) = audit();
     let service = UploadService::new(
-        storage.clone(),
+        std::sync::Arc::clone(&storage) as _,
         identity(true),
         auth,
         audit,
-        admission.clone(),
+        std::sync::Arc::clone(&admission) as _,
     );
     let staging = format!("tenant_a/user_a/default/{}", "4".repeat(32));
 
@@ -154,11 +154,11 @@ async fn admission_binds_exact_bytes_and_immutable_name_before_promotion()
     });
     let (audit, _) = audit();
     let service = UploadService::new(
-        storage.clone(),
+        std::sync::Arc::clone(&storage) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
-        admission.clone(),
+        std::sync::Arc::clone(&admission) as _,
     );
     let nonce = "1".repeat(32);
     let staging = format!("tenant_a/user_a/default/{nonce}");
@@ -204,11 +204,11 @@ async fn missing_ingress_authority_has_no_copy_or_relationship_effect()
     let auth = TestAuthorization::new(AuthorizationDecision::Allow);
     let (audit, _) = audit();
     let service = UploadService::new(
-        storage.clone(),
+        std::sync::Arc::clone(&storage) as _,
         identity(true),
-        auth.clone(),
+        std::sync::Arc::clone(&auth) as _,
         audit,
-        admission.clone(),
+        std::sync::Arc::clone(&admission) as _,
     );
     let staging = format!("tenant_a/user_a/default/{}", "2".repeat(32));
     assert!(
@@ -254,11 +254,11 @@ async fn invalid_staging_capability_cannot_mint_ingress_or_probe_storage()
     });
     let (audit, _) = audit();
     let service = UploadService::new(
-        storage.clone(),
+        std::sync::Arc::clone(&storage) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
-        admission.clone(),
+        std::sync::Arc::clone(&admission) as _,
     );
     let nonce = "3".repeat(32);
     for staging in [

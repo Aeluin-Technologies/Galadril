@@ -82,7 +82,12 @@ mod long_scalar {
         {
             return Err("Integer exceeds the interoperable range".into());
         }
-        Ok(Long(number as i64))
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "The integral value is within the exact 53-bit range checked above"
+        )]
+        let integer = number as i64;
+        Ok(Long(integer))
     }
 
     pub fn parse_token<S: ScalarValue>(

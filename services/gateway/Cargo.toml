@@ -49,3 +49,6 @@ x509-cert = "0.2"
 [dev-dependencies]
 opentelemetry_sdk = "0.32"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
+
+[lints]
+workspace = true

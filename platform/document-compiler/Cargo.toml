@@ -14,3 +14,6 @@ sha2 = "0.10"
 tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"
 zip = { version = "8", default-features = false }
+
+[lints]
+workspace = true

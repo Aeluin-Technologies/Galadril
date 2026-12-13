@@ -112,7 +112,7 @@ impl RayJournal for PgRayJournal {
             for row in rows {
                 owner_held(field(&row, "held")?)?;
                 if field::<Option<Uuid>>(&row, "worker_id")?.is_some() {
-                    claims.push(read_claim(row)?);
+                    claims.push(read_claim(&row)?);
                 }
             }
             Ok(claims)
@@ -239,11 +239,11 @@ impl RayJournal for PgRayJournal {
     }
 }
 
-fn read_claim(row: PgRow) -> Result<RayClaim, RayJournalError> {
+fn read_claim(row: &PgRow) -> Result<RayClaim, RayJournalError> {
     let identity = match (
-        field::<Option<String>>(&row, "ray_session")?,
-        field::<Option<String>>(&row, "ray_job")?,
-        field::<Option<String>>(&row, "ray_actor")?,
+        field::<Option<String>>(row, "ray_session")?,
+        field::<Option<String>>(row, "ray_job")?,
+        field::<Option<String>>(row, "ray_actor")?,
     ) {
         (None, None, None) => None,
         (Some(session), Some(job), Some(actor)) => {
@@ -256,18 +256,17 @@ fn read_claim(row: PgRow) -> Result<RayClaim, RayJournalError> {
         _ => return Err(RayJournalError::InvalidClaim),
     };
     let affinity = Affinity::new(
-        identity_field::<TenantId>(&row, "tenant")?,
-        identity_field::<BindingId>(&row, "binding")?,
-        identity_field::<ProfileId>(&row, "profile")?,
-        identity_field::<ModelId>(&row, "model")?,
+        identity_field::<TenantId>(row, "tenant")?,
+        identity_field::<BindingId>(row, "binding")?,
+        identity_field::<ProfileId>(row, "profile")?,
+        identity_field::<ModelId>(row, "model")?,
     );
-    let Json(requirements) =
-        field::<Json<Requirements>>(&row, "requirements")?;
+    let Json(requirements) = field::<Json<Requirements>>(row, "requirements")?;
 
     Ok(RayClaim {
-        worker: WorkerId::try_from(field::<Uuid>(&row, "worker_id")?)
+        worker: WorkerId::try_from(field::<Uuid>(row, "worker_id")?)
             .map_err(|_| RayJournalError::InvalidClaim)?,
-        nonce: WorkerId::try_from(field::<Uuid>(&row, "nonce")?)
+        nonce: WorkerId::try_from(field::<Uuid>(row, "nonce")?)
             .map_err(|_| RayJournalError::InvalidClaim)?,
         affinity,
         requirements,

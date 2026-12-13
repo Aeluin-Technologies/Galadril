@@ -20,6 +20,8 @@ fn paths_cannot_escape_the_virtual_project() {
         "a\0b",
         "https://host/file",
         "config.json",
+        "main.TEX",
+        "main.TeX",
     ] {
         assert!(validate_path(path).is_err(), "{path}");
     }

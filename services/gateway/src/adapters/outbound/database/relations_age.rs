@@ -18,7 +18,7 @@ use crate::application::ports::relations_store::{
     RELATION_ENDPOINTS, RelationsStore, validate_relation,
 };
 
-const HARD_LIMIT: usize = 50;
+const HARD_LIMIT: i64 = 50;
 const RELATION_ENDPOINT_QUERY: &str = r#"
     MATCH (source)-[relation]->(target)
     WHERE relation.id = $id AND relation.tenant_id = $tenant_id
@@ -94,7 +94,9 @@ impl PgAgeRelationsStore {
 
     /// Bounds relation result counts to the public traversal contract.
     fn clamp_limit(limit: usize) -> i64 {
-        (limit.clamp(1, HARD_LIMIT)) as i64
+        i64::try_from(limit)
+            .unwrap_or(i64::MAX)
+            .clamp(1, HARD_LIMIT)
     }
 
     /// Bounds traversal depth before generating the static Cypher fragment.
@@ -353,7 +355,7 @@ impl RelationsStore for PgAgeRelationsStore {
     ) -> Result<GraphSubgraph> {
         let graph_name = validate_graph_name(graph_name)?;
         let lim = Self::clamp_limit(limit);
-        let edge_limit = lim as usize;
+        let edge_limit = usize::try_from(lim)?;
         let k = Self::clamp_k(k);
 
         let mut tx = self.database.tenant(tenant_id).await?;

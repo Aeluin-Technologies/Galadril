@@ -1,0 +1,12 @@
+disallowed-methods = [
+    { path = "std::os::unix::process::CommandExt::pre_exec", reason = "Use the supervised plugin launcher." },
+    { path = "std::env::set_var", reason = "Pass configuration explicitly to avoid process-wide races." },
+    { path = "std::env::remove_var", reason = "Pass configuration explicitly to avoid process-wide races." },
+    { path = "std::sync::mpsc::channel", reason = "Use bounded queues with backpressure." },
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "Use bounded queues with backpressure." },
+]
+disallowed-types = [
+    { path = "std::sync::mpsc::Sender", reason = "Use SyncSender with a bounded channel." },
+    { path = "tokio::sync::mpsc::UnboundedSender", reason = "Bound producer memory and propagate overload." },
+    { path = "tokio::sync::mpsc::UnboundedReceiver", reason = "Bound producer memory and propagate overload." },
+]

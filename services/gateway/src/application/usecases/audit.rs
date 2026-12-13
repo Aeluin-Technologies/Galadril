@@ -37,27 +37,7 @@ pub enum AuditAction {
     ScribeDatabaseQuery,
     PublishOntology,
     SaveOntologyDraft,
-    #[allow(
-        dead_code,
-        reason = "GOL authoring uses the draft-save audit action"
-    )]
-    AuthorOntology,
     DeleteOntology,
-    #[allow(
-        dead_code,
-        reason = "GOL has no public source restoration operation"
-    )]
-    RestoreOntology,
-    #[allow(
-        dead_code,
-        reason = "The current Registry binding path has no dedicated audit action"
-    )]
-    BindOntology,
-    #[allow(
-        dead_code,
-        reason = "GOL retires the active generation as part of audited deletion"
-    )]
-    RetireOntology,
     RequestStagingUpload,
     CompleteUpload,
     SetDataDomainGrant,
@@ -102,11 +82,7 @@ impl AuditAction {
             Self::ScribeDatabaseQuery => "scribe_database_query",
             Self::PublishOntology => "publish_ontology",
             Self::SaveOntologyDraft => "save_ontology_draft",
-            Self::AuthorOntology => "author_ontology",
             Self::DeleteOntology => "delete_ontology",
-            Self::RestoreOntology => "restore_ontology",
-            Self::BindOntology => "bind_ontology",
-            Self::RetireOntology => "retire_ontology",
             Self::RequestStagingUpload => "request_staging_upload",
             Self::CompleteUpload => "complete_upload",
             Self::SetDataDomainGrant => "set_data_domain_grant",
@@ -163,10 +139,7 @@ impl AuditTarget {
 
     /// Associates an immutable publication identifier with every audit
     /// outcome.
-    #[allow(
-        dead_code,
-        reason = "Production publication allocates its generation after audit begins"
-    )]
+    #[cfg(test)]
     pub fn with_publication_id(
         mut self,
         publication_id: impl Into<String>,
@@ -389,7 +362,7 @@ mod tests {
     #[tokio::test]
     async fn operation_persists_attempt_and_terminal_outcome() -> Result<()> {
         let store = Arc::new(MemoryAuditStore::default());
-        let service = AuditService::new(store.clone());
+        let service = AuditService::new(Arc::clone(&store) as _);
         let context = QueryContext {
             request_id: "request-1".to_owned(),
             trace_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
@@ -429,7 +402,7 @@ mod tests {
     async fn operation_preserves_non_sensitive_assignment_details()
     -> Result<()> {
         let store = Arc::new(MemoryAuditStore::default());
-        let service = AuditService::new(store.clone());
+        let service = AuditService::new(Arc::clone(&store) as _);
         let context = QueryContext {
             request_id: "request-2".to_owned(),
             ..QueryContext::default()

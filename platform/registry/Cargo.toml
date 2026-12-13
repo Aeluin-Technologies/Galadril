@@ -31,3 +31,6 @@ zip = { version = "8", default-features = false, features = ["deflate-flate2-zli
 [dev-dependencies]
 testcontainers = "0.27"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+[lints]
+workspace = true

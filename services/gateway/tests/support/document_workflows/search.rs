@@ -5,7 +5,7 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
         ..Journal::default()
     });
     let agent = Arc::new(Agent {
-        journal: journal.clone(),
+        journal: std::sync::Arc::clone(&journal),
         parse_revision: "",
         parse_warnings: Vec::new(),
         extraction_issue: None,
@@ -14,9 +14,9 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
     let retrieval = DocumentRetrieval::new(
         Box::new(Arc::clone(&journal)),
         agent,
-        journal.clone(),
+        std::sync::Arc::clone(&journal) as _,
         TestAuthorization::new(AuthorizationDecision::Allow),
-        journal.clone(),
+        std::sync::Arc::clone(&journal) as _,
     );
     let input = SearchInput::parse(json!({
         "query": SEARCH_QUERY,

@@ -104,9 +104,11 @@ jobs:
       - name: Rustfmt, Clippy and Rustc
         if: always() && steps.bazel.outcome == 'success'
         run: |
-          rust_targets=$(bazel query --lockfile_mode=error 'kind("rust_(binary|library|proc_macro|static_library|shared_library|test) rule", //... except set(//build/quality/fixtures:format_violation //build/quality/fixtures:lint_violation //build/quality/fixtures:type_violation //build/quality/fixtures:bad_docs))')
-          test -n "$rust_targets"
-          mapfile -t targets <<< "$rust_targets"
+          bazel query --lockfile_mode=error --output=xml 'kind("rust_(binary|library|proc_macro|static_library|shared_library|test) rule", //...)' > "$RUNNER_TEMP/rust.xml"
+          bazel run //build/quality:check --config=ci --config=ci-test \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- rust-targets \
+            --artifact "$RUNNER_TEMP/rust.xml" --output "$RUNNER_TEMP/rust.labels"
+          mapfile -t targets < "$RUNNER_TEMP/rust.labels"
           bazel build "${targets[@]}" --config=ci --config=ci-test --config=engineering-rust --keep_going \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
 

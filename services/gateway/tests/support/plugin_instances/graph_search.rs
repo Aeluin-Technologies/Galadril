@@ -171,8 +171,9 @@ async fn thirty_three_distinct_labels_require_exactly_two_index_batches()
         calls: AtomicUsize::new(0),
         fault: Fault::None,
     });
-    let agent: Arc<dyn ConversationAgent> = runtime.clone();
-    let api = api.with_embeddings(runtime.clone(), Arc::downgrade(&agent));
+    let agent: Arc<dyn ConversationAgent> = Arc::clone(&runtime) as _;
+    let api =
+        api.with_embeddings(Arc::clone(&runtime) as _, Arc::downgrade(&agent));
     let context = QueryContext::default();
     let hits = api.query(&actor(&context), &installation, query).await?;
     assert_eq!(hits.as_array().map(Vec::len), Some(33));
@@ -220,8 +221,11 @@ async fn only_current_authorized_ranked_references_escape() -> Result<()> {
                 fixture_profile(1024, "v2")?,
             ],
         });
-        let agent: Arc<dyn ConversationAgent> = runtime.clone();
-        let api = api.with_embeddings(runtime.clone(), Arc::downgrade(&agent));
+        let agent: Arc<dyn ConversationAgent> = Arc::clone(&runtime) as _;
+        let api = api.with_embeddings(
+            Arc::clone(&runtime) as _,
+            Arc::downgrade(&agent),
+        );
         let spaces: Vec<_> = runtime
             .profiles
             .iter()
@@ -284,8 +288,9 @@ async fn selection_requires_every_explicit_space_before_inference()
         calls: AtomicUsize::new(0),
         fault: Fault::None,
     });
-    let agent: Arc<dyn ConversationAgent> = runtime.clone();
-    let api = api.with_embeddings(runtime.clone(), Arc::downgrade(&agent));
+    let agent: Arc<dyn ConversationAgent> = Arc::clone(&runtime) as _;
+    let api =
+        api.with_embeddings(Arc::clone(&runtime) as _, Arc::downgrade(&agent));
     let context = QueryContext::default();
     let user = actor(&context);
     assert_eq!(

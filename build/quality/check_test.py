@@ -12,11 +12,121 @@ from unittest.mock import patch
 from check import Finding, architecture_violations
 from main import basedpyright_command, check_python_ci, main, print_findings
 from metrics import crap_violations
+from rust_policy import checked_targets, rust_policy, weakens_lints
 from tools import tool_command
 
 
 class EngineeringGateTest(unittest.TestCase):
     """Use actual parsers and LCOV records to exercise rejection paths."""
+
+    def test_global_rust_exemptions(self) -> None:
+        """Reject inner exemptions even if conditional or justified."""
+        for source in (
+            '#![allow(dead_code, reason = "temporary")]',
+            '#![r#allow(clippy::unwrap_used, reason = "legacy")]',
+            "mod vault { #![cfg_attr(test, expect(unused))] }",
+        ):
+            with self.subTest(source=source):
+                findings = architecture_violations("src/lib.rs", source)
+                self.assertEqual(
+                    [item.rule for item in findings], ["global-lint"]
+                )
+
+        for source in (
+            "// #![allow(unused)]",
+            '#[expect(dead_code, reason = "test harness")] fn helper() {}',
+            "#![forbid(unsafe_code)]",
+        ):
+            self.assertFalse(architecture_violations("src/lib.rs", source))
+
+    def test_rust_policy_cannot_be_weakened(self) -> None:
+        """Reject group, conditional, module and self-suppressing exemptions."""
+        for source in (
+            "#[cfg_attr(test, allow(clippy::unwrap_used))] fn run() {}",
+            "#[cfg_attr(unix, cfg_attr(test, expect(dead_code)))] fn run() {}",
+            '#[expect(clippy::pedantic, reason = "broad")] fn run() {}',
+            '#[expect(warnings, reason = "broad")] fn run() {}',
+            '#[expect(unfulfilled_lint_expectations, reason = "stale")] fn run() {}',
+            "#[expect(dead_code)] fn run() {}",
+            '#[expect(dead_code, reason = "generated")] mod business {}',
+            '#[allow(unsafe_code)] extern "C" fn ffi() {}',
+            "#[warn(clippy::unwrap_used)] fn run() {}",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(architecture_violations("src/lib.rs", source))
+        self.assertTrue(
+            architecture_violations(
+                "platform/registry/src/lib.rs",
+                '#[expect(missing_docs, reason = "generated")] pub mod proto { fn save() {} }',
+            )
+        )
+
+    def test_cargo_and_bazel_cannot_diverge(self) -> None:
+        """Check both inheritance and the exact driver command line."""
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch(
+                "rust_policy.subprocess.check_output",
+                return_value=b"vault/Cargo.toml\0",
+            ),
+        ):
+            root = Path(directory)
+            (root / "vault").mkdir()
+            (root / "Cargo.toml").write_text(
+                '[workspace.lints.rust]\nunsafe_code = "deny"\n'
+                '[workspace.lints.clippy]\nall = { level = "deny", priority = -1 }\n'
+                'unwrap_used = "deny"\n'
+            )
+            member = root / "vault/Cargo.toml"
+            member.write_text("[package]\n")
+            rc = root / ".bazelrc"
+            rc.write_text("")
+            self.assertEqual(len(rust_policy(root)), 2)
+            member.write_text("[lints]\nworkspace = true\n")
+            prefix = "build --@rules_rust//rust/settings:clippy_flag=-D"
+            flags = "".join(
+                prefix + name + "\n"
+                for name in (
+                    "warnings",
+                    "unsafe_code",
+                    "clippy::all",
+                    "clippy::unwrap_used",
+                )
+            )
+            rc.write_text(flags)
+            self.assertFalse(rust_policy(root))
+            rc.write_text(
+                flags
+                + "build --@rules_rust//rust/settings:extra_rustc_flags=-Aunsafe_code\n"
+            )
+            self.assertTrue(rust_policy(root))
+
+    def test_rust_targets_reject_bypasses(self) -> None:
+        """A manual target is checked, and a lint opt-out fails the gate."""
+        rule = '<rule class="rust_test" name="//vault:test">{}</rule>'
+        for field, value in (
+            ("lint_config", "//custom:lints"),
+            ("tags", "No-Clippy"),
+            ("tags", "no_lint"),
+            ("rustc_flags", "--cap-lints=warn"),
+            ("rustc_flags", "-Aclippy::all"),
+            ("rustc_flags", "--allow"),
+            ("rustc_flags", "-Wclippy::unwrap_used"),
+            ("rustc_flags", "--force-warn=clippy::all"),
+            ("rustc_flags", "@flags"),
+            ("target_compatible_with", "@platforms//:incompatible"),
+        ):
+            with self.subTest(field=field, value=value):
+                attr = f'<list name="{field}"><string value="{value}"/></list>'
+                with self.assertRaises(ValueError):
+                    checked_targets(f"<query>{rule.format(attr)}</query>")
+        manual = '<list name="tags"><string value="manual"/></list>'
+        self.assertEqual(
+            checked_targets(f"<query>{rule.format(manual)}</query>"),
+            ["//vault:test"],
+        )
+        self.assertTrue(weakens_lints("--rustc_flags=-A warnings"))
+        self.assertFalse(weakens_lints("-Ctarget-feature=+crt-static"))
 
     def test_quality_cli_rejects_retired_advisory_commands(self) -> None:
         """A CI invocation cannot select a mode that accepts blocking findings."""

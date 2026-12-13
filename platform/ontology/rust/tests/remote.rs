@@ -8,12 +8,32 @@ use galadril_ontology::archive::remote::{
 };
 
 #[test]
-fn rejects_unbounded_or_zero_lifetimes() {
+fn remote_windows_require_whole_milliseconds_within_bounds() {
+    use std::time::Duration;
+
+    for reader_window in [
+        Duration::ZERO,
+        Duration::from_nanos(1_000_001),
+        Duration::from_millis(3_600_001),
+        Duration::MAX,
+    ] {
+        let options = RemoteOptions {
+            reader_window,
+            ..RemoteOptions::default()
+        };
+        assert!(matches!(
+            options.validate(),
+            Err(RemoteError::Configuration)
+        ));
+    }
+
     let options = RemoteOptions {
-        reader_window: std::time::Duration::ZERO,
+        reader_window: Duration::from_millis(1),
+        publication_window: Duration::from_secs(3_600),
+        timeout: Duration::from_millis(1_001),
         ..RemoteOptions::default()
     };
-    assert!(options.validate().is_err());
+    assert!(options.validate().is_ok());
 }
 
 #[test]

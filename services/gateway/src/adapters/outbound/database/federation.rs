@@ -209,7 +209,8 @@ mod tests {
         ))
         .await?;
         let writer = Arc::new(Writer::default());
-        let authorization: Arc<dyn MembershipWriter> = writer.clone();
+        let authorization: Arc<dyn MembershipWriter> =
+            Arc::clone(&writer) as _;
         let profile = json!({"groups":["Finance","administrator"]});
         assert!(
             federation::synchronize(
@@ -338,7 +339,8 @@ mod tests {
             changes: Mutex::default(),
             revoke_on_assign: Some(database.clone()),
         });
-        let authorization: Arc<dyn MembershipWriter> = revoking.clone();
+        let authorization: Arc<dyn MembershipWriter> =
+            Arc::clone(&revoking) as _;
         assert!(
             federation::synchronize(
                 &pool,

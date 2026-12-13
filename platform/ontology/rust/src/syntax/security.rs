@@ -28,7 +28,7 @@ fn access_member(pair: Token<'_>) -> Parsed<AccessMember<'_>> {
     Ok(match rule {
         Rule::resource => AccessMember::Resource(text(children.required()?)?),
         Rule::permission => AccessMember::Permission(Permission {
-            name: name(children.required()?),
+            name: name(&children.required()?),
             bindings: children
                 .rest()
                 .map(|pair| node(pair, binding))
@@ -74,7 +74,7 @@ pub(super) fn policy(pair: Token<'_>) -> Parsed<Policy<'_>> {
 pub(super) fn label(pair: Token<'_>) -> Parsed<Label<'_>> {
     let mut children = Children::new(pair);
     Ok(Label {
-        name: name(children.required()?),
+        name: name(&children.required()?),
         members: children
             .rest()
             .map(|pair| node(pair, label_member))
@@ -84,10 +84,11 @@ pub(super) fn label(pair: Token<'_>) -> Parsed<Label<'_>> {
 
 fn label_member(pair: Token<'_>) -> Parsed<LabelMember<'_>> {
     Ok(match pair.as_rule() {
-        Rule::classification_clause => LabelMember::Classification(node(
-            only_child(pair)?,
-            classification,
-        )?),
+        Rule::classification_clause => {
+            LabelMember::Classification(node(only_child(pair)?, |pair| {
+                classification(&pair)
+            })?)
+        },
         Rule::integrity => LabelMember::Integrity(path(only_child(pair)?)),
         Rule::compartments => LabelMember::Compartments(
             only_child(pair)?.into_inner().map(path).collect(),
@@ -102,12 +103,12 @@ fn label_member(pair: Token<'_>) -> Parsed<LabelMember<'_>> {
     })
 }
 
-fn classification(pair: Token<'_>) -> Parsed<Classification> {
+fn classification(pair: &Token<'_>) -> Parsed<Classification> {
     match pair.as_str() {
         "Public" => Ok(Classification::Public),
         "Internal" => Ok(Classification::Internal),
         "Confidential" => Ok(Classification::Confidential),
         "Restricted" => Ok(Classification::Restricted),
-        _ => Err(internal(&pair)),
+        _ => Err(internal(pair)),
     }
 }

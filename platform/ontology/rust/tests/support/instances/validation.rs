@@ -31,7 +31,7 @@ fn description(owner: &SymbolRef, kind: SymbolKind) -> SymbolDescription {
 
 fn invariants(
     owner: &SymbolRef,
-    predicates: Value,
+    predicates: &Value,
 ) -> Result<Contract, Error> {
     let wire = json!({"owner":owner, "predicates":predicates});
     Contract::decode(wire.to_string().as_bytes(), Limits::default())
@@ -41,7 +41,7 @@ fn invariants(
 fn exact_decimal_keys_and_declared_optional_lists() -> Test {
     let record = revision();
     let owner = record.definition.target()?;
-    let contract = invariants(&owner, json!([]))?;
+    let contract = invariants(&owner, &json!([]))?;
     let mut schema = description(&owner, SymbolKind::Entity);
     record.definition.check(&schema)?;
     schema.properties.push(PropertyDescription {
@@ -95,7 +95,7 @@ fn relation_requires_unique_typed_roles_and_document_evidence() -> Test {
     pin.kind = "relation".into();
     pin.symbol = "Attached".into();
     let owner = pin.target()?;
-    let contract = invariants(&owner, json!([]))?;
+    let contract = invariants(&owner, &json!([]))?;
     let mut schema = description(&owner, SymbolKind::Relation);
     schema.roles.push(RoleDescription {
         name: "item".parse()?,
@@ -149,7 +149,7 @@ fn predicates_and_named_values_cannot_use_another_owner() -> Test {
     };
     let contract = invariants(
         &owner,
-        json!([{"name":"test.sample.Enabled","body":predicate}]),
+        &json!([{"name":"test.sample.Enabled","body":predicate}]),
     )?;
     schema.properties.push(PropertyDescription {
         name,
@@ -167,7 +167,7 @@ fn predicates_and_named_values_cannot_use_another_owner() -> Test {
     other.symbol = "Status".into();
     let status = other.target()?;
     assert!(
-        validate(&body, &schema, &invariants(&status, json!([]))?).is_err()
+        validate(&body, &schema, &invariants(&status, &json!([]))?).is_err()
     );
     assert!(other.check(&schema).is_err());
     schema.properties.push(PropertyDescription {

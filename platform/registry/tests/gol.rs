@@ -356,6 +356,7 @@ fn source_paths_are_bounded_relative_gol_files() -> Result<(), Box<dyn Error>>
         "a/../mail.gol",
         "a//mail.gol",
         "mail.json",
+        "mail.GOL",
         "a\\mail.gol",
     ] {
         assert!(

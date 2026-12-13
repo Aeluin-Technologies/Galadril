@@ -207,7 +207,7 @@ async fn docker_cleanup_resumes_retirement_after_an_interrupted_sweep()
     let abandoned_key = keys
         .iter()
         .find(|key| {
-            key.ends_with(".golc") &&
+            key.strip_suffix(".golc").is_some() &&
                 key.as_str() != retired_key &&
                 key.as_str() != active_key
         })
@@ -878,6 +878,7 @@ fn percentiles(
     Ok([rank(50)?, rank(95)?, rank(99)?])
 }
 
+#[derive(Clone, Copy)]
 struct Usage {
     rss_kib: u64,
     cpu_ms: u64,
@@ -906,7 +907,9 @@ fn process_usage() -> Result<Usage, rustfs::TestError> {
     })?;
     Ok(Usage {
         rss_kib,
-        cpu_ms: (clock * 1000.0).round() as u64,
+        cpu_ms: u64::try_from(
+            Duration::try_from_secs_f64(clock + 0.0005)?.as_millis(),
+        )?,
     })
 }
 

@@ -122,7 +122,7 @@ fn memory_receipt_only_overlays_the_committed_passage_count()
         "indexed_units":99,
     }))?;
     let projection =
-        hipporag2_projection(&source, object(json!({"indexed_units":2}))?)?;
+        hipporag2_projection(&source, &object(json!({"indexed_units":2}))?)?;
     assert_eq!(projection.get("record"), source.get("record"));
     assert_eq!(projection.get("data"), source.get("data"));
     assert_eq!(projection.get("indexed_units"), Some(&json!(2)));
@@ -137,7 +137,7 @@ fn memory_receipt_only_overlays_the_committed_passage_count()
         json!({"indexed_units":true}),
         json!({"indexed_units":2,"record":{"storage_path":"s3://lake/other/raw/file"}}),
     ] {
-        assert!(hipporag2_projection(&source, object(malformed)?).is_err());
+        assert!(hipporag2_projection(&source, &object(malformed)?).is_err());
     }
     Ok(())
 }

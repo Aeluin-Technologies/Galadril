@@ -97,6 +97,7 @@ impl PolisBroker {
         ensure!(!key.expose_secret().is_empty(), "Missing Polis API key");
         let authorization =
             SecretString::from(format!("Api-Key {}", key.expose_secret()));
+        drop(key);
         HeaderValue::from_str(authorization.expose_secret())?;
         Ok(Self {
             http: Client::builder()

@@ -489,11 +489,11 @@ mod tests {
     fn capabilities_reject_duplicate_ids_unknown_fields_and_versions()
     -> Result<()> {
         let item = json!({"id":"law.algorithm.timeline","plugin_id":"law","plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline","scribe"],"name":"Timeline","description":"Analyze chronology","parameters_schema":{"type":"object"}});
-        let valid = json!({"schema_version":1,"capabilities":[item.clone()]});
+        let valid = json!({"schema_version":1,"capabilities":[item]});
         CapabilityCatalog::parse(&serde_json::to_vec(&valid)?)?;
         for invalid in [
-            json!({"schema_version":1,"capabilities":[item.clone(),item.clone()]}),
-            json!({"schema_version":2,"capabilities":[item.clone()]}),
+            json!({"schema_version":1,"capabilities":[item.clone(),item]}),
+            json!({"schema_version":2,"capabilities":[item]}),
             json!({"schema_version":1,"capabilities":[{"endpoint":"http://secret"}]}),
         ] {
             ensure!(

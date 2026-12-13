@@ -415,7 +415,7 @@ mod tests {
 
         let deadline = 7 * 24 * 60 * 60 * 1_000;
         let mut retention = Some(Queue::open(&path)?);
-        let (retired, outcome) = std::sync::mpsc::channel();
+        let (retired, outcome) = std::sync::mpsc::sync_channel(1);
         writer.connection.set_instrumentation(
             move |event: InstrumentationEvent<'_>| {
                 // Model another controller acting immediately after the

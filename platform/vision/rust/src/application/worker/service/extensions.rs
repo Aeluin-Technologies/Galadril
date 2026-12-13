@@ -271,7 +271,7 @@ pub(super) fn validate_causal_receipt(
 
 pub(super) fn hipporag2_projection(
     original: &Map<String, Value>,
-    receipt: Map<String, Value>,
+    receipt: &Map<String, Value>,
 ) -> Result<Map<String, Value>, WorkerServiceError> {
     // At most 262,144 Unicode scalars are partitioned into 2,048-scalar
     // passages.

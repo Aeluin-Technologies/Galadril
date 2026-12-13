@@ -200,7 +200,7 @@ pub(super) fn service(
     });
     (
         InstanceService {
-            store: store.clone(),
+            store: Arc::clone(&store) as _,
             authority,
             embeddings: None,
         },

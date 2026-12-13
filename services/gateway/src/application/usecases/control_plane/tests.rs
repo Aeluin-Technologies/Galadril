@@ -234,9 +234,9 @@ async fn pipeline_execution_listing_denies_before_reading_result_fields()
         Some("mail_import".into());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
-        auth.clone(),
+        std::sync::Arc::clone(&auth) as _,
         audit,
         Arc::new(Disclosure(true)),
     );
@@ -319,7 +319,7 @@ async fn pipeline_scope_checks_each_catalog_pipeline_once() -> Result<()> {
             ..Default::default()
         }),
         identity(true),
-        auth.clone(),
+        std::sync::Arc::clone(&auth) as _,
         audit,
         Arc::new(Disclosure(true)),
     );
@@ -388,9 +388,9 @@ async fn package_install_rejects_invalid_file_paths_before_saving()
     let auth = TestAuthorization::new(AuthorizationDecision::Allow);
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
-        auth.clone(),
+        std::sync::Arc::clone(&auth) as _,
         audit,
         Arc::new(Disclosure(true)),
     )
@@ -427,7 +427,7 @@ async fn package_install_creates_only_a_draft_of_the_requested_version()
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -482,7 +482,7 @@ async fn package_install_upgrade_requires_source_authorization() -> Result<()>
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -555,7 +555,7 @@ async fn compiling_an_import_cannot_disclose_an_unadmitted_source()
     });
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -656,7 +656,7 @@ async fn creation_right_never_discloses_existing_source_or_draft_metadata()
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -741,7 +741,7 @@ async fn source_read_requires_edit_and_the_shared_disclosure_gate_before_storage
         }
         let (audit, _) = audit();
         let service = ControlPlaneService::new(
-            store.clone(),
+            std::sync::Arc::clone(&store) as _,
             identity(true),
             auth,
             audit,
@@ -805,7 +805,7 @@ async fn source_saves_require_the_specific_permission_and_do_not_parse_drafts()
             .push(permission);
         let (audit, _) = audit();
         let service = ControlPlaneService::new(
-            store.clone(),
+            std::sync::Arc::clone(&store) as _,
             identity(true),
             auth,
             audit,
@@ -837,7 +837,7 @@ async fn source_saves_require_the_specific_permission_and_do_not_parse_drafts()
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -870,7 +870,7 @@ async fn publication_denial_has_no_registry_side_effect() -> Result<()> {
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,
@@ -899,7 +899,7 @@ async fn management_hints_require_creation_or_source_admission_without_loading_s
     let store = Arc::new(MemoryStore::default());
     let (audit, _) = audit();
     let service = ControlPlaneService::new(
-        store.clone(),
+        std::sync::Arc::clone(&store) as _,
         identity(true),
         TestAuthorization::new(AuthorizationDecision::Allow),
         audit,

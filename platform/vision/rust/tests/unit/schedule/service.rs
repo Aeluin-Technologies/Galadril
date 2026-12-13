@@ -13,7 +13,7 @@ const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn catalogue(
     revision: &str,
     expression: &str,
-    targets: Value,
+    targets: &Value,
 ) -> Result<PublicationCatalog, Box<dyn Error>> {
     Ok(PublicationCatalog::new([publication(
         "tenant", revision, expression, targets,
@@ -24,7 +24,7 @@ fn publication(
     tenant: &str,
     revision: &str,
     expression: &str,
-    targets: Value,
+    targets: &Value,
 ) -> Result<Publication, Box<dyn Error>> {
     let identity = PublicationId::new(tenant, "causes", revision)?;
     let document = json!({
@@ -53,7 +53,7 @@ fn date(value: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
 #[test]
 fn timer_matches_existing_utc_ids_and_keeps_scope_out_of_authored_parameters()
 -> Result<(), Box<dyn Error>> {
-    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let catalogue = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;
     let due = date("2026-12-07T10:00:00Z")?;
     let mut scheduler = CausalScheduler::new(
         &catalogue,
@@ -102,8 +102,11 @@ fn timer_matches_existing_utc_ids_and_keeps_scope_out_of_authored_parameters()
 #[test]
 fn failed_send_reuses_same_occurrence_and_old_backlog_expires()
 -> Result<(), Box<dyn Error>> {
-    let catalogue =
-        catalogue(REVISION, "* * * * *", json!(["entity:one", "entity:two"]))?;
+    let catalogue = catalogue(
+        REVISION,
+        "* * * * *",
+        &json!(["entity:one", "entity:two"]),
+    )?;
     let now = date("2026-12-07T10:00:00Z")?;
     let mut scheduler = CausalScheduler::new(
         &catalogue,
@@ -127,8 +130,8 @@ fn failed_send_reuses_same_occurrence_and_old_backlog_expires()
 async fn unresolved_authority_does_not_pin_other_publications()
 -> Result<(), Box<dyn Error>> {
     let catalogue = PublicationCatalog::new([
-        publication("tenant-a", REVISION, "@hourly", json!(["entity:one"]))?,
-        publication("tenant-b", REVISION, "@hourly", json!(["entity:two"]))?,
+        publication("tenant-a", REVISION, "@hourly", &json!(["entity:one"]))?,
+        publication("tenant-b", REVISION, "@hourly", &json!(["entity:two"]))?,
     ])?;
     let due = date("2026-12-07T10:00:00Z")?;
     let mut scheduler = CausalScheduler::new(
@@ -186,7 +189,7 @@ async fn unresolved_authority_does_not_pin_other_publications()
 #[test]
 fn scheduled_retry_has_a_capped_delay_and_expires_with_its_occurrence()
 -> Result<(), Box<dyn Error>> {
-    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let catalogue = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;
     let due = date("2026-12-07T10:00:00Z")?;
     let mut scheduler = CausalScheduler::new(
         &catalogue,
@@ -218,11 +221,11 @@ fn scheduled_retry_has_a_capped_delay_and_expires_with_its_occurrence()
 #[test]
 fn revision_refresh_preserves_only_exact_existing_publication_cursors()
 -> Result<(), Box<dyn Error>> {
-    let first = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let first = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;
     let next = catalogue(
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "@hourly",
-        json!(["entity:one"]),
+        &json!(["entity:one"]),
     )?;
     let start = date("2026-12-07T09:00:00Z")?;
     let now = date("2026-12-07T10:00:00Z")?;
@@ -269,7 +272,7 @@ fn cron_supports_trailing_seconds_day_union_and_aliases()
 #[test]
 fn scheduled_commands_require_authority_for_the_exact_tenant_source()
 -> Result<(), Box<dyn Error>> {
-    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let catalogue = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;
     let mut scheduler = CausalScheduler::new(
         &catalogue,
         date("2026-12-07T09:00:00Z")?,
@@ -315,7 +318,7 @@ fn scheduled_command(
 #[test]
 fn admits_published_exact_occurrence_and_preserves_its_clock_on_retry()
 -> Result<(), Box<dyn Error>> {
-    let catalogue = catalogue(REVISION, "@hourly", json!(["entity:one"]))?;
+    let catalogue = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;
     let due = date("2026-12-07T10:00:00Z")?;
     let wire = scheduled_command(&catalogue, due)?;
     let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
@@ -340,7 +343,7 @@ fn admits_published_exact_occurrence_and_preserves_its_clock_on_retry()
 fn rejects_same_signed_command_id_with_altered_scheduled_fields()
 -> Result<(), Box<dyn Error>> {
     let active =
-        catalogue(REVISION, "@hourly", json!(["entity:one", "entity:two"]))?;
+        catalogue(REVISION, "@hourly", &json!(["entity:one", "entity:two"]))?;
     let due = date("2026-12-07T10:00:00Z")?;
     let wire = scheduled_command(&active, due)?;
     for (field, value) in [
@@ -404,13 +407,13 @@ fn rejects_same_signed_command_id_with_altered_scheduled_fields()
     let unapproved = catalogue(
         REVISION,
         "30 * * * *",
-        json!(["entity:one", "entity:two"]),
+        &json!(["entity:one", "entity:two"]),
     )?;
     let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
     assert!(
         admit_command(&unapproved, &command, ResourceClass::Causal).is_err()
     );
-    let wrong_target = catalogue(REVISION, "@hourly", json!(["entity:two"]))?;
+    let wrong_target = catalogue(REVISION, "@hourly", &json!(["entity:two"]))?;
     assert!(
         admit_command(&wrong_target, &command, ResourceClass::Causal).is_err()
     );

@@ -3045,7 +3045,7 @@ impl PengoloService {
         let value = serde_json::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("Invalid web search result"))?;
         if provider == "searxng" {
-            search_results(value)
+            search_results(&value)
         } else {
             Ok(value)
         }
@@ -3069,7 +3069,7 @@ fn search_endpoint(endpoint: &str, provider: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-fn search_results(value: Value) -> Result<Value> {
+fn search_results(value: &Value) -> Result<Value> {
     let results = value
         .get("results")
         .and_then(Value::as_array)
@@ -3124,7 +3124,7 @@ mod tests {
 
     #[test]
     fn web_results_report_bounded_public_origins() -> Result<()> {
-        let value = search_results(json!({"results":[
+        let value = search_results(&json!({"results":[
             {"url":"https://example.com/a?private=omitted"},
             {"url":"https://example.com/b"},
             {"url":"https://127.0.0.1/private"},
@@ -3368,7 +3368,7 @@ mod tests {
                 .is_err()
         );
         let projected = search_results(
-            json!({"results":[{"title":"Decision","url":"https://example.com/decision","content":"Official source","secret":"private"},{"url":"file:///etc/passwd"}]}),
+            &json!({"results":[{"title":"Decision","url":"https://example.com/decision","content":"Official source","secret":"private"},{"url":"file:///etc/passwd"}]}),
         )?;
         assert_eq!(
             projected.pointer("/results/0/title"),
@@ -3382,7 +3382,7 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
-        assert!(search_results(json!({"error":"Unavailable"})).is_err());
+        assert!(search_results(&json!({"error":"Unavailable"})).is_err());
         Ok(())
     }
 

@@ -1569,7 +1569,7 @@ mod tests {
         let store = Arc::new(MemoryPipelineStore::default());
         let (audit, _) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit,
@@ -1602,7 +1602,7 @@ mod tests {
         let store = Arc::new(MemoryPipelineStore::default());
         let (audit, _) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Deny),
             audit,
@@ -1721,7 +1721,7 @@ mod tests {
                 identity(active),
                 TestAuthorization::new(AuthorizationDecision::Deny),
                 audit,
-                Some(catalog.clone()),
+                Some(Arc::clone(&catalog)),
             );
             let result = service.capabilities("tenant_a", "user_a").await;
             if active {
@@ -1819,11 +1819,11 @@ mod tests {
         let service = PipelineService::with_catalog(
             Arc::new(MemoryPipelineStore::default()),
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
             None,
         )
-        .with_executable_catalog(authority.clone());
+        .with_executable_catalog(Arc::clone(&authority) as _);
         let context = QueryContext::default();
         let requested = ExecutableCapability {
             id: "fixture.observe",
@@ -1998,9 +1998,9 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, _) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         );
         let child_definition = pipeline(&["source"]);
@@ -2073,9 +2073,9 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, _) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         );
         let context = QueryContext::default();
@@ -2177,9 +2177,9 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, audit_store) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         );
         let context = QueryContext {
@@ -2279,7 +2279,7 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Deny);
         let (audit, audit_store) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             authorization,
             audit,
@@ -2312,7 +2312,7 @@ mod tests {
         let store = Arc::new(MemoryPipelineStore::default());
         let (audit, audit_store) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Fail),
             audit,
@@ -2390,12 +2390,12 @@ mod tests {
         let authority = Arc::new(ReleaseAuthority(AtomicBool::new(false)));
         let (audit, _) = audit();
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
-            audit.clone(),
+            Arc::clone(&audit),
         )
-        .with_executable_catalog(authority.clone());
+        .with_executable_catalog(Arc::clone(&authority) as _);
         let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.approved","capability_version":"1.0.0"}]});
         let context = QueryContext::default();
         let created = service
@@ -2507,12 +2507,12 @@ mod tests {
         let (audit_service, _) = audit();
         let validator = Arc::new(Validator(AtomicUsize::new(0)));
         let service = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit_service,
         )
-        .with_runtime_catalog(validator.clone())
+        .with_runtime_catalog(Arc::clone(&validator) as _)
         .with_executable_catalog(Arc::new(LegacyAuthority));
         let definition = serde_json::json!({"name":"example", "sources":[{"id":"source"}], "pipeline":[{"step":"custom","type":"algorithm","input_from":["source"],"capability_id":"fixture.algorithm.count","capability_version":"2.0.0"}]});
         ensure!(
@@ -2533,7 +2533,7 @@ mod tests {
         assert_eq!(validator.0.load(Ordering::SeqCst), 1);
         let (audit_service, _) = audit();
         let offline = PipelineService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit_service,
@@ -2606,7 +2606,7 @@ mod tests {
                 TestAuthorization::new(AuthorizationDecision::Deny),
                 audit,
             )
-            .with_runtime_catalog(runtime.clone());
+            .with_runtime_catalog(Arc::clone(&runtime) as _);
             assert_eq!(
                 service.capabilities("tenant_a", "user_a").await.err(),
                 expected

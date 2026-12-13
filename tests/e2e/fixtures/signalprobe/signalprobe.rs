@@ -270,7 +270,7 @@ fn invalid_request() -> io::Error {
 fn serve(
     mut source: impl BufRead,
     mut sink: impl Write,
-    configuration: Configuration,
+    configuration: &Configuration,
 ) -> io::Result<()> {
     let mut buffer = Vec::new();
     let mut session = Session::default();
@@ -292,7 +292,7 @@ fn serve(
             Ok(request) if request.version == 1 => Response {
                 version: request.version,
                 id: request.id,
-                outcome: session.dispatch(request.operation, &configuration),
+                outcome: session.dispatch(request.operation, configuration),
             },
             _ => {
                 let header: Header = serde_json::from_slice(&buffer)
@@ -318,7 +318,7 @@ fn serve(
 fn main() -> ExitCode {
     match Configuration::parse(std::env::args().skip(1)).and_then(
         |configuration| {
-            serve(io::stdin().lock(), io::stdout().lock(), configuration)
+            serve(io::stdin().lock(), io::stdout().lock(), &configuration)
         },
     ) {
         Ok(()) => ExitCode::SUCCESS,

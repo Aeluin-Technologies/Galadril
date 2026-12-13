@@ -87,7 +87,7 @@ fn business_context() -> serde_json::Value {
     })
 }
 
-fn with_context(context: serde_json::Value) -> serde_json::Value {
+fn with_context(context: &serde_json::Value) -> serde_json::Value {
     json!({
         "version": 1,
         "entries": [{"id":"inventory","kind":"page","title":"Inventory"}],
@@ -107,7 +107,7 @@ fn business_context_is_bound_to_the_activated_release() -> Result<()> {
                     "artifact_sha256": "a".repeat(64), "projection_version": 1,
                     "input_path": "data", "output_key": "output"
                 },
-                "frontend": with_context(context)
+                "frontend": with_context(&context)
             }]
         }))?)
     };
@@ -194,7 +194,7 @@ fn business_context_rejects_unscoped_or_ambiguous_declarations() -> Result<()>
         *context.pointer_mut(path).context("Missing fixture field")? = invalid;
         assert!(
             crate::domain::frontend::FrontendDescriptor::parse(
-                &with_context(context).to_string()
+                &with_context(&context).to_string()
             )
             .is_err(),
             "{path}"

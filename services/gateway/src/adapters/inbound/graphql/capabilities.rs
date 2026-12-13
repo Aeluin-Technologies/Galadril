@@ -173,7 +173,7 @@ pub fn discovery_error(error: DiscoveryError) -> FieldError {
     FieldError::new(error.to_string(), juniper::graphql_value!({"code": code}))
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Filter<'a> {
     pub(super) kind: Option<Kind>,
     pub(super) plugin_id: Option<&'a str>,
@@ -290,6 +290,10 @@ mod tests {
 
     #[juniper::graphql_object]
     impl Fixture {
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "The test schema must accept the same owned Juniper arguments as the production schema"
+        )]
         fn catalog(
             kind: Option<Kind>,
             plugin_id: Option<String>,

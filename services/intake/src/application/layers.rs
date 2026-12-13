@@ -294,6 +294,10 @@ fn record_string<'a>(record: Option<&'a Value>, key: &str) -> Option<&'a str> {
     record?.get(key)?.as_str().filter(|value| !value.is_empty())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Legacy numeric projections truncate fractional JSON values toward zero and saturate at the i64 bounds"
+)]
 fn numeric_i64(value: Option<&Value>) -> Option<i64> {
     value.and_then(|item| {
         item.as_i64()
@@ -352,6 +356,23 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
+
+    #[test]
+    fn numeric_projection_preserves_precision_and_saturates() {
+        for (value, expected) in [
+            (
+                json!(9_007_199_254_740_993_i64),
+                Some(9_007_199_254_740_993),
+            ),
+            (json!(1.75), Some(1)),
+            (json!(-1.75), Some(-1)),
+            (json!(u64::MAX), Some(i64::MAX)),
+            (json!(-1e30), Some(i64::MIN)),
+            (json!("42"), None),
+        ] {
+            assert_eq!(numeric_i64(Some(&value)), expected, "{value}");
+        }
+    }
 
     #[test]
     fn uses_file_extension_when_the_notification_has_no_specific_media_type() {

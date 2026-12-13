@@ -68,7 +68,7 @@ pub(crate) async fn tool_fixture(
             registry_client("http://127.0.0.1:1")?,
             Arc::clone(&identity),
             Arc::new(PgIamStore::new(database.clone())),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             None,
             "http://127.0.0.1:1",
             "unused",
@@ -81,26 +81,26 @@ pub(crate) async fn tool_fixture(
     let conversations = Arc::new(PgConversationStore::new(database.clone()));
     let tools = ChatTools::new(
         identity,
-        authorization.clone(),
+        Arc::clone(&authorization) as _,
         audit,
         Arc::new(SearchService::new(
-            states.clone(),
+            Arc::clone(&states) as _,
             Arc::new(PgSearchStore::new(database.clone())),
             Arc::new(registry_client("http://127.0.0.1:1")?),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
         )),
         Arc::new(ExploreService::new(
             states,
             relations,
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             "graph",
         )),
         Arc::new(CausalService::new(
             Arc::new(PgCausalStore::new(database.clone())),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             gol,
         )),
-        conversations.clone(),
+        Arc::clone(&conversations) as _,
     );
     Ok(ToolFixture {
         tools,

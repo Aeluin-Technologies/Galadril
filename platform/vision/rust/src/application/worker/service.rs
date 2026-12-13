@@ -771,7 +771,7 @@ impl<
                 .effect_result(lease)
                 .await?
                 .map(|receipt| {
-                    hipporag2_projection(command.payload(), receipt).map(
+                    hipporag2_projection(command.payload(), &receipt).map(
                         |output| ScientificOutcome::Completed {
                             output: ExecutionOutput::Dynamic(output),
                         },

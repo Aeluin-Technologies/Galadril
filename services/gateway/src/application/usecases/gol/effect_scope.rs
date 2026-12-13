@@ -44,6 +44,7 @@ struct PermitIssue {
 }
 
 /// Monotonic conversion of the signed receiver deadline at permit issuance.
+#[derive(Clone, Copy)]
 pub(super) struct AttachmentWindow {
     pub now: Instant,
     pub deadline: Instant,

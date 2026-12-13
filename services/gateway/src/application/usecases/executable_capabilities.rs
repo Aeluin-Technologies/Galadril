@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    fn graph(algorithm: Value) -> Value {
+    fn graph(algorithm: &Value) -> Value {
         json!({
             "name": "fixture", "sources": [{"id": "source"}],
             "pipeline": [algorithm, {
@@ -337,7 +337,7 @@ mod tests {
     #[tokio::test]
     async fn authorized_algorithm_preserves_graph_for_legacy_validation()
     -> Result<()> {
-        let original = graph(managed("1.0.0"));
+        let original = graph(&managed("1.0.0"));
         let LegacyValidation::Projected(validation) =
             legacy_validation(&CurrentAuthority, "tenant_a", &original)
                 .await?
@@ -369,7 +369,7 @@ mod tests {
             "topic":"raw", "schema_path":"plugin/signal.avsc", "match_pattern":"^tenant_a/raw/",
             "parser":"json", "source_kind":"signal"
         });
-        let mut original = graph(managed("1.0.0"));
+        let mut original = graph(&managed("1.0.0"));
         *original
             .pointer_mut("/sources/0")
             .context("Fixture source missing")? = source.clone();
@@ -432,7 +432,7 @@ mod tests {
                 legacy_validation(
                     &CurrentAuthority,
                     tenant,
-                    &graph(managed(version))
+                    &graph(&managed(version))
                 )
                 .await
                 .is_err()
