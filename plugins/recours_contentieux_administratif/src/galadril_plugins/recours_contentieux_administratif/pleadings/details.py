@@ -1,0 +1,209 @@
+"""Translate one procedural record into ordinary text for recoursadmin."""
+
+import re
+from datetime import date
+
+from galadril_plugin_sdk.instances import Instance
+from galadril_plugins.recours_contentieux_administratif.pleadings.graph import (
+    Evidence,
+    one,
+    role,
+    text,
+)
+
+_PROCEDURES = {
+    "fond": "fond",
+    "exces_pouvoir": "rep",
+    "exces_de_pouvoir": "rep",
+    "plein_contentieux": "plein-contentieux",
+    "refere_suspension": "suspension",
+    "refere_liberte": "liberte",
+    "refere_mesures_utiles": "mesures-utiles",
+    "refere_modification": "modification",
+    "appel": "appel",
+    "cassation": "cassation",
+    "autre": "autre",
+}
+
+_BRIEFS = {
+    "defense",
+    "duplique",
+    "replique",
+    "recapitulatif",
+    "observations",
+    "complementaire",
+}
+
+
+def document_type(
+    proceeding: Instance, filing: Instance, defendant: bool
+) -> dict[str, str]:
+    """Restrict values interpreted by the class to its finite vocabulary."""
+    procedure = _PROCEDURES.get(text(proceeding, "procedure"))
+    kind = text(filing, "kind")
+    if procedure is None or kind not in _BRIEFS | {"requete"}:
+        raise ValueError("Unsupported proceeding or filing")
+    if (defendant and kind in {"requete", "replique"}) or (
+        not defendant and kind in {"defense", "duplique"}
+    ):
+        raise ValueError("Incompatible filing and procedural capacity")
+    return {
+        "procedure": procedure,
+        "nature": "requete" if kind == "requete" else "memoire",
+        "brief": "" if kind == "requete" else kind,
+        "position": "defendeur" if defendant else "requerant",
+    }
+
+
+async def _capacity(evidence: Evidence, appearance: Instance) -> str:
+    capacity = await evidence.entity(
+        role(appearance, "capacity"), "Participation"
+    )
+    quality = text(capacity, "quality")
+    if appearance.body.roles.get("representative"):
+        representative = await evidence.entity(
+            role(appearance, "representative"), "Party"
+        )
+        quality += ", représentation par " + text(representative, "name")
+    return quality
+
+
+async def parties(
+    evidence: Evidence, proceeding: str, author: str, filing: Instance
+) -> dict[str, str]:
+    """Resolve the signing side and keep the signatory's identity out of plain variables."""
+    claimants = await evidence.targets(
+        "ProceedingClaimants", "Party", source=proceeding
+    )
+    defendants = await evidence.targets(
+        "ProceedingDefendants", "Party", source=proceeding
+    )
+    claimant_ids = {row.instance_id for row in claimants}
+    defendant_ids = {row.instance_id for row in defendants}
+    if (
+        not claimants
+        or not defendants
+        or claimant_ids & defendant_ids
+        or author not in claimant_ids | defendant_ids
+    ):
+        raise ValueError("Incomplete or conflicting party roles")
+    appearances = await evidence.links("Appearance", proceeding=proceeding)
+    defendant = author in defendant_ids
+    details = document_type(
+        await evidence.entity(proceeding, "Proceeding"), filing, defendant
+    )
+    for side, members in (
+        ("coparties", defendants if defendant else claimants),
+        ("opponents", claimants if defendant else defendants),
+    ):
+        descriptions: list[str] = []
+        for party in members:
+            appearance = one(
+                tuple(
+                    item
+                    for item in appearances
+                    if role(item, "participant") == party.instance_id
+                )
+            )
+            if author in appearance.body.roles.get("representative", ()):
+                raise ValueError("Cannot publish signatory as representative")
+            quality = await _capacity(evidence, appearance)
+            if party.instance_id == author:
+                details["quality"] = quality
+            else:
+                address = text(party, "public_postal_address", optional=True)
+                descriptions.append(
+                    ", ".join(
+                        filter(None, (text(party, "name"), quality, address))
+                    )
+                )
+        details[side] = ". ".join(descriptions)
+    return details
+
+
+def _date(value: str) -> date:
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Invalid source date") from None
+    if parsed.isoformat() != value:
+        raise ValueError("Noncanonical source date")
+    return parsed
+
+
+def challenged(acts: tuple[Instance, ...], procedure: str) -> str:
+    """Require the challenged act for annulment and suspension requests."""
+    if not acts and procedure in {"rep", "suspension"}:
+        raise ValueError("Missing contested act")
+    labels: list[str] = []
+    for act in acts:
+        title = text(act, "title")
+        on = text(act, "date", optional=True)
+        if on:
+            title += _date(on).strftime(" du %d/%m/%Y")
+        labels.append(title)
+    return ". ".join(labels)
+
+
+def inventory(exhibits: tuple[Instance, ...], *, initial: bool) -> str:
+    """Accept only a continuous inventory, retaining numbering in later submissions."""
+    labels: dict[int, str] = {}
+    for exhibit in exhibits:
+        if not exhibit.body.documents:
+            raise ValueError("Exhibit requires a live Library attachment")
+        raw = text(exhibit, "number")
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", raw) or int(raw) in labels:
+            raise ValueError("Invalid exhibit number")
+        labels[int(raw)] = text(exhibit, "title")
+    start = 1 if initial else min(labels, default=1)
+    if sorted(labels) != list(range(start, start + len(labels))):
+        raise ValueError("Discontinuous inventory")
+    return "\n\n".join(
+        f"{number}. {labels[number]}" for number in sorted(labels)
+    )
+
+
+async def _citations(
+    evidence: Evidence, note: Instance, signed_on: date
+) -> set[str]:
+    verified = _date(text(note, "verified_on"))
+    applicable = _date(text(note, "applicable_on"))
+    if verified > signed_on:
+        raise ValueError("Unchecked authority on signature date")
+    source = f"{text(note, 'source_id')} (version {text(note, 'source_version')}, au {applicable:%d/%m/%Y})"
+    citations: set[str] = set()
+    for link in await evidence.links(
+        "AuthorityTreatment", research=note.instance_id
+    ):
+        citation = await evidence.entity(
+            role(link, "citation"), "AuthorityCitation"
+        )
+        await evidence.entity(role(link, "jurisdiction"), "LegalOrder")
+        if _date(text(citation, "assessed_on")) > signed_on:
+            raise ValueError("Unreviewed citation on signature date")
+        citations.add(
+            f"{text(citation, 'citation')}, {text(citation, 'locator')} — {source}"
+        )
+    return citations or {source}
+
+
+async def references(
+    evidence: Evidence,
+    positions: tuple[Instance, ...],
+    case: str,
+    proceeding: str,
+    signed_on: date,
+) -> str:
+    """Print verified source identifiers for the selected positions, never the analyst's notes."""
+    citations: set[str] = set()
+    for position in positions:
+        notes = await evidence.targets(
+            "CaseResearch",
+            "ResearchNote",
+            position=position.instance_id,
+            source=case,
+            proceeding=proceeding,
+        )
+        for note in notes:
+            citations.update(await _citations(evidence, note, signed_on))
+    return "\n\n".join(sorted(citations))

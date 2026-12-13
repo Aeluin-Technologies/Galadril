@@ -55,9 +55,13 @@ async def main():
     assert any(asset["path"] == "letter.cls" for asset in templates[0]["template"]["assets"])
     assert len([item for item in registry.catalog.capabilities if item.plugin_id == "fixture"]) == 5
     utils_capabilities = {item.id for item in registry.catalog.capabilities if item.plugin_id == "utils"}
-    assert utils_capabilities == {"utils.input.email"}, utils_capabilities
+    assert utils_capabilities == {
+        "utils.input.email",
+        "utils.algorithm.message_observation",
+        "utils.algorithm.attachment_observation",
+    }, utils_capabilities
     assert "galadril_plugins.utils.service" not in sys.modules
-    assert "galadril_plugins.utils.pipeline" not in sys.modules
+    assert "galadril_plugins.utils.pipelines.proposals" not in sys.modules
     assert "galadril_plugins.fixture.scribe" not in sys.modules
     assert "galadril_plugins.fixture.handlers" not in sys.modules
     await serve("fixture", "listener", {})
@@ -91,16 +95,19 @@ async def main():
         assert runtime.catalog.default_model == "fixture.model.text"
         assert {item.id for item in runtime.capabilities.capabilities}.issuperset({"fixture.model.text","fixture.skill.count","fixture.mcp.tools"})
         assert all(item.plugin_id != "utils" for item in runtime.capabilities.capabilities)
-        law_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "law"}
-        assert law_skills
-        assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "law"} == law_skills
+        law_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "recours_contentieux_administratif"}
+        judicial_skills = {item.capability.id for item in registry.skills() if item.capability.plugin_id == "contentieux_judiciaire"}
+        assert judicial_skills == {"contentieux_judiciaire.skill.judiciaire", "contentieux_judiciaire.skill.penal"}
+        assert not any(item.capability.plugin_id == "law" for item in registry.skills())
+        assert len(law_skills) == 10
+        assert {item.id for item in runtime.teams.capabilities if item.plugin_id == "recours_contentieux_administratif"} == law_skills
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(runtime)),base_url="http://scribe") as api:
             catalog = await api.get("/pipeline-capabilities")
             assert catalog.status_code == 200, catalog.text
             capabilities = catalog.json()["capabilities"]
             assert "fixture.input.text" in {item["id"] for item in capabilities}
             utils_inputs = {item["id"] for item in capabilities if item["plugin_id"] == "utils"}
-            assert utils_inputs == {"utils.input.email"}, utils_inputs
+            assert utils_inputs == utils_capabilities, utils_inputs
             retired = await api.post("/utils/draft", json={})
             assert retired.status_code == 404, retired.text
             response = await api.post("/pipeline/route",json={"model_alias":"fixture.model.text","text":"document","labels":["match","other"],"instructions":"Choose"})

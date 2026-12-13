@@ -32,6 +32,12 @@ def ontology_identifiers(
 _ALLOWLIST_CASES: list[tuple[str, set[str]]] = [
     ("", set()),
     ("law", {"law"}),
+    ("recours_contentieux_administratif", set()),
+    (
+        "law,recours_contentieux_administratif",
+        {"law", "recours_contentieux_administratif"},
+    ),
+    ("law,contentieux_judiciaire", {"law", "contentieux_judiciaire"}),
     ("utils", {"utils"}),
 ]
 

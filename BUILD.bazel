@@ -13,9 +13,14 @@ exports_files([
 
 # gazelle:exclude .venv
 # gazelle:exclude target
+# gazelle:resolve py galadril_mcp_core //platform/mcp:galadril_mcp_core
+# gazelle:resolve py galadril_chatgpt //integrations/chatgpt:galadril_chatgpt
 # gazelle:resolve py galadril_registry_api //platform/registry/python/galadril_registry_api
+# gazelle:resolve py galadril_scribe //machine-learning/scribe/python/galadril_scribe
 # gazelle:resolve py galadril_plugin_sdk //platform/plugin_sdk
 # gazelle:resolve py galadril_plugin_runtime //platform/plugin_runtime
+# gazelle:resolve py galadril_plugins.recours_contentieux_administratif //plugins:recours_contentieux_administratif
+# gazelle:resolve py galadril_plugins.contentieux_judiciaire //plugins:contentieux_judiciaire
 # gazelle:resolve py galadril_plugins.law //plugins:law
 # gazelle:resolve py galadril_plugins.utils //plugins:utils
 

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 for source_file in "$@"; do
-  if grep -nE '/internal/utils/|x-utils-|email-(source|sender)-account|email_operation|galadril_plugins[.](law|utils)|"(law|utils)[.][A-Za-z0-9_.-]+' "$source_file"; then
+  if grep -nE '/internal/utils/|x-utils-|email-(source|sender)-account|email_operation|galadril_plugins[.](law|utils|recours_contentieux_administratif|contentieux_judiciaire)|"(law|utils|recours_contentieux_administratif|contentieux_judiciaire)[.][A-Za-z0-9_.-]+' "$source_file"; then
     printf 'Plugin-specific reference in %s\n' "$source_file" >&2
     exit 1
   else

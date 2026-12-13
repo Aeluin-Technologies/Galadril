@@ -3,7 +3,10 @@
 import unittest
 from datetime import date
 
-from galadril_plugins.law.legal import DecisionSearch, NormRead
+from galadril_plugins.recours_contentieux_administratif.research.legal import (
+    DecisionSearch,
+    NormRead,
+)
 from pydantic import ValidationError
 
 

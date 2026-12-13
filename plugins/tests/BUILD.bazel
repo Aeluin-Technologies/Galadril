@@ -44,7 +44,7 @@ py_test(
     srcs = ["test_law_mcp.py"],
     main = "test_law_mcp.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//services/mcp:lib", "//plugins:law", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
+    deps = [":json_assertions", "//services/mcp:lib", "//plugins:law", "//plugins:recours_contentieux_administratif", "@pip//httpx", "@pip//httpx2", "@pip//mcp", "@pip//cryptography", "@pip//pydantic"],
 )
 
 py_test(
@@ -60,7 +60,7 @@ py_test(
     srcs = ["test_piste.py"],
     main = "test_piste.py",
     legacy_create_init = False,
-    deps = ["//services/mcp:lib", "//plugins:law", "@pip//pydantic", "@pip//httpx"],
+    deps = ["//services/mcp:lib", "//plugins:law", "//plugins:recours_contentieux_administratif", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(
@@ -81,7 +81,7 @@ py_test(
     srcs = ["test_utils_history.py"],
     main = "test_utils_history.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
+    deps = [":json_assertions", "//platform/plugin_runtime:ingestion", "//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:galadril_plugins", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
@@ -278,7 +278,7 @@ py_test(
     srcs = ["test_utils_e2e.py"],
     main = "test_utils_e2e.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//cryptography", "@pip//pydantic", "@pip//httpx"],
+    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/plugin_runtime:credentials", "//platform/plugin_sdk", "@pip//cryptography", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(
@@ -354,7 +354,7 @@ py_test(
     main = "test_legal_providers.py",
     legacy_create_init = False,
     deps = [
-        "//plugins:law",
+        "//plugins:law", "//plugins:recours_contentieux_administratif",
         "@pip//httpx",
         "@pip//pydantic",
     ],
@@ -365,25 +365,23 @@ py_test(
     srcs = ["test_legal_contract.py"],
     legacy_create_init = False,
     deps = [
-        "//plugins:law",
+        "//plugins:law", "//plugins:recours_contentieux_administratif",
         "@pip//pydantic",
     ],
 )
 
-py_test(
+# Retain the previous entry point while the general client moves to its own distribution.
+test_suite(
     name = "law_client_test",
-    srcs = ["test_law_client.py"],
-    main = "test_law_client.py",
-    legacy_create_init = False,
-    deps = ["//plugins:law", "//services/mcp:lib", "@pip//pydantic"],
+    tests = ["//integrations/chatgpt:package_test"],
 )
 
 genrule(
-    name = "utils_approval_fixture",
+    name = "law_approval_fixture",
     testonly = True,
-    outs = ["utils-approval.json"],
+    outs = ["law-approval.json"],
     cmd = """
-        tool=$(location //plugins:utils_approval)
+        tool=$(location //plugins:law_approval)
         digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         "$$tool" --image-digest "$$digest" > "$@"
         "$$tool" --image-digest "$$digest" --existing-catalog < "$@" > "$@.merged"
@@ -393,8 +391,46 @@ genrule(
             exit 1
         fi
     """,
+    tools = ["//plugins:law_approval"],
+    visibility = ["//platform/registry:__pkg__", "//tests/e2e:__pkg__"],
+)
+
+genrule(
+    name = "administrative_approval_fixture",
+    testonly = True,
+    outs = ["administrative-approval.json"],
+    cmd = """
+        tool=$(location //plugins:administrative_approval)
+        digest=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        "$$tool" --image-digest "$$digest" > "$@"
+        "$$tool" --image-digest "$$digest" --existing-catalog < "$@" > "$@.merged"
+        cmp "$@" "$@.merged"
+        rm -f "$@.merged"
+        if printf '[]' | "$$tool" --image-digest "$$digest" --existing-catalog; then
+            exit 1
+        fi
+    """,
+    tools = ["//plugins:administrative_approval"],
+    visibility = ["//platform/registry:__pkg__", "//tests/e2e:__pkg__"],
+)
+
+genrule(
+    name = "utils_approval_fixture",
+    testonly = True,
+    outs = ["utils-approval.json"],
+    cmd = """
+        tool=$(location //plugins:utils_approval)
+        digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        "$$tool" --image-digest "$$digest" --proposal-image-digest sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$@"
+        "$$tool" --image-digest "$$digest" --proposal-image-digest sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --existing-catalog < "$@" > "$@.merged"
+        cmp "$@" "$@.merged"
+        rm -f "$@.merged"
+        if printf '[]' | "$$tool" --image-digest "$$digest" --proposal-image-digest sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --existing-catalog; then
+            exit 1
+        fi
+    """,
     tools = ["//plugins:utils_approval"],
-    visibility = ["//platform/registry:__pkg__"],
+    visibility = ["//platform/registry:__pkg__", "//tests/e2e:__pkg__"],
 )
 
 py_test(
@@ -403,10 +439,86 @@ py_test(
     main = "instance_sdk/main.py",
     legacy_create_init = False,
     deps = [
+        "//platform/plugin_runtime:credentials",
+        "@pip//cryptography",
         "//platform/plugin_runtime:instances",
         "//platform/plugin_sdk",
         "@pip//httpx",
         "@pip//pydantic",
         "@pip//pytest",
     ],
+)
+
+py_test(
+    name = "law_evidence_test",
+    data = [":administrative_approval_fixture"],
+    srcs = ["test_law_evidence.py"],
+    main = "test_law_evidence.py",
+    legacy_create_init = False,
+    deps = ["//platform/pipeline/src/galadril_pipeline", "//platform/pipeline/src/galadril_pipeline/config", "//plugins:law", "//plugins:recours_contentieux_administratif", "//plugins:proposal_worker_lib", "//platform/plugin_sdk", "//platform/plugin_runtime", "@pip//pydantic"],
+)
+
+py_test(
+    name = "law_correspondence_test",
+    srcs = ["test_law_correspondence.py"],
+    main = "test_law_correspondence.py",
+    legacy_create_init = False,
+    deps = ["//plugins:law", "//plugins:recours_contentieux_administratif", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_test(
+    name = "utils_accounts_test",
+    srcs = ["test_utils_accounts.py"],
+    main = "test_utils_accounts.py",
+    legacy_create_init = False,
+    deps = ["//plugins:utils", "//platform/plugin_runtime", "//platform/plugin_runtime:credentials", "//platform/plugin_runtime:instances", "//platform/plugin_sdk", "@pip//pydantic", "@pip//httpx"],
+)
+
+py_test(
+    name = "utils_proposals_test",
+    srcs = ["test_utils_proposals.py"],
+    main = "test_utils_proposals.py",
+    legacy_create_init = False,
+    deps = [":json_assertions", "//platform/plugin_sdk", "//platform/plugin_runtime", "//plugins:utils", "//plugins:proposal_worker_lib", "@pip//pydantic"],
+)
+
+py_test(
+    name = "utils_publication_test",
+    srcs = ["test_utils_publication.py"],
+    main = "test_utils_publication.py",
+    legacy_create_init = False,
+    deps = [":json_assertions", "//plugins:utils", "//platform/plugin_runtime:instances", "//platform/plugin_sdk", "@pip//pydantic", "@pip//httpx"],
+)
+
+py_test(
+    name = "law_foundation_test",
+    srcs = ["test_law_foundation.py"],
+    main = "test_law_foundation.py",
+    data = [":law_approval_fixture"],
+    legacy_create_init = False,
+    deps = ["//plugins:law", "//plugins:proposal_worker_lib", "//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_test(
+    name = "pleadings_test",
+    srcs = ["test_pleadings.py"],
+    main = "test_pleadings.py",
+    legacy_create_init = False,
+    deps = ["//plugins:recours_contentieux_administratif", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_test(
+    name = "recoursadmin_test",
+    srcs = ["test_recoursadmin.py"],
+    main = "test_recoursadmin.py",
+    legacy_create_init = False,
+    deps = ["//plugins:recours_contentieux_administratif"],
+)
+
+py_test(
+    name = "judicial_contexts_test",
+    srcs = ["test_judicial_contexts.py"],
+    main = "test_judicial_contexts.py",
+    legacy_create_init = False,
+    deps = ["//plugins:contentieux_judiciaire", "//platform/plugin_runtime"],
 )

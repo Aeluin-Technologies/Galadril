@@ -43,6 +43,9 @@ def inspect_image(layout: Path, expected: str) -> None:
     manifest.config.verify(layout)
     found: set[str] = set()
     studio = expected == "studio"
+    plugin = expected.removesuffix("_proposal")
+    dependency: set[str] = set()
+    administrative = plugin == "recours_contentieux_administratif"
     chunks = 0
     for layer in manifest.layers:
         with tarfile.open(layer.verify(layout), mode="r|*") as archive:
@@ -63,6 +66,8 @@ def inspect_image(layout: Path, expected: str) -> None:
                             b"utils.input.email",
                             b"utils.skill.email",
                             b"law.mcp.research",
+                            b"recours_contentieux_administratif",
+                            b"contentieux_judiciaire",
                             b"settings_update_servers",
                             b"settings_account_grants",
                             b"settings_reveal_login",
@@ -79,7 +84,14 @@ def inspect_image(layout: Path, expected: str) -> None:
                     ]
                     if not suffix:
                         continue
-                    assert expected != "core" and suffix[0] == expected, path
+                    if administrative and suffix[0] == "law":
+                        if member.isfile():
+                            dependency.add("/".join(suffix[1:]))
+                        continue
+                    assert (
+                        expected not in {"core", "studio"}
+                        and suffix[0] == plugin
+                    ), path
                     if member.isfile():
                         found.add("/".join(suffix[1:]))
                 elif expected in {"core", "studio"}:
@@ -93,10 +105,41 @@ def inspect_image(layout: Path, expected: str) -> None:
                     }, path
     if studio:
         assert chunks > 0
+    elif expected.endswith("_proposal"):
+        permitted = {
+            "__init__.py",
+            "plugin.json",
+            "pipelines/__init__.py",
+        }
+        if administrative:
+            assert dependency == {"__init__.py", "plugin.json"}, dependency
+            permitted.update(
+                {
+                    "litigation/__init__.py",
+                    "litigation/dossier.py",
+                    "litigation/evidence.py",
+                    "pipelines/evidence.py",
+                }
+            )
+        else:
+            permitted.add(
+                "pipelines/cases.py"
+                if plugin == "law"
+                else "pipelines/proposals.py"
+            )
+        assert found == permitted, found.symmetric_difference(permitted)
     elif expected != "core":
+        if administrative:
+            assert (
+                "plugin.json" in dependency
+                and "ontologies/socle.gol" in dependency
+            )
+            assert not any(
+                path.startswith(("latex/", "research/")) for path in dependency
+            )
         assert "plugin.json" in found, found
         assert (
-            "mcp_provider.py" if expected == "law" else "service.py"
+            "mcp_provider.py" if administrative else "service.py"
         ) in found, found
 
 

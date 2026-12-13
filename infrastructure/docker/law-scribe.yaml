@@ -1,9 +1,14 @@
-# Trusted operator installation of Law on the unchanged Scribe image.
+# Trusted operator installation of Law and its French administrative specialization on the unchanged Scribe image.
 services:
   scribe:
     volumes:
       - type: bind
         source: ../../plugins/law/src/galadril_plugins/law
         target: /site-packages/galadril_plugins/law
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif
+        target: /site-packages/galadril_plugins/recours_contentieux_administratif
         read_only: true
         bind: {create_host_path: false}

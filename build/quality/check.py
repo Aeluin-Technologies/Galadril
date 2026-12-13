@@ -284,9 +284,11 @@ def architecture_violations(path: str, source: str) -> list[Finding]:
         segments = re.split(r"[./:]+", name)
         plugin = (
             bool(parts)
-            and parts[0] in HOSTS
+            and (
+                parts[0] in HOSTS
+                or parts[:3] == ("machine-learning", "scribe", "python")
+            )
             and "galadril_plugins" in segments
-            and bool({"law", "utils"}.intersection(segments))
         )
         if forbidden.intersection(segments) or plugin:
             findings.add(Finding(path, line, "dependency-direction", name))

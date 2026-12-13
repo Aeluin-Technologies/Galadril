@@ -6,7 +6,9 @@ from collections.abc import AsyncIterator
 import httpx
 from galadril_pipeline.capabilities import Capability
 from galadril_plugin_runtime import PluginRegistry
-from galadril_plugins.law.piste_tools import research_tools
+from galadril_plugins.recours_contentieux_administratif.research.piste_tools import (
+    research_tools,
+)
 from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
 from galadril_scribe.runtime import Runtime

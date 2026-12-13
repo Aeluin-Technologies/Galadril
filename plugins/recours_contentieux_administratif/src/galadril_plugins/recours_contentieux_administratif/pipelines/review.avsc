@@ -1,0 +1,36 @@
+{
+  "namespace": "galadril_plugins.law",
+  "type": "record",
+  "name": "EvidenceReview",
+  "doc": "One authorized pseudonymized page projection and one reading to verify.",
+  "fields": [
+    {"name": "id", "type": "string"},
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "ingested_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "storage_path", "type": "string"},
+    {"name": "source", "type": "string"},
+    {"name": "authz", "type": ["null", "com.galadril.auth.Authz"], "default": null},
+    {"name": "observation", "type": ["null", "com.galadril.observation.ObservationContext"], "default": null},
+    {"name": "review", "type": {
+      "type": "record", "name": "Review", "fields": [
+        {"name": "source", "type": {
+          "type": "record", "name": "PageSource", "fields": [
+            {"name": "document", "type": "string"},
+            {"name": "source_digest", "type": "string"},
+            {"name": "page", "type": "long"},
+            {"name": "text", "type": "string"}
+          ]
+        }},
+        {"name": "candidate", "type": {
+          "type": "record", "name": "Reading", "fields": [
+            {"name": "kind", "type": "string"},
+            {"name": "passage", "type": "string"},
+            {"name": "start_offset", "type": "long"},
+            {"name": "topic", "type": ["null", "string"], "default": null},
+            {"name": "stance", "type": ["null", "string"], "default": null}
+          ]
+        }}
+      ]
+    }}
+  ]
+}

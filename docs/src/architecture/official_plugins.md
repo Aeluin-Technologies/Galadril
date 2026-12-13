@@ -1,17 +1,66 @@
 # Official plugin runtime contract
 
-Galadril's public contracts are shared by all plugins. The official Law and
-Utils implementations are independent Python distributions. Deploy each
-reviewed artifact only to the hosts that use it. Core Gateway, Registry,
-Intake, Vision, Scribe, Workspace MCP and Studio builds do not need either
-distribution.
+The host runs without the official distributions. An operator selects
+the artifacts for each deployment, reviews their capabilities and publishes
+the required GOL modules. Tenants then activate specific releases.
 
 | Distribution | Contents | Deployment |
 | --- | --- | --- |
 | `galadril-plugin-sdk` | Typed manifests, schemas, extension bindings and resource provenance contracts. | Shared dependency of plugins and hosts. |
 | `galadril-plugin-runtime` | Discovery and validation, factory loading, generic worker lifecycle and ingestion support. | Shared host infrastructure. An empty inventory is valid. |
-| `galadril-plugin-law` | Legal ontology packages, Skills and contexts, templates, legal MCP provider and ChatGPT client packaging. | Load the reviewed package in the chosen host. The separately published Law MCP image layers the provider on Workspace MCP. |
-| `galadril-plugin-utils` | Mail ingestion, mailbox management, mail record schema and GOL modules. Its manifest supplies declarative Studio settings. | Deploy the opt-in worker and its descriptor/schema mounts. Approve the frontend descriptor with the source release and activate it per tenant. |
+| [Law](../../../plugins/law/src/galadril_plugins/law/README.md) | Legal vocabulary, neutral case opening and case records. | Independent foundation. An optional correspondence module uses Utils. |
+| [Administrative litigation](../../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md) | French procedure, evidence proposals, research provider, specialist teams, pleadings and templates. | Install alongside Law. Load the provider only on a host intended for legal research. |
+| [Civil and criminal litigation](../../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.md) | Separate judicial and criminal modules and isolated review contexts. | Install alongside Law, independently of administrative litigation. |
+| [Utils](../operations/utils_email.md) | Mailbox configuration, connectors, message and attachment records, delivery and mail ontology. | Activate the descriptor and deploy the reviewed worker with its own credential authority. |
+| [ChatGPT client](../../../integrations/chatgpt/) | Portable connection to the deployed workspace and its authorized tools. | Build separately from the server and from application distributions. |
+
+## From publication to a working application
+
+The extraction in PR 199 separated distribution discovery from the host.
+PR 200 supplied persistent records, exact publication pins and scoped context.
+The following constraints affect deployments based on those releases.
+
+- The activation revision used to identify both permission epoch and storage.
+  Use [installation recovery](plugin-installation.md) before upgrading an
+  existing release. The service cannot infer a discarded installation UUID.
+- Configure [resource authorization](gol-instance-authorization.md). A
+  record ID must be reserved by Gateway with live workspace, source and GOL
+  access. Only the authenticated host can provision the narrow writer grant.
+- Preserve the [ontology publication order](plugin-ontologies.md). Upgrading
+  a group with cycles requires a [reviewed atomic migration](plugin-migrations.md).
+  The migration keeps the original installation. Changing package ownership
+  requires a separate review.
+- Use the [vault](plugin-vault.md) for private fields and connector secrets.
+  [Document rendering](plugin-documents.md) binds private values during
+  compilation. A worker cannot ask for arbitrary entries or read the vault key.
+- Select an authorized [record context](plugin-instances.md). Sharing fields
+  with a model requires a separate user decision and transfer approval.
+  Recheck document and retrieval permissions before returning any result.
+
+### Installing a specialization
+
+Review the image digests from BuildBuddy. Run `//plugins:law_approval` with
+`--image-digest` and the neutral proposal digest. Pass the resulting catalog
+on standard input to `//plugins:administrative_approval` with
+`--existing-catalog` and its own `--image-digest`. Both commands generate
+operator review material only. Review the merged catalog and deploy it using
+Registry's ordinary approval configuration. Keep existing releases needed for
+rollback. Never replace an approved digest in place.
+
+Publish the reviewed Law modules and activate `law.algorithm.open_case`
+0.4.0 before activating the dependent application. Publish the administrative
+module with its exact imports. The provider owns type definitions. Each
+application has its own record namespace. The administrative workspace opens
+its own cases using those public definitions. It does not automatically see
+cases opened in a different installation. To add a jurisdiction, publish a
+new package with its own imports, dependencies, contexts and release bindings.
+
+### Deploying MCP
+
+Use the [Python MCP hub](../../../services/mcp/README.md) to compose reviewed
+providers. Keep the ChatGPT package independent of the installed inventory.
+The operator controls which providers are available. Caller authorization,
+tool consent and audience checks remain in force for each request.
 
 The runtime discovers installed manifests, validates namespaced ownership and
 exact versions, and resolves declared dependencies. Public discovery exposes

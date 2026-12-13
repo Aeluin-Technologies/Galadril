@@ -519,6 +519,11 @@ class VaultRequirement(PresentationContract):
         return self
 
 
+def _absent_digest_field(value: object) -> bool:
+    """Keep manifests without digest verification byte-compatible with prior releases."""
+    return value is None
+
+
 class DocumentImportRule(PresentationContract):
     """Allow a host to propose one kind of Library link, without granting access."""
 
@@ -529,7 +534,7 @@ class DocumentImportRule(PresentationContract):
     symbol: LocalSymbol
     target: LocalSymbol
     source_digest_field: LocalSymbol | None = Field(
-        default=None, exclude_if=lambda value: value is None
+        default=None, exclude_if=_absent_digest_field
     )
 
 

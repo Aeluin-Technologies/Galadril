@@ -18,67 +18,67 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "law.correspondence.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/correspondence.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/correspondence.gol"
         ),
     ),
     (
         "communication.delivery.gol",
         include_str!(
-            "../../../plugins/utils/src/galadril_plugins/utils/delivery.gol"
+            "../../../plugins/utils/src/galadril_plugins/utils/ontologies/delivery.gol"
         ),
     ),
     (
         "communication.mail.gol",
         include_str!(
-            "../../../plugins/utils/src/galadril_plugins/utils/mail.gol"
+            "../../../plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol"
         ),
     ),
     (
         "law.socle.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/socle.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/socle.gol"
         ),
     ),
     (
         "law.ecritures.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/ecritures.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/ecritures.gol"
         ),
     ),
     (
         "law.moyens.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/moyens.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/moyens.gol"
         ),
     ),
     (
         "law.preuves.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/preuves.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/preuves.gol"
         ),
     ),
     (
         "law.contentieux.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/contentieux.gol"
+            "../../../plugins/law/src/galadril_plugins/law/ontologies/contentieux.gol"
         ),
     ),
     (
         "law.administratif.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/administratif.gol"
+            "../../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/ontologies/administratif.gol"
         ),
     ),
     (
         "law.judiciaire.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/judiciaire.gol"
+            "../../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/judiciaire.gol"
         ),
     ),
     (
         "law.penal.gol",
         include_str!(
-            "../../../plugins/law/src/galadril_plugins/law/penal.gol"
+            "../../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/penal.gol"
         ),
     ),
 ];
@@ -492,6 +492,19 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
     let environment = authority.environment(&project)?;
     for (module, names) in [
         (
+            "communication.mail",
+            &[
+                "MailboxAccount",
+                "MessageOccurrence",
+                "Conversation",
+                "Correspondent",
+                "Attachment",
+                "MessageObservation",
+                "ConversationMessage",
+                "MessageParticipant",
+            ][..],
+        ),
+        (
             "communication.delivery",
             &[
                 "MailboxAccount",
@@ -500,6 +513,27 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
                 "ReplyDraft",
                 "DeliveryReceipt",
             ][..],
+        ),
+        (
+            "law.socle",
+            &[
+                "Appearance",
+                "Participation",
+                "LegalOrder",
+                "GoverningLaw",
+                "AuthorityCitation",
+                "AuthorityTreatment",
+                "ContestedAct",
+                "ProceedingContestedActs",
+                "CaseEvidence",
+                "CaseExhibits",
+                "CaseFilings",
+                "EvidenceCandidate",
+            ],
+        ),
+        (
+            "law.administratif",
+            &["AdministrativeApplication", "InterimRelief", "PriorReview"],
         ),
         ("law.ecritures", &["FilingRevision", "Claim"]),
         ("law.moyens", &["Argument"]),
@@ -526,9 +560,13 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
         }
     }
     for name in [
+        "communication.mail.ValidMailboxConnection.condition",
+        "communication.mail.ValidOccurrenceUid.condition",
         "communication.delivery.ValidMessageUid.condition",
         "communication.delivery.ValidCheckpoint.condition",
         "law.ecritures.PositiveFilingRevision.condition",
+        "law.socle.ValidEvidenceLocator.condition",
+        "law.socle.PositiveRevision.condition",
     ] {
         ensure!(
             project
@@ -548,6 +586,57 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
             .all(|(_, flow)| authority.authoring_floor.dominates(flow)),
         "source-authoring floor omits a protected plugin flow"
     );
+    require_protected_mail_routes(contract)?;
+    compile_archive(&project, &environment)?;
+    Ok(())
+}
+
+#[test]
+fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
+    let source = r#"
+        ontology example.precedent version "1.0.0" {
+            import law.socle version "0.6.0" as LegalBase;
+            security label Record {
+                classification: Restricted;
+                compartments: [Legal];
+            }
+            entity Holding {
+                field citation: Ref<law.socle.AuthorityCitation> @label(Record);
+                field decision: Ref<law.socle.JudicialDecision> @label(Record);
+                field jurisdiction: Ref<law.socle.LegalOrder> @label(Record);
+                field ratio_decidendi: String @label(Record);
+                field obiter_dictum: Option<String> @label(Record);
+            }
+            access Holding {
+                resource: "gol_resource";
+                permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+                permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+                permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+                permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+                permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+            }
+        }
+    "#;
+    let files = [
+        GolFile {
+            path: "precedent.gol".into(),
+            text: source.into(),
+        },
+        GolFile {
+            path: "socle.gol".into(),
+            text: include_str!(
+                "../../../plugins/law/src/galadril_plugins/law/ontologies/socle.gol"
+            )
+            .into(),
+        },
+    ];
+    let types = registered_external_types()?;
+    let project = analyze_files(&files, &Environment::new(&types))
+        .map_err(|_| anyhow::anyhow!("invalid common law extension"))?;
+    let authority: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let environment = authority.environment(&project)?;
+    let result = compile(&project, &environment);
+    ensure!(result.publishable().is_some(), "{:?}", result.issues());
     compile_archive(&project, &environment)?;
     Ok(())
 }
@@ -604,5 +693,99 @@ fn instance_keys_have_explicit_compiled_access_routes() -> Result<()> {
         );
     }
     compile_archive(&project, &environment)?;
+    Ok(())
+}
+
+fn require_protected_mail_routes(
+    contract: &galadril_ontology::authorization::Contract,
+) -> Result<()> {
+    use galadril_ontology::Reference;
+    use galadril_ontology::authorization::Operation;
+
+    let module =
+        "communication.mail".parse::<galadril_ontology::OntologyId>()?;
+    let mut roots = std::collections::BTreeSet::new();
+    for (route, descriptor) in contract.routes() {
+        let owner = match &route.target {
+            Reference::Symbol(symbol) => symbol,
+            Reference::Field(field) => &field.owner,
+            _ => continue,
+        };
+        let name = owner.key().name().as_str();
+        if owner.key().ontology() != &module ||
+            !matches!(
+                name,
+                "MailboxAccount" | "Attachment" | "ConversationMessage"
+            )
+        {
+            continue;
+        }
+        let requires = |permission: &str| {
+            descriptor.bindings().any(|binding| {
+                binding.relationship.permission.as_str() == permission
+            })
+        };
+        match route.operation {
+            Operation::Read | Operation::Transfer => {
+                ensure!(requires("read") && requires("mailbox_owner"));
+                if route.operation == Operation::Transfer {
+                    ensure!(requires("transfer"));
+                    if matches!(route.target, Reference::Symbol(_)) {
+                        roots.insert(name);
+                    }
+                }
+            },
+            Operation::Describe | Operation::DescribeTransfer => {
+                ensure!(requires("describe") && !requires("mailbox_owner"));
+            },
+            _ => {},
+        }
+    }
+    ensure!(roots.len() == 3, "Missing transfer routes");
+    Ok(())
+}
+
+#[test]
+fn prism_can_require_an_independent_read_guard() -> Result<()> {
+    use galadril_ontology::FieldRef;
+    use galadril_ontology::authorization::{Operation, Route};
+
+    let source = include_str!(
+        "../../../tests/e2e/fixtures/prism/galadril_plugins/prism/samples.gol"
+    );
+    let files = [GolFile {
+        path: "samples.gol".into(),
+        text: source.replacen(
+            "permission read_access {",
+            r#"permission read_access_guard { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+            permission read_access {"#,
+            1,
+        ),
+    }];
+    let types = registered_external_types()?;
+    let project = analyze_files(&files, &Environment::new(&types))
+        .map_err(|_| anyhow::anyhow!("invalid guarded Prism fixture"))?;
+    let authority: GolAuthorityConfig = serde_json::from_str(APPROVAL)?;
+    let environment = authority.environment(&project)?;
+    let result = compile(&project, &environment);
+    let contract = result
+        .publishable()
+        .ok_or_else(|| anyhow::anyhow!("{:?}", result.issues()))?;
+    let sample = project
+        .symbols()
+        .keys()
+        .find(|member| member.key().name().as_str() == "Sample")
+        .context("missing Prism sample")?;
+    let key = FieldRef::new(sample.clone(), "code".parse()?);
+    for operation in [Operation::Read, Operation::Transfer] {
+        let route = Route::new(key.clone(), operation);
+        let descriptor =
+            contract.descriptor(&route).context("missing guarded key")?;
+        for required in ["read", "execute"] {
+            ensure!(descriptor.bindings().any(|binding| {
+                binding.relationship.permission.as_str() == required
+            }));
+        }
+    }
     Ok(())
 }

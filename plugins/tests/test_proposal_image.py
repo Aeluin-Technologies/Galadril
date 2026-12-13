@@ -150,7 +150,7 @@ def _container(
     *,
     entrypoint: str = "/app",
     name: str,
-    allowlist: str = "law",
+    allowlist: str = "law,recours_contentieux_administratif",
 ) -> str:
     """Create a confined container and retain its stable cleanup identity."""
     identifier = _run(
@@ -207,7 +207,7 @@ class Isolated(Protocol):
         arguments: tuple[str, ...],
         *,
         entrypoint: str = "/app",
-        allowlist: str = "law",
+        allowlist: str = "law,recours_contentieux_administratif",
     ) -> str: ...
 
 
@@ -219,7 +219,7 @@ def isolated(image: VerifiedImage) -> Iterator[Isolated]:
         arguments: tuple[str, ...],
         *,
         entrypoint: str = "/app",
-        allowlist: str = "law",
+        allowlist: str = "law,recours_contentieux_administratif",
     ) -> str:
         identifier = _container(
             image,
@@ -326,8 +326,9 @@ for base, dirs, _ in Path('/').walk():
         dirs[:] = [name for name in dirs if name not in {'proc', 'sys', 'dev'}]
     if 'galadril_plugins' in dirs:
         packages.append(base / 'galadril_plugins')
-assert any((package / 'law/dossier.py').is_file() for package in packages)
-private = ('utils', 'law/tools.py')
+assert any((package / 'recours_contentieux_administratif/litigation/dossier.py').is_file() for package in packages)
+assert any((package / 'law/plugin.json').is_file() for package in packages)
+private = ('utils', 'contentieux_judiciaire', 'law/research', 'law/mcp_provider.py', 'recours_contentieux_administratif/research', 'recours_contentieux_administratif/mcp_provider.py')
 assert not any((package / module).exists() for package in packages for module in private)
 print(json.dumps({'confined': True}))
 """
@@ -374,8 +375,8 @@ def test_timed_out_container_is_reaped_exactly(isolated: Isolated) -> None:
 def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
     image: VerifiedImage, isolated: Isolated
 ) -> None:
-    capability = "law.algorithm.normalize_dossier"
-    version = "0.3.0"
+    capability = "recours_contentieux_administratif.algorithm.normalize_dossier"
+    version = "0.4.0"
     publish_digest = "a" * 64
     artifact_digest = image.manifest.removeprefix("sha256:")
     binding: dict[str, JsonValue] = {
@@ -419,7 +420,7 @@ def test_packaged_proposal_requires_exact_binding_and_returns_domain_result(
             "--artifact-sha256",
             artifact_digest,
         ),
-        allowlist="law",
+        allowlist="law,recours_contentieux_administratif",
     )
     invocation: dict[str, JsonValue] = {
         "plugin_binding": binding,

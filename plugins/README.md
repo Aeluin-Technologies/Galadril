@@ -1,7 +1,10 @@
 # Official plugins
 
-Law and Utils live in this directory as independently buildable
-distributions. Each owns its manifest, implementations and domain resources.
+[Law](law/src/galadril_plugins/law/README.md),
+[French administrative litigation](recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.md),
+[civil and criminal litigation](contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/README.md)
+and [Utils](../docs/src/operations/utils_email.md)
+are independently buildable distributions. Each owns its manifest, implementations and domain resources.
 The [Plugin SDK](../platform/plugin_sdk) owns the shared contracts. The
 [plugin runtime](../platform/plugin_runtime) discovers installed
 `galadril_plugins/<id>/plugin.json` resources, validates the selected inventory
@@ -64,13 +67,13 @@ inventory before creating, updating or publishing it. Missing capabilities,
 changed versions, unmet dependencies and invalid JSON Schema parameters reject
 the operation. Metadata discovery imports no executable factories.
 
-Ontology packages may declare `imports` as exact `{ "id", "version" }` pins
-to other packages in the same plugin. Discovery rejects cycles, missing pins,
-cross-plugin ownership and conflicting modules. It resolves transitive imports
-once, retaining each module's `package_id` and `package_name` for presentation.
-Registry receives the existing closed package format; imports grant neither
-cross-ontology access nor executable capabilities. Contracts remain local to
-the declaring package. Previously published tenant revisions are unchanged.
+A specialization declares its owner dependencies in `requires` with exact
+distribution versions. Authored GOL imports pin *module* versions separately.
+Use `ontology_dependencies` to identify a business context owned by another
+distribution. The marketplace dependency selects the owner's reviewed release.
+The owner and consumer have independent installations and workspaces.
+A shared type grants no access to another installation's records.
+See [publication order and migration](../docs/src/architecture/plugin-ontologies.md).
 
 A model contribution targeting Scribe uses a `model` binding whose factory takes
 its shared `httpx.AsyncClient` and returns
@@ -117,9 +120,9 @@ The source selector can also match content type.
 ## Deploying a worker
 
 Use BuildBuddy to build `//plugins:images` for the amd64 and arm64 Utils
-worker and `//plugins:law_mcp_images` for the optional Law MCP service.
+worker and `//plugins:recours_contentieux_administratif_mcp_images` for the optional French administrative MCP service.
 The corresponding publication targets are `//plugins:push_utils` and
-`//plugins:push_law_mcp`. Core image publication is independent. Install
+`//plugins:push_recours_contentieux_administratif_mcp`. Core image publication is independent. Install
 reviewed manifest and schema resources through the chosen plugin overlay.
 
 Run the following command on BuildBuddy to render an example deployment.

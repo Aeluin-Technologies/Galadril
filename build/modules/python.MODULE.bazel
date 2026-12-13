@@ -91,6 +91,21 @@ uv.override_package(
     target = "//platform/plugin_runtime",
 )
 uv.override_package(
+    name = "galadril-plugin-recours-contentieux-administratif",
+    lock = "//:uv.lock",
+    target = "//plugins:recours_contentieux_administratif",
+)
+uv.override_package(
+    name = "galadril-plugin-contentieux-judiciaire",
+    lock = "//:uv.lock",
+    target = "//plugins:contentieux_judiciaire",
+)
+uv.override_package(
+    name = "galadril-chatgpt",
+    lock = "//:uv.lock",
+    target = "//integrations/chatgpt:galadril_chatgpt",
+)
+uv.override_package(
     name = "galadril-plugin-law",
     lock = "//:uv.lock",
     target = "//plugins:law",
