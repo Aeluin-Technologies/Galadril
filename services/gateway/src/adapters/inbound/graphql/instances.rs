@@ -63,6 +63,44 @@ pub(super) async fn query(
     Ok(DynamicJson(result))
 }
 
+#[tracing::instrument(skip_all, name = "plugin.instance.migrate")]
+pub(super) async fn migrate(
+    ctx: &AppContext,
+    installation: &Installation,
+    request: Value,
+) -> FieldResult<DynamicJson> {
+    let actor = principal(ctx)?;
+    let saved = ctx
+        .instances
+        .migrate(&actor, installation, parse(request)?)
+        .await
+        .map_err(failure)?;
+    ctx.verify_authentication().map_err(failure)?;
+    tracing::info!(
+        event.name = "plugin.instance.migrated",
+        count = saved.len()
+    );
+    serde_json::to_value(saved)
+        .map(DynamicJson)
+        .map_err(|_| unavailable("FORBIDDEN"))
+}
+
+#[tracing::instrument(skip_all, name = "plugin.instance.reserve")]
+pub(super) async fn reserve(
+    ctx: &AppContext,
+    installation: &Installation,
+    symbol: &str,
+) -> FieldResult<String> {
+    let actor = principal(ctx)?;
+    let id = ctx
+        .instances
+        .reserve(&actor, installation, symbol)
+        .await
+        .map_err(failure)?;
+    ctx.verify_authentication().map_err(failure)?;
+    Ok(id)
+}
+
 #[tracing::instrument(skip_all, name = "plugin.instance.commit")]
 pub(super) async fn commit(
     ctx: &AppContext,

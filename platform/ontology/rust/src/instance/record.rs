@@ -117,7 +117,8 @@ pub struct Instance {
     pub revision: u64,
     /// Compiled definition that governed this revision.
     pub definition: DefinitionPin,
-    /// Verified principal responsible for this revision.
+    /// Host-bound namespace principal. A shared project uses its stable
+    /// project identifier and the host ledger retains the actual writer.
     pub actor_id: String,
     /// `active` or terminal `retired`.
     pub state: String,

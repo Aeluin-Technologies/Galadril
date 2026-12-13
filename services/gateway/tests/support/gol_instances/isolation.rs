@@ -70,3 +70,24 @@ pub(super) async fn assert_isolation(
     );
     Ok(())
 }
+
+/// A replay is scoped to the real writer, including in a shared namespace.
+pub(super) async fn assert_writer_replay(
+    store: &PgInstanceStore,
+    scope: &InstanceScope,
+) -> Result<()> {
+    let mut shared = scope.clone();
+    shared.owner_id = format!("project:{}", scope.workspace_id);
+    let mut command = create(&shared);
+    command.writer_id = "alice".into();
+    store.commit(&shared, &command, &Guard(true)).await?;
+    store.commit(&shared, &command, &Guard(true)).await?;
+    command.writer_id = "bob".into();
+    let conflict = store
+        .commit(&shared, &command, &Guard(true))
+        .await
+        .err()
+        .context("Cross-writer replay accepted")?;
+    ensure!(conflict.is::<Conflict>());
+    Ok(())
+}

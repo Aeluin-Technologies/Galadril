@@ -177,7 +177,7 @@ async fn publish(
         include_str!("../../../../../tests/e2e/fixtures/prism/galadril_plugins/prism/samples.gol").to_owned()
     } else if package == MAIL_PACKAGE {
         include_str!(
-            "../../../../../plugins/utils/src/galadril_plugins/utils/mail.gol"
+            "../../../../../plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol"
         )
         .to_owned()
     } else {

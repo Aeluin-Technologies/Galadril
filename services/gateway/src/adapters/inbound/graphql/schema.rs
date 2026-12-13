@@ -2572,7 +2572,7 @@ impl Query {
         }
         pengolo_result(
             ctx.pengolo
-                .document_search(&pengolo_actor(ctx)?, value)
+                .browser_document_search(&pengolo_actor(ctx)?, value)
                 .await,
         )
     }
@@ -3211,6 +3211,9 @@ impl AdministrationMutation {
                 input.replaces_revision.as_deref(),
             )
         })
+        .and_then(|request| {
+            request.with_recovery(input.resume_installation.unwrap_or(false))
+        })
         .map_err(|error| capabilities::activation_error(&error))?;
         let receipt = ctx
             .iam_admin
@@ -3480,6 +3483,25 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
+    /// Atomically migrate linked, individually authorized GOL instances.
+    async fn migrate_plugin_instances(
+        #[graphql(context)] ctx: &AppContext,
+        capability_id: String,
+        version: String,
+        revision: String,
+        workspace_id: String,
+        request: DynamicJson,
+    ) -> FieldResult<DynamicJson> {
+        let selection =
+            crate::application::usecases::instances::Installation {
+                capability_id,
+                version,
+                revision,
+                workspace_id,
+            };
+        super::instances::migrate(ctx, &selection, request.0).await
+    }
+
     /// Validates and conditionally replaces one pinned instance.
     async fn commit_plugin_instance(
         #[graphql(context)] ctx: &AppContext,
@@ -3497,6 +3519,25 @@ impl Mutation {
                 workspace_id,
             };
         super::instances::commit(ctx, &selection, request.0).await
+    }
+
+    /// Reserve a new record ID under the trusted authoring source.
+    async fn reserve_plugin_instance(
+        #[graphql(context)] ctx: &AppContext,
+        capability_id: String,
+        version: String,
+        revision: String,
+        workspace_id: String,
+        symbol: String,
+    ) -> FieldResult<String> {
+        let selection =
+            crate::application::usecases::instances::Installation {
+                capability_id,
+                version,
+                revision,
+                workspace_id,
+            };
+        super::instances::reserve(ctx, &selection, &symbol).await
     }
 
     /// Submits one base64-encoded ZIP into the tenant's review quarantine.
@@ -4745,6 +4786,18 @@ mod tests {
         let unpinned = r#"mutation { extensionOperation(capabilityId: "fixture.observe", version: "1", request: "{}") }"#;
         for (source, valid) in [
             (query, true),
+            (
+                r#"mutation { reservePluginInstance(capabilityId:"fixture.observe", version:"1", revision:"live", workspaceId:"workspace", symbol:"Sample") }"#,
+                true,
+            ),
+            (
+                r#"mutation { reservePluginInstance(capabilityId:"fixture.observe", version:"1", revision:"live", workspaceId:"workspace", symbol:"Sample", instanceId:"chosen") }"#,
+                false,
+            ),
+            (
+                r#"mutation { reservePluginInstance(capabilityId:"fixture.observe", version:"1", revision:"live", workspaceId:"workspace", symbol:"Sample", source:"chosen", actorId:"other", tenantId:"foreign") }"#,
+                false,
+            ),
             (executable_artifact, false),
             (mutation, true),
             (unpinned, false),
@@ -4789,6 +4842,8 @@ mod tests {
         let schema = create_schema();
         for (extra, expected) in [
             ("", true),
+            (", resumeInstallation: false", true),
+            (", installationId: \"arbitrary\"", false),
             (", tenantId: \"other\"", false),
             (", actorId: \"other\"", false),
         ] {

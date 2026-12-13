@@ -1,9 +1,11 @@
 # gazelle:ignore
+# gazelle:resolve py opentelemetry.sdk._logs @pip//opentelemetry_sdk
+# gazelle:resolve py opentelemetry.sdk._logs.export @pip//opentelemetry_sdk
 load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
     name = "plugin_runtime",
-    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_runtime/telemetry.py", "src/galadril_plugin_runtime/ingestion.py", "src/galadril_plugin_runtime/instances.py"]),
+    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_runtime/credentials.py", "src/galadril_plugin_runtime/telemetry.py", "src/galadril_plugin_runtime/ingestion.py", "src/galadril_plugin_runtime/instances.py"]),
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [
@@ -52,4 +54,12 @@ py_library(
         "@pip//httpx",
         "@pip//pydantic",
     ],
+)
+
+py_library(
+    name = "credentials",
+    srcs = ["src/galadril_plugin_runtime/credentials.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [":plugin_runtime", "@pip//cryptography", "@pip//httpx", "@pip//pydantic"],
 )

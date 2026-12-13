@@ -1,3 +1,6 @@
+mod credential;
+mod injection;
+
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use galadril_registry::domain::frontend::VaultRequirement;
@@ -162,6 +165,29 @@ impl Vault {
             )
             .await?;
         Ok(Receipt { handle, output })
+    }
+
+    /// Check the exact encrypted revision again without releasing any
+    /// plaintext.
+    ///
+    /// # Errors
+    /// Rejects a missing, superseded, revoked or expired entry.
+    pub(crate) async fn check_handle(
+        &self,
+        scope: &Scope<'_>,
+        handle: Handle,
+    ) -> Result<()> {
+        let digest = scope.digest()?;
+        self.store
+            .read(
+                &Address {
+                    tenant: scope.tenant,
+                    digest: &digest,
+                },
+                handle,
+            )
+            .await?;
+        Ok(())
     }
 
     fn keys(&self) -> Result<&Keyring> {

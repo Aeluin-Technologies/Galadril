@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::archive::remote::Generation;
 use galadril_ontology::instance::{
     DefinitionPin, Instance, InstanceBody, Validated,
 };
@@ -14,8 +15,9 @@ use super::access::{Authority, LiveAuthority};
 use crate::application::ports::instances::{InstanceScope, InstanceStore};
 use crate::application::usecases::gol::instances::InstanceOperation;
 use crate::application::usecases::pengolo::Principal;
+use crate::domain::instance_workspace::Workspace;
 
-/// Explicit selectors, resolved against the authenticated tenant on every use.
+/// Resolve release and workspace against the authenticated tenant on each use.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Installation {
@@ -46,6 +48,7 @@ pub(crate) enum Query {
     },
     Search {
         symbol: String,
+        instance_id: Option<String>,
         #[serde(default)]
         fields: BTreeMap<String, Value>,
         related_to: Option<String>,
@@ -72,6 +75,8 @@ pub(crate) struct Replacement {
     pub(super) state: String,
     pub(super) body: InstanceBody,
     pub(super) migrate_from: Option<DefinitionPin>,
+    pub(super) document_import:
+        Option<crate::application::ports::instances::DocumentImport>,
 }
 
 /// Coordinates the transactional store with live, operation-specific
@@ -87,7 +92,9 @@ pub(super) struct Session<'a> {
     pub(super) actor: &'a Principal<'a>,
     pub(super) installation: &'a Installation,
     pub(super) declaration: BusinessContext,
+    ontology_generation: Option<Generation>,
     pub(super) scope: InstanceScope,
+    workspace: Workspace,
 }
 
 pub(super) fn canonical_id(value: &str) -> Result<Uuid> {
@@ -128,21 +135,27 @@ impl InstanceService {
         actor: &'a Principal<'a>,
         installation: &'a Installation,
     ) -> Result<Session<'a>> {
-        canonical_id(&installation.workspace_id)?;
-        let declaration = self.authority.release(actor, installation).await?;
+        let workspace = Workspace::parse(&installation.workspace_id)?;
+        let (declaration, installation_id, ontology_generation) =
+            self.authority.release(actor, installation).await?;
+        if let Workspace::Project(id) = workspace {
+            self.authority.project_access(actor, id).await?;
+        }
         let scope = InstanceScope {
             tenant_id: actor.tenant.into(),
-            owner_id: actor.user.into(),
-            workspace_id: installation.workspace_id.clone(),
+            owner_id: workspace.owner(actor.user)?,
+            workspace_id: workspace.id().to_string(),
             capability_id: installation.capability_id.clone(),
-            installation_id: installation.revision.clone(),
+            installation_id: installation_id.to_string(),
         };
         Ok(Session {
             service: self,
             actor,
             installation,
             declaration,
+            ontology_generation,
             scope,
+            workspace,
         })
     }
 }
@@ -164,6 +177,16 @@ impl Session<'_> {
         definition: &DefinitionPin,
     ) -> Result<()> {
         ensure!(
+            self.ontology_generation
+                .is_none_or(|generation| generation.to_string() ==
+                    definition.generation),
+            "Changed approved generation"
+        );
+        self.require_definition(definition)
+    }
+
+    fn require_definition(&self, definition: &DefinitionPin) -> Result<()> {
+        ensure!(
             definition.ontology_id == self.declaration.ontology_id &&
                 self.require_symbol(&definition.symbol)? == definition.kind,
             "Undeclared definition"
@@ -172,12 +195,23 @@ impl Session<'_> {
     }
 
     pub(super) async fn recheck_release(&self) -> Result<()> {
-        let current = self
+        if let Workspace::Project(id) = self.workspace {
+            self.service
+                .authority
+                .project_access(self.actor, id)
+                .await?;
+        }
+        let (current, installation_id, ontology_generation) = self
             .service
             .authority
             .release(self.actor, self.installation)
             .await?;
-        ensure!(current == self.declaration, "Changed release");
+        ensure!(
+            current == self.declaration &&
+                ontology_generation == self.ontology_generation &&
+                installation_id.to_string() == self.scope.installation_id,
+            "Changed release"
+        );
         Ok(())
     }
 
@@ -194,6 +228,13 @@ impl Session<'_> {
     }
 
     pub(super) async fn document(&self, id: &str) -> Result<()> {
+        self.document_checksum(id).await.map(|_| ())
+    }
+
+    pub(super) async fn document_checksum(
+        &self,
+        id: &str,
+    ) -> Result<Option<[u8; 32]>> {
         ensure!(
             self.declaration.documents &&
                 galadril_ontology::instance::valid_document_id(id),
@@ -201,7 +242,7 @@ impl Session<'_> {
         );
         self.service
             .authority
-            .document(self.actor, &self.scope.workspace_id, id)
+            .document(self.actor, self.workspace, id)
             .await
     }
 
@@ -217,7 +258,11 @@ impl Session<'_> {
                 row.workspace_id == self.scope.workspace_id,
             "Invalid scope"
         );
-        self.require_pin(&row.definition)?;
+        if operation == InstanceOperation::MigrateFrom {
+            self.require_definition(&row.definition)?;
+        } else {
+            self.require_pin(&row.definition)?;
+        }
         self.service
             .authority
             .admit(self.actor, row, operation)

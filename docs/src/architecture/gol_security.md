@@ -59,6 +59,15 @@ cannot satisfy the native bundle.
 
 ## Route composition and IFC
 
+Registry requires the permission named by the deployment for each operation.
+A symbol can declare a second mandatory permission by appending `_guard` to
+that name. For example, with `read_access` as the read permission, declaring
+`read_access_guard` requires both bindings on the symbol and its fields.
+Data transfers inherit both read obligations and still require a distinct
+transfer permission. A read guard does not change schema description routes.
+GOLC records the resolved conjunction at compilation. Publish a new generation
+with a Registry supporting this convention before using these routes.
+
 Phase 7 adds explicit `Describe` and `DescribeTransfer` routes for schema
 metadata. A read route does not imply them. The metadata exporter checks each
 selected field and named type, preserving the same binding, Cedar, dependency

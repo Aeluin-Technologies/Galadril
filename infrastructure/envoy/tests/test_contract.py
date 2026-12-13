@@ -529,6 +529,49 @@ class TrustBoundaryTest(unittest.TestCase):
                 "/internal/extensions/v1/parse", (ROOT / name).read_text()
             )
 
+    def test_only_the_private_extension_identity_routes_credentials(
+        self,
+    ) -> None:
+        path = "/internal/extensions/v1/credential"
+        gateway = load_yaml(ROOT / "gateway.yaml")
+        policies = [
+            (listener["name"], policy["principals"])
+            for listener, policy in listener_rbac_policies(gateway)
+            if path in json.dumps(policy)
+        ]
+        self.assertEqual(
+            policies,
+            [
+                (
+                    "internal",
+                    [
+                        {
+                            "authenticated": {
+                                "principal_name": {
+                                    "exact": "spiffe://galadril/extension-bridge"
+                                }
+                            }
+                        }
+                    ],
+                )
+            ],
+        )
+        for config, name in (
+            (gateway, "internal"),
+            (load_yaml(ROOT / "local.yaml"), "egress_tools"),
+        ):
+            listeners = mappings(
+                configuration_at(config, "static_resources", "listeners")
+            )
+            self.assertEqual(
+                [
+                    item["name"]
+                    for item in listeners
+                    if path in json.dumps(item)
+                ],
+                [name],
+            )
+
     def test_pipeline_validation_is_a_gateway_only_private_operation(
         self,
     ) -> None:

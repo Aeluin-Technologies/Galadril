@@ -7,6 +7,7 @@ use super::super::{
 };
 use super::fixture::{actor, install, item, service};
 use crate::application::usecases::authorization::QueryContext;
+use crate::application::usecases::instances::DocumentOrigin;
 
 #[tokio::test]
 async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
@@ -56,6 +57,127 @@ async fn endpoints_are_admitted_before_graph_disclosure() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_consented_nonsecret_root_fields_leave_the_model_boundary()
+-> Result<()> {
+    let installation = install();
+    let mut root = item(&installation);
+    root.body.fields.insert("title".into(), json!("approved"));
+    root.body.fields.insert("notes".into(), json!("private"));
+    root.body.documents.push("a".repeat(32));
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let mut consent = crate::domain::pengolo::FieldConsent {
+        selected_fields: vec!["title".into()],
+        expected_revision: root.revision,
+        expected_digest: root.definition.sha256.clone(),
+        consent: true,
+    };
+    let (api, _) = service(vec![root.clone()], 3, None);
+    let id = &root.instance_id;
+    let payload = api
+        .selected_facts(&user, &installation, id, &consent)
+        .await?;
+    assert_eq!(
+        payload,
+        json!({"fields":{"title":"approved"},"revision":1,"sha256":root.definition.sha256})
+    );
+    let (denied, _) = service(vec![root.clone()], 3, Some(id.clone()));
+    assert!(
+        denied
+            .selected_facts(&user, &installation, id, &consent)
+            .await
+            .is_err()
+    );
+    for invalid in [
+        json!("owner"),
+        json!("tenant"),
+        json!({"credential":"private"}),
+        json!("a".repeat(32)),
+        json!("☀".repeat(342)),
+        json!(null),
+    ] {
+        let mut row = root.clone();
+        row.body.fields.insert("title".into(), invalid);
+        let (unsafe_value, _) = service(vec![row], 3, None);
+        assert!(
+            unsafe_value
+                .selected_facts(&user, &installation, id, &consent)
+                .await
+                .is_err()
+        );
+    }
+    consent.expected_revision += 1;
+    assert!(
+        api.selected_facts(&user, &installation, id, &consent)
+            .await
+            .is_err()
+    );
+    consent.expected_revision = 1;
+    consent.expected_digest = "f".repeat(64);
+    assert!(
+        api.selected_facts(&user, &installation, id, &consent)
+            .await
+            .is_err()
+    );
+    consent.expected_digest.clone_from(&root.definition.sha256);
+    consent.consent = false;
+    assert!(
+        api.selected_facts(&user, &installation, id, &consent)
+            .await
+            .is_err()
+    );
+    consent.consent = true;
+    consent.selected_fields.push("notes".into());
+    assert!(
+        api.selected_facts(&user, &installation, id, &consent)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_search_never_expands_an_empty_or_unlinked_scope()
+-> Result<()> {
+    let installation = install();
+    let mut root = item(&installation);
+    let mut unrelated = item(&installation);
+    unrelated.body.documents.push("a".repeat(32));
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, _) = service(vec![root.clone(), unrelated.clone()], 4, None);
+    assert!(
+        api.linked_documents(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    root.body.documents.push("b".repeat(32));
+    let (api, inventory) = service(vec![root.clone(), unrelated], 4, None);
+    let binding = api
+        .linked_documents(&user, &installation, &root.instance_id)
+        .await?;
+    assert_eq!(
+        binding.documents,
+        std::collections::BTreeSet::from(["b".repeat(32)])
+    );
+    inventory.revoked.store(true, Ordering::SeqCst);
+    assert!(
+        api.linked_documents(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+
+    root.body.documents.push("d".repeat(32));
+    let (api, _) = service(vec![root.clone()], 4, None);
+    assert!(
+        api.linked_documents(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn wrong_scope_and_revocation_under_lock_fail_closed() -> Result<()> {
     let installation = install();
     let row = item(&installation);
@@ -80,6 +202,7 @@ async fn wrong_scope_and_revocation_under_lock_fail_closed() -> Result<()> {
         state: "active".into(),
         body: row.body,
         migrate_from: None,
+        document_import: None,
     };
     assert!(api.commit(&user, &installation, request).await.is_err());
     assert!(!store.committed.load(Ordering::SeqCst));
@@ -117,5 +240,159 @@ async fn evidence_reuses_entity_provenance_without_converting_business_roles()
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_origin_requires_the_current_active_root_and_live_release()
+-> Result<()> {
+    let installation = install();
+    let pin = Uuid::parse_str(&installation.revision)?;
+    let root = item(&installation);
+    let id = root.instance_id.clone();
+    let mut stale = item(&installation);
+    stale.body.documents.push("d".repeat(32));
+    let stale_id = stale.instance_id.clone();
+    let (api, store) = service(vec![root, stale], 2, None);
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let origin = DocumentOrigin::parse(&id, 1, vec![])?;
+    api.document_sources(&user, &installation, &origin, pin)
+        .await?;
+    ensure!(
+        api.document_sources(
+            &user,
+            &installation,
+            &DocumentOrigin::parse(&id, 2, vec![])?,
+            pin
+        )
+        .await
+        .is_err()
+    );
+    ensure!(
+        api.document_sources(&user, &installation, &origin, Uuid::new_v4())
+            .await
+            .is_err()
+    );
+    ensure!(
+        api.document_sources(
+            &user,
+            &installation,
+            &DocumentOrigin::parse(&stale_id, 1, vec![])?,
+            pin
+        )
+        .await
+        .is_err()
+    );
+    store.revoked.store(true, Ordering::SeqCst);
+    ensure!(
+        api.document_sources(&user, &installation, &origin, pin)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn document_sources_require_distinct_canonical_revision_pins() -> Result<()> {
+    let root = Uuid::new_v4().to_string();
+    let pin = (Uuid::new_v4().to_string(), 1);
+    for invalid in [
+        vec![(root.clone(), 2)],
+        vec![pin.clone(), pin],
+        vec![(Uuid::nil().to_string(), 1)],
+        vec![(Uuid::new_v4().simple().to_string(), 1)],
+        vec![(Uuid::new_v4().to_string(), 0)],
+        (0..64).map(|_| (Uuid::new_v4().to_string(), 1)).collect(),
+    ] {
+        ensure!(DocumentOrigin::parse(&root, 1, invalid).is_err());
+    }
+    let mut limit = vec![(root.clone(), 1)];
+    limit.extend((0..63).map(|_| (Uuid::new_v4().to_string(), 1)));
+    DocumentOrigin::parse(&root, 1, limit)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn document_sources_recheck_records_relations_and_attached_files()
+-> Result<()> {
+    let selection = install();
+    let installation_id = Uuid::parse_str(&selection.revision)?;
+    let root = item(&selection);
+    let mut source = item(&selection);
+    source.body.documents.push("a".repeat(32));
+    let mut edge = item(&selection);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    edge.body.roles.insert(
+        "participants".into(),
+        vec![root.instance_id.clone(), source.instance_id.clone()],
+    );
+    let origin = DocumentOrigin::parse(
+        &root.instance_id,
+        root.revision,
+        vec![
+            (source.instance_id.clone(), source.revision),
+            (edge.instance_id.clone(), edge.revision),
+        ],
+    )?;
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, inventory) =
+        service(vec![root.clone(), source.clone(), edge.clone()], 3, None);
+    api.document_sources(&user, &selection, &origin, installation_id)
+        .await?;
+    ensure!(
+        inventory
+            .revoked_read
+            .set(source.instance_id.clone())
+            .is_ok()
+    );
+    ensure!(
+        api.document_sources(&user, &selection, &origin, installation_id)
+            .await
+            .is_err()
+    );
+    let root_only =
+        DocumentOrigin::parse(&root.instance_id, root.revision, vec![])?;
+    api.document_sources(&user, &selection, &root_only, installation_id)
+        .await?;
+    for change in [
+        "file",
+        "record",
+        "relation",
+        "endpoint",
+        "retired",
+        "workspace",
+        "installation",
+        "missing",
+    ] {
+        let mut record = source.clone();
+        let mut link = edge.clone();
+        match change {
+            "file" => record.body.documents.push("d".repeat(32)),
+            "record" => record.revision += 1,
+            "relation" => link.revision += 1,
+            "endpoint" => link
+                .body
+                .roles
+                .entry("participants".into())
+                .or_default()
+                .push(Uuid::new_v4().to_string()),
+            "retired" => record.state = "retired".into(),
+            "workspace" => record.workspace_id = Uuid::new_v4().to_string(),
+            "installation" => {
+                record.installation_id = Uuid::new_v4().to_string()
+            },
+            _ => link.instance_id = Uuid::new_v4().to_string(),
+        }
+        let (api, _) = service(vec![root.clone(), record, link], 3, None);
+        ensure!(
+            api.document_sources(&user, &selection, &origin, installation_id)
+                .await
+                .is_err(),
+            "Accepted a changed source"
+        );
+    }
     Ok(())
 }

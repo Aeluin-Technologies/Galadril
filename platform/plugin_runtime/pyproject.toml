@@ -3,6 +3,7 @@ name = "galadril-plugin-runtime"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
+    "cryptography>=46.0.7",
     "galadril-pipeline",
     "httpx>=0.28.1",
     "pydantic>=2.13.4",

@@ -24,6 +24,8 @@ pub(crate) enum Change {
     Insert(Sealed),
     Replace(Sealed),
     Disclose,
+    /// Reject a replay atomically via the audit event primary key.
+    UseCredential(uuid::Uuid),
     Revoke,
     Delete,
 }

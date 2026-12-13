@@ -19,7 +19,20 @@ impl InstanceService {
         replacement: Replacement,
     ) -> Result<Instance> {
         let session = self.session(actor, installation).await?;
+        ensure!(
+            replacement.document_import.is_none() ||
+                replacement.migrate_from.is_none(),
+            "Incompatible operations"
+        );
         let command = session.prepare(replacement).await?;
+        session
+            .endpoints(
+                &command.instance,
+                &command.validated,
+                InstanceOperation::Read,
+                &[],
+            )
+            .await?;
         let guard = WriteGuard {
             session: &session,
             command: &command,
@@ -36,7 +49,7 @@ impl InstanceService {
 }
 
 impl Session<'_> {
-    async fn prepare(
+    pub(super) async fn prepare(
         &self,
         replacement: Replacement,
     ) -> Result<InstanceCommit> {
@@ -58,14 +71,41 @@ impl Session<'_> {
         };
         let validated =
             self.admit(&instance, InstanceOperation::Write).await?;
-        self.endpoints(&instance, &validated, InstanceOperation::Read)
-            .await?;
+        let document_import =
+            if let Some(selection) = replacement.document_import {
+                let installation_id =
+                    self.check_import(&selection, &instance).await?;
+                Some(crate::application::ports::instances::ImportReceipt {
+                    selection,
+                    installation_id,
+                })
+            } else {
+                None
+            };
         Ok(InstanceCommit {
+            writer_id: self.actor.user.into(),
             instance,
             request_id: replacement.request_id,
             validated,
             migrate_from: replacement.migrate_from,
+            document_import,
         })
+    }
+
+    pub(super) async fn check_replacement(
+        &self,
+        command: &InstanceCommit,
+        prior: Option<&Instance>,
+        staged: &[InstanceCommit],
+    ) -> Result<()> {
+        self.check_previous(command, prior).await?;
+        let next = &command.instance;
+        let validated = self.admit(next, InstanceOperation::Write).await?;
+        ensure!(validated == command.validated, "Definition changed");
+        self.endpoints(next, &validated, InstanceOperation::Read, staged)
+            .await?;
+        self.admit(next, InstanceOperation::Read).await?;
+        self.recheck_release().await
     }
 
     async fn check_previous(
@@ -74,12 +114,18 @@ impl Session<'_> {
         prior: Option<&Instance>,
     ) -> Result<()> {
         let next = &command.instance;
-        // An expired attachment must be removable. Recheck the locked record
-        // without opening its old documents. All surviving links are verified
-        // on the proposed revision before commit.
+        // The sole personal owner can remove expired files. Project changes
+        // additionally require authority over the previous attachments.
         // A replay of an already accepted replacement cannot overwrite the
         // current head. The store verifies exact command equality on replay.
         if let Some(previous) = prior {
+            // A project editor must not detach another writer's private
+            // evidence by submitting a blind replacement.
+            if self.scope.owner_id != self.actor.user {
+                for id in &previous.body.documents {
+                    self.document(id).await?;
+                }
+            }
             if previous.revision >= next.revision {
                 self.admit_record(previous, InstanceOperation::Read).await?;
             } else if let Some(pin) = &command.migrate_from {
@@ -107,15 +153,18 @@ struct WriteGuard<'a> {
 #[async_trait::async_trait]
 impl CommitGuard for WriteGuard<'_> {
     async fn recheck(&self, prior: Option<&Instance>) -> Result<()> {
-        self.session.check_previous(self.command, prior).await?;
-        let next = &self.command.instance;
-        let validated =
-            self.session.admit(next, InstanceOperation::Write).await?;
-        ensure!(validated == self.command.validated, "Definition changed");
+        if let Some(source) = &self.command.document_import {
+            let installation = self
+                .session
+                .check_import(&source.selection, &self.command.instance)
+                .await?;
+            ensure!(
+                installation == source.installation_id,
+                "Source installation changed"
+            );
+        }
         self.session
-            .endpoints(next, &validated, InstanceOperation::Read)
-            .await?;
-        self.session.admit(next, InstanceOperation::Read).await?;
-        self.session.recheck_release().await
+            .check_replacement(self.command, prior, &[])
+            .await
     }
 }

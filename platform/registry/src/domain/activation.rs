@@ -11,6 +11,7 @@ use crate::domain::capabilities::{
     ApprovedRelease, CapabilityBinding, ExecutableBinding, ReleaseDigest,
     ReleaseKind, ReleaseSet,
 };
+use crate::domain::frontend::FrontendDescriptor;
 use crate::domain::marketplace::InstallationValues;
 use crate::domain::resource_capability::ResourceResolverSelection;
 
@@ -21,12 +22,88 @@ pub(crate) type CapabilityActivations =
 #[serde(deny_unknown_fields)]
 pub(crate) struct CapabilityActivation {
     pub(crate) revision: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) identity: Option<InstallationIdentity>,
     pub(crate) binding: ActivationBinding,
     pub(crate) active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installation: Option<InstallationValues>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) dependency_pins: BTreeMap<String, Uuid>,
+}
+
+/// The first activation coordinates remain stable across a reviewed upgrade.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstallationIdentity {
+    pub(crate) id: Uuid,
+    pub(crate) version: String,
+}
+
+impl CapabilityActivation {
+    /// Legacy active records already own the namespace of their revision.
+    /// A legacy revocation overwrote that revision and cannot prove ownership.
+    pub(crate) fn identity(
+        &self,
+        version: &str,
+    ) -> Option<InstallationIdentity> {
+        self.identity.clone().or_else(|| {
+            self.active.then(|| InstallationIdentity {
+                id: self.revision,
+                version: version.to_owned(),
+            })
+        })
+    }
+
+    pub(crate) fn retire(&mut self, version: &str) {
+        self.identity = self.identity(version);
+        self.active = false;
+        self.revision = Uuid::new_v4();
+    }
+}
+
+impl ApprovedRelease {
+    /// Never reuse a retained vault slot for a different disclosure policy.
+    /// Keeping old slots declared also prevents reuse after an intermediate
+    /// release removed their original declarations.
+    pub(crate) fn accepts_data_from(&self, previous: &Self) -> Result<()> {
+        let old = previous
+            .frontend_json
+            .as_deref()
+            .map(FrontendDescriptor::parse)
+            .transpose()?;
+        let Some(old) =
+            old.as_ref().and_then(FrontendDescriptor::business_context)
+        else {
+            return Ok(());
+        };
+        let next = self
+            .frontend_json
+            .as_deref()
+            .map(FrontendDescriptor::parse)
+            .transpose()?;
+        let next = next
+            .as_ref()
+            .and_then(FrontendDescriptor::business_context)
+            .context("Replacement would detach the business context")?;
+        ensure!(
+            (previous.ontology_binding.is_none() ||
+                self.ontology_binding.is_some()) &&
+                old.ontology_id == next.ontology_id &&
+                old.vault.iter().all(|slot| next.vault.iter().any(
+                    |candidate| {
+                        slot.slot == candidate.slot &&
+                            slot.kind == candidate.kind &&
+                            slot.retention_days == candidate.retention_days &&
+                            candidate.purposes.iter().all(|purpose| {
+                                slot.purposes.contains(purpose)
+                            })
+                    }
+                )),
+            "Incompatible business context or vault declaration"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -68,6 +145,7 @@ pub(crate) struct CapabilityResolution<'catalog> {
     pub(crate) capability_id: String,
     pub(crate) version: Option<String>,
     pub(crate) kind: Option<ReleaseKind>,
+    pub(crate) ontology_generation: Option<String>,
     pub(crate) state: CapabilityState,
     pub(crate) binding: Option<&'catalog ExecutableBinding>,
     pub(crate) frontend_json: Option<&'catalog str>,
@@ -75,6 +153,20 @@ pub(crate) struct CapabilityResolution<'catalog> {
     pub(crate) release_sha256: Option<&'catalog str>,
     pub(crate) installation: Option<InstallationValues>,
     pub(crate) revision: Option<Uuid>,
+    pub(crate) identity: Option<InstallationIdentity>,
+}
+
+impl CapabilityResolution<'_> {
+    /// Publication changes invalidate the live projection only. Restoring a
+    /// valid source keeps both the installation and the activation epoch.
+    pub(crate) fn require_publication(&mut self, generation: Option<String>) {
+        self.ontology_generation = generation;
+        if self.ontology_generation.is_none() {
+            self.state = CapabilityState::Revoked;
+            self.binding = None;
+            self.frontend_json = None;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -135,10 +227,20 @@ impl ReleaseSet {
             _ => CapabilityState::Unapproved,
         };
         let active = binding.filter(|_| state == CapabilityState::Active);
+        let approved_activation =
+            activation.filter(|activation| {
+                binding.is_some_and(|approved| {
+                    activation.binding.matches(approved)
+                }) && matches!(
+                    state,
+                    CapabilityState::Active | CapabilityState::Revoked
+                )
+            });
         CapabilityResolution {
             capability_id: id.to_owned(),
             version: version.map(str::to_owned),
             state,
+            ontology_generation: None,
             kind: binding.map(|release| release.binding.kind()),
             binding: active.map(|release| &release.binding),
             frontend_json: active
@@ -146,16 +248,10 @@ impl ReleaseSet {
             marketplace_json: binding
                 .and_then(|release| release.marketplace_json.as_deref()),
             release_sha256: binding.map(|release| release.digest_hex.as_str()),
-            installation: activation
-                .filter(|activation| {
-                    binding.is_some_and(|approved| {
-                        activation.binding.matches(approved)
-                    }) && matches!(
-                        state,
-                        CapabilityState::Active | CapabilityState::Revoked
-                    )
-                })
-                .and_then(|activation| activation.installation.clone()),
+            installation: approved_activation
+                .and_then(|row| row.installation.clone()),
+            identity: approved_activation
+                .and_then(|row| row.identity(version?)),
             revision: activation.map(|activation| activation.revision),
         }
     }

@@ -136,6 +136,7 @@ pub(super) struct ActivationInput {
     pub(super) expected_release_sha256: Option<String>,
     pub(super) replaces_version: Option<String>,
     pub(super) replaces_revision: Option<String>,
+    pub(super) resume_installation: Option<bool>,
 }
 
 #[derive(GraphQLObject)]

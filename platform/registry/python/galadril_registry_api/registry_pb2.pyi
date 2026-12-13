@@ -15,6 +15,7 @@ class ExecutableCapabilityState(int, metaclass=_enum_type_wrapper.EnumTypeWrappe
     EXECUTABLE_CAPABILITY_STATE_ACTIVE: _ClassVar[ExecutableCapabilityState]
     EXECUTABLE_CAPABILITY_STATE_REVOKED: _ClassVar[ExecutableCapabilityState]
     EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: _ClassVar[ExecutableCapabilityState]
+    EXECUTABLE_CAPABILITY_STATE_RESUME: _ClassVar[ExecutableCapabilityState]
 
 class ExecutableCapabilityKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -29,6 +30,7 @@ EXECUTABLE_CAPABILITY_STATE_INACTIVE: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_ACTIVE: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_REVOKED: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_STATE_UNAPPROVED: ExecutableCapabilityState
+EXECUTABLE_CAPABILITY_STATE_RESUME: ExecutableCapabilityState
 EXECUTABLE_CAPABILITY_KIND_UNSPECIFIED: ExecutableCapabilityKind
 EXECUTABLE_CAPABILITY_KIND_ALGORITHM_PROPOSAL: ExecutableCapabilityKind
 EXECUTABLE_CAPABILITY_KIND_SOURCE: ExecutableCapabilityKind
@@ -606,7 +608,7 @@ class ExecutableCapabilityRelease(_message.Message):
     def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., algorithm_proposal: _Optional[_Union[AlgorithmProposalBinding, _Mapping]] = ..., source: _Optional[_Union[SourceReleaseBinding, _Mapping]] = ..., mcp_tool: _Optional[_Union[McpToolBinding, _Mapping]] = ..., resource_resolver: _Optional[_Union[ResourceResolverBinding, _Mapping]] = ..., frontend_json: _Optional[str] = ...) -> None: ...
 
 class ExecutableCapabilityResolution(_message.Message):
-    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision", "kind", "marketplace_json", "installation_json", "release_sha256")
+    __slots__ = ("capability_id", "capability_version", "state", "release", "activation_revision", "kind", "marketplace_json", "installation_json", "release_sha256", "installation_id", "installation_version", "ontology_generation")
     CAPABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     CAPABILITY_VERSION_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
@@ -616,6 +618,9 @@ class ExecutableCapabilityResolution(_message.Message):
     MARKETPLACE_JSON_FIELD_NUMBER: _ClassVar[int]
     INSTALLATION_JSON_FIELD_NUMBER: _ClassVar[int]
     RELEASE_SHA256_FIELD_NUMBER: _ClassVar[int]
+    INSTALLATION_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTALLATION_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ONTOLOGY_GENERATION_FIELD_NUMBER: _ClassVar[int]
     capability_id: str
     capability_version: str
     state: ExecutableCapabilityState
@@ -625,7 +630,10 @@ class ExecutableCapabilityResolution(_message.Message):
     marketplace_json: str
     installation_json: str
     release_sha256: str
-    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ..., marketplace_json: _Optional[str] = ..., installation_json: _Optional[str] = ..., release_sha256: _Optional[str] = ...) -> None: ...
+    installation_id: str
+    installation_version: str
+    ontology_generation: str
+    def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ..., marketplace_json: _Optional[str] = ..., installation_json: _Optional[str] = ..., release_sha256: _Optional[str] = ..., installation_id: _Optional[str] = ..., installation_version: _Optional[str] = ..., ontology_generation: _Optional[str] = ...) -> None: ...
 
 class ListEmbeddingProfilesRequest(_message.Message):
     __slots__ = ("tenant_id",)

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::application::usecases::instances::{Installation, InstanceService};
-use crate::domain::pengolo::PluginSelection;
+use crate::domain::pengolo::{FieldConsent, PluginSelection};
 
 /// Host-only input to Scribe. The digest covers the exact approved encoders
 /// and graph, so re-admission cannot silently switch retrieval spaces.
@@ -21,6 +21,22 @@ struct ProfiledModelContext {
 }
 
 impl ProfiledModelContext {
+    fn bound_digest(&self, consent: Option<&FieldConsent>) -> Result<String> {
+        let Some(consent) = consent else {
+            return self.digest();
+        };
+        let root = self.context.instances.first().context("Missing root")?;
+        ensure!(
+            root.revision == consent.expected_revision &&
+                root.definition.sha256 == consent.expected_digest,
+            "Stale field consent"
+        );
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(self, consent))?)
+        ))
+    }
+
     fn digest(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
@@ -102,6 +118,58 @@ impl PengoloService {
         Ok((service, installation))
     }
 
+    /// Narrow the existing Library search to authorized links before any
+    /// candidate selection, graph expansion or ranking. Only the browser
+    /// endpoint accepts this selector. Model tools cannot supply it.
+    pub(crate) async fn browser_document_search(
+        &self,
+        actor: &Principal<'_>,
+        mut input: Value,
+    ) -> Result<crate::domain::document_retrieval::SearchPage> {
+        use crate::domain::instance_workspace::Workspace;
+
+        let fields =
+            input.as_object_mut().context("Invalid document search")?;
+        let Some(selector) = fields.remove("pluginContext") else {
+            return self.document_search(actor, input).await;
+        };
+        ensure!(
+            !fields.contains_key("projectId") &&
+                !fields.contains_key("fileIds"),
+            "Conflicting document scope"
+        );
+        let input =
+            crate::domain::document_retrieval::SearchInput::parse(input)?;
+        let binding: PluginSelection = parse(selector)?;
+        ensure!(binding.facts.is_none(), "Consent belongs to a generation");
+        self.verify(actor).await?;
+        let (service, installation) = self.plugin_scope(&binding)?;
+        let scope = service
+            .linked_documents(actor, &installation, &binding.instance_id)
+            .await?;
+        let project = match Workspace::parse(&installation.workspace_id)? {
+            Workspace::Project(id) => Some(id),
+            Workspace::Personal(_) => None,
+        };
+        let input = input.linked(&scope.documents, project)?;
+        let page = Box::pin(self.search_documents(actor, input)).await?;
+        ensure!(
+            page.hits
+                .iter()
+                .all(|hit| scope.documents.contains(&hit.source_id)) &&
+                service
+                    .linked_documents(
+                        actor,
+                        &installation,
+                        &binding.instance_id
+                    )
+                    .await? ==
+                    scope,
+            "Document links changed"
+        );
+        Ok(page)
+    }
+
     async fn ranker_input(
         &self,
         actor: &Principal<'_>,
@@ -141,7 +209,21 @@ impl PengoloService {
     ) -> Result<Option<String>> {
         match &input.plugin_context {
             Some(binding) => {
-                Ok(Some(self.ranker_input(actor, binding).await?.digest()?))
+                let view = self.ranker_input(actor, binding).await?;
+                let digest = view.bound_digest(binding.facts.as_ref())?;
+                if let Some(consent) = &binding.facts {
+                    let (service, installation) =
+                        self.plugin_scope(binding)?;
+                    service
+                        .selected_facts(
+                            actor,
+                            &installation,
+                            &binding.instance_id,
+                            consent,
+                        )
+                        .await?;
+                }
+                Ok(Some(digest))
             },
             None => Ok(None),
         }
@@ -152,6 +234,7 @@ impl PengoloService {
         actor: &Principal<'_>,
         generation: &Record,
         temporary: bool,
+        facts: bool,
     ) -> Result<Value> {
         ensure!(
             temporary &&
@@ -170,9 +253,23 @@ impl PengoloService {
             input.plugin_context.context("Missing plugin selection")?;
         let view = self.ranker_input(actor, &binding).await?;
         ensure!(
-            string(&generation.data, "pluginDigest")? == view.digest()?,
+            string(&generation.data, "pluginDigest")? ==
+                view.bound_digest(binding.facts.as_ref())?,
             "Plugin context changed"
         );
+        if facts {
+            let consent =
+                binding.facts.as_ref().context("Missing user consent")?;
+            let (service, installation) = self.plugin_scope(&binding)?;
+            return service
+                .selected_facts(
+                    actor,
+                    &installation,
+                    &binding.instance_id,
+                    consent,
+                )
+                .await;
+        }
         Ok(serde_json::to_value(view)?)
     }
 
@@ -191,8 +288,10 @@ impl PengoloService {
                 marker.and_then(Value::as_str) == Some(generation.id.as_str()),
                 "Plugin generation changed"
             );
-            self.generation_plugin_context(actor, generation, temporary)
-                .await?;
+            self.generation_plugin_context(
+                actor, generation, temporary, false,
+            )
+            .await?;
         }
         Ok(())
     }

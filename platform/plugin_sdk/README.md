@@ -6,7 +6,9 @@ The declaration narrows the available data. Gateway rechecks activation, ownersh
 
 ## Host and worker boundaries
 
-A trusted application host builds `galadril_plugin_runtime.instances.GatewayInstances` with an operator-controlled HTTPS GraphQL endpoint, the authenticated tenant and actor, the activated capability ID, version and installation revision, the selected workspace UUID, and the approved `BusinessContext`. The host supplies a dedicated asynchronous HTTP client and a credential provider for that actor. The provider runs on every call. Keep the provider, client, headers, payloads and private projections out of worker processes, telemetry, caches and conversation history. The runtime exposes fixed operations and refuses redirects.
+A trusted application host builds `galadril_plugin_runtime.instances.GatewayInstances` with an operator-controlled HTTPS GraphQL endpoint, the authenticated tenant and actor, the activated capability ID, version, durable `installation_id` and live `activation_revision` from the [approved installation](../../docs/src/architecture/plugin-installation.md), the selected workspace UUID, and the approved `BusinessContext`. The host supplies a dedicated asynchronous HTTP client and a credential provider for that actor. The provider runs on every call. Keep the provider, client, headers, payloads and private projections out of worker processes, telemetry, caches and conversation history. The runtime exposes fixed operations and refuses redirects.
+
+Use `workspace_kind="project"` only for a live Pengolo project. Supply its canonical hyphenated UUID in `workspace_id`. The host sends the tagged selector and checks the project namespace, installation and tenant on every returned record. Personal workspaces are the default. Vault calls require a personal workspace. The SDK cannot provision relationships. Use [Studio reservation or external provisioning](../../docs/src/architecture/gol-instance-authorization.md) before committing a new identity.
 
 Isolated algorithms receive their existing approved input projection. They return an `InstanceProposal` containing a local symbol and body through the existing proposal worker. Vision inserts it under the deployment's `algorithm_results` output key. A trusted host selects that key and submits a separately reviewed command. This step requires an explicit approval or an authorized application policy. The worker cannot choose the host's target ID, generation, credentials, revision or scope.
 
@@ -27,9 +29,9 @@ saved = await client.commit_proposal(
 )
 ```
 
-`commit_proposal` verifies the entire normalized proposal against the approval before sending `commitPluginInstance`. A proposal cannot retire or migrate data. Direct host edits use `commit` with the last observed revision. Creation expects zero. Every edit replaces the entire body. An explicit migration supplies the previous `DefinitionPin` in `migrate_from` and the new published pin in `definition`. Reconcile a timeout or transport failure with the original identity and command. A changed request needs fresh review and a new request ID.
+`commit_proposal` verifies the entire normalized proposal against the approval before sending `commitPluginInstance`. A proposal cannot retire or migrate data. Direct host edits use `commit` with the last observed revision. Creation expects zero. Every edit replaces the entire body. An explicit migration supplies the previous `DefinitionPin` in `migrate_from` and the new published pin in `definition`. For a reviewed set of linked upgrades, call `GatewayInstances.migrate(InstanceMigration(replacements=commands))` using [the linked migration contract](../../docs/src/architecture/plugin-migrations.md). Reconcile a timeout or transport failure with the original identity and command. A changed request needs fresh review and a new request ID.
 
-## Typed data and reads
+## Typed data and host operations
 
 `galadril_plugin_sdk.instances` provides strict Pydantic contracts. Use tuples in Python or `model_validate_json` for JSON arrays. GOL integers use exact decimal strings. Relations group canonical UUIDs by role. Documents use 32 lowercase hexadecimal Library identifiers. An assertion references a supplied field and an attached document. Gateway validates the complete record against the compiled definition and checks references and permissions.
 
@@ -37,12 +39,13 @@ saved = await client.commit_proposal(
 | --- | --- |
 | `describe(symbol)` | Retrieve the current immutable pin and authorized schema in `projection`. |
 | `get(instance_id)` | Load an authorized revision. |
-| `search(InstanceSearch(...))` | Select by symbol, exact field values, direct link or document ID. Supply the last instance ID in `after` for pagination. |
+| `search(InstanceSearch(...))` | Select by symbol, optional exact `instance_id`, field values, direct link or document ID. Supply the last instance ID in `after` for pagination. |
+| `associate_document(source=..., document_id=..., digest_field=..., request_id=...)` | Trusted host only. Bind one selected Library file to an active entity with no attached files. The client reads the exact source, hashes the authorized download (1 byte through 32 MiB), and commits the matching SHA-256 assertion at the reviewed revision. Reuse the original inputs for retries. |
 | `graph_search(InstanceGraphSearch(...))` | Supply an entity `instance_id`, a short `query`, one or two distinct approved `space_ids` and an optional `limit` (SDK default 1). The response contains ordered `InstanceHit` references. Recheck access and revision with `get` before using a hit. |
 | `context(instance_id)` | Load a bounded entity neighborhood for an authorized human. |
 | `model_context(instance_id)` | Request separate model authorization. Re-admit before graph processing and before disclosing results. |
 
-These reads use `pluginContext`. Contexts reject duplicate nodes, mixed generations, mismatched scopes and excessive node counts. An `InstanceRejected` exception carries no upstream error body. A denied model request has no human fallback. The host must discard stale results after revocation.
+Structured reads use `pluginContext`. Document association also requires an authorized Library download and `commitPluginInstance`. Contexts reject duplicate nodes, mixed generations, mismatched scopes and excessive node counts. An `InstanceRejected` exception carries no upstream error body. A denied model request has no human fallback. The host must discard stale results after revocation.
 
 The client bounds a page or context response at 9 MiB. This accommodates up to 64 records with 64 KiB bodies, GraphQL string escaping and record metadata. Other GraphQL responses are limited to 4 MiB and vault receipts to 4 KiB. Smaller pages can be selected with `InstanceSearch.limit`.
 
@@ -51,3 +54,31 @@ The client bounds a page or context response at 9 MiB. This accommodates up to 6
 A `VaultReference` carries a UUID and a revision. The owner provisions values through the dedicated vault surface. Plugins may request a specific purpose with `VaultIntent`. For a declared secret slot with `service_use`, the authenticated host can call `await client.pseudonymize(intent, identifier)`. Gateway computes the pseudonym internally and the host checks the returned reference and revision. The input identifier and the resulting pseudonym remain protected data. The SDK has no plaintext read or arbitrary delivery API. Document injection, export, transmission and model intents need their own authorized sinks and cannot invoke pseudonymization.
 
 The focused Bazel test is `//plugins/tests:instance_sdk_test`. It uses a simulated HTTP transport to exercise the client boundary. Deployment qualification additionally requires a live Gateway, Registry, PostgreSQL, authorization services and object storage.
+
+## Shared GOL packages
+
+A business context may refer to a package exported by one other installed plugin.
+Pin the exporting plugin release separately from its package version in the
+consumer's manifest.
+
+```json
+{
+  "requires": {"inventory": "1.0.0"},
+  "ontology_dependencies": {
+    "stock.items": {"plugin_id": "inventory", "version": "2.0.0"}
+  }
+}
+```
+
+The consumer declares `stock.items` as its business context ontology and leaves
+the source files with the exporter. Include the exporter's exact capability
+and release in the Marketplace installation dependencies. An external pin
+must correspond to a context, and every required plugin of the shared package
+must be available at its pinned version. Discovery quarantines duplicate
+publishers, consumers with unavailable dependencies and dependent plugins.
+Direct construction rejects an invalid deployment.
+
+Use `galadril_plugin_sdk.approval.bind_ontology(manifest, capability_id, listing,
+package=package_root)` to add the owner's approval fields. Supply the directory
+containing `plugin.json`. Call the helper without `package` on a consumer.
+Submit both entries in the same [operator catalog](../../docs/src/architecture/plugin-installation.md#shared-package-publication).

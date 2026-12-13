@@ -316,6 +316,8 @@ enum ExecutableCapabilityState {
   EXECUTABLE_CAPABILITY_STATE_ACTIVE = 3;
   EXECUTABLE_CAPABILITY_STATE_REVOKED = 4;
   EXECUTABLE_CAPABILITY_STATE_UNAPPROVED = 5;
+  // Request only. Reactivate the retained namespace and return ACTIVE.
+  EXECUTABLE_CAPABILITY_STATE_RESUME = 6;
 }
 
 message AlgorithmProposalBinding {
@@ -398,6 +400,11 @@ message ExecutableCapabilityResolution {
   optional string installation_json = 8;
   // Immutable fingerprint of the exact approved release and consent schema.
   optional string release_sha256 = 9;
+  // Stable data coordinates. Neither field is an activation precondition.
+  optional string installation_id = 10;
+  optional string installation_version = 11;
+  // Exact resolution of a pinned business context verifies this generation.
+  optional string ontology_generation = 12;
 }
 
 message ListEmbeddingProfilesRequest {
@@ -432,7 +439,7 @@ message SetExecutableCapabilityActivationRequest {
   string tenant_id = 1;
   string capability_id = 2;
   string capability_version = 3;
-  // Only ACTIVE and REVOKED are valid mutation requests.
+  // Only ACTIVE, REVOKED and RESUME are valid mutation requests.
   ExecutableCapabilityState desired_state = 4;
   optional string expected_activation_revision = 5;
   // Gateway-authenticated and authorized human actor.

@@ -1,5 +1,6 @@
 //! Live, approved presentation and Marketplace release views.
 
+use galadril_ontology::archive::remote::Generation;
 use galadril_registry::domain::frontend::{
     FrontendDescriptor, FrontendPermission,
 };
@@ -29,6 +30,11 @@ pub(crate) struct FrontendRelease {
     pub(crate) version: String,
     #[serde(serialize_with = "serialize_revision")]
     pub(crate) revision: Uuid,
+    #[serde(serialize_with = "serialize_revision")]
+    pub(crate) installation_id: Uuid,
+    pub(crate) installation_version: String,
+    #[serde(skip)]
+    pub(crate) ontology_generation: Option<Generation>,
     pub(crate) frontend: FrontendDescriptor,
     #[serde(skip)]
     pub(crate) installation: Option<InstallationValues>,
@@ -55,6 +61,13 @@ pub(crate) struct MarketplaceRelease {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) revision: Option<Uuid>,
+    #[serde(
+        serialize_with = "serialize_optional_revision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) installation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) installation_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) release_sha256: Option<String>,
     pub(crate) state: MarketplaceState,

@@ -7,6 +7,7 @@ use super::super::{Conflict, Database, InstanceStore, PgInstanceStore};
 use super::concurrency::{assert_concurrency, assert_pool_headroom};
 use super::fixture::{ExpectedPrevious, Guard, create, sample_scope};
 use super::isolation::assert_isolation;
+use super::migration::assert_atomic_cycle;
 use super::references::assert_links;
 use super::resilience::assert_recovery;
 
@@ -42,6 +43,25 @@ async fn transactions_isolate_revisions_and_recheck_authority() -> Result<()> {
             original
     );
     ensure!(store.commit(&scope, &request, &Guard(false)).await.is_err());
+    request.document_import =
+        Some(crate::application::ports::instances::ImportReceipt {
+            installation_id: super::fixture::id(),
+            selection: crate::application::ports::instances::DocumentImport {
+                capability_id: "collection.input.records".into(),
+                version: "1".into(),
+                revision: super::fixture::id(),
+                instance_id: super::fixture::id(),
+                expected_revision: 1,
+                definition: original.definition.clone(),
+            },
+        });
+    let altered = store
+        .commit(&scope, &request, &Guard(true))
+        .await
+        .err()
+        .context("Changed provenance accepted")?;
+    ensure!(altered.is::<Conflict>());
+    request.document_import = None;
     request.instance.body.fields.clear();
     let conflict = store
         .commit(&scope, &request, &Guard(true))
@@ -51,8 +71,11 @@ async fn transactions_isolate_revisions_and_recheck_authority() -> Result<()> {
     ensure!(conflict.is::<Conflict>());
     assert_recovery(database.clone(), &scope, &original).await?;
     assert_isolation(&store, &scope, &original).await?;
+    super::isolation::assert_writer_replay(&store, &scope).await?;
     assert_links(&store, &scope, &original).await?;
     assert_concurrency(&store, &scope, &original).await?;
+    super::imports::assert_source_pin(&store).await?;
+    assert_atomic_cycle(&store).await?;
     assert_pool_headroom(&store).await?;
     Ok(())
 }

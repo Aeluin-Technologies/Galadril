@@ -1,6 +1,7 @@
 """Deployment registry discovery and host-owned command admission."""
 
 import asyncio
+import json
 import sys
 from collections.abc import Mapping
 from io import BytesIO
@@ -16,7 +17,8 @@ from galadril_plugin_runtime.registry import (
     PluginExecutionError,
     UnavailablePlugin,
 )
-from galadril_plugin_sdk import PluginScope
+from galadril_plugin_sdk import MarketplaceDescriptor, PluginScope
+from galadril_plugin_sdk.approval import bind_ontology
 from galadril_plugin_sdk.contracts import HandlerFactory, StepHandler
 from pydantic import JsonValue
 
@@ -236,6 +238,143 @@ def test_discovery_reads_at_most_the_manifest_limit_plus_one(
         "oversized": UnavailablePlugin("manifest", "ValueError")
     }
     assert reads == [("complete", 262_145), ("oversized", 262_145)]
+
+
+def _consumer() -> dict[str, JsonValue]:
+    manifest = _manifest("consumer", requires={"provider": "1.0.0"})
+    manifest["ontology_dependencies"] = {
+        "inventory.items": {"plugin_id": "provider", "version": "2.0.0"}
+    }
+    manifest["frontend"] = {
+        "consumer.algorithm.count": {
+            "version": 1,
+            "permission": "view",
+            "actions": [],
+            "entries": [{"id": "items", "kind": "page", "title": "Items"}],
+            "business_context": {
+                "version": 1,
+                "ontology_id": "inventory.items",
+                "roots": ["Item"],
+                "documents": False,
+                "max_nodes": 8,
+            },
+        }
+    }
+    return manifest
+
+
+def _items() -> dict[str, JsonValue]:
+    return {
+        "id": "inventory.items",
+        "name": "Inventory",
+        "version": "2.0.0",
+        "files": ["items.gol"],
+    }
+
+
+@pytest.mark.parametrize(
+    "fault", ["wrong_owner", "version", "optional", "shadow"]
+)
+def test_external_ontology_checks_discovery_and_constructor(
+    packaged_root: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    package = _items()
+    publisher = _manifest("provider")
+    other = _manifest("other")
+    consumer = _consumer()
+    if fault == "version":
+        package["version"] = "2.0.1"
+    if fault == "optional":
+        package["requires_plugins"] = {"absent": "1.0.0"}
+    if fault != "wrong_owner":
+        publisher["ontologies"] = [package]
+    if fault in {"wrong_owner", "shadow"}:
+        other["ontologies"] = [_items()]
+    dependent = _manifest("viewer", requires={"consumer": "1.0.0"})
+    inventory = [consumer, other, publisher, dependent, _manifest("healthy")]
+    with pytest.raises(ValueError):
+        PluginRegistry.from_manifests(inventory)
+    for manifest in inventory:
+        directory = packaged_root / str(manifest["id"])
+        directory.mkdir()
+        (directory / "plugin.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+    monkeypatch.setenv("GALADRIL_PLUGIN_ALLOWLIST", "*")
+    registry = PluginRegistry.discover()
+    assert registry.unavailable["consumer"].stage == "dependency"
+    assert registry.unavailable["viewer"].stage == "dependency"
+    assert "healthy" not in registry.unavailable
+
+
+def test_approval_pins_owner_release_and_package_bytes(tmp_path: Path) -> None:
+    def listing(version: str) -> MarketplaceDescriptor:
+        return MarketplaceDescriptor.model_validate(
+            {
+                "name": "Viewer",
+                "publisher": "Vendor",
+                "origin": "official",
+                "description": "Show assets",
+                "installation": {
+                    "version": 1,
+                    "inputs": [],
+                    "outputs": [],
+                    "dependencies": [
+                        {
+                            "capabilityId": "provider.algorithm.count",
+                            "version": version,
+                        }
+                    ],
+                },
+            }
+        )
+
+    descriptor = module.PluginManifest.model_validate(_consumer())
+    name = "consumer.algorithm.count"
+    with pytest.raises(ValueError, match="owner release"):
+        bind_ontology(descriptor, name, listing("1.2.3"))
+    pin = bind_ontology(descriptor, name, listing("1.0.0"))["ontology_binding"]
+    assert isinstance(pin, dict)
+    provider = _manifest("provider")
+    capability = "provider.algorithm.count"
+    provider["ontologies"] = [_items()]
+    provider["frontend"] = {
+        capability: descriptor.frontend[name].model_dump(
+            mode="json", by_alias=True
+        )
+    }
+    (tmp_path / "items.gol").write_bytes(b"items")
+    owner = bind_ontology(
+        module.PluginManifest.model_validate(provider),
+        capability,
+        listing("1.0.0"),
+        package=tmp_path,
+    )
+    assert owner["ontology_binding"] == {
+        **pin,
+        "source_sha256": "4d251d70863a681fb81dc443cb69ce4a6b9af4662befd661a1291f21d5d6c6bd",
+    }
+
+
+def test_external_ontology_has_one_exact_owner_and_no_implicit_access() -> None:
+    owner = _manifest("provider")
+    owner["ontologies"] = [_items()]
+    consumer = _consumer()
+    registry = PluginRegistry.from_manifests([consumer, owner])
+    assert len(registry.catalog.capabilities) == 2
+    registry.mark_unavailable(
+        "provider", stage="operator", error_type="Disabled"
+    )
+    assert "consumer" in registry.unavailable
+    invalid: tuple[dict[str, JsonValue], ...] = (
+        {"requires": {}},
+        {"ontologies": [_items()]},
+        {"frontend": {}},
+        {"requires": {"provider": "*"}},
+    )
+    for changes in invalid:
+        with pytest.raises(ValueError):
+            module.PluginManifest.model_validate({**consumer, **changes})
 
 
 @pytest.mark.parametrize("dependency_first", [False, True])

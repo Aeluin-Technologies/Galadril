@@ -68,6 +68,8 @@ impl std::fmt::Display for ToolAccessRefused {
 
 impl std::error::Error for ToolAccessRefused {}
 
+pub(crate) mod plugin_documents;
+
 #[path = "workspace_tools.rs"]
 mod workspace;
 
@@ -170,10 +172,13 @@ impl Capabilities {
         ensure!(scope.expires > now, "Invalid chat capability");
         scopes.retain(|_, scope| scope.expires > now);
 
-        if scope.workspace.is_some() &&
+        if let Some(workspace) = &scope.workspace &&
+            workspace.document.is_none() &&
             let Some((token, _)) = scopes.iter().find(|(_, current)| {
-                current.workspace == scope.workspace &&
-                    current.tenant_id == scope.tenant_id &&
+                current.workspace.as_ref().is_some_and(|candidate| {
+                    candidate.document.is_none() &&
+                        candidate.project_id == workspace.project_id
+                }) && current.tenant_id == scope.tenant_id &&
                     current.user_id == scope.user_id &&
                     current.conversation_id == scope.conversation_id &&
                     current.generation_id == scope.generation_id &&
@@ -224,6 +229,7 @@ impl Capabilities {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolRequest {
     PluginContext {},
+    PluginFacts {},
     McpDelegate {
         capability_id: String,
         resource: String,
@@ -494,7 +500,11 @@ impl ChatTools {
             service.store.resolve_capability(token).await?;
         ensure!(
             generation.data.pointer("/input/pluginContext").is_some() ==
-                matches!(request, ToolRequest::PluginContext {}),
+                matches!(
+                    request,
+                    ToolRequest::PluginContext {} |
+                        ToolRequest::PluginFacts {}
+                ),
             "Tool outside generation scope"
         );
         let context: QueryContext = generation
@@ -635,6 +645,10 @@ impl ChatTools {
             },
         };
 
+        ensure!(
+            scope.workspace.is_none(),
+            "Compiler delegation cannot invoke tools"
+        );
         execute_audited_tool(
             &self.identity,
             self.auth.as_ref(),
@@ -708,7 +722,7 @@ impl ChatTools {
             ToolRequest::McpAuthorize { .. } => {
                 anyhow::bail!("MCP delegation denied")
             },
-            ToolRequest::PluginContext {} => {
+            ToolRequest::PluginContext {} | ToolRequest::PluginFacts {} => {
                 ensure!(
                     scope.pengolo &&
                         scope.temporary &&
@@ -735,6 +749,7 @@ impl ChatTools {
                         &actor,
                         &generation,
                         scope.temporary,
+                        matches!(request, ToolRequest::PluginFacts {}),
                     )
                     .await
             },
@@ -2116,7 +2131,10 @@ mod tests {
         let registry = Arc::new(Capabilities::default());
         let make = || {
             let mut value = scope();
-            value.workspace = Some(WorkspaceScope { project_id: None });
+            value.workspace = Some(WorkspaceScope {
+                project_id: None,
+                document: None,
+            });
             value
         };
         let token = registry.issue(make())?.retain_until_expiry();
@@ -2189,25 +2207,27 @@ mod tests {
 
     #[test]
     fn plugin_context_is_never_selected_by_tool_arguments() {
-        let request = json!({"operation":"plugin_context"});
-        assert!(serde_json::from_value::<ToolRequest>(request).is_ok());
-        assert!(
-            serde_json::from_value::<ToolRequest>(
-                json!({"operation":"plugin_context","instance_id":"foreign"})
-            )
-            .is_err()
-        );
-        assert!(
-            crate::domain::mcp_workspace::required_scope(
-                &json!({"operation":"plugin_context"})
-            )
-            .is_err()
-        );
-        assert!(!crate::domain::mcp_workspace::generation_operation_allowed(
-            "plugin_context",
-            false,
-            true
-        ));
+        for operation in ["plugin_context", "plugin_facts"] {
+            let request = json!({"operation":operation});
+            assert!(serde_json::from_value::<ToolRequest>(request).is_ok());
+            assert!(
+                serde_json::from_value::<ToolRequest>(
+                    json!({"operation":operation,"instance_id":"foreign"})
+                )
+                .is_err()
+            );
+            assert!(
+                crate::domain::mcp_workspace::required_scope(
+                    &json!({"operation":operation})
+                )
+                .is_err()
+            );
+            assert!(
+                !crate::domain::mcp_workspace::generation_operation_allowed(
+                    operation, false, true
+                )
+            );
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod directory_label;
 pub mod document_retrieval;
 pub mod evidence;
 pub mod federation;
+pub(crate) mod instance_workspace;
 pub mod mcp_workspace;
 pub mod navigation;
 pub mod pengolo;

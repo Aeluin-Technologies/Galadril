@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::service::{
     Installation, InstanceService, Query, Session, canonical_id, page_size,
 };
-use crate::application::ports::instances::InstanceQuery;
+use crate::application::ports::instances::{InstanceCommit, InstanceQuery};
 use crate::application::ports::relations_store::{
     GolReference, GraphNodeKind,
 };
@@ -21,7 +21,73 @@ use crate::application::usecases::pengolo::{
     Principal, UnavailableAttachment,
 };
 
+/// Only immutable context pins and admitted Library references leave
+/// traversal.
+#[derive(PartialEq, Eq)]
+pub(crate) struct LinkedDocuments {
+    pub(crate) documents: BTreeSet<String>,
+    installation_id: String,
+    pins: BTreeMap<String, (u64, galadril_ontology::instance::DefinitionPin)>,
+}
+
 impl InstanceService {
+    /// Restrict browser search to the live GOL neighborhood. An empty set
+    /// would disable the Library's file filter, so it must never reach it.
+    pub(crate) async fn linked_documents(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        root: &str,
+    ) -> Result<LinkedDocuments> {
+        let session = self.session(actor, installation).await?;
+        ensure!(session.declaration.documents, "Document links disabled");
+        let rows = session.project(root, InstanceOperation::Read).await?;
+        let mut documents = BTreeSet::new();
+        let mut pins = BTreeMap::new();
+        for row in rows {
+            documents.extend(row.body.documents);
+            pins.insert(row.instance_id, (row.revision, row.definition));
+        }
+        ensure!(
+            (1..=128).contains(&documents.len()),
+            "Invalid document scope"
+        );
+        session.recheck_release().await?;
+        Ok(LinkedDocuments {
+            documents,
+            installation_id: session.scope.installation_id,
+            pins,
+        })
+    }
+
+    /// Check the exact revision and every referenced participant before a
+    /// trusted host effect. This method conveys no document or credential
+    /// grant.
+    ///
+    /// # Errors
+    /// Denies retired, stale, inaccessible or foreign entities.
+    pub(crate) async fn active_root(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        instance_id: &str,
+        revision: u64,
+        installation_id: uuid::Uuid,
+    ) -> Result<galadril_registry::domain::frontend::BusinessContext> {
+        let session = self.session(actor, installation).await?;
+        let root = session.load(instance_id).await?;
+        session.read_checked(&root, InstanceOperation::Read).await?;
+        ensure!(
+            root.installation_id == installation_id.to_string() &&
+                root.definition.kind == "entity" &&
+                root.state == "active" &&
+                root.revision == revision,
+            "Unavailable instance origin"
+        );
+        session.recheck_release().await?;
+        Ok(session.declaration)
+    }
+
     /// Rebuilds the projection for a model sink, including all endpoint
     /// checks.
     pub(crate) async fn model_context(
@@ -93,6 +159,7 @@ impl InstanceService {
             },
             Query::Search {
                 symbol,
+                instance_id,
                 fields,
                 related_to,
                 document_id,
@@ -101,6 +168,7 @@ impl InstanceService {
             } => {
                 let query = InstanceQuery {
                     symbol,
+                    instance_id,
                     fields,
                     related_to,
                     document_id,
@@ -133,12 +201,20 @@ impl Session<'_> {
         row: &Instance,
         validated: &Validated,
         operation: InstanceOperation,
+        staged: &[InstanceCommit],
     ) -> Result<Vec<Instance>> {
         let mut endpoints = BTreeMap::new();
         for link in &validated.references {
             if !endpoints.contains_key(&link.instance_id) {
                 ensure!(endpoints.len() < 64, "Reference budget exceeded");
-                let target = self.load(&link.instance_id).await?;
+                // A linked migration can refer to any member, including
+                // itself. Only a host-admitted replacement can shadow a head.
+                let target = match staged.iter().find(|candidate| {
+                    candidate.instance.instance_id == link.instance_id
+                }) {
+                    Some(command) => command.instance.clone(),
+                    None => self.load(&link.instance_id).await?,
+                };
                 ensure!(
                     target.state == "active" &&
                         target.definition.generation ==
@@ -168,11 +244,14 @@ impl Session<'_> {
         operation: InstanceOperation,
     ) -> Result<Vec<Instance>> {
         let validated = self.admit(row, operation).await?;
-        self.endpoints(row, &validated, operation).await
+        self.endpoints(row, &validated, operation, &[]).await
     }
 
     async fn search(&self, mut query: InstanceQuery) -> Result<Value> {
         self.require_symbol(&query.symbol)?;
+        if let Some(id) = &query.instance_id {
+            canonical_id(id)?;
+        }
         if let Some(after) = &query.after {
             canonical_id(after)?;
         }
@@ -198,6 +277,10 @@ impl Session<'_> {
             for row in candidates {
                 ensure!(
                     row.definition.symbol == query.symbol &&
+                        query
+                            .instance_id
+                            .as_ref()
+                            .is_none_or(|id| id == &row.instance_id) &&
                         row.state == "active",
                     "Unexpected row"
                 );

@@ -9,7 +9,7 @@ use crate::application::ports::revision::RevisionStore;
 use crate::application::registry::Registry;
 use crate::domain::activation::{
     ActivationBinding, CapabilityActivation, CapabilityActivations,
-    CapabilityResolution,
+    CapabilityResolution, InstallationIdentity,
 };
 use crate::domain::capabilities::{
     ApprovedRelease, ReleaseSet, valid_capability_id, valid_capability_version,
@@ -29,11 +29,18 @@ pub(crate) struct CapabilityPage<'catalog> {
     pub(crate) pending_archives: Vec<PluginArchiveReceipt>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ActivationTransition {
+    Activate,
+    Resume,
+    Revoke,
+}
+
 pub(crate) struct SetCapabilityActivation<'a> {
     pub(crate) tenant: &'a str,
     pub(crate) capability_id: &'a str,
     pub(crate) version: &'a str,
-    pub(crate) active: bool,
+    pub(crate) transition: ActivationTransition,
     pub(crate) expected_revision: Option<Uuid>,
     pub(crate) actor: &'a str,
     pub(crate) installation_json: Option<&'a str>,
@@ -83,7 +90,17 @@ impl<S: RevisionStore> Registry<S> {
         if let Some(version) = version {
             require_submission(catalog, id, version, &state)?;
         }
-        Ok(catalog.resolution(id, version, &state.capability_activations))
+        let mut resolution =
+            catalog.resolution(id, version, &state.capability_activations);
+        if resolution.binding.is_some() &&
+            let Some(version) = version &&
+            let Some(owner) = catalog.ontology_owner(id, version)?
+        {
+            resolution.require_publication(
+                self.approved_generation(tenant, owner).await?,
+            );
+        }
+        Ok(resolution)
     }
 
     pub(crate) async fn list_executable_capabilities(
@@ -172,12 +189,31 @@ impl<S: RevisionStore> Registry<S> {
         } else {
             None
         };
+        let mut capabilities = Vec::with_capacity(selected.len());
+        let mut publications = BTreeMap::new();
+        for (id, version) in selected {
+            let mut row = catalog.resolution(id, version, current);
+            if row.binding.is_some() &&
+                let Some(version) = version &&
+                let Some(owner) = catalog.ontology_owner(id, version)?
+            {
+                let key = owner.publication_key();
+                let generation = match publications.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(slot) => {
+                        slot.into_mut()
+                    },
+                    std::collections::btree_map::Entry::Vacant(slot) => slot
+                        .insert(
+                            self.approved_generation(tenant, owner).await?,
+                        ),
+                };
+                row.require_publication(generation.clone());
+            }
+            capabilities.push(row);
+        }
         Ok(CapabilityPage {
             pending_archives,
-            capabilities: selected
-                .into_iter()
-                .map(|(id, version)| catalog.resolution(id, version, current))
-                .collect(),
+            capabilities,
             next_page_token,
         })
     }
@@ -216,7 +252,7 @@ impl<S: RevisionStore> Registry<S> {
         }
         let snapshot = self.store.load(input.tenant, None).await?;
         let mut state = snapshot.state;
-        if input.active {
+        if input.transition != ActivationTransition::Revoke {
             require_submission(
                 catalog,
                 input.capability_id,
@@ -224,14 +260,26 @@ impl<S: RevisionStore> Registry<S> {
                 &state,
             )?;
         }
-        if apply_transition(
+        let changed = apply_transition(
             catalog,
             &input,
             &mut state.capability_activations,
-        )? {
+        )?;
+        if input.transition != ActivationTransition::Revoke &&
+            let Some(owner) = catalog
+                .ontology_owner(input.capability_id, input.version)? &&
+            !owner.owns(input.capability_id)
+        {
+            self.approved_generation(input.tenant, owner)
+                .await?
+                .context("Missing approved package publication")?;
+        }
+        if changed {
             let message = if input.replacement.is_some() {
                 "Replace executable capability version"
-            } else if input.active {
+            } else if input.transition == ActivationTransition::Resume {
+                "Resume retained executable capability installation"
+            } else if input.transition == ActivationTransition::Activate {
                 "Activate or configure executable capability"
             } else {
                 "Revoke executable capability"
@@ -271,7 +319,7 @@ fn require_submission(
 
 fn validate_transition(input: &SetCapabilityActivation<'_>) -> Result<()> {
     ensure!(
-        input.active ||
+        input.transition != ActivationTransition::Revoke ||
             (input.installation_json.is_none() &&
                 input.replacement.is_none()),
         "Revocation cannot configure or replace a release"
@@ -279,6 +327,12 @@ fn validate_transition(input: &SetCapabilityActivation<'_>) -> Result<()> {
     ensure!(
         input.expected_release_sha256.is_none_or(valid_sha256),
         "Invalid expected release digest"
+    );
+    ensure!(
+        input.transition != ActivationTransition::Resume ||
+            (input.expected_revision.is_some() &&
+                input.replacement.is_none()),
+        "Invalid installation recovery request"
     );
     if let Some(replacement) = &input.replacement {
         ensure!(
@@ -303,14 +357,13 @@ fn apply_transition(
     {
         return Err(ActivationConflict.into());
     }
-    let activation = if input.active {
+    let activation = if input.transition != ActivationTransition::Revoke {
         create_activation(catalog, input, existing, current)?
     } else {
         let mut previous = existing
             .context("Executable capability activation is unavailable")?
             .clone();
-        previous.active = false;
-        previous.revision = Uuid::new_v4();
+        previous.retire(input.version);
         previous
     };
 
@@ -342,15 +395,17 @@ fn apply_transition(
                 old_active && previous.revision == replacement.revision
             })
             .ok_or(ActivationConflict)?;
-        previous.active = false;
-        previous.revision = Uuid::new_v4();
+        previous.retire(replacement.version);
+        // Ownership moves in this same tenant commit. The retired version
+        // may only start another isolated installation.
+        previous.identity = None;
     }
     current
         .entry(input.capability_id.to_owned())
         .or_default()
         .insert(input.version.to_owned(), activation);
     ensure!(
-        !input.active ||
+        input.transition == ActivationTransition::Revoke ||
             catalog.active_release(
                 input.capability_id,
                 input.version,
@@ -389,14 +444,69 @@ fn create_activation(
     let installation =
         select_installation(approved, existing, input.installation_json)?;
     let dependency_pins = catalog.pin_dependencies(approved, current)?;
+    let revision = Uuid::new_v4();
+    let identity = select_identity(
+        catalog, input, approved, existing, current, revision,
+    )?;
     Ok(CapabilityActivation {
-        revision: Uuid::new_v4(),
+        revision,
+        identity: Some(identity),
         binding: ActivationBinding::Fingerprint {
             release_sha256: approved.digest,
         },
         active: true,
         installation,
         dependency_pins,
+    })
+}
+
+fn select_identity(
+    catalog: &ReleaseSet,
+    input: &SetCapabilityActivation<'_>,
+    approved: &ApprovedRelease,
+    existing: Option<&CapabilityActivation>,
+    current: &CapabilityActivations,
+    revision: Uuid,
+) -> Result<InstallationIdentity> {
+    if let Some(replacement) = &input.replacement {
+        ensure!(
+            existing
+                .is_none_or(|target| target.identity(input.version).is_none()),
+            "Replacement would overwrite a separate installation"
+        );
+        let source = current
+            .get(input.capability_id)
+            .and_then(|versions| versions.get(replacement.version))
+            .filter(|row| row.active && row.revision == replacement.revision)
+            .ok_or(ActivationConflict)?;
+        let prior = catalog
+            .approved_release(input.capability_id, replacement.version)
+            .context("Missing approved replacement source")?;
+        approved.accepts_data_from(prior)?;
+        return source
+            .identity(replacement.version)
+            .context("Missing source installation");
+    }
+    if input.transition == ActivationTransition::Resume {
+        return existing
+            .filter(|_| {
+                !catalog.active_release(
+                    input.capability_id,
+                    input.version,
+                    current,
+                )
+            })
+            .and_then(|row| row.identity(input.version))
+            .context("No retained installation");
+    }
+    if let Some(row) = existing.filter(|row| row.active) {
+        return row
+            .identity(input.version)
+            .context("Missing active installation");
+    }
+    Ok(InstallationIdentity {
+        id: revision,
+        version: input.version.to_owned(),
     })
 }
 

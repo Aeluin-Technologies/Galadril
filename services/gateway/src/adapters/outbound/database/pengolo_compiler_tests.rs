@@ -473,6 +473,7 @@ async fn template_creation_records_only_the_authorized_library_relationships()
     let mut request = AuthorizationRequest {
         action: Action::Create,
         template: Some(TemplatePolicy {
+            version: String::new(),
             id: template_id.clone(),
             scope: Scope::Project,
             owner: ACTOR.into(),
@@ -543,6 +544,7 @@ async fn template_access_checks_permission_library_and_plugin_installation()
     let mut request = AuthorizationRequest {
         action: Action::Use,
         template: Some(TemplatePolicy {
+            version: String::new(),
             id: "2".repeat(32),
             scope: Scope::Project,
             owner: ACTOR.into(),

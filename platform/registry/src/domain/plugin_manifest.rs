@@ -14,6 +14,8 @@ use crate::domain::capabilities::{
     valid_capability_id, valid_capability_version,
 };
 use crate::domain::frontend::FrontendDescriptor;
+use crate::domain::gol::GolPackageOrigin;
+use crate::domain::ontology_binding::OntologyBinding;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,8 @@ struct Manifest {
     document_templates: Vec<String>,
     #[serde(default)]
     ontologies: Vec<Ontology>,
+    #[serde(default)]
+    ontology_dependencies: BTreeMap<String, OntologyDependency>,
     #[serde(default)]
     services: BTreeMap<String, String>,
     #[serde(default)]
@@ -128,6 +132,13 @@ enum McpKind {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct OntologyDependency {
+    plugin_id: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ontology {
     id: String,
     version: String,
@@ -166,26 +177,37 @@ struct OntologyImport {
     version: String,
 }
 
+pub(super) struct ManifestInventory {
+    pub(super) plugin_id: String,
+    pub(super) version: String,
+    pub(super) capabilities: BTreeSet<String>,
+    pub(super) external_contexts: BTreeMap<String, OntologyBinding>,
+}
+
 pub(super) fn validate_manifest(
     manifest_text: &str,
     files: &BTreeMap<String, String>,
-) -> Result<(String, String, BTreeSet<String>)> {
+) -> Result<ManifestInventory> {
     let _: UniqueJson = serde_json::from_str(manifest_text)?;
     let manifest: Manifest = serde_json::from_str(manifest_text)?;
-    manifest.validate(files)?;
-    Ok((
-        manifest.id,
-        manifest.version,
-        manifest
+    let external_contexts = manifest.validate(files)?;
+    Ok(ManifestInventory {
+        plugin_id: manifest.id,
+        version: manifest.version,
+        external_contexts,
+        capabilities: manifest
             .capabilities
             .into_iter()
             .map(|item| item.id)
             .collect(),
-    ))
+    })
 }
 
 impl Manifest {
-    fn validate(&self, files: &BTreeMap<String, String>) -> Result<()> {
+    fn validate(
+        &self,
+        files: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, OntologyBinding>> {
         ensure!(
             self.schema_version == 1 &&
                 valid_plugin(&self.id) &&
@@ -219,19 +241,7 @@ impl Manifest {
                     .all(|id| capabilities.contains(id.as_str())),
             "Unknown plugin capability binding"
         );
-        for frontend in self.frontend.values() {
-            // Deserialization is closed. Round-trip through the same admission
-            // gate used by an operator's declarative frontend approval.
-            FrontendDescriptor::parse(&serde_json::to_string(frontend)?)?;
-            if let Some(context) = frontend.business_context() {
-                ensure!(
-                    self.ontologies
-                        .iter()
-                        .any(|package| package.id == context.ontology_id),
-                    "Business context requires a packaged ontology"
-                );
-            }
-        }
+        let external = self.external_contexts()?;
         let factory_prefix = format!("galadril_plugins.{}.", self.id);
         for (alias, factory) in &self.services {
             ensure!(
@@ -251,7 +261,56 @@ impl Manifest {
         );
         let ontologies =
             validate_ontologies(&self.ontologies, files, &capabilities)?;
-        validate_resources(files, &ontologies)
+        validate_resources(files, &ontologies)?;
+        Ok(external)
+    }
+
+    fn external_contexts(&self) -> Result<BTreeMap<String, OntologyBinding>> {
+        let mut external = BTreeMap::new();
+        let mut used = BTreeSet::new();
+        for (id, frontend) in &self.frontend {
+            FrontendDescriptor::parse(&serde_json::to_string(frontend)?)?;
+            let Some(context) = frontend.business_context() else {
+                continue;
+            };
+            if let Some(package) =
+                self.ontologies.iter().find(|p| p.id == context.ontology_id)
+            {
+                ensure!(
+                    package
+                        .requires_plugins
+                        .iter()
+                        .all(|(plugin, version)| self.requires.get(plugin) ==
+                            Some(version)),
+                    "Unpinned package requirement"
+                );
+                continue;
+            }
+            let pin = self
+                .ontology_dependencies
+                .get(&context.ontology_id)
+                .context("Missing ontology dependency")?;
+            let version = self
+                .requires
+                .get(&pin.plugin_id)
+                .context("Missing package owner requirement")?;
+            let origin = GolPackageOrigin {
+                plugin_id: pin.plugin_id.clone(),
+                plugin_version: version.clone(),
+                package_version: pin.version.clone(),
+            };
+            origin.validate()?;
+            external.insert(
+                id.clone(),
+                OntologyBinding::external(context.ontology_id.clone(), origin),
+            );
+            used.insert(&context.ontology_id);
+        }
+        ensure!(
+            used.len() == self.ontology_dependencies.len(),
+            "Unused or shadowed package requirement"
+        );
+        Ok(external)
     }
 }
 

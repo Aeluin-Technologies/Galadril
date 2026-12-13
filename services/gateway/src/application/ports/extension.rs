@@ -47,6 +47,60 @@ struct ServiceActor {
     user: String,
 }
 
+/// Operator authorization for exactly one externally authenticated action.
+/// The enclosing service binding owns the actor, workload and release.
+#[derive(serde::Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialGrant {
+    pub installation_id: String,
+    pub workspace_id: String,
+    pub resource_id: String,
+    pub slot: String,
+    pub operation: String,
+    pub destination: String,
+}
+
+impl CredentialGrant {
+    fn valid(&self) -> bool {
+        let coordinate = |value: &str| {
+            uuid::Uuid::parse_str(value)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == value)
+        };
+        coordinate(&self.installation_id) &&
+            coordinate(&self.workspace_id) &&
+            coordinate(&self.resource_id) &&
+            valid_action(&self.slot) &&
+            valid_action(&self.operation) &&
+            valid_destination(&self.destination)
+    }
+}
+
+/// A canonical DNS name and explicit nonzero port. No URL syntax, IP literals,
+/// wildcard routes or suffix matching. The transport separately pins
+/// addresses.
+fn valid_destination(value: &str) -> bool {
+    let Some((host, port)) = value.split_once(':') else {
+        return false;
+    };
+    (1..=253).contains(&host.len()) &&
+        host.contains('.') &&
+        host.rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_lowercase())) &&
+        host.split('.').all(|label| {
+            (1..=63).contains(&label.len()) &&
+                !label.starts_with('-') &&
+                !label.ends_with('-') &&
+                label.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() ||
+                        byte.is_ascii_digit() ||
+                        byte == b'-'
+                })
+        }) &&
+        port.parse::<u16>()
+            .is_ok_and(|number| number > 0 && number.to_string() == port)
+}
+
 /// Operator pin for one private extension service. Only the host supplies the
 /// issuer and destination group. The live tenant catalog controls activation.
 #[derive(serde::Deserialize)]
@@ -62,6 +116,9 @@ pub struct ServiceBinding {
     allowed_actions: Vec<String>,
     read_actions: Vec<String>,
     installation_protocol: Option<u8>,
+    #[serde(default)]
+    credential_grants: Vec<CredentialGrant>,
+    workload_region: Option<String>,
 }
 
 impl ServiceBinding {
@@ -160,7 +217,31 @@ impl ServiceBinding {
                 .is_none_or(|version| version == 1),
             "Invalid private extension installation protocol"
         );
+        let grants = &binding.credential_grants;
+        ensure!(
+            (grants.is_empty() ||
+                binding.workload_region().is_some_and(segment)) &&
+                grants.len() <= 128 &&
+                grants.iter().all(CredentialGrant::valid) &&
+                grants.iter().collect::<HashSet<_>>().len() == grants.len(),
+            "Invalid private credential grants"
+        );
         Ok(binding)
+    }
+
+    /// An absent grant list disables the credential channel.
+    pub fn uses_credentials(&self) -> bool {
+        !self.credential_grants.is_empty()
+    }
+
+    /// Trusted workload location. A caller cannot supply this Cedar fact.
+    pub fn workload_region(&self) -> Option<&str> {
+        self.workload_region.as_deref()
+    }
+
+    /// Require an exact operator grant, independently of frontend actions.
+    pub fn permits_credential(&self, grant: &CredentialGrant) -> bool {
+        self.credential_grants.contains(grant)
     }
 
     /// The client may only receive operations within its assigned tenant.
@@ -214,6 +295,14 @@ pub trait ExtensionService: Send + Sync {
 
     /// Checks the credential used by the private extension bridge callback.
     fn authenticates(&self, supplied: &str) -> bool;
+
+    /// Verify the signed request with the separate workload key and derive a
+    /// request-specific reply key. A bridge key alone cannot call this sink.
+    fn credential_reply_key(
+        &self,
+        body: &[u8],
+        proof: &[u8],
+    ) -> Option<secrecy::SecretBox<[u8; 32]>>;
 
     /// Executes a connection operation for the authenticated tenant actor.
     /// Installation settings come from the exact live Registry release.
@@ -275,6 +364,24 @@ impl ExtensionServices {
                 binding.version == version)
                 .then_some(service.as_ref())
         })
+    }
+
+    /// Resolve the signed request without trusting any caller-supplied route.
+    pub fn credential_route(
+        &self,
+        body: &[u8],
+        proof: &[u8],
+    ) -> Option<(&ServiceBinding, secrecy::SecretBox<[u8; 32]>)> {
+        let mut selected = None;
+        for service in &self.services {
+            if let Some(key) = service.credential_reply_key(body, proof) {
+                if selected.is_some() {
+                    return None;
+                }
+                selected = Some((service.binding(), key));
+            }
+        }
+        selected
     }
 
     /// Chooses a unique callback service by its credential. Identity fields

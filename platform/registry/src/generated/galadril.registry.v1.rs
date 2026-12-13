@@ -595,6 +595,18 @@ pub struct ExecutableCapabilityResolution {
     /// schema.
     #[prost(string, optional, tag = "9")]
     pub release_sha256: ::core::option::Option<::prost::alloc::string::String>,
+    /// Stable data coordinates. Neither field is an activation precondition.
+    #[prost(string, optional, tag = "10")]
+    pub installation_id:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "11")]
+    pub installation_version:
+        ::core::option::Option<::prost::alloc::string::String>,
+    /// Exact resolution of a pinned business context verifies this
+    /// generation.
+    #[prost(string, optional, tag = "12")]
+    pub ontology_generation:
+        ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListEmbeddingProfilesRequest {
@@ -647,7 +659,7 @@ pub struct SetExecutableCapabilityActivationRequest {
     pub capability_id: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub capability_version: ::prost::alloc::string::String,
-    /// Only ACTIVE and REVOKED are valid mutation requests.
+    /// Only ACTIVE, REVOKED and RESUME are valid mutation requests.
     #[prost(enumeration = "ExecutableCapabilityState", tag = "4")]
     pub desired_state: i32,
     #[prost(string, optional, tag = "5")]
@@ -714,6 +726,8 @@ pub enum ExecutableCapabilityState {
     Active = 3,
     Revoked = 4,
     Unapproved = 5,
+    /// Request only. Reactivate the retained namespace and return ACTIVE.
+    Resume = 6,
 }
 impl ExecutableCapabilityState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -729,6 +743,7 @@ impl ExecutableCapabilityState {
             Self::Active => "EXECUTABLE_CAPABILITY_STATE_ACTIVE",
             Self::Revoked => "EXECUTABLE_CAPABILITY_STATE_REVOKED",
             Self::Unapproved => "EXECUTABLE_CAPABILITY_STATE_UNAPPROVED",
+            Self::Resume => "EXECUTABLE_CAPABILITY_STATE_RESUME",
         }
     }
 
@@ -743,6 +758,7 @@ impl ExecutableCapabilityState {
             "EXECUTABLE_CAPABILITY_STATE_ACTIVE" => Some(Self::Active),
             "EXECUTABLE_CAPABILITY_STATE_REVOKED" => Some(Self::Revoked),
             "EXECUTABLE_CAPABILITY_STATE_UNAPPROVED" => Some(Self::Unapproved),
+            "EXECUTABLE_CAPABILITY_STATE_RESUME" => Some(Self::Resume),
             _ => None,
         }
     }

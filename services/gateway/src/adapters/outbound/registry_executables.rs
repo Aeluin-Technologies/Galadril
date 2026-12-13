@@ -221,7 +221,8 @@ fn record_available(
         ExecutableCapabilityState::Inactive |
         ExecutableCapabilityState::Revoked |
         ExecutableCapabilityState::Unapproved => return Ok(()),
-        ExecutableCapabilityState::Unspecified => {
+        ExecutableCapabilityState::Unspecified |
+        ExecutableCapabilityState::Resume => {
             anyhow::bail!("Unclassified executable capability")
         },
     }
@@ -230,6 +231,34 @@ fn record_available(
         .or_default()
         .insert(row.capability_version);
     Ok(())
+}
+
+pub(super) fn installation_identity(
+    row: &ExecutableCapabilityResolution,
+) -> Result<Option<(Uuid, String)>> {
+    match (
+        row.installation_id.as_deref(),
+        row.installation_version.as_deref(),
+    ) {
+        (None, None) => Ok(None),
+        (Some(id), Some(version)) => {
+            let selection = CapabilityActivationRequest::new(
+                &row.capability_id,
+                version,
+                CapabilityActivationState::Active,
+                Some(id),
+            )?;
+            let parsed = selection
+                .expected_activation_revision()
+                .context("Missing installation identity")?;
+            ensure!(
+                parsed.get_variant() == Variant::RFC4122,
+                "Invalid installation identity"
+            );
+            Ok(Some((parsed, version.to_owned())))
+        },
+        _ => anyhow::bail!("Incomplete installation identity"),
+    }
 }
 
 fn active_frontend(
@@ -247,6 +276,7 @@ fn active_frontend(
         },
         &row,
     )?;
+    let identity = installation_identity(&row)?;
     let release = row.release.context("Frontend release unavailable")?;
     let Some(frontend) = release.frontend_json else {
         return Ok(None);
@@ -262,7 +292,17 @@ fn active_frontend(
         row.release_sha256.as_deref(),
         row.installation_json.as_deref(),
     )?;
+    // A pre-upgrade Registry only knows a single activation namespace.
+    let (installation_id, installation_version) = identity
+        .unwrap_or_else(|| (revision, release.capability_version.clone()));
     Ok(Some(FrontendRelease {
+        ontology_generation: row
+            .ontology_generation
+            .as_deref()
+            .map(str::parse)
+            .transpose()?,
+        installation_id,
+        installation_version,
         capability_id: release.capability_id,
         version: release.capability_version,
         revision,
@@ -321,7 +361,19 @@ fn marketplace_release(
         row.release_sha256.as_deref(),
         row.installation_json.as_deref(),
     )?;
+    let identity = installation_identity(&row)?;
+    ensure!(
+        identity.is_none() ||
+            matches!(
+                state,
+                MarketplaceState::Active | MarketplaceState::Disabled
+            ),
+        "Inactive release has installation coordinates"
+    );
+    let (installation_id, installation_version) = identity.unzip();
     Ok(Some(MarketplaceRelease {
+        installation_id,
+        installation_version,
         capability_id: row.capability_id,
         version: version.to_owned(),
         revision,
@@ -546,6 +598,8 @@ mod tests {
             capability_version: Some("1.0".into()),
             state: ExecutableCapabilityState::Revoked.into(),
             activation_revision: Some(revision.into()),
+            installation_id: Some("22222222-2222-4222-8222-222222222222".into()),
+            installation_version: Some("0.9".into()),
             release_sha256: Some(digest.clone()),
             installation_json: Some(r#"{"batch":2}"#.into()),
             marketplace_json: Some(serde_json::json!({
@@ -576,6 +630,21 @@ mod tests {
             Some(&serde_json::json!({"batch":2}))
         );
         assert!(member.get("parameters").is_none());
+        assert_eq!(
+            member.get("installationId"),
+            Some(&serde_json::json!("22222222-2222-4222-8222-222222222222"))
+        );
+        assert_eq!(
+            member.get("installationVersion"),
+            Some(&serde_json::json!("0.9"))
+        );
+        assert!(
+            marketplace_release(ExecutableCapabilityResolution {
+                installation_id: None,
+                ..row()
+            })
+            .is_err()
+        );
         assert_eq!(
             admin.get("releaseSha256"),
             Some(&serde_json::json!(digest))

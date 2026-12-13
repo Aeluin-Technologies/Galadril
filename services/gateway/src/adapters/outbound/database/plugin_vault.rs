@@ -74,6 +74,10 @@ impl VaultStore for PgVault {
         let handle = effect.handle;
         let reference = handle.reference.to_string();
         let purpose = serde_json::to_value(effect.purpose)?;
+        let event_id = match &effect.change {
+            Change::UseCredential(id) => *id,
+            _ => Uuid::new_v4(),
+        };
         match effect.change {
             Change::Insert(entry) => {
                 sqlx::query(
@@ -92,7 +96,7 @@ impl VaultStore for PgVault {
         sqlx::query(
             "INSERT INTO plugin_vault_audit (tenant_id, scope_id, event_id, reference, revision, purpose)
              VALUES ($1,$2,$3,$4,$5,$6)")
-            .bind(address.tenant).bind(address.digest).bind(Uuid::new_v4().to_string())
+            .bind(address.tenant).bind(address.digest).bind(event_id.to_string())
             .bind(reference).bind(handle.revision).bind(purpose.as_str().context("Unknown vault operation")?)
             .execute(&mut *tx).await?;
         tx.commit().await?;
@@ -111,14 +115,15 @@ async fn apply_existing(
     change: Change,
 ) -> Result<()> {
     let reference = handle.reference.to_string();
-    let expected = if matches!(change, Change::Disclose) {
-        handle.revision
-    } else {
-        handle
-            .revision
-            .checked_sub(1)
-            .context("Missing predecessor")?
-    };
+    let expected =
+        if matches!(change, Change::Disclose | Change::UseCredential(_)) {
+            handle.revision
+        } else {
+            handle
+                .revision
+                .checked_sub(1)
+                .context("Missing predecessor")?
+        };
     // Lock retention first to agree with cascading maintenance deletes.
     let expiry: i64 = sqlx::query_scalar(
         "SELECT expires_at FROM plugin_vault_retention
@@ -160,7 +165,7 @@ async fn apply_existing(
                 .bind(address.tenant).bind(address.digest).bind(reference)
                 .bind(handle.revision).bind(id).bind(envelope).execute(&mut **tx).await?;
         },
-        Change::Disclose => {},
+        Change::Disclose | Change::UseCredential(_) => {},
         Change::Insert(_) => anyhow::bail!("Cannot replace by insertion"),
     }
     Ok(())

@@ -434,9 +434,22 @@ impl GolAuthorityConfig {
                     if !allowed {
                         continue;
                     }
+                    let mut required =
+                        BTreeSet::from([rule.permission.clone()]);
+                    // Field routes inherit the owner's operation guards. Keep
+                    // data guards separate from schema description checks.
+                    if matches!(target, Reference::Symbol(_)) &&
+                        let Some(security) = project.security().get(&target) &&
+                        let Some((guard, _)) =
+                            security.permissions.get_key_value(
+                                format!("{}_guard", rule.permission).as_str(),
+                            )
+                    {
+                        required.insert(guard.clone());
+                    }
                     result.routes.insert(
                         Route::new(target.clone(), *operation),
-                        BTreeSet::from([rule.permission.clone()]),
+                        required,
                     );
                 }
             }

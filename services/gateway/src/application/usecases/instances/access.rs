@@ -3,27 +3,42 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use galadril_ontology::archive::remote::Generation;
 use galadril_ontology::instance::{DefinitionPin, Instance, Validated};
 use galadril_registry::domain::frontend::BusinessContext;
 use serde_json::Value;
+use uuid::Uuid;
 
-use super::service::{Installation, canonical_id};
+use super::service::Installation;
 use crate::application::ports::capability_activation::{
     CapabilityActivationRequest, CapabilityActivationState,
 };
+use crate::application::ports::instances::InstanceScope;
 use crate::application::usecases::executable_capabilities::ExecutableCapability;
 use crate::application::usecases::gol::GolService;
 use crate::application::usecases::gol::instances::InstanceOperation;
 use crate::application::usecases::pengolo::{PengoloService, Principal};
 use crate::application::usecases::pipelines::PipelineService;
+use crate::domain::instance_workspace::Workspace;
 
 #[async_trait::async_trait]
 pub(super) trait Authority: Send + Sync {
+    async fn project_access(
+        &self,
+        actor: &Principal<'_>,
+        id: Uuid,
+    ) -> Result<()>;
+    async fn reserve(
+        &self,
+        actor: &Principal<'_>,
+        scope: &InstanceScope,
+        pin: &DefinitionPin,
+    ) -> Result<Uuid>;
     async fn release(
         &self,
         actor: &Principal<'_>,
         selection: &Installation,
-    ) -> Result<BusinessContext>;
+    ) -> Result<(BusinessContext, Uuid, Option<Generation>)>;
     async fn describe(
         &self,
         actor: &Principal<'_>,
@@ -39,9 +54,9 @@ pub(super) trait Authority: Send + Sync {
     async fn document(
         &self,
         actor: &Principal<'_>,
-        workspace_id: &str,
+        workspace: Workspace,
         id: &str,
-    ) -> Result<()>;
+    ) -> Result<Option<[u8; 32]>>;
 }
 
 pub(super) struct LiveAuthority {
@@ -52,11 +67,33 @@ pub(super) struct LiveAuthority {
 
 #[async_trait::async_trait]
 impl Authority for LiveAuthority {
+    async fn reserve(
+        &self,
+        actor: &Principal<'_>,
+        scope: &InstanceScope,
+        pin: &DefinitionPin,
+    ) -> Result<Uuid> {
+        self.gol.reserve_instance(actor, scope, pin).await
+    }
+
+    async fn project_access(
+        &self,
+        actor: &Principal<'_>,
+        id: Uuid,
+    ) -> Result<()> {
+        // The metadata tombstone and role list may invalidate an older
+        // structural grant. Check both at entry and again on release.
+        self.pengolo
+            .project(actor, &id.simple().to_string())
+            .await?;
+        Ok(())
+    }
+
     async fn release(
         &self,
         actor: &Principal<'_>,
         selection: &Installation,
-    ) -> Result<BusinessContext> {
+    ) -> Result<(BusinessContext, Uuid, Option<Generation>)> {
         let revision = CapabilityActivationRequest::new(
             &selection.capability_id,
             &selection.version,
@@ -85,11 +122,16 @@ impl Authority for LiveAuthority {
                 approved.version == selection.version,
             "Wrong release"
         );
-        approved
+        let declaration = approved
             .frontend
             .business_context()
             .cloned()
-            .context("Missing business context")
+            .context("Missing business context")?;
+        Ok((
+            declaration,
+            approved.installation_id,
+            approved.ontology_generation,
+        ))
     }
 
     async fn describe(
@@ -131,15 +173,11 @@ impl Authority for LiveAuthority {
     async fn document(
         &self,
         actor: &Principal<'_>,
-        workspace_id: &str,
+        workspace: Workspace,
         id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<[u8; 32]>> {
         self.pengolo
-            .require_instance_document(
-                actor,
-                &canonical_id(workspace_id)?.simple().to_string(),
-                id,
-            )
+            .require_instance_document(actor, workspace, id)
             .await
     }
 }

@@ -149,6 +149,17 @@ class InstanceProposal(_Contract):
     body: InstanceBody
 
 
+class DocumentImport(_Contract):
+    """Exact source selected by a human host. Never accepted from worker output."""
+
+    capability_id: CapabilityId
+    version: str = Field(pattern=r"^[A-Za-z0-9._+-]{1,64}$")
+    revision: InstanceId
+    instance_id: InstanceId = Field(repr=False)
+    expected_revision: int = Field(ge=1, le=2**63 - 1)
+    definition: DefinitionPin
+
+
 class InstanceCommit(_Contract):
     """Host-reviewed write. Retries reuse both IDs and the entire request."""
 
@@ -159,6 +170,62 @@ class InstanceCommit(_Contract):
     body: InstanceBody
     state: State = "active"
     migrate_from: DefinitionPin | None = None
+    document_import: DocumentImport | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def new_qualification(self) -> Self:
+        """One reviewed source document can be qualified once per new entity."""
+        source = self.document_import
+        if source and (
+            self.expected_revision != 0
+            or self.migrate_from is not None
+            or self.state != "active"
+            or self.definition.kind != "entity"
+            or source.definition.kind != "entity"
+            or len(self.body.documents) != 1
+        ):
+            raise ValueError("Invalid document qualification")
+        return self
+
+
+class InstanceMigration(_Contract):
+    """Reviewed replacements of distinct heads in one target generation."""
+
+    replacements: tuple[InstanceCommit, ...] = Field(
+        min_length=1, max_length=64, repr=False
+    )
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        """Forbid implicit upgrades, creation and mixed publications."""
+        ids: set[str] = set()
+        requests: set[str] = set()
+        publication = self.replacements[0].definition
+        for change in self.replacements:
+            pin = change.definition
+            old = change.migrate_from
+            if (
+                old is None
+                or change.document_import is not None
+                or change.expected_revision == 0
+                or change.state != "active"
+                or change.instance_id in ids
+                or change.request_id in requests
+                or old.ontology_id != pin.ontology_id
+                or old.symbol != pin.symbol
+                or old.kind != pin.kind
+                or old.generation == pin.generation
+                or old.sha256 == pin.sha256
+                or pin.ontology_id != publication.ontology_id
+                or pin.module_version != publication.module_version
+                or pin.source_revision != publication.source_revision
+                or pin.generation != publication.generation
+                or pin.sha256 != publication.sha256
+            ):
+                raise ValueError("Invalid linked migration")
+            ids.add(change.instance_id)
+            requests.add(change.request_id)
+        return self
 
 
 class Instance(_Contract):
@@ -176,9 +243,10 @@ class Instance(_Contract):
 
 
 class InstanceSearch(_Contract):
-    """Exact field predicates and direct links within a single release."""
+    """Exact identity, field predicates and direct links within a release."""
 
     symbol: Name
+    instance_id: InstanceId | None = None
     fields: dict[Name, JsonValue] = Field(
         default_factory=dict, max_length=64, repr=False
     )

@@ -19,7 +19,12 @@ from galadril_pipeline.events import PipelineCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from galadril_plugin_sdk.frontend import FrontendDescriptor
-from galadril_plugin_sdk.ontologies import GolPackageManifest
+from galadril_plugin_sdk.ontologies import (
+    GolPackageManifest,
+    OntologyDependency,
+    OntologyId,
+    PluginVersionPin,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,8 +194,13 @@ class PluginManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[1] = 1
     id: PluginId
-    version: str = Field(min_length=1, max_length=64)
-    requires: dict[PluginId, str] = Field(default_factory=dict, max_length=32)
+    version: PluginVersionPin
+    requires: dict[PluginId, PluginVersionPin] = Field(
+        default_factory=dict, max_length=32
+    )
+    ontology_dependencies: dict[OntologyId, OntologyDependency] = Field(
+        default_factory=dict, max_length=32
+    )
     capabilities: tuple[Capability, ...] = Field(max_length=128)
     bindings: dict[str, Binding] = Field(max_length=128)
     document_templates: tuple[str, ...] = Field(default=(), max_length=32)
@@ -228,19 +238,33 @@ class PluginManifest(BaseModel):
             raise ValueError(
                 "Frontend contributions require an owned capability"
             )
-        for descriptor in self.frontend.values():
-            context = descriptor.business_context
-            if (
-                context is not None
-                and sum(
-                    package.id == context.ontology_id
-                    for package in self.ontologies
-                )
-                != 1
-            ):
-                raise ValueError(
-                    "Business context requires one packaged ontology"
-                )
+        packaged = {package.id: package for package in self.ontologies}
+        if len(packaged) != len(self.ontologies):
+            raise ValueError("Repeated packaged ontology")
+        contexts = {
+            context.ontology_id
+            for descriptor in self.frontend.values()
+            if (context := descriptor.business_context) is not None
+        }
+        if contexts - packaged.keys() != self.ontology_dependencies.keys():
+            raise ValueError(
+                "Business context requires one packaged ontology or an exact external pin"
+            )
+        if any(
+            pin.plugin_id not in self.requires
+            for pin in self.ontology_dependencies.values()
+        ):
+            raise ValueError(
+                "External ontology requires an explicit plugin dependency"
+            )
+        if any(
+            self.requires.get(plugin) != version
+            for name in contexts.intersection(packaged)
+            for plugin, version in packaged[name].requires_plugins.items()
+        ):
+            raise ValueError(
+                "Business context cannot rely on an optional ontology"
+            )
         prefix = f"galadril_plugins.{self.id}."
         for path in (
             *(path for path in self.services.values() if isinstance(path, str)),

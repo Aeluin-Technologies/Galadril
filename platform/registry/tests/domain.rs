@@ -276,12 +276,14 @@ async fn published_algorithm_preserves_the_registry_binding_through_a_transfer()
             .is_err(),
         "A linked immutable revision cannot retain a revoked tenant's execution authority"
     );
-    service
+    let resumed = service
         .set_executable_capability_activation(transition(
-            ExecutableCapabilityState::Active,
+            ExecutableCapabilityState::Resume,
             revoked.activation_revision,
         )?)
-        .await?;
+        .await?
+        .into_inner();
+    ensure!(resumed.installation_id == activation.installation_id);
     let mut request =
         tonic::Request::new(galadril_registry::proto::GetGolBindingRequest {
             tenant_id: "tenant_a".into(),
@@ -533,6 +535,7 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
         )?)
         .await?
         .into_inner();
+    ensure!(reactivated.installation_id != active.installation_id);
     ensure!(
         reactivated.activation_revision != active.activation_revision &&
             reactivated.activation_revision != revoked.activation_revision

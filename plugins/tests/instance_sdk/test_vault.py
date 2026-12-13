@@ -114,3 +114,58 @@ def test_pseudonymization_requires_an_exact_service_use_slot(
 
     asyncio.run(run())
     assert calls == ["vault", "vault"]
+
+
+def test_credential_enrollment_and_recovery_never_read_an_existing_value(
+    settings: InstanceSettings,
+    alternate_id: str,
+    credential: Callable[[], Awaitable[str]],
+) -> None:
+    from pydantic import SecretStr
+
+    context = settings.context.model_copy(
+        update={
+            "vault": (
+                VaultRequirement(
+                    slot="access",
+                    kind="credential",
+                    purposes=("create", "service_use"),
+                ),
+            )
+        }
+    )
+    configured = settings.model_copy(update={"context": context})
+    calls: list[JsonValue] = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://gateway/plugin-vault/v1"
+        payload = _JSON.validate_json(request.content)
+        assert payload["resource_id"] == alternate_id
+        assert payload["slot"] == "access"
+        calls.append(payload["command"])
+        return httpx.Response(
+            200, json={"reference": alternate_id, "revision": 1}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport)
+        ) as http:
+            client = GatewayInstances(configured, http, credential)
+            with pytest.raises(InstanceRejected):
+                await client.enroll_credential(
+                    alternate_id, "other", SecretStr("invalid")
+                )
+            result = await client.enroll_credential(
+                alternate_id, "access", SecretStr("fixture")
+            )
+            assert result == await client.recover_credential(
+                alternate_id, "access"
+            )
+            assert result == VaultReference(reference=alternate_id, revision=1)
+
+    asyncio.run(run())
+    assert calls == [
+        {"operation": "create", "value": "fixture"},
+        {"operation": "recover"},
+    ]

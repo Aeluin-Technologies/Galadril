@@ -28,9 +28,12 @@ Gateway migration `202612120001` stores authoritative immutable revisions.
 `gol_instance_heads` selects the current revision and enforces a unique
 active business key per ontology and symbol. The head, reverse reference
 index, Library links and archive outbox change in a single transaction.
-Installation revision, capability, workspace, owner and tenant form the RLS
-namespace. All five settings are transaction-local. A missing dimension
-hides the namespace. Reinstallation receives a new namespace.
+Durable installation, capability, workspace, personal or project owner and
+tenant form the RLS namespace. All five settings are transaction-local.
+A missing dimension hides the namespace. A fresh installation receives
+a new namespace. Migration `202612130011` adds the authenticated writer
+for replay checks and audit. Prior personal rows retain their immutable
+payload and use their owner as writer.
 
 A full replacement proposes revision N+1. The unique revision and request
 constraints serialize competing writes and retries even on creation.
