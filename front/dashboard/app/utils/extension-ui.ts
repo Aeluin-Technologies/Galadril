@@ -100,6 +100,15 @@ export interface ExtensionEntry {
   when?: ExtensionCondition;
 }
 
+/** Approved presentation scope. Vault policy stays on the server. */
+export interface BusinessContext {
+  ontologyId: string;
+  roots: string[];
+  relations: string[];
+  documents: boolean;
+  maxNodes: number;
+}
+
 export interface ExtensionRelease {
   capabilityId: string;
   version: string;
@@ -109,6 +118,7 @@ export interface ExtensionRelease {
     entries: ExtensionEntry[];
     actions: string[];
     permission: ExtensionPermission;
+    businessContext?: BusinessContext;
   };
 }
 
@@ -664,6 +674,86 @@ function validateEntries(entries: readonly ExtensionEntry[]): boolean {
   );
 }
 
+const vaultSlot = (raw: unknown): string | undefined => {
+  const request = closed(raw, ["slot", "kind", "purposes", "retention_days"]);
+  if (
+    !request ||
+    !member(["secret", "credential", "private", "restricted"], request.kind)
+  )
+    return;
+  const purposes = mapList(
+    request.purposes,
+    11,
+    (value) =>
+      member(
+        [
+          "create",
+          "update",
+          "human_read",
+          "service_use",
+          "document_inject",
+          "export",
+          "transmit",
+          "model",
+          "revoke",
+          "delete",
+          "rotate",
+        ],
+        value,
+      ),
+    (purpose) => purpose,
+  );
+  const days =
+    request.retention_days === undefined ? 30 : request.retention_days;
+  if (
+    !purposes?.length ||
+    typeof days !== "number" ||
+    !Number.isInteger(days) ||
+    days < 1 ||
+    days > 365
+  )
+    return;
+  return parseIdentifier(request.slot);
+};
+
+const contextSymbol = (value: unknown) =>
+  matches(value, 128, /^[A-Za-z_][A-Za-z0-9_]*$/) ? value : undefined;
+
+const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
+  const context = closed(raw, [
+    "version",
+    "ontology_id",
+    "roots",
+    "relations",
+    "documents",
+    "max_nodes",
+    "vault",
+  ]);
+  if (!context || context.version !== 1) return;
+  const { ontology_id: ontologyId, documents, max_nodes: maxNodes } = context;
+  const roots = mapList(context.roots, 64, contextSymbol, (name) => name);
+  const relations = optionalList(
+    context.relations,
+    64,
+    contextSymbol,
+    (name) => name,
+  );
+  if (
+    !matches(ontologyId, 128, /^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$/) ||
+    !roots?.length ||
+    !relations ||
+    relations.some((name) => roots.includes(name)) ||
+    typeof documents !== "boolean" ||
+    typeof maxNodes !== "number" ||
+    !Number.isInteger(maxNodes) ||
+    maxNodes < 1 ||
+    maxNodes > 64 ||
+    !optionalList(context.vault, 32, vaultSlot, (slot) => slot)
+  )
+    return;
+  return { ontologyId, roots, relations, documents, maxNodes };
+};
+
 const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
   const release = closed(raw, [
     "capabilityId",
@@ -678,6 +768,7 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     "permission",
     "actions",
     "entries",
+    "business_context",
   ]);
   if (!contract) return undefined;
   const permission = member(permissions, contract.permission);
@@ -708,7 +799,10 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     maximumDescriptorBytes
   )
     return undefined;
+  const businessContext = parseBusinessContext(contract.business_context);
+  if (contract.business_context !== undefined && !businessContext) return;
   const normalized = {
+    ...(businessContext ? { businessContext } : {}),
     version: 1,
     entries,
     actions,

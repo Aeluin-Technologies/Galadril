@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum, unique
@@ -11,7 +13,7 @@ from galadril_ontology import (
     normalize_tenant_id as normalize_tenant_id,
 )
 from galadril_ontology import require_same_tenant as require_same_tenant
-from pydantic import JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from galadril_vision.common.eskg import GolReference
 
@@ -114,6 +116,37 @@ def normalize_embedding_modality(value: object) -> str:
     return parts[-1]
 
 
+class EmbeddingProvenance(BaseModel):
+    """The Registry space and the observed index encoder for one native vector."""
+
+    model_config = ConfigDict(
+        extra="forbid", strict=True, frozen=True, hide_input_in_errors=True
+    )
+
+    embedding_profile: str = Field(pattern=r"^[a-f0-9]{64}$")
+    embedding_execution_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    embedding_artifact_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    model_name: str = Field(min_length=1, max_length=256)
+    model_version: str = Field(min_length=1, max_length=256)
+
+    def fields(self) -> dict[str, str]:
+        """Project the exact values covered by the ESKG write receipt."""
+        return {
+            "embedding_profile": self.embedding_profile,
+            "embedding_execution_id": self.embedding_execution_id,
+            "embedding_artifact_sha256": self.embedding_artifact_sha256,
+            "model_name": self.model_name,
+            "model_version": self.model_version,
+        }
+
+    def check(self, vector: Sequence[float]) -> None:
+        """Only native, unit-normalized query-compatible vectors are indexed."""
+        if len(vector) != 1024 or not math.isclose(
+            math.fsum(value * value for value in vector), 1.0, abs_tol=1e-4
+        ):
+            raise ValueError("Incompatible profiled embedding")
+
+
 @dataclass(slots=True)
 class EntityEmbedding:
     """A generic embedding record for the unified vector store."""
@@ -126,6 +159,7 @@ class EntityEmbedding:
     confidence: float = 0.0
     metadata: dict[str, JsonValue] = field(default_factory=dict)
     is_unknown: bool = True
+    provenance: EmbeddingProvenance | None = None
 
 
 @dataclass(slots=True)

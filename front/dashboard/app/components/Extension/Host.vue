@@ -31,5 +31,10 @@ const refreshed = ref(0);
       @connected="refreshed++"
     />
     <ExtensionDeclarative :key="refreshed" :release="release" :entry="entry" />
+    <ExtensionInstances
+      v-if="entry.kind === 'page' && release.frontend.businessContext"
+      :context="release.frontend.businessContext"
+      :release="release"
+    />
   </div>
 </template>

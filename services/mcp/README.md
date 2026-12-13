@@ -65,7 +65,7 @@ places an additional restriction on the existing IAM grant.
 | `legal:read` | Search public law and verify citations when the Law provider is deployed |
 | `documents:read` | Read permitted templates and request a document signature review |
 | `documents:write` | Manage templates, compile and publish artifacts |
-| `data:read` | Permission-filtered indexed data search |
+| `data:read` | Permission-filtered indexed data search and model-authorized plugin references |
 
 Configure an operator-owned OAuth client named
 `galadril-mcp-chatgpt` in `AUTH_MCP_CLIENTS`, using the exact callback shown by
@@ -79,6 +79,40 @@ Set `MCP_PUBLIC_ORIGIN` to the public HTTPS origin, for example
 `https://mcp.example:8443`. Set each resource path in `MCP_NAMESPACES`.
 Startup rejects a path prefix on the origin so OAuth audiences and the MCP
 router use the same path.
+
+### Plugin references and associative search
+
+Call `plugin_references` with a `selection` object containing `capability_id`,
+`version`, `revision` (activation UUID), `workspace_id` and `instance_id`
+(root UUID). The authenticated tenant and owner come from Gateway. Each call
+requires `workspace:use`, `data:read`, the current approved installation and
+live model admission of the root, relationships and endpoints. The result
+contains `version: 1` and `references`, each limited to instance ID, revision,
+symbol and kind. Never treat a reference as permission for a later operation.
+
+Pengolo can bind a single model run through `sendPengolo` with
+`temporary: true` and the same coordinates in `pluginContext`, using GraphQL
+camelCase field names. Start a fresh chat without project, history, team, web
+search, attachments or Library access. The binding is fixed before generation.
+Scribe exposes `related_instances(query)` only for this run. The ranker reloads
+the admitted topology and tenant-approved embedding profile from Gateway
+before embedding, before graph traversal and before releasing suggestions.
+The host-only `plugin_context` response contains `context` and
+`embedding_profile`. Gateway resolves the profile through Registry on every
+request. Both encoder roles must support text in a v1 cosine space with 1024
+dimensions. Among compatible profiles the first space ID in lexical order
+wins. An unavailable or incompatible profile prevents ranking. Public
+and delegated MCP callers cannot request the host response. The
+`plugin_references` operation does not use or disclose the profile.
+Values, documents and assertions stay outside the graph.
+The model receives ranked references
+tagged `gol_association`. A suggestion cannot commit a change.
+
+The temporary generation pins a digest of the authorized topology, instance
+revisions and exact embedding profile. Gateway checks it on output delivery
+and transcript reads. A changed graph, changed profile or revoked release
+invalidates the run. These conversations cannot be continued or restored from
+a Scribe checkpoint.
 
 ### Compiling documents
 

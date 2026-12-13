@@ -223,6 +223,7 @@ impl Capabilities {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolRequest {
+    PluginContext {},
     McpDelegate {
         capability_id: String,
         resource: String,
@@ -485,11 +486,17 @@ impl ChatTools {
     /// scope.
     async fn resolve_persisted_tool_scope(
         &self,
+        request: &ToolRequest,
         token: &str,
     ) -> Result<Scope> {
         let service = self.pengolo_service()?;
         let (tenant, generation, temporary) =
             service.store.resolve_capability(token).await?;
+        ensure!(
+            generation.data.pointer("/input/pluginContext").is_some() ==
+                matches!(request, ToolRequest::PluginContext {}),
+            "Tool outside generation scope"
+        );
         let context: QueryContext = generation
             .data
             .get("authorization")
@@ -623,7 +630,7 @@ impl ChatTools {
             Ok(scope) => scope.as_ref(),
             Err(_) => {
                 persisted_scope =
-                    self.resolve_persisted_tool_scope(token).await?;
+                    self.resolve_persisted_tool_scope(&request, token).await?;
                 &persisted_scope
             },
         };
@@ -700,6 +707,36 @@ impl ChatTools {
             },
             ToolRequest::McpAuthorize { .. } => {
                 anyhow::bail!("MCP delegation denied")
+            },
+            ToolRequest::PluginContext {} => {
+                ensure!(
+                    scope.pengolo &&
+                        scope.temporary &&
+                        scope.workspace.is_none(),
+                    "Unbound context"
+                );
+                let service = self.pengolo_service()?;
+                let generation =
+                    Self::load_tool_generation(&service, scope).await?;
+                ensure!(
+                    matches!(
+                        generation.data.get("status").and_then(Value::as_str),
+                        Some("running" | "pending")
+                    ),
+                    "Inactive generation"
+                );
+                let actor = Principal {
+                    tenant: &scope.tenant_id,
+                    user: &scope.user_id,
+                    context,
+                };
+                service
+                    .generation_plugin_context(
+                        &actor,
+                        &generation,
+                        scope.temporary,
+                    )
+                    .await
             },
             ToolRequest::ConversationMemory { id } => {
                 ensure!(
@@ -1265,13 +1302,14 @@ fn evidence(hit: GlobalSearchHit) -> Value {
             json!({"kind": "event", "event_id": event_id, "event_type": event_type, "event_time_ms": event_time_ms, "properties": properties})
         },
         GlobalSearchHit::Embedding {
+            profile_id,
             entity_id,
             modality,
             created_at_ms,
             metadata,
             score,
         } => {
-            json!({"kind": "embedding", "entity_id": entity_id, "modality": modality, "created_at_ms": created_at_ms, "metadata": metadata, "score": score})
+            json!({"kind": "embedding", "embedding_profile":profile_id, "entity_id": entity_id, "modality": modality, "created_at_ms": created_at_ms, "metadata": metadata, "score": score})
         },
     }
 }
@@ -2145,6 +2183,29 @@ mod tests {
             }
         ));
         Ok(())
+    }
+
+    #[test]
+    fn plugin_context_is_never_selected_by_tool_arguments() {
+        let request = json!({"operation":"plugin_context"});
+        assert!(serde_json::from_value::<ToolRequest>(request).is_ok());
+        assert!(
+            serde_json::from_value::<ToolRequest>(
+                json!({"operation":"plugin_context","instance_id":"foreign"})
+            )
+            .is_err()
+        );
+        assert!(
+            crate::domain::mcp_workspace::required_scope(
+                &json!({"operation":"plugin_context"})
+            )
+            .is_err()
+        );
+        assert!(!crate::domain::mcp_workspace::generation_operation_allowed(
+            "plugin_context",
+            false,
+            true
+        ));
     }
 
     #[test]

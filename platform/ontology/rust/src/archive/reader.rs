@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use golc_wire::{Block, DeclarationTag, Kind, ScalarTag};
 
 use super::container::{
-    AUTHORITY, DECLARATIONS, HEADER_LEN, MAX_LEVEL, PAGE_SIZE, Pointer,
-    SCALARS, block, digest, header, link_key, route_key, target_key,
+    AUTHORITY, Content, DECLARATIONS, HEADER_LEN, MAX_LEVEL, PAGE_SIZE,
+    Pointer, SCALARS, block, digest, header, link_key, route_key, target_key,
 };
 use super::{
     ArchiveError, ArchivePin, Direction, InvariantContractError, Symbol,
@@ -369,30 +369,10 @@ impl<R: RangeReader> ArchiveReader<R> {
         pin: ArchivePin,
         synchronous: bool,
     ) -> Result<Self, ArchiveError> {
-        let range = RangeRequest {
-            offset: 0,
-            length: HEADER_LEN,
-            sha256: pin.0,
-        };
-        let bytes = if synchronous {
-            sync_fetch(&source, range)?
-        } else {
-            source.fetch(range).await?
-        };
-        let root = header(
-            bytes
-                .as_ref()
-                .try_into()
-                .map_err(|_| ArchiveError::Invalid)?,
-            source.length()?,
-            pin,
-        )?;
-        let index = Index {
-            root,
-            source,
-            synchronous,
-            pages: Mutex::new(BTreeMap::new()),
-        };
+        let (index, content) = Index::open(source, pin, synchronous).await?;
+        if content != Content::Definitions {
+            return Err(ArchiveError::Version);
+        }
         let authority = index
             .record(AUTHORITY, Kind::Authority, |record| {
                 auth::ArchivedAuthority::decode(payload(record)?)
@@ -697,7 +677,7 @@ fn same_scope(first: &Access, item: &Access) -> bool {
 
 type Pages = BTreeMap<u64, (Pointer, Arc<[u8]>)>;
 
-struct Index<R> {
+pub(super) struct Index<R> {
     root: Pointer,
     source: R,
     synchronous: bool,
@@ -705,6 +685,38 @@ struct Index<R> {
 }
 
 impl<R: RangeReader> Index<R> {
+    pub(super) async fn open(
+        source: R,
+        pin: ArchivePin,
+        synchronous: bool,
+    ) -> Result<(Self, Content), ArchiveError> {
+        let range = RangeRequest {
+            offset: 0,
+            length: HEADER_LEN,
+            sha256: pin.0,
+        };
+        let bytes = if synchronous {
+            sync_fetch(&source, range)?
+        } else {
+            source.fetch(range).await?
+        };
+        let (root, content) = header(
+            bytes
+                .as_ref()
+                .try_into()
+                .map_err(|_| ArchiveError::Invalid)?,
+            source.length()?,
+            pin,
+        )?;
+        let index = Index {
+            root,
+            source,
+            synchronous,
+            pages: Mutex::new(BTreeMap::new()),
+        };
+        Ok((index, content))
+    }
+
     async fn bytes(
         &self,
         pointer: Pointer,
@@ -753,7 +765,7 @@ impl<R: RangeReader> Index<R> {
         Ok(bytes)
     }
 
-    async fn record<T>(
+    pub(super) async fn record<T>(
         &self,
         key: &str,
         kind: Kind,
@@ -915,6 +927,6 @@ fn has_tags(record: Block<'_>) -> bool {
         record.scalar() != ScalarTag::Unset
 }
 
-fn payload(record: Block<'_>) -> Result<&[u8], ArchiveError> {
+pub(super) fn payload(record: Block<'_>) -> Result<&[u8], ArchiveError> {
     Ok(record.payload().ok_or(ArchiveError::Invalid)?.bytes())
 }

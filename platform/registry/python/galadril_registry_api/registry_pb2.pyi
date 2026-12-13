@@ -627,6 +627,20 @@ class ExecutableCapabilityResolution(_message.Message):
     release_sha256: str
     def __init__(self, capability_id: _Optional[str] = ..., capability_version: _Optional[str] = ..., state: _Optional[_Union[ExecutableCapabilityState, str]] = ..., release: _Optional[_Union[ExecutableCapabilityRelease, _Mapping]] = ..., activation_revision: _Optional[str] = ..., kind: _Optional[_Union[ExecutableCapabilityKind, str]] = ..., marketplace_json: _Optional[str] = ..., installation_json: _Optional[str] = ..., release_sha256: _Optional[str] = ...) -> None: ...
 
+class ListEmbeddingProfilesRequest(_message.Message):
+    __slots__ = ("tenant_id",)
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    def __init__(self, tenant_id: _Optional[str] = ...) -> None: ...
+
+class ListEmbeddingProfilesResponse(_message.Message):
+    __slots__ = ("tenant_id", "profiles_json")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    PROFILES_JSON_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    profiles_json: _containers.RepeatedScalarFieldContainer[bytes]
+    def __init__(self, tenant_id: _Optional[str] = ..., profiles_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
+
 class ListExecutableCapabilitiesRequest(_message.Message):
     __slots__ = ("tenant_id", "limit", "page_token")
     TENANT_ID_FIELD_NUMBER: _ClassVar[int]

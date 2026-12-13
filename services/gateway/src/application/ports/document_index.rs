@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::domain::document_retrieval::{
     Feature, IndexStage, SearchHit, SearchInput, Unit,
 };
@@ -18,7 +19,8 @@ pub struct IndexJob {
     pub lease: String,
     pub revision: String,
     pub completed: HashSet<String>,
-    pub profile: Option<String>,
+    /// Ordered Registry spaces proven complete for the checkpointed units.
+    pub profiles: Vec<String>,
     pub units: Option<Vec<Unit>>,
     pub file: Record,
 }
@@ -95,7 +97,7 @@ pub trait DocumentIndex: Send + Sync {
         job: &IndexJob,
         units: &[Unit],
         features: &[Feature],
-        profile: Option<&str>,
+        profile: Option<&EmbeddingProfile>,
     ) -> Result<()>;
     async fn checkpoint(
         &self,
@@ -109,6 +111,7 @@ pub trait DocumentIndex: Send + Sync {
         tenant: &str,
         job: &IndexJob,
         units: &[Unit],
+        profiles: &[EmbeddingProfile],
     ) -> Result<()>;
     async fn publish(
         &self,
@@ -131,6 +134,6 @@ pub trait DocumentIndex: Send + Sync {
         &self,
         scope: IndexScope<'_>,
         vector: Option<&[f32]>,
-        profile: Option<&str>,
+        profile: Option<&EmbeddingProfile>,
     ) -> Result<Candidates>;
 }

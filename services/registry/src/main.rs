@@ -15,6 +15,7 @@ use config::{Config, File, FileFormat};
 use galadril_registry::capabilities::ExecutableCapabilityCatalog;
 use galadril_registry::deployment_file::DeploymentFile;
 use galadril_registry::domain::Registry;
+use galadril_registry::domain::embedding::EmbeddingCatalog;
 use galadril_registry::gol::{GolAuthorityConfig, registered_external_types};
 use galadril_registry::gol_service::GolPublicationConfig;
 use galadril_registry::grpc::RegistryGrpc;
@@ -34,6 +35,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct ServiceConfig {
     bind: SocketAddr,
     executable_catalog_path: Option<&'static Path>,
+    embedding_catalog_path: Option<&'static Path>,
     lakefs: LakeFsConfig,
     s3: S3Config,
     gol: Option<GolServiceConfig>,
@@ -182,9 +184,21 @@ impl ServiceConfig {
             .map(|path| DeploymentFile::ExecutableCapabilityCatalog.approved_path(Path::new(path)))
             .transpose()
             .context("Executable capability catalog must use an approved operator mount")?;
+        let embedding_catalog_path =
+            lookup("GALADRIL_EMBEDDING_PROFILES_FILE")
+                .as_deref()
+                .map(|path| {
+                    DeploymentFile::EmbeddingCatalog
+                        .approved_path(Path::new(path))
+                })
+                .transpose()
+                .context(
+                    "Embedding profiles require an approved operator mount",
+                )?;
         Ok(Self {
             bind,
             executable_catalog_path,
+            embedding_catalog_path,
             gol,
             lakefs: LakeFsConfig {
                 endpoint,
@@ -217,6 +231,11 @@ async fn main() -> Result<()> {
         let store = LakeFsStore::new(config.lakefs, config.s3)?;
         let artifact_client = store.artifact_client();
         let mut registry = Registry::new(store);
+        if let Some(path) = config.embedding_catalog_path {
+            let bytes = DeploymentFile::EmbeddingCatalog.read(path)
+                .context("Approved embedding catalog unavailable")?;
+            registry = registry.with_embedding_catalog(EmbeddingCatalog::parse(&bytes)?);
+        }
         if let Some(path) = config.executable_catalog_path {
             let bytes = DeploymentFile::ExecutableCapabilityCatalog
                 .read(path)

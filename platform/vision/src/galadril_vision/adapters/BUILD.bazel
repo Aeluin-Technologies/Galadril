@@ -31,6 +31,7 @@ py_library(
         "//platform/vision/src/galadril_vision/connectors/s3",
         "//platform/vision/src/galadril_vision/identity",
         "@pip//httpx",
+        "@pip//jsonschema",
         "@pip//opentelemetry_api",
         "@pip//orjson",
         "@pip//pydantic",
@@ -59,7 +60,7 @@ py_library(
 
 py_library(
     name = "memory",
-    srcs = ["memory.py"],
+    srcs = ["entity_embedding.py", "memory.py"],
     imports = ["../.."],
     visibility = [
         "//platform/vision/scientific_worker:__pkg__",

@@ -511,6 +511,45 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.calls), 1)
 
+    async def test_plugin_references_require_data_scope(self) -> None:
+        selector = {
+            "capability_id": "sample.catalog",
+            "version": "1.0.0",
+            "revision": "414fb951-cdad-41a3-a6d1-2e3674517450",
+            "workspace_id": "a1b48777-d163-49a9-9e97-685cb34bf406",
+            "instance_id": "c1eee0d5-e168-4528-9ffd-5ae9106604fb",
+        }
+        request = {
+            "name": "plugin_references",
+            "arguments": {"selection": selector},
+        }
+        denied = await self.request("tools/call", request)
+        self.assertTrue(_json_at(denied, "result", "isError"))
+        self.assertEqual(self.calls, [])
+        verifier = Verifier()
+        verifier.scopes = ["workspace:use", "data:read"]
+        self.response = {"version": 1, "references": []}
+        result = await self.request("tools/call", request, verifier=verifier)
+        self.assertEqual(
+            _json_at(result, "result", "structuredContent"), self.response
+        )
+        self.assertEqual(
+            self.calls,
+            [
+                {
+                    "project_id": None,
+                    "request": {
+                        "operation": "plugin_references",
+                        "selection": selector,
+                    },
+                }
+            ],
+        )
+        selector["tenant_id"] = "other"
+        forged = await self.request("tools/call", request, verifier=verifier)
+        self.assertTrue(_json_at(forged, "result", "isError"))
+        self.assertEqual(len(self.calls), 1)
+
     async def test_signature_request_returns_only_a_review_link(self) -> None:
         file_id = "a" * 32
         self.response = {

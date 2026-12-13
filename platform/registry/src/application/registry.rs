@@ -11,6 +11,7 @@ use crate::domain::activation::{
     CapabilityActivations, PipelineReleaseRetired,
 };
 use crate::domain::capabilities::{ExecutableCapabilityCatalog, SourcePins};
+use crate::domain::embedding::{EmbeddingCatalog, EmbeddingProfile};
 use crate::domain::identity::{
     valid_revision, valid_tenant, validate_identity,
 };
@@ -93,6 +94,7 @@ pub struct PutPipeline<'a> {
 pub struct Registry<S> {
     pub(crate) store: S,
     pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
+    embedding_catalog: EmbeddingCatalog,
     pub(crate) gol: Option<crate::application::gol::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
     pub(crate) archive_import_slots: std::sync::Arc<tokio::sync::Semaphore>,
@@ -107,12 +109,37 @@ where
         Self {
             store,
             executable_capabilities: ExecutableCapabilityCatalog::default(),
+            embedding_catalog: EmbeddingCatalog::default(),
             gol: None,
             gol_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             archive_import_slots: std::sync::Arc::new(
                 tokio::sync::Semaphore::new(4),
             ),
         }
+    }
+
+    /// Installs the immutable deployment selection, separate from plugin
+    /// metadata.
+    #[must_use]
+    pub fn with_embedding_catalog(
+        mut self,
+        catalog: EmbeddingCatalog,
+    ) -> Self {
+        self.embedding_catalog = catalog;
+        self
+    }
+
+    /// Resolves operator approvals only for live, initialized tenants.
+    pub(crate) async fn embedding_profiles(
+        &self,
+        tenant: &str,
+    ) -> Result<&[EmbeddingProfile]> {
+        ensure!(valid_tenant(tenant), "Invalid embedding tenant");
+        let selection = self.embedding_catalog.for_tenant(tenant);
+        if selection.is_empty() || !self.store.tenant_exists(tenant).await? {
+            return Ok(&[]);
+        }
+        Ok(selection)
     }
 
     /// Installs executable approvals supplied by the deployment host.

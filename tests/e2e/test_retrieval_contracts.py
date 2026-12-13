@@ -13,6 +13,7 @@ import pytest
 import retrieval_lifecycle as lifecycle
 from assertions import require_mapping, require_sequence
 from clients import GatewayClient
+from embedding_fixture import replay_profiles
 from galadril_scribe.retrieval_contracts import EmbeddedTexts, EmbedTexts
 from pydantic import JsonValue, TypeAdapter
 from retrieval_benchmark import Benchmark, Document, Query, RecognitionCache
@@ -221,6 +222,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
     wrong_event: bool,
 ) -> None:
     """Run each search mode and reject a hit grounded in a different observation."""
+    preferred, _ = replay_profiles()
     groups = range(1, 7)
     queries = tuple(
         Query(
@@ -350,7 +352,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
                                 "data": {
                                     "retrieval": {
                                         "status": "ready",
-                                        "profileId": data.embedding_profile,
+                                        "profileId": preferred.space_id,
                                     }
                                 },
                             }
@@ -397,7 +399,7 @@ def test_retrieval_lifecycle_binds_hits_to_the_uploaded_observations(
                 "documentSearch": {
                     "lexicalBackend": "bm25",
                     "engine": "hipporag2-official",
-                    "embeddingProfile": data.embedding_profile,
+                    "embeddingProfile": preferred.space_id,
                     "warnings": ["graph_dense_fallback"] if fallback else [],
                     "hits": hits,
                 }

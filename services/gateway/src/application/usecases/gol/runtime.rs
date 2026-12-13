@@ -278,14 +278,19 @@ impl AttachmentReceiverRequest {
     }
 }
 
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 &&
+        value.bytes().all(|byte| {
+            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+        })
+}
+
 impl RelatedResourceRequest {
     fn validate(&self) -> Result<()> {
         ensure!(
             self.index < 32 &&
                 (1..=1024).contains(&self.source_key.len()) &&
-                self.sha256.len() == 64 &&
-                self.sha256.bytes().all(|byte| byte.is_ascii_digit() ||
-                    (b'a'..=b'f').contains(&byte)),
+                is_sha256(&self.sha256),
             RuntimeError::Invalid
         );
         Ok(())
@@ -306,9 +311,14 @@ pub(crate) struct RequestedEffect {
     pub(super) handoff: Option<CommandHandoff>,
     pub(super) read_fields: Option<Vec<String>>,
     pub(super) related_resource: Option<RelatedResourceRequest>,
+    pub(super) embedding_space_id: Option<String>,
 }
 
 impl RequestedEffect {
+    fn scoped_transfer(&self) -> bool {
+        self.related_resource.is_some() || self.embedding_space_id.is_some()
+    }
+
     /// Establish the subject and verify that any handoff names a broker
     /// release.
     pub(super) fn subject(&self) -> Result<EffectSubject<'_>> {
@@ -321,8 +331,17 @@ impl RequestedEffect {
         if let Some(attachment) = &self.related_resource {
             attachment.validate()?;
             ensure!(
+                self.target == attachment.symbol &&
+                    self.embedding_space_id.is_none(),
+                RuntimeError::Invalid
+            );
+        }
+        if let Some(space) = &self.embedding_space_id {
+            ensure!(is_sha256(space), RuntimeError::Invalid);
+        }
+        if self.scoped_transfer() {
+            ensure!(
                 matches!(subject, EffectSubject::SourceTransfer) &&
-                    self.target == attachment.symbol &&
                     self.destination == "llm" &&
                     self.purpose == "extraction" &&
                     self.proposal.is_none() &&
@@ -450,9 +469,7 @@ impl BeginEffects {
         authority: EffectAuthority,
     ) -> Result<()> {
         if authority != EffectAuthority::Worker &&
-            self.effects
-                .iter()
-                .any(|effect| effect.related_resource.is_some())
+            self.effects.iter().any(RequestedEffect::scoped_transfer)
         {
             return Err(RuntimeError::Denied.into());
         }
@@ -484,11 +501,7 @@ impl BeginEffects {
                 }),
             "GOL read selection requires signed values"
         );
-        if self
-            .effects
-            .iter()
-            .any(|effect| effect.related_resource.is_some())
-        {
+        if self.effects.iter().any(RequestedEffect::scoped_transfer) {
             let [effect] = self.effects.as_slice() else {
                 anyhow::bail!(RuntimeError::Invalid);
             };
@@ -687,6 +700,47 @@ mod tests {
             assert!(missing.subject().is_err());
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn embedding_selection_is_a_single_worker_source_transfer() -> Result<()> {
+        let effect = json!({
+            "operation":"transfer", "target":"example::Observation",
+            "destination":"llm", "purpose":"extraction",
+            "embeddingSpaceId":"a5".repeat(32),
+        });
+        let batch = |effects: serde_json::Value| {
+            serde_json::from_value::<BeginEffects>(json!({
+                "tenantId":"tenant_a", "pipelineId":"pipeline",
+                "pipelineRevisionId":"revision", "blockId":"stage",
+                "sourceObjectId":"raw:tenant_a/source", "admission":"admission",
+                "contextId":"context", "generationId":"generation",
+                "effects": effects
+            }))
+        };
+        let request = batch(json!([effect]))?;
+        request.validate()?;
+        request.require_handoff_issuer(EffectAuthority::Worker)?;
+        assert!(
+            request
+                .require_handoff_issuer(EffectAuthority::BrokerIssuer)
+                .is_err()
+        );
+        assert!(batch(json!([effect, effect]))?.validate().is_err());
+        for (field, value) in [
+            ("destination", "kafka"),
+            ("purpose", "dispatch"),
+            ("embeddingSpaceId", "other"),
+            ("instanceId", "other"),
+        ] {
+            let mut invalid = effect.clone();
+            invalid
+                .as_object_mut()
+                .context("missing transfer")?
+                .insert(field.to_owned(), json!(value));
+            assert!(batch(json!([invalid]))?.validate().is_err());
+        }
         Ok(())
     }
 

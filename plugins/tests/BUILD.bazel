@@ -396,3 +396,17 @@ genrule(
     tools = ["//plugins:utils_approval"],
     visibility = ["//platform/registry:__pkg__"],
 )
+
+py_test(
+    name = "instance_sdk_test",
+    srcs = glob(["instance_sdk/*.py"]),
+    main = "instance_sdk/main.py",
+    legacy_create_init = False,
+    deps = [
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)

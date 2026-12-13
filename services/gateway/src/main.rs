@@ -45,12 +45,12 @@ use crate::adapters::outbound::database::document_index::PgDocumentIndex;
 use crate::adapters::outbound::database::entity_states::PgEntityStateStore;
 use crate::adapters::outbound::database::federation::PgFederationStore;
 use crate::adapters::outbound::database::iam::PgIamStore;
+use crate::adapters::outbound::database::instance_archives::PgArchiveQueue;
 use crate::adapters::outbound::database::relations_age::PgAgeRelationsStore;
 use crate::adapters::outbound::database::search::PgSearchStore;
 use crate::adapters::outbound::database::sso::PgSsoStore;
 use crate::adapters::outbound::database::user_directory::PgUserDirectory;
 use crate::adapters::outbound::document_compiler::CompilerClient;
-use crate::adapters::outbound::embedding::text::FakeEmbeddingGenerator;
 use crate::adapters::outbound::polis::PolisBroker;
 use crate::adapters::outbound::registry::RegistryStore;
 use crate::adapters::outbound::scribe::ScribeAgent;
@@ -67,6 +67,7 @@ use crate::application::usecases::documents::DocumentRetrieval;
 use crate::application::usecases::explore::ExploreService;
 use crate::application::usecases::iam_admin::IamAdminService;
 use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::instance_archives::ArchiveWorker;
 use crate::application::usecases::pengolo::PengoloService;
 use crate::application::usecases::pipelines::PipelineService;
 use crate::application::usecases::search::SearchService;
@@ -539,6 +540,9 @@ async fn build_services(
         )),
     );
     let executable_catalog = Arc::new(registry_client.clone());
+    let profiles: Arc<
+        dyn crate::application::ports::embedding_profiles::EmbeddingProfiles,
+    > = Arc::new(registry_client.clone());
     let mcp_authority = startup.registry_mcp_enabled.then(|| {
         Arc::new(
             crate::adapters::outbound::registry_mcp::RegistryMcpAuthority::new(
@@ -559,11 +563,10 @@ async fn build_services(
     );
 
     let search_store = Arc::new(PgSearchStore::new(database.clone()));
-    let embedder = Arc::new(FakeEmbeddingGenerator::new());
     let search = Arc::new(SearchService::new(
         state_store,
         search_store,
-        embedder,
+        Arc::clone(&profiles),
         Arc::clone(&authorization),
     ));
 
@@ -605,7 +608,29 @@ async fn build_services(
             database.clone(),
         ),
     );
+    let vault = Arc::new(crate::application::usecases::vault::Vault::new(
+        Box::new(crate::adapters::outbound::database::plugin_vault::PgVault(
+            database.clone(),
+        )),
+        match std::env::var("GALADRIL_VAULT_KEYS") {
+            Ok(value) if value.is_empty() => None,
+            Ok(value) => Some(SecretString::from(value)),
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => {
+                bail!("Invalid vault key configuration")
+            },
+        },
+    )?);
+    let archives = gol.artifact_bucket().map(|bucket| {
+        ArchiveWorker::new(
+            Box::new(PgArchiveQueue(database.clone())),
+            s3.instance_archives(bucket.to_owned()),
+        )
+    });
     let document_index = Box::new(PgDocumentIndex::new(database.clone()));
+    let instance_store = Arc::new(
+        crate::adapters::outbound::database::gol_instances::PgInstanceStore::new(database.clone()),
+    );
     let conversation_store = Arc::new(PgConversationStore::new(database));
     let chat_tools =
         Arc::new(crate::application::usecases::chat_tools::ChatTools::new(
@@ -647,6 +672,7 @@ async fn build_services(
             Arc::clone(&scribe),
             s3.clone(),
             Arc::clone(&authorization),
+            Arc::clone(&profiles),
         ),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
@@ -671,11 +697,23 @@ async fn build_services(
         Some(authority) => pengolo.with_mcp_authority(authority),
         None => pengolo,
     });
+    let instances = Arc::new(
+        crate::application::usecases::instances::InstanceService::new(
+            instance_store,
+            Arc::clone(&gol),
+            Arc::clone(&pipelines),
+            Arc::clone(&pengolo),
+        )
+        .with_embeddings(profiles, Arc::downgrade(&scribe)),
+    );
+    pengolo.set_plugin_context(Arc::downgrade(&instances))?;
     chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
     if let Some(compiler) = CompilerClient::from_environment()? {
         chat_tools.set_document_compiler(Arc::new(compiler))?;
     }
     let maintenance = Maintenance {
+        archives,
+        vault: Arc::clone(&vault),
         indexing,
         pengolo: Arc::clone(&pengolo),
     };
@@ -692,6 +730,7 @@ async fn build_services(
     );
 
     let services = GatewayServices {
+        vault,
         gol: Arc::clone(&gol),
         authorization,
         extension,
@@ -706,6 +745,7 @@ async fn build_services(
         control_plane,
         conversations,
         pengolo,
+        instances,
         pipelines,
         uploads,
     };
@@ -744,15 +784,27 @@ impl HttpListeners {
 }
 
 struct Maintenance {
+    archives: Option<ArchiveWorker>,
+    vault: Arc<crate::application::usecases::vault::Vault>,
     indexing: Option<Arc<DocumentRetrieval>>,
     pengolo: Arc<PengoloService>,
 }
 
 impl Maintenance {
-    /// Runs the schedulers in the host task so shutdown drops both
+    /// Runs the schedulers in the host task so shutdown drops all
     /// futures before draining active HTTP requests.
     async fn run(self) {
-        let Self { indexing, pengolo } = self;
+        let Self {
+            archives,
+            indexing,
+            pengolo,
+            vault,
+        } = self;
+        let archives = async {
+            if let Some(worker) = archives {
+                worker.run().await;
+            }
+        };
         let indexing = async {
             if let Some(indexing) = indexing {
                 let mut interval =
@@ -774,13 +826,18 @@ impl Maintenance {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
                 interval.tick().await;
+                if vault.cleanup().await.is_err() {
+                    tracing::warn!(
+                        event.name = "plugin_vault.cleanup.deferred"
+                    );
+                }
                 if pengolo.cleanup().await.is_err() {
                     tracing::warn!(event.name = "pengolo.cleanup.deferred");
                 }
             }
         };
 
-        tokio::join!(indexing, cleanup);
+        tokio::join!(indexing, cleanup, archives);
     }
 }
 

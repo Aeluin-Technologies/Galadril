@@ -5,9 +5,10 @@ import base64
 import hashlib
 import io
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from galadril_pipeline.embedding_profiles import Encoder
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from structlog.stdlib import get_logger
 
@@ -15,12 +16,15 @@ from galadril_scribe.model_residency import ModelResidency
 from galadril_scribe.retrieval import structural_chunks
 from galadril_scribe.retrieval_contracts import (
     EmbeddedTexts,
+    Embedder,
     EmbedTexts,
     TextUnit,
 )
 
 if TYPE_CHECKING:
+    from galadril_inference.models.embedding.qwen_vl import QwenObservation
     from PIL import Image
+
 
 _pdf_lock = threading.Lock()
 _log = get_logger(__name__)
@@ -32,7 +36,7 @@ _IMAGE_FORMATS = {
 }
 
 
-async def _run_owned_native[Result](operation: Callable[[], Result]) -> Result:
+async def run_owned_native[Result](operation: Callable[[], Result]) -> Result:
     """Keep admission until native work finishes, including repeated cancellation."""
     worker = asyncio.create_task(asyncio.to_thread(operation))
     try:
@@ -66,6 +70,58 @@ class _Scores(BaseModel):
     scores: tuple[FiniteFloat, ...] = Field(max_length=32)
 
 
+class ProfiledEmbeddings:
+    """Route by an operator-configured execution ID without fallback on misses."""
+
+    __slots__ = ("_legacy", "_encoders")
+
+    def __init__(
+        self, legacy: Embedder, encoders: Mapping[str, Embedder]
+    ) -> None:
+        self._legacy = legacy
+        self._encoders = dict(encoders)
+
+    async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
+        """Reserve the legacy document adapter for unpinned operations."""
+        if request.execution_id is None:
+            return await self._legacy.embed(request)
+        adapter = self._encoders.get(request.execution_id)
+        if adapter is None:
+            raise ValueError("Embedding execution unavailable")
+        return await adapter.embed(request)
+
+
+def observed_encoder(facts: "QwenObservation") -> Encoder:
+    """Describe the loaded Qwen adapter without trusting deployment labels."""
+    return Encoder.observe(
+        model=facts.model,
+        revision=facts.revision,
+        artifact_sha256=facts.artifact_sha256,
+        modalities=("image", "text"),
+        preprocessing=facts.processor,
+        tokenizer=facts.tokenizer,
+        pooling="last-active-token-mrl-v1",
+        normalization="l2",
+        instruction=facts.instruction,
+        parameters={
+            "dimensions": str(facts.dimensions),
+            "precision": facts.precision,
+            "max_length": str(facts.max_length),
+            "min_pixels": str(facts.min_pixels),
+            "max_pixels": str(facts.max_pixels),
+            "thumbnail": str(facts.thumbnail),
+            "template": "system-user-generation-v1",
+            "image_mode": "RGB",
+            "image_processor": facts.image_processor,
+            "transformers": facts.transformers_version,
+            "torch": facts.torch_version,
+            "padding": "right",
+            "attention": "sdpa",
+            "truncation": "disabled",
+        },
+    )
+
+
 class LocalEmbeddings:
     __slots__ = ("path", "_model", "_residency")
 
@@ -74,6 +130,8 @@ class LocalEmbeddings:
         path: str,
         *,
         compute_type: Literal["bf16", "int8"] = "bf16",
+        dimensions: int = 1024,
+        instruction: str | None = None,
         residency: ModelResidency | None = None,
     ) -> None:
         from galadril_inference.models.embedding.qwen_vl import (
@@ -81,7 +139,11 @@ class LocalEmbeddings:
         )
 
         self.path = path
-        self._model = Qwen3VLEmbeddingModel(compute_type=compute_type)
+        self._model = Qwen3VLEmbeddingModel(
+            compute_type=compute_type,
+            dimensions=dimensions,
+            instruction=instruction,
+        )
         self._residency = residency or ModelResidency()
 
     def _embed(self, request: EmbedTexts) -> EmbeddedTexts:
@@ -95,6 +157,7 @@ class LocalEmbeddings:
         except ValueError:
             raise ValueError("Invalid visual embedding encoding") from None
 
+        observed: Encoder | None = None
         vectors: list[tuple[float, ...]] = []
         for text, image in zip(
             request.texts, images or (None,) * len(request.texts), strict=True
@@ -103,15 +166,28 @@ class LocalEmbeddings:
                 self, self._model.cleanup, interactive=request.query
             ):
                 self._model.load(self.path)
+                if request.execution_id is not None:
+                    observed = observed_encoder(self._model.observation)
+                    if observed.execution_id != request.execution_id:
+                        raise ValueError("Loaded embedding execution mismatch")
                 vectors.append(
                     self._model.embed(text, query=request.query, image=image)
                 )
+                if (
+                    observed is not None
+                    and observed_encoder(self._model.observation) != observed
+                ):
+                    raise ValueError("Embedding execution changed")
         return EmbeddedTexts(
-            profile_id=self._model.profile_id, vectors=tuple(vectors)
+            profile_id=self._model.profile_id
+            if observed is None
+            else observed.execution_id,
+            encoder=observed,
+            vectors=tuple(vectors),
         )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-        return await _run_owned_native(lambda: self._embed(request))
+        return await run_owned_native(lambda: self._embed(request))
 
 
 class LegacyTextEmbeddings:
@@ -169,7 +245,7 @@ class LegacyTextEmbeddings:
             )
 
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
-        return await _run_owned_native(lambda: self._embed(request))
+        return await run_owned_native(lambda: self._embed(request))
 
 
 class LocalReranker:
@@ -337,4 +413,4 @@ class PdfParser:
         return tuple(units)
 
     async def parse(self, content: bytes, mime: str) -> tuple[TextUnit, ...]:
-        return await _run_owned_native(lambda: self._parse(content, mime))
+        return await run_owned_native(lambda: self._parse(content, mime))

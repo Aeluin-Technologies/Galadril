@@ -206,7 +206,7 @@ to 64 messages and 32 KiB, restricted to the actor, and reauthorized using store
 evidence. Legacy answers without provenance are excluded. Message revisions
 remain immutable. Client disconnection is supported. Native execution checkpoints
 and scoped conversation retrieval are described in
-[Pengolo execution and memory](../../../docs/src/architecture/pengolo_execution.md).
+[Pengolo execution and memory](../../docs/src/architecture/pengolo_execution.md).
 Transactional thread forks remain a separate capability.
 
 Telemetry uses metadata-only OTLP traces, metrics and structured logs. Framework
@@ -301,3 +301,86 @@ original into the bounded redaction service and publishes the resulting copy.
 The model receives metadata and a download link. Automatic pseudonymization
 for protected specialist attachments remains independent of these explicit
 user-requested rules.
+
+## Shared entity embedding profile
+
+Vision and Gateway resolve the tenant's approved space before sending
+content. Vision calls `POST /pipeline/embed` with the GOL request ID and
+deadline. The route admits only pinned entity indexing and returns the
+correlated completion ID after inference. Gateway calls
+`POST /documents/embed` through the trusted document transport. Both send
+`purpose` set to `entity`, one nonblank text (up to 16,384 characters) and
+the `execution_id` of the selected role. Vision indexes with `query=false`.
+Gateway searches with `query=true`. The two roles may have different
+instructions or encoders. Both must produce 1,024 components for the entity
+store. Pinned `document` requests use the same protocol with batches and
+optional aligned images for indexing. Legacy unpinned document operations
+retain their original response and cannot produce entity receipts.
+
+The response contains finite unit vectors, the observed `encoder` and its
+execution ID as `profile_id`. Consumers compare the complete receipt with
+the approved role. The space ID also binds the other encoder, dimension and
+metric. A missing, changed or unknown execution fails without a fallback.
+Pinned requests bypass document memory and the shared native model retains
+no inputs or vectors between calls. A standalone single-owner model can
+explicitly enable a private cache, cleared on cleanup.
+
+The workload proxy authenticates the calling service. The Python handlers
+depend on that network boundary and must stay private. A GOL effect ID
+correlates completion and limits duration. It does not authenticate the
+caller or prove tenant authorization. Gateway document calls need no
+effect headers. Tenant approval remains the responsibility of Gateway and
+Vision, including revalidation before results are used.
+
+For HippoRAG, `POST /documents/rank` requires the full approved
+`embedding_profile` for `strategy=hipporag2`. The delegated plugin context
+binds that profile to a separately model-authorized graph, checked before
+embedding, before ranking and before returning references. Both paths use
+the query and index roles independently, verify each execution, and close
+their graph stores after the request. The shared server disables legacy
+document memory. Private in-process consumers can opt in to legacy memory
+with `DocumentRuntime(private_memory=True)`.
+
+### Provisioning
+
+Use a dedicated immutable model snapshot under
+`$SCRIBE_DOCUMENT_MODEL_CACHE/qwen3-vl`. Scribe hashes the bytes of every
+snapshot asset, including all weight shards, model and processor settings,
+tokenizer and chat templates. The artifact digest is SHA-256 of a compact
+UTF-8 JSON object mapping sorted relative POSIX paths to lowercase file
+SHA-256 values. The adapter verifies file identities, sizes and timestamps
+across loading and pinned inference. Changing any asset requires a new
+approval and reindexing from authorized sources.
+
+To derive a candidate in a trusted provisioning environment, load the pinned
+model with the deployment's precision, dimensions and instruction. Inspect
+the observation before approving it in Registry. For example, a symmetric
+candidate uses the same encoder for each role.
+
+```python
+import os
+
+from galadril_inference.models.embedding.qwen_vl import Qwen3VLEmbeddingModel
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
+from galadril_scribe.retrieval_models import observed_encoder
+
+model = Qwen3VLEmbeddingModel(
+    compute_type="bf16", dimensions=1024, instruction="Represent the user's input."
+)
+model.load(os.environ["SCRIBE_DOCUMENT_MODEL_CACHE"] + "/qwen3-vl")
+try:
+    encoder = observed_encoder(model.observation)
+    candidate = EmbeddingProfile.create(
+        query=encoder, index=encoder, dimension=1024, metric="cosine"
+    )
+    print(candidate.model_dump_json())
+finally:
+    model.cleanup()
+```
+
+Set `SCRIBE_EMBEDDING_ENCODERS` on each replica to a JSON object with up to
+eight entries keyed by the observed execution ID. Each value contains
+`adapter` (`qwen3_vl`), `compute_type` (`bf16` or `int8`), `dimensions`
+(64 through 2,048) and the exact `instruction`. For asymmetric retrieval,
+measure both encoders and configure both entries. An empty map disables
+pinned inference. The map only routes requests. It grants no tenant approval.

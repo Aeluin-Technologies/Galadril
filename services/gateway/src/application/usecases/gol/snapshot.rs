@@ -196,6 +196,13 @@ impl<'a> Snapshot<'a> {
         self
     }
 
+    /// Inspect the verified obligations without loading a second archive view.
+    pub(super) fn obligations(
+        &self,
+    ) -> impl Iterator<Item = (&Route, &Descriptor)> {
+        self.requirements.iter()
+    }
+
     /// Adds only explicitly proposed same-instance fields to a data snapshot.
     pub async fn proposed_fields(
         &mut self,

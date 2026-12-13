@@ -354,6 +354,7 @@ services:
       GOL_AUTHORITY_CONFIG_PATH: /etc/galadril/gol-authorities.json
       REGISTRY_BIND_ADDR: 127.0.0.1:50053
       REGISTRY_EXECUTABLE_CAPABILITY_CATALOG_PATH: /etc/galadril/executable-capabilities.json
+      GALADRIL_EMBEDDING_PROFILES_FILE: /etc/galadril/embedding-profiles.json
       REGISTRY_CONFIG_PATH: /etc/galadril/connectors.yaml
       LAKEFS_ENDPOINT: http://lakefs:8000
       LAKEFS_ACCESS_KEY_ID: development-registry-access
@@ -451,6 +452,7 @@ services:
       GALADRIL_PIPELINE_PATH: /e2e/connectors.yaml
       SCRIBE__ENABLED: ${E2E_SCRIBE_ENABLED:-false}
       PENGOLO_DOCUMENT_VAULT_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      GALADRIL_VAULT_KEYS: ${E2E_PLUGIN_VAULT_KEYS}
       DATABASE_URL: postgres://galadril_app:galadril_app@postgres:5432/galadril_dev
       SPICEDB_SCHEMA_PATH: /e2e/spicedb/schema.zed
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317

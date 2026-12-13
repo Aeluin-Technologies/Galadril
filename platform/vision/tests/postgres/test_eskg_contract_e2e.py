@@ -10,17 +10,15 @@ import struct
 import sys
 import zlib
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import Never
 from uuid import uuid4
 
 import pytest
 from galadril_ontology import (
-    AuthorizedSymbol,
     GolBlockContract,
     GolEffect,
     GolLease,
@@ -29,13 +27,18 @@ from galadril_ontology import (
     GolSymbolKind,
     scoped_instance_id,
 )
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
 from galadril_vision.common.config import (
     IdentityResolutionConfig,
     PostgresConnectorConfig,
 )
 from galadril_vision.common.eskg import GolReference
-from galadril_vision.common.exceptions import GraphOperationError
+from galadril_vision.common.exceptions import (
+    GraphOperationError,
+    VectorSearchError,
+)
 from galadril_vision.common.types import (
+    EmbeddingProvenance,
     EntityEmbedding,
     EventRecord,
     EventType,
@@ -53,9 +56,11 @@ from galadril_vision.connectors.postgres.fence import ExecutionFence
 from galadril_vision.connectors.postgres.graph import GraphStore
 from galadril_vision.connectors.postgres.vector import IdentityWork, VectorStore
 from galadril_vision.identity.licorne import LicorneActorRuntime
+from profiled_branch import check_profiled_branch
 from psycopg import sql
 from pydantic import JsonValue, TypeAdapter
 from testcontainers.community.postgres import PostgresContainer
+from vision_sink_fixtures import SinkPermitGateway, claim_sink
 
 
 @pytest.fixture
@@ -108,10 +113,29 @@ async def test_eskg_structural_contract_on_age(
         await client.connect(initialize_database_infrastructure=True)
         async with client.tenant_connection("tenant-a") as connection:
             await connection.execute("DROP INDEX idx_eskg_document_evidence")
+            # Reproduce the two global graphs left by pre-profile deployments.
+            await connection.execute("""
+                CREATE INDEX idx_entity_embeddings ON entity_embeddings
+                USING hnsw (embedding vector_cosine_ops)
+            """)
+            await connection.execute("""
+                CREATE INDEX idx_identity_prototypes_vector ON identity_prototypes
+                USING hnsw (embedding vector_cosine_ops)
+            """)
         for _ in range(2):
             await client.close()
             await client.connect(initialize_database_infrastructure=True)
         async with client.tenant_connection("tenant-a") as connection:
+            indexes = await connection.execute("""
+                SELECT indexname FROM pg_indexes
+                WHERE schemaname='public' AND indexname IN (
+                    'idx_entity_embeddings', 'idx_identity_prototypes_vector',
+                    'idx_entity_embeddings_profile'
+                )
+            """)
+            assert await indexes.fetchall() == [
+                ("idx_entity_embeddings_profile",)
+            ]
             cursor = await connection.execute(
                 "SELECT indexdef FROM pg_indexes WHERE indexname='idx_eskg_document_evidence'"
             )
@@ -309,67 +333,11 @@ async def test_eskg_structural_contract_on_age(
         )
         monkeypatch.undo()
         await _check_sink_fanout(client, config)
+        await check_profiled_branch(client, config)
         await _check_retail_identity_conflict(client, config)
     finally:
         await client.close()
         await asyncio.to_thread(container.stop)
-
-
-class _SinkPermitGateway:
-    """Supply scoped permits while all PostgreSQL and AGE operations run normally."""
-
-    async def open(self, request: GolRequest, admission: str) -> GolLease:
-        assert admission == "sink-admission"
-        return GolLease(
-            tenantId=request.tenant_id,
-            ontologyId="operations",
-            ontologyVersion="1.0.0",
-            sourceRevision="a" * 32,
-            generationId="c" * 32,
-            contextId="sink-context",
-            symbols=tuple(
-                AuthorizedSymbol(
-                    key=f"operations::{name}",
-                    name=name,
-                    kind=kind,
-                    version="1.0.0",
-                )
-                for name, kind in (
-                    ("Person", GolSymbolKind.ENTITY),
-                    ("Observation", GolSymbolKind.ENTITY),
-                    ("Observed", GolSymbolKind.RELATION),
-                    ("State", GolSymbolKind.FIELD),
-                    ("Embedding", GolSymbolKind.FIELD),
-                )
-            ),
-        )
-
-    @asynccontextmanager
-    async def protected(
-        self,
-        request: GolRequest,
-        selected: GolLease,
-        admission: str,
-        *,
-        effects: Sequence[GolEffect],
-    ) -> AsyncGenerator[tuple[str | None, ...]]:
-        assert request.tenant_id == selected.tenant_id == "tenant-a"
-        assert admission == "sink-admission"
-        assert len(effects) == 5
-        yield tuple(f"sink-receipt-{index}" for index in range(len(effects)))
-
-    async def resume(self, *_args: object, **_kwargs: object) -> Never:
-        raise AssertionError("Unexpected lineage resumption")
-
-    def authorized_reads(
-        self,
-        request: GolRequest,
-        selected: GolLease,
-        admission: str,
-        *,
-        effects: Sequence[GolEffect],
-    ) -> AbstractAsyncContextManager[tuple[bool, ...]]:
-        raise AssertionError("Unexpected state read")
 
 
 async def _check_sink_fanout(
@@ -390,47 +358,28 @@ async def _check_sink_fanout(
         sourceObjectId=source,
     )
     admission = "sink-admission"
-    manager = GolRuntimeManager(_SinkPermitGateway())
+    manager = GolRuntimeManager(SinkPermitGateway())
     state = PostgresRuntimeState(
         stores=PostgresStores(
             client, VectorStore(client, config), GraphStore(client, config)
         )
     )
 
-    async def deliver(entity_id: str, identity_id: int, reader: str) -> None:
-        command_id = uuid4()
-        token = uuid4()
-        key = f"vision/1/{pipeline}/{command_id}/sink"
-        async with client.tenant_connection(tenant_id) as conn:
-            await conn.execute(
-                """
-                INSERT INTO pipeline_executions (
-                    idempotency_key, tenant_id, pipeline, command_id, correlation_id,
-                    step, status, attempt, publication_revision, lease_expires_at,
-                    lease_token, sink_admission_sha256
-                ) VALUES (%s, %s, %s, %s, %s, 'sink', 'running', 0, %s,
-                          clock_timestamp() + INTERVAL '1 minute', %s, %s)
-                """,
-                (
-                    key,
-                    tenant_id,
-                    pipeline,
-                    str(command_id),
-                    str(command_id),
-                    revision,
-                    token,
-                    sha256(admission.encode()).digest(),
-                ),
-            )
-        fence = ExecutionFence.for_command(
+    async def deliver(
+        entity_id: str,
+        identity_id: int,
+        reader: str,
+        provenance: EmbeddingProvenance | None = None,
+        *,
+        source_field: str | None = None,
+    ) -> None:
+        fence = await claim_sink(
+            client,
             tenant_id=tenant_id,
-            pipeline_identity=pipeline,
-            publication_revision=revision,
-            step="sink",
-            command_id=command_id,
-            attempt=0,
-            lease_token=token,
+            pipeline=pipeline,
+            revision=revision,
             admission=admission,
+            command_id=uuid4(),
         )
         async with manager.bind(request, admission=admission):
             assert await sink_to_db_batch(
@@ -439,8 +388,10 @@ async def _check_sink_fanout(
                 resolved_items=[
                     [
                         {
+                            **(provenance.fields() if provenance else {}),
                             "resolved_entity_id": entity_id,
                             "gol_value": {"name": entity_id},
+                            "source_field": source_field,
                             "licorne_identity_id": identity_id,
                             "embedding": [1.0]
                             + [0.0] * (config.vector_dimensions - 1),
@@ -586,6 +537,46 @@ async def _check_sink_fanout(
         )
         assert await inaccessible.fetchall() == []
 
+    # The same encoder can be the index role of several asymmetric spaces.
+    for digest in ("a" * 64, "b" * 64, "a" * 64):
+        await deliver(
+            "fanout-entity-b",
+            42,
+            "user:current-reader",
+            EmbeddingProvenance(
+                embedding_profile=digest,
+                embedding_execution_id="d" * 64,
+                embedding_artifact_sha256="e" * 64,
+                model_name="fixture/encoder",
+                model_version="rev",
+            ),
+        )
+    with pytest.raises(GraphOperationError, match="observation conflict"):
+        await deliver(
+            "fanout-entity-b",
+            42,
+            "user:current-reader",
+            EmbeddingProvenance(
+                embedding_profile="c" * 64,
+                embedding_execution_id="d" * 64,
+                embedding_artifact_sha256="e" * 64,
+                model_name="fixture/encoder",
+                model_version="rev",
+            ),
+            source_field="other-field",
+        )
+    async with client.tenant_connection(tenant_id) as conn:
+        versions = await conn.execute("""
+            SELECT embedding_profile, metadata->'gol_value'->>'model_name',
+                   metadata->'gol_value'->>'embedding_execution_id'
+            FROM entity_embeddings WHERE entity_id='fanout-entity-b'
+            AND embedding_profile IS NOT NULL ORDER BY embedding_profile
+        """)
+        assert await versions.fetchall() == [
+            ("a" * 64, "fixture/encoder", "d" * 64),
+            ("b" * 64, "fixture/encoder", "d" * 64),
+        ]
+
 
 # Exact float32 outputs of E2ESigLIP2Model for retail.csv source rows 7281/7282.
 # The pinned CPU INT8 export is 99f5d40afb5331b81eecee4bb02c360fbb9cdf8a.
@@ -682,7 +673,7 @@ _RETAIL_VECTOR_SHA256 = (
 _RETAIL_ITEMS = TypeAdapter(list[dict[str, JsonValue]])
 
 
-class _RetailPermitGateway(_SinkPermitGateway):
+class _RetailPermitGateway(SinkPermitGateway):
     """Admit only this test's exact identity reads, then the native sink plan."""
 
     @asynccontextmanager
@@ -980,6 +971,11 @@ async def _check_embedding_transaction(
         """)
 
     active = False
+    profile = EmbeddingProfile.model_validate_json(
+        Path(
+            "platform/pipeline/tests/fixtures/embedding_profile.json"
+        ).read_bytes()
+    )
 
     def make_state_effect(**effect: object) -> GolEffect:
         return GolEffect.model_validate(
@@ -1014,7 +1010,10 @@ async def _check_embedding_transaction(
     async def stored_entities(tenant_id: str) -> list[tuple[object, ...]]:
         async with tenant_connection(tenant_id) as connection:
             cursor = await connection.execute("""
-                SELECT entity_id
+                SELECT entity_id, embedding_profile,
+                       metadata->'gol_value'->>'embedding_profile',
+                       metadata->'gol_value'->>'embedding_execution_id',
+                       metadata->'gol_value'->>'embedding_artifact_sha256'
                 FROM entity_embeddings
                 WHERE entity_id LIKE 'fixture-embedding-%'
                 ORDER BY entity_id
@@ -1063,6 +1062,18 @@ async def _check_embedding_transaction(
                         traced_connection.pgconn.untrace()
                     assert active
 
+            profiled = embedding()
+            profiled.provenance = EmbeddingProvenance(
+                embedding_profile=profile.space_id,
+                embedding_execution_id=profile.index.execution_id,
+                embedding_artifact_sha256=profile.index.artifact_sha256,
+                model_name=profile.index.model,
+                model_version=profile.index.revision,
+            )
+            with pytest.raises(VectorSearchError, match="observation"):
+                await store.store_embeddings_batch(
+                    [(profiled, "fixture-embedding-first")]
+                )
             records = [
                 (embedding(), "fixture-embedding-first"),
                 (
@@ -1097,12 +1108,44 @@ async def _check_embedding_transaction(
             assert await stored_entities("tenant-a") == []
 
     assert await stored_entities("tenant-a") == [
-        ("fixture-embedding-first",),
-        ("fixture-embedding-second",),
+        ("fixture-embedding-first", None, None, None, None),
+        ("fixture-embedding-second", None, None, None, None),
     ]
     assert await stored_entities("tenant-b") == []
     if trace_supported:
         assert transaction_commands == [[b"ROLLBACK"], [b"COMMIT"]]
+
+    @asynccontextmanager
+    async def allow_read(**_scope: object) -> AsyncGenerator[None]:
+        yield
+
+    other_space = EmbeddingProfile.create(
+        query=profile.query, index=profile.index, dimension=1024, metric="l2"
+    )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            "galadril_vision.connectors.postgres.vector.protected_gol_state_effect",
+            allow_read,
+        )
+        for tenant, space, found in (
+            ("tenant-a", profile, False),
+            ("tenant-b", profile, False),
+            ("tenant-a", other_space, False),
+        ):
+            assert (
+                await store.has_embeddings(
+                    tenant_id=tenant, profile=space, modality=None
+                )
+                is found
+            )
+            matches = await store.find_similar(
+                embedding().vector,
+                "text",
+                tenant,
+                profile=space,
+                query_encoder=space.query,
+            )
+            assert matches == []
 
 
 if __name__ == "__main__":

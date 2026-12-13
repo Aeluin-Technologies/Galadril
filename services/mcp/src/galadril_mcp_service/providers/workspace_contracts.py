@@ -16,6 +16,16 @@ class RequestModel(BaseModel):
     )
 
 
+class PluginSelection(RequestModel):
+    """Untrusted logical coordinates, with tenant and actor resolved at Gateway."""
+
+    capability_id: str = Field(min_length=1, max_length=128)
+    version: str = Field(min_length=1, max_length=64)
+    revision: UUID
+    workspace_id: UUID
+    instance_id: UUID
+
+
 class TemplateList(RequestModel):
     action: Literal["list"]
     after: str = Field(default="", max_length=256)

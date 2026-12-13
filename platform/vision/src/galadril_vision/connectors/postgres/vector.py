@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from json import loads
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, LiteralString, cast
 from uuid import uuid4
 
 import orjson
@@ -21,6 +21,7 @@ from galadril_ontology import (
     protected_gol_effects,
     protected_gol_state_effect,
 )
+from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from opentelemetry import trace
 from pgvector.psycopg import register_vector_async
 from psycopg import AsyncConnection, sql
@@ -60,6 +61,21 @@ _MAX_SIMILARITY_RESULTS = 256
 _READ_BATCH_BYTES = 152 * 1024
 # Match psycopg's default JSONB decoder to preserve signed values.
 _decode_json: Callable[[str], object] = loads
+# Both discovery and scoring must bind the same admitted observation.
+INDEXED_OBSERVATIONS: Final[LiteralString] = """
+    FROM entity_embeddings
+    WHERE tenant_id = %s AND embedding_profile = %s
+      AND metadata->'gol_value'->>'embedding_execution_id' = %s
+      AND metadata->'gol_value'->>'embedding_artifact_sha256' = %s
+      AND metadata->'gol_value'->>'model_name' = %s
+      AND metadata->'gol_value'->>'model_version' = %s
+      AND modality = ANY(%s::text[])
+      AND NULLIF(metadata->>'gol_receipt', '') IS NOT NULL
+      AND metadata->'gol_value'->>'tenant_id' = tenant_id
+      AND metadata->'gol_value'->>'entity_id' = entity_id
+      AND metadata->'gol_value'->>'modality' = modality
+      AND metadata->'gol_value'->>'event_id' = NULLIF(metadata->>'event_id', '')
+"""
 _PROTOTYPE_DOMAIN = sql.SQL("""
     FROM identity_prototypes
     WHERE tenant_id = %s AND modality = %s
@@ -89,6 +105,33 @@ _CONFIRM_PROTOTYPES = sql.SQL("""
 """).format(
     domain=_PROTOTYPE_DOMAIN, max_revisions=sql.Literal(_MAX_PROTOTYPES + 1)
 )
+
+
+def _index_modalities(
+    profile: EmbeddingProfile, modality: str | EmbeddingModality | None
+) -> list[str]:
+    """An optional modality can only narrow the approved role."""
+    if modality is None:
+        return list(profile.index.modalities)
+    key = normalize_embedding_modality(modality)
+    return [key] if key in profile.index.modalities else []
+
+
+def indexed_observation_parameters(
+    tenant_id: str,
+    profile: EmbeddingProfile,
+    modality: str | EmbeddingModality | None = None,
+) -> tuple[str, str, str, str, str, str, list[str]]:
+    """Bind the approved index execution for presence, ranking and causal reads."""
+    return (
+        tenant_id,
+        profile.space_id,
+        profile.index.execution_id,
+        profile.index.artifact_sha256,
+        profile.index.model,
+        profile.index.revision,
+        _index_modalities(profile, modality),
+    )
 
 
 def _normalize_similarity_vector(vector: Sequence[float]) -> tuple[float, ...]:
@@ -198,6 +241,7 @@ class _EmbeddingWrite:
     vector: list[float]
     created_at: datetime
     value: dict[str, JsonValue]
+    profile: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,11 +323,16 @@ class VectorStore:
         modality: str | EmbeddingModality | None,
         tenant_id: str,
         top_k: int = 5,
+        *,
+        profile: EmbeddingProfile,
+        query_encoder: Encoder,
     ) -> list[tuple[str, float]]:
         """Executes a similarity search and returns entity IDs and scores.
 
         Args:
-            embedding: Query embedding vector.
+            embedding: Native unit vector returned by the query encoder.
+            profile: Registry-approved space for this live tenant operation.
+            query_encoder: Observed execution of the query role.
             modality: Optional modality filter.
             tenant_id: Target tenant identifier.
             top_k: Result limit. Nonpositive limits use one result.
@@ -297,6 +346,8 @@ class VectorStore:
         """
         rows = await self.find_similar_with_modality(
             embedding=embedding,
+            profile=profile,
+            query_encoder=query_encoder,
             modality=modality,
             tenant_id=tenant_id,
             top_k=top_k,
@@ -309,11 +360,16 @@ class VectorStore:
         modality: str | EmbeddingModality | None,
         tenant_id: str,
         top_k: int = 5,
+        *,
+        profile: EmbeddingProfile,
+        query_encoder: Encoder,
     ) -> list[tuple[str, float, str]]:
         """Executes a similarity search and returns entity IDs, scores, and modalities.
 
         Args:
-            embedding: Query embedding vector.
+            embedding: Native unit vector returned by the query encoder.
+            profile: Registry-approved space for this live tenant operation.
+            query_encoder: Observed execution of the query role.
             modality: Optional modality filter.
             tenant_id: Target tenant identifier.
             top_k: Result limit. Nonpositive limits use one result.
@@ -336,33 +392,35 @@ class VectorStore:
             limit = max(int(top_k), 1)
             if limit > _MAX_SIMILARITY_RESULTS:
                 raise VectorSearchError("Invalid vector search limit")
-            params: tuple[object, ...]
-
-            if modality is None:
-                query = sql.SQL("""
-                    SELECT entity_id, 1.0 - (embedding <=> %s::vector) AS similarity, modality
-                    FROM entity_embeddings
-                    WHERE tenant_id = %s
-                    ORDER BY embedding <=> %s::vector
-                    LIMIT %s
-                """)
-                params = (validated_vector, tenant_id, validated_vector, limit)
-            else:
-                modality_key = normalize_embedding_modality(modality)
-                query = sql.SQL("""
-                    SELECT entity_id, 1.0 - (embedding <=> %s::vector) AS similarity, modality
-                    FROM entity_embeddings
-                    WHERE tenant_id = %s AND modality = %s
-                    ORDER BY embedding <=> %s::vector
-                    LIMIT %s
-                """)
-                params = (
-                    validated_vector,
-                    tenant_id,
-                    modality_key,
-                    validated_vector,
-                    limit,
+            if (
+                query_encoder != profile.query
+                or len(validated_vector) != profile.dimension
+                or not math.isclose(
+                    math.fsum(x * x for x in validated_vector),
+                    1.0,
+                    abs_tol=1e-4,
                 )
+            ):
+                raise VectorSearchError("Incompatible query execution")
+            query = sql.SQL("""
+                WITH compatible AS MATERIALIZED (
+                    SELECT id, entity_id, modality, embedding
+                    {observations}
+                )
+                SELECT entity_id, 1.0 - (
+                    CASE WHEN %s THEN embedding <=> %s::real[]::vector
+                         ELSE embedding <-> %s::real[]::vector END
+                ) AS similarity, modality
+                FROM compatible ORDER BY similarity DESC, id LIMIT %s
+            """).format(observations=sql.SQL(INDEXED_OBSERVATIONS))
+            values = list(validated_vector)
+            params = (
+                *indexed_observation_parameters(tenant_id, profile, modality),
+                profile.metric == "cosine",
+                values,
+                values,
+                limit,
+            )
 
             async with self._client.tenant_connection(tenant_id) as conn:
                 await self._ensure_vector_registration(conn)
@@ -805,12 +863,14 @@ class VectorStore:
         self,
         *,
         tenant_id: str,
+        profile: EmbeddingProfile,
         modality: str | EmbeddingModality | None,
     ) -> bool:
         """Checks whether any embeddings exist matching the criteria.
 
         Args:
             tenant_id: Target tenant identifier.
+            profile: Registry-approved space for this live tenant operation.
             modality: Optional modality filter.
 
         Returns:
@@ -823,25 +883,13 @@ class VectorStore:
             purpose="identity_resolution",
         ):
             tenant_id = normalize_tenant_id(tenant_id)
-            params: tuple[object, ...]
-
-            if modality is None:
-                query = sql.SQL("""
-                    SELECT 1
-                    FROM entity_embeddings
-                    WHERE tenant_id = %s
-                    LIMIT 1
-                """)
-                params = (tenant_id,)
-            else:
-                modality_key = normalize_embedding_modality(modality)
-                query = sql.SQL("""
-                    SELECT 1
-                    FROM entity_embeddings
-                    WHERE tenant_id = %s AND modality = %s
-                    LIMIT 1
-                """)
-                params = (tenant_id, modality_key)
+            query = sql.SQL("""
+                SELECT 1 {observations}
+                LIMIT 1
+            """).format(observations=sql.SQL(INDEXED_OBSERVATIONS))
+            params = indexed_observation_parameters(
+                tenant_id, profile, modality
+            )
 
             async with self._client.tenant_connection(tenant_id) as conn:
                 async with conn.pipeline():
@@ -881,6 +929,146 @@ class VectorStore:
             )
 
     @staticmethod
+    def _profile(record: EntityEmbedding) -> dict[str, str]:
+        if {
+            "embedding_profile",
+            "embedding_execution_id",
+            "embedding_artifact_sha256",
+            "profile_id",
+            "observation_sha256",
+            "gol_value",
+            "gol_receipt",
+        } & record.metadata.keys():
+            raise VectorSearchError("Conflicting embedding provenance")
+        if record.provenance is None:
+            return {}
+        record.provenance.check(record.vector)
+        return record.provenance.fields()
+
+    @staticmethod
+    def profiled_id(
+        event_id: str, entity_id: str, space_id: str, target: str
+    ) -> str:
+        """One vector per authorized target, source event, entity and space."""
+        return hashlib.sha256(
+            orjson.dumps((event_id, entity_id, space_id, target))
+        ).hexdigest()
+
+    async def insert_profiled_observation(
+        self,
+        conn: AsyncConnection[TupleRow],
+        record: EntityEmbedding,
+        entity_id: str,
+        effects: Sequence[GolEffect],
+        *,
+        tenant_id: str,
+    ) -> bool:
+        """Claim a complete observation before mutating its graph or grants.
+
+        The unique space-qualified ID serializes concurrent attempts. A replay
+        requires the exact authorized proposals, independent of permit renewal.
+        The encompassing tenant transaction rolls back the claim if any later
+        part of this observation fails.
+        """
+        require_same_tenant(tenant_id, record.tenant_id)
+        profile = record.provenance
+        timestamp = record.metadata.get("timestamp")
+        event_id = record.metadata.get("event_id")
+        if (
+            profile is None
+            or not isinstance(timestamp, str)
+            or not isinstance(event_id, str)
+            or not event_id
+            or len(effects) != 5
+        ):
+            raise VectorSearchError("Incomplete profiled observation")
+        created_at = datetime.fromisoformat(timestamp)
+        if created_at.tzinfo is None:
+            raise VectorSearchError("Invalid observation timestamp")
+        event, entity, _, _, write = effects
+        if (
+            event.instance_id != event_id
+            or entity.instance_id != entity_id
+            or record.embedding_id
+            != self.profiled_id(
+                event_id, entity_id, profile.embedding_profile, write.target
+            )
+            or write
+            != self.embedding_write_effect(record, entity_id, write.target)
+            or write.instance_id is None
+            or write.proposal is None
+            or any(
+                effect.operation != "write" or effect.destination != "eskg"
+                for effect in effects
+            )
+        ):
+            raise VectorSearchError("Inconsistent profiled observation")
+        vector = list(self._validate_embedding(record.vector))
+        modality = normalize_embedding_modality(record.modality)
+        canonical = orjson.dumps(
+            [
+                effect.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for effect in effects
+            ],
+            option=orjson.OPT_SORT_KEYS,
+        )
+        metadata = {
+            **record.metadata,
+            "gol_value": write.proposal,
+            "observation_sha256": hashlib.sha256(canonical).hexdigest(),
+        }
+        async with protected_gol_effects(
+            effects, tenant_id=tenant_id
+        ) as receipts:
+            receipt = receipts[-1]
+            if not receipt:
+                raise VectorSearchError("Embedding GOL receipt unavailable")
+            await self._ensure_vector_registration(conn)
+            inserted = await conn.execute(
+                """
+                INSERT INTO entity_embeddings (
+                    tenant_id,id,entity_id,modality,embedding,created_at,embedding_profile,metadata
+                ) VALUES (%s,%s,%s,%s,%s::vector,%s,%s,%s::jsonb)
+                ON CONFLICT DO NOTHING RETURNING id
+            """,
+                (
+                    tenant_id,
+                    write.instance_id,
+                    entity_id,
+                    modality,
+                    vector,
+                    created_at,
+                    profile.embedding_profile,
+                    orjson.dumps({**metadata, "gol_receipt": receipt}).decode(),
+                ),
+            )
+            if await inserted.fetchone() is not None:
+                return True
+            existing = await conn.execute(
+                """
+                SELECT 1 FROM entity_embeddings
+                WHERE tenant_id=%s AND id=%s AND entity_id=%s AND modality=%s
+                  AND embedding=%s::vector AND created_at=%s AND embedding_profile=%s
+                  AND metadata - 'gol_receipt' = %s::jsonb
+                  AND metadata->>'gol_receipt' <> ''
+                FOR SHARE
+            """,
+                (
+                    tenant_id,
+                    write.instance_id,
+                    entity_id,
+                    modality,
+                    vector,
+                    created_at,
+                    profile.embedding_profile,
+                    orjson.dumps(metadata).decode(),
+                ),
+            )
+            if await existing.fetchone() is None:
+                raise VectorSearchError("Embedding replay conflict")
+            return False
+
+    @staticmethod
     def embedding_write_effect(
         record: EntityEmbedding, entity_id: str, target: str
     ) -> GolEffect:
@@ -898,6 +1086,7 @@ class VectorStore:
             f"embedding:{record.embedding_id}",
             {
                 **record.metadata,
+                **VectorStore._profile(record),
                 "tenant_id": normalize_tenant_id(record.tenant_id),
                 "entity_id": entity_id,
                 "modality": normalize_embedding_modality(record.modality),
@@ -916,6 +1105,10 @@ class VectorStore:
         prepared: list[_EmbeddingWrite] = []
         for record, entity_id in records:
             require_same_tenant(tenant_id, record.tenant_id)
+            if record.provenance is not None:
+                raise VectorSearchError(
+                    "Profiled embedding requires a signed observation"
+                )
             vector = list(self._validate_embedding(record.vector))
             modality = normalize_embedding_modality(record.modality)
             metadata = record.metadata.copy()
@@ -951,6 +1144,7 @@ class VectorStore:
                     "modality": modality,
                     "embedding": json_vector,
                     "metadata": metadata,
+                    **self._profile(record),
                 }
                 effect = make_gol_state_effect(
                     operation="write",
@@ -971,6 +1165,7 @@ class VectorStore:
                     vector,
                     created_at,
                     value,
+                    None,
                 )
             )
         return prepared, effects
@@ -983,7 +1178,9 @@ class VectorStore:
         tenant_id: str,
     ) -> None:
         """Write rows using receipts from the caller's active permit."""
-        params: list[tuple[str, str, str, list[float], str, str, datetime]] = []
+        params: list[
+            tuple[str, str, str, list[float], str, str, datetime, str | None]
+        ] = []
         for entry, receipt in zip(prepared, receipts, strict=True):
             if not receipt:
                 raise VectorSearchError("Embedding GOL receipt unavailable")
@@ -1002,18 +1199,25 @@ class VectorStore:
                         }
                     ).decode(),
                     entry.created_at,
+                    entry.profile,
                 )
             )
         await self._ensure_vector_registration(conn)
         query = sql.SQL("""
             INSERT INTO entity_embeddings (
-                id, entity_id, modality, embedding, tenant_id, metadata, created_at
-            ) VALUES (%s, %s, %s, %s::vector, %s, %s::jsonb, %s)
+                id, entity_id, modality, embedding, tenant_id, metadata, created_at, embedding_profile
+            ) VALUES (%s, %s, %s, %s::vector, %s, %s::jsonb, %s, %s)
             ON CONFLICT (tenant_id, id, created_at) DO UPDATE
-            SET entity_id = EXCLUDED.entity_id, embedding = EXCLUDED.embedding::vector, metadata = EXCLUDED.metadata::jsonb
+            SET entity_id = EXCLUDED.entity_id, embedding = EXCLUDED.embedding::vector,
+                metadata = EXCLUDED.metadata::jsonb, embedding_profile = EXCLUDED.embedding_profile,
+                modality = EXCLUDED.modality
+            WHERE entity_embeddings.embedding_profile IS NULL
+              AND EXCLUDED.embedding_profile IS NULL
         """)
         async with conn.cursor() as cur:
             await cur.executemany(query, params)
+            if cur.rowcount != len(params):
+                raise VectorSearchError("Embedding write conflict")
 
     async def store_embeddings_batch(
         self, records: list[tuple[EntityEmbedding, str]]

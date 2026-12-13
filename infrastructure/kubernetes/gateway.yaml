@@ -29,6 +29,9 @@ spec:
         image: ghcr.io/aeluin-technologies/galadril-gateway:latest
         imagePullPolicy: IfNotPresent
         env:
+        - name: GALADRIL_VAULT_KEYS
+          valueFrom:
+            secretKeyRef: {name: gateway-plugin-vault, key: GALADRIL_VAULT_KEYS, optional: true}
         - name: PENGOLO_CHATGPT_ENABLED
           value: "false"
         - name: OTEL_EXPORTER_OTLP_ENDPOINT

@@ -31,6 +31,7 @@ from galadril_mcp_service.providers.workspace_contracts import (
     Compilation,
     Identifier,
     JobRequest,
+    PluginSelection,
     Revision,
     TemplatePut,
     TemplateQuery,
@@ -204,6 +205,19 @@ def register(server: MCPServer[None], http: httpx.AsyncClient) -> None:
         """Search only indexed data the authenticated Galadril user may read."""
         return await invoke(
             "data:read", "search", {"question": question, "limit": limit}
+        )
+
+    @server.tool(annotations=annotations(True), meta=auth("data:read"))
+    async def plugin_references(selection: PluginSelection) -> CallToolResult:
+        """List currently model-authorized GOL references for the selected root."""
+        return await invoke(
+            "data:read",
+            "plugin_references",
+            {
+                "selection": _JSON_VALUE.validate_json(
+                    selection.model_dump_json()
+                )
+            },
         )
 
     @server.tool(annotations=annotations(True), meta=auth("documents:read"))

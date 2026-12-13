@@ -597,6 +597,18 @@ pub struct ExecutableCapabilityResolution {
     pub release_sha256: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListEmbeddingProfilesRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListEmbeddingProfilesResponse {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    pub profiles_json: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListExecutableCapabilitiesRequest {
     #[prost(string, tag = "1")]
     pub tenant_id: ::prost::alloc::string::String,
@@ -1197,6 +1209,32 @@ pub mod registry_client {
             self.inner.unary(req, path, codec).await
         }
 
+        /// Only Gateway can resolve the operator-approved spaces for a tenant.
+        pub async fn list_embedding_profiles(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListEmbeddingProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListEmbeddingProfilesResponse>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ListEmbeddingProfiles",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListEmbeddingProfiles",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
         /// The Gateway authorizes tenant inventory and passes its source
         /// credential.
         pub async fn list_executable_capabilities(
@@ -1655,6 +1693,14 @@ pub mod registry_server {
             &self,
             request: tonic::Request<super::GetRuntimePipelineRequest>,
         ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>;
+        /// Only Gateway can resolve the operator-approved spaces for a tenant.
+        async fn list_embedding_profiles(
+            &self,
+            request: tonic::Request<super::ListEmbeddingProfilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListEmbeddingProfilesResponse>,
+            tonic::Status,
+        >;
         /// The Gateway authorizes tenant inventory and passes its source
         /// credential.
         async fn list_executable_capabilities(
@@ -2490,6 +2536,62 @@ pub mod registry_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRuntimePipelineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ListEmbeddingProfiles" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListEmbeddingProfilesSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListEmbeddingProfilesRequest,
+                        > for ListEmbeddingProfilesSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ListEmbeddingProfilesResponse;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ListEmbeddingProfilesRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::list_embedding_profiles(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListEmbeddingProfilesSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

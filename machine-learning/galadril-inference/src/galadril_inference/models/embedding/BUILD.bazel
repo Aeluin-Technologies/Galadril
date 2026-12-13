@@ -42,7 +42,10 @@ py_library(
 
 py_library(
     name = "qwen_vl",
-    srcs = ["qwen_vl.py"],
+    srcs = [
+        "artifact.py",
+        "qwen_vl.py",
+    ],
     imports = ["../../.."],
     visibility = ["//visibility:public"],
     deps = [

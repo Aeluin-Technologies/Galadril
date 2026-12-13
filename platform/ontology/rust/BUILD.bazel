@@ -83,6 +83,15 @@ rust_test(
 
 rust_test(
     name = "syntax_unit_test",
+    compile_data = [
+        "tests/support/instance_archives.rs",
+        "tests/support/instances/fixture.rs",
+        "tests/support/instances/lifecycle.rs",
+        "tests/support/instances/mod.rs",
+        "tests/support/instances/validation.rs",
+        "tests/support/remote/range_flights.rs",
+        "tests/support/remote/s3_ranges.rs",
+    ],
     crate = ":ontology",
     crate_features = ["archive", "authorization", "export", "parser", "remote"],
 )

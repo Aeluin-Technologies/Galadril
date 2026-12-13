@@ -1,5 +1,21 @@
 load("@rules_python//python:defs.bzl", "py_test")
 
+exports_files(
+    ["fixtures/embedding_profile.json"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "test_embedding_profiles",
+    srcs = ["test_embedding_profiles.py"],
+    data = ["fixtures/embedding_profile.json"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
 py_test(
     name = "test_parser",
     srcs = ["test_parser.py"],

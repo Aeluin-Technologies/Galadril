@@ -7,6 +7,7 @@ import base64
 import binascii
 import hashlib
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from eru.documents import (
@@ -16,6 +17,8 @@ from eru.documents import (
     OpenInformationPipeline,
     Projection,
 )
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
+from galadril_plugin_sdk.instances import InstanceHit
 from opentelemetry import trace
 from pydantic_ai import Agent, NativeOutput
 from pydantic_ai.exceptions import ModelHTTPError
@@ -27,12 +30,21 @@ from galadril_scribe.gol_transport import (
     bounded_provider_model,
     is_fenced_scribe_request,
 )
+from galadril_scribe.instance_retrieval import (
+    InstanceView,
+    ProfiledModelContext,
+)
 from galadril_scribe.model_residency import ModelResidency
-from galadril_scribe.private_context import PrivateContextProcessor
-from galadril_scribe.retrieval import Fact, fuse_ranks, structural_chunks
+from galadril_scribe.retrieval import (
+    Fact,
+    Passage,
+    fuse_ranks,
+    structural_chunks,
+)
 from galadril_scribe.retrieval_contracts import (
     DocumentMime,
     EmbeddedTexts,
+    Embedder,
     EmbedTexts,
     ExtractedFacts,
     ExtractFacts,
@@ -48,6 +60,8 @@ from galadril_scribe.retrieval_contracts import (
     RecognizeFacts,
     TextUnit,
 )
+from galadril_scribe.retrieval_embeddings import graph_vectors
+from galadril_scribe.retrieval_models import run_owned_native
 
 _log = get_logger()
 _tracer = trace.get_tracer("galadril.scribe.documents")
@@ -55,10 +69,7 @@ _ENTITY_PROPOSAL_TIMEOUT = 5.0
 
 if TYPE_CHECKING:
     from galadril_scribe.official_hipporag import OfficialViewCache
-
-
-class Embedder(Protocol):
-    async def embed(self, request: EmbedTexts) -> EmbeddedTexts: ...
+    from galadril_scribe.private_context import PrivateContextProcessor
 
 
 class Reranker(Protocol):
@@ -114,7 +125,9 @@ class DocumentRuntime:
         relation_model: Model | None = None,
         model_residency: ModelResidency | None = None,
         private_context: PrivateContextProcessor | None = None,
+        private_memory: bool = False,
     ) -> None:
+        """Reserve optional legacy graph reuse for a single-owner in-process runtime."""
         self.embedder = embedder
         self.reranker = reranker
         self.recognition_model = recognition_model
@@ -137,9 +150,9 @@ class DocumentRuntime:
         self._gate = asyncio.Semaphore(1)
         self._extraction_gate = asyncio.Semaphore(2)
         self._entity_task: asyncio.Task[tuple[Entity, ...]] | None = None
-        self._memory_vectors: OrderedDict[
-            tuple[str, str], tuple[float, ...]
-        ] = OrderedDict()
+        self._memory_vectors: (
+            OrderedDict[tuple[str, str], tuple[float, ...]] | None
+        ) = OrderedDict() if private_memory else None
         self._memory_index: OfficialViewCache | None = None
 
     async def close(self) -> None:
@@ -147,53 +160,115 @@ class DocumentRuntime:
             if self._memory_index is not None:
                 await asyncio.to_thread(self._memory_index.close)
                 self._memory_index = None
-            self._memory_vectors.clear()
+            if self._memory_vectors is not None:
+                self._memory_vectors.clear()
             if self._models is not None:
                 await asyncio.to_thread(self._models.close)
 
-    async def _official_rank(
-        self, request: RankPassages, selected: Recognition
-    ) -> dict[str, float]:
+    async def _official_vectors(
+        self,
+        query_text: str,
+        passages: tuple[Passage, ...],
+        profile: EmbeddingProfile | None,
+    ) -> tuple[EmbeddedTexts, dict[str, tuple[float, ...]]]:
+        def embedding_inputs() -> dict[str, str]:
+            from galadril_scribe.official_hipporag import OfficialHippoRAG
+
+            return OfficialHippoRAG.embedding_inputs(passages)
+
         if self.embedder is None:
             raise ValueError("Official retrieval requires local embeddings")
+        inputs = await run_owned_native(embedding_inputs)
+        if profile is not None:
+            return await graph_vectors(
+                self.embedder, profile, query_text, inputs
+            )
+
+        cache = self._memory_vectors
+        if cache is None:
+            raise ValueError("Missing graph profile")
+        query = await self.embedder.embed(
+            EmbedTexts(texts=(query_text,), query=True)
+        )
+        if len(query.vectors) != 1:
+            raise ValueError("Invalid query embedding count")
+        vectors: dict[str, tuple[float, ...]] = {}
+        missing: dict[str, list[str]] = {}
+        for key, text in inputs.items():
+            cached = cache.get((query.profile_id, text))
+            if cached is None:
+                missing.setdefault(text, []).append(key)
+            else:
+                vectors[key] = cached
+                cache.move_to_end((query.profile_id, text))
+        texts = tuple(missing)
+        for start in range(0, len(texts), 32):
+            batch = texts[start : start + 32]
+            embedded = await self.embedder.embed(EmbedTexts(texts=batch))
+            if embedded.profile_id != query.profile_id or len(
+                embedded.vectors
+            ) != len(batch):
+                raise ValueError("Official retrieval embedding profile changed")
+            for text, vector in zip(batch, embedded.vectors, strict=True):
+                for key in missing[text]:
+                    vectors[key] = vector
+                cache[(query.profile_id, text)] = vector
+                while len(cache) > 1024:
+                    cache.popitem(last=False)
+        return query, vectors
+
+    async def rank_instances(
+        self,
+        query: str,
+        root_id: str,
+        load: Callable[[], Awaitable[ProfiledModelContext]],
+    ) -> tuple[InstanceHit, ...]:
+        """Recheck Gateway model authority before indexing and before disclosure.
+
+        The loader must invoke the same delegated model_context operation on
+        every call. Nothing enters the shared document vector or graph caches.
+        """
+        try:
+            async with asyncio.timeout(30), self._gate:
+                decision = ProfiledModelContext.model_validate(await load())
+                view = InstanceView.project(decision.context, root_id)
+                embedding, vectors = await self._official_vectors(
+                    query, view.passages, decision.embedding_profile
+                )
+                if (
+                    ProfiledModelContext.model_validate(await load())
+                    != decision
+                ):
+                    raise ValueError("Stale graph scope")
+                hits = await run_owned_native(
+                    lambda: view.retrieve(
+                        query,
+                        embedding,
+                        vectors,
+                        decision.embedding_profile.space_id,
+                    )
+                )
+                if (
+                    ProfiledModelContext.model_validate(await load())
+                    != decision
+                ):
+                    raise ValueError("Stale graph ranking")
+                return hits
+        except Exception:
+            raise ValueError("Instance ranking unavailable") from None
+
+    async def _official_rank(
+        self, request: RankPassages, selected: Recognition
+    ) -> tuple[dict[str, float], bool]:
         from galadril_scribe.official_hipporag import (
             EvidenceLink,
-            OfficialHippoRAG,
             OfficialViewCache,
         )
 
         async with self._gate:
-            query = await self.embedder.embed(
-                EmbedTexts(texts=(request.query,), query=True)
+            query, vectors = await self._official_vectors(
+                request.query, request.passages, request.embedding_profile
             )
-            if len(query.vectors) != 1:
-                raise ValueError("Invalid query embedding count")
-            inputs = OfficialHippoRAG.embedding_inputs(request.passages)
-            vectors: dict[str, tuple[float, ...]] = {}
-            missing: dict[str, list[str]] = {}
-            for key, text in inputs.items():
-                cached = self._memory_vectors.get((query.profile_id, text))
-                if cached is None:
-                    missing.setdefault(text, []).append(key)
-                else:
-                    vectors[key] = cached
-                    self._memory_vectors.move_to_end((query.profile_id, text))
-            texts = tuple(missing)
-            for start in range(0, len(texts), 32):
-                batch = texts[start : start + 32]
-                embedded = await self.embedder.embed(EmbedTexts(texts=batch))
-                if embedded.profile_id != query.profile_id or len(
-                    embedded.vectors
-                ) != len(batch):
-                    raise ValueError(
-                        "Official retrieval embedding profile changed"
-                    )
-                for text, vector in zip(batch, embedded.vectors, strict=True):
-                    for key in missing[text]:
-                        vectors[key] = vector
-                    self._memory_vectors[(query.profile_id, text)] = vector
-                    while len(self._memory_vectors) > 1024:
-                        self._memory_vectors.popitem(last=False)
             recognized = tuple(
                 request.facts[index].fact
                 for index in selected.indices
@@ -204,28 +279,32 @@ class DocumentRuntime:
                 for link in request.eskg_links
             )
 
-            def execute() -> dict[str, float]:
-                if self._memory_index is None:
-                    self._memory_index = OfficialViewCache()
-                return dict(
-                    self._memory_index.rank(
+            def execute() -> tuple[dict[str, float], bool]:
+                profile = request.embedding_profile
+                if profile is None:
+                    if self._memory_index is None:
+                        self._memory_index = OfficialViewCache()
+                    view = self._memory_index
+                else:
+                    view = OfficialViewCache()
+                try:
+                    scores = view.rank(
                         request.passages,
                         vectors,
-                        profile=query.profile_id,
+                        profile=profile.space_id
+                        if profile is not None
+                        else query.profile_id,
                         links=links,
                         query=request.query,
                         query_vector=query.vectors[0],
                         recognized=recognized,
                     )
-                )
+                    return dict(scores), view.used_graph
+                finally:
+                    if profile is not None:
+                        view.close()
 
-            worker = asyncio.create_task(asyncio.to_thread(execute))
-            try:
-                return await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                # A cancelled HTTP request must not release admission while its native worker still owns memory.
-                await worker
-                raise
+            return await run_owned_native(execute)
 
     async def parse(self, request: ParseDocument) -> ParsedDocument:
         with _tracer.start_as_current_span("documents.parse"):
@@ -302,10 +381,12 @@ class DocumentRuntime:
         async with asyncio.timeout(120):
             with _tracer.start_as_current_span("documents.embed"):
                 result = await self.embedder.embed(request)
-                if len(result.vectors) != len(request.texts):
-                    raise ValueError("Invalid embedding batch count")
+                result.verify(request)
+                if request.execution_id is not None:
+                    return result
                 if (
-                    not is_fenced_scribe_request()
+                    self._memory_vectors is not None
+                    and not is_fenced_scribe_request()
                     and not request.query
                     and not any(request.images)
                 ):
@@ -482,16 +563,15 @@ class DocumentRuntime:
                     selected = Recognition(indices=resolved.indices)
                     warnings.extend(resolved.warnings)
                 try:
-                    graph_recognized = bool(selected.indices)
-                    graph = await self._official_rank(request, selected)
-                    graph_recognized = (
-                        self._memory_index is not None
-                        and self._memory_index.used_graph
+                    graph, graph_recognized = await self._official_rank(
+                        request, selected
                     )
                     if not graph_recognized:
                         warnings.append("graph_dense_fallback")
                     engine_name = "hipporag2-official"
                 except Exception as error:
+                    if request.embedding_profile is not None:
+                        raise ValueError("Profiled graph unavailable") from None
                     engine_name = "dense-fallback"
                     warnings.append("official_graph_unavailable")
                     _log.warning(

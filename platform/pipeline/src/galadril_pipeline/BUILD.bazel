@@ -6,6 +6,7 @@ py_library(
         "__init__.py",
         "branching.py",
         "capabilities.py",
+        "embedding_profiles.py",
         "events.py",
         "telemetry_contract.py",
         "parser.py",

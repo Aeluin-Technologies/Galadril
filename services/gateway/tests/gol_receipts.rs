@@ -242,6 +242,7 @@ fn durable_lineage_is_bound_to_the_source_and_exact_publication() -> Result<()>
         source_marker: [53; 32],
         pipeline_id: "causal_demo".into(),
         pipeline_revision_id: "published_revision".into(),
+        producer_block: None,
         pins: Default::default(),
         handoff: Some(CommandHandoff {
             block_id: "causal".into(),
@@ -271,6 +272,22 @@ fn durable_lineage_is_bound_to_the_source_and_exact_publication() -> Result<()>
         "published_revision",
     )?;
     assert_eq!(lineage.lineage, Some(origin.clone()));
+    assert!(!origin.produced_by(
+        "causal_demo",
+        "published_revision",
+        "causal"
+    ));
+    let mut scoped = origin.clone();
+    scoped.handoff = None;
+    scoped.producer_block = Some("resolve".into());
+    assert!(scoped.produced_by(
+        "causal_demo",
+        "published_revision",
+        "resolve"
+    ));
+    assert!(!scoped.produced_by("other", "published_revision", "resolve"));
+    assert!(!scoped.produced_by("causal_demo", "new", "resolve"));
+    assert!(!scoped.produced_by("causal_demo", "published_revision", "other"));
     lineage.verify_command("causal", Uuid::from_u128(42))?;
     assert!(
         lineage
@@ -482,6 +499,7 @@ fn stage_checkpoint_binds_exact_result_and_preserves_every_dependency()
         source_marker: [1; 32],
         pipeline_id: "pipeline".into(),
         pipeline_revision_id: "rev1".into(),
+        producer_block: None,
         pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
             .into(),
         handoff: Some(command.clone()),
@@ -626,6 +644,7 @@ fn broker_input_digest_is_required_for_exact_input_verification() -> Result<()>
         source_marker: [1; 32],
         pipeline_id: pipeline.into(),
         pipeline_revision_id: revision.into(),
+        producer_block: None,
         pins: Default::default(),
         handoff: None,
     };
@@ -766,6 +785,7 @@ fn native_baseline_preserves_context_under_an_isolated_exact_binding()
         source_marker: [1; 32],
         pipeline_id: "pipeline".into(),
         pipeline_revision_id: "rev1".into(),
+        producer_block: None,
         pins: [("archive".into(), "abcdef0123456789abcdef0123456789".into())]
             .into(),
         handoff: Some(command.clone()),

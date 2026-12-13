@@ -486,3 +486,129 @@ def test_reserved_consent_actions_cannot_be_bound_to_fields(
     descriptor["actions"] = [action]
     with pytest.raises(ValidationError, match="Host consent"):
         FrontendDescriptor.model_validate(descriptor)
+
+
+def _business_context() -> dict[str, object]:
+    return {
+        "version": 1,
+        "ontology_id": "fixture.assets",
+        "roots": ["Asset"],
+        "relations": ["Assignment"],
+        "documents": True,
+        "max_nodes": 12,
+        "vault": [
+            {"slot": "token", "kind": "credential", "purposes": ["service_use"]}
+        ],
+    }
+
+
+def test_business_context_requires_a_packaged_ontology() -> None:
+    descriptor = {**_descriptor(), "business_context": _business_context()}
+    source = _manifest({_CAPABILITY: descriptor})
+    with pytest.raises(ValidationError, match="packaged ontology"):
+        PluginManifest.model_validate(source)
+    source["ontologies"] = [
+        {
+            "id": "fixture.assets",
+            "version": "1.0.0",
+            "name": "Assets",
+            "files": ["assets.gol"],
+        }
+    ]
+    manifest = PluginManifest.model_validate(source)
+    packaged = package_frontend(manifest, _CAPABILITY)
+    context = packaged.business_context
+    assert context is not None
+    (requirement,) = context.vault
+    assert requirement.retention_days == 30
+    wire = packaged.model_dump_json(exclude_none=True, exclude_defaults=True)
+    assert FrontendDescriptor.model_validate_json(wire) == packaged
+    assert "business_context" not in FrontendDescriptor.model_validate(
+        _descriptor()
+    ).model_dump_json(exclude_none=True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": True},
+        {"version": 2},
+        {"ontology_id": "a..b"},
+        {"roots": []},
+        {"roots": ["Foreign.Asset"]},
+        {"roots": ["Asset", "Asset"]},
+        {"relations": ["Asset"]},
+        {"relations": [f"Assignment{index}" for index in range(65)]},
+        {"documents": 1},
+        {"max_nodes": 0},
+        {"max_nodes": 65},
+        {"max_nodes": True},
+        {"workspace_id": "forged"},
+    ],
+)
+def test_business_context_is_closed_and_bounded(
+    change: dict[str, object],
+) -> None:
+    context = {**_business_context(), **change}
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(
+            {**_descriptor(), "business_context": context}
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"slot": "tenant_id"},
+        {"kind": "unknown"},
+        {"purposes": []},
+        {"purposes": ["arbitrary"]},
+        {"purposes": ["export", "export"]},
+        {"retention_days": 0},
+        {"retention_days": 366},
+        {"retention_days": True},
+        {"value": "forbidden"},
+    ],
+)
+def test_vault_accepts_requirements_only(change: dict[str, object]) -> None:
+    slot: dict[str, object] = {
+        "slot": "token",
+        "kind": "secret",
+        "purposes": ["create"],
+    }
+    context = {**_business_context(), "vault": [{**slot, **change}]}
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(
+            {**_descriptor(), "business_context": context}
+        )
+
+
+def test_vault_preserves_slot_identity_and_limits() -> None:
+    slots = [
+        {
+            "slot": f"token_{index}",
+            "kind": "credential",
+            "purposes": ["service_use"],
+        }
+        for index in range(33)
+    ]
+    for count in range(33):
+        context = {**_business_context(), "vault": slots[:count]}
+        descriptor = FrontendDescriptor.model_validate(
+            {**_descriptor(), "business_context": context}
+        )
+        wire = descriptor.model_dump_json(
+            exclude_none=True, exclude_defaults=True
+        )
+        assert FrontendDescriptor.model_validate_json(wire) == descriptor
+    for rejected in (slots, slots[:1] * 2):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(
+                {
+                    **_descriptor(),
+                    "business_context": {
+                        **_business_context(),
+                        "vault": rejected,
+                    },
+                }
+            )

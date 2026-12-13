@@ -7,10 +7,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::s3::Condition;
-use super::{Artifact, Generation, RemoteError, RemoteOptions, RemoteStore};
 #[cfg(feature = "parser")]
-use super::{PublicationProvenance, Window, within};
+use super::PublicationProvenance;
+use super::contract::Artifact;
+use super::s3::Condition;
+#[cfg(feature = "parser")]
+use super::store::{Window, within};
+use super::{Generation, RemoteError, RemoteOptions, RemoteStore};
 
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_BYTES: usize = 64 * 1024;

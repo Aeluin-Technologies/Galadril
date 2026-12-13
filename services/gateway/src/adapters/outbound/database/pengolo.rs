@@ -928,6 +928,13 @@ impl PengoloStore for PgPengoloStore {
         );
         let data =
             chat.data.as_object_mut().context("Invalid conversation")?;
+        ensure!(
+            data.get("pluginGeneration").is_none(),
+            "Plugin conversations cannot be replayed"
+        );
+        if input.plugin_context.is_some() {
+            data.insert("pluginGeneration".into(), json!(id));
+        }
         data.insert("activeGeneration".into(), json!(id));
         data.insert("generationContext".into(), json!({"graphContext":input.graph_context,"modelAlias":input.model_alias,"webSearch":input.web_search || input.web_query.is_some(),"agentIds":input.agent_ids}));
         let messages = data

@@ -164,3 +164,47 @@ fn inventory_and_expansion_budgets_are_enforced() -> Result<()> {
     assert!(PluginArchiveReceipt::inspect(&compressed).is_err());
     Ok(())
 }
+
+#[test]
+fn business_context_must_select_a_packaged_ontology() -> Result<()> {
+    let submission = |ontology_id: &str| {
+        let manifest = serde_json::json!({
+            "id": "fixture",
+            "version": "1.0.0",
+            "capabilities": [{
+                "id": "fixture.algorithm.sample", "kind": "algorithm",
+                "targets": ["pipeline"], "step_type": "algorithm",
+                "name": "Sample", "description": "Count assets",
+                "parameters_schema": {"type": "object"}
+            }],
+            "bindings": {"fixture.algorithm.sample": {
+                "pipeline": "galadril_plugins.fixture.Factory"
+            }},
+            "ontologies": [{
+                "id": "fixture.assets", "version": "1.0.0",
+                "name": "Assets", "files": ["assets.gol"]
+            }],
+            "frontend": {"fixture.algorithm.sample": {
+                "version": 1, "permission": "view", "actions": [],
+                "entries": [{"id":"inventory","kind":"page","title":"Inventory"}],
+                "business_context": {
+                    "version": 1, "ontology_id": ontology_id, "roots": ["Asset"],
+                    "documents": false, "max_nodes": 1
+                }
+            }}
+        });
+        archive(&[
+            ("plugin.json", &manifest.to_string(), 0o644),
+            (
+                "assets.gol",
+                r#"ontology fixture.assets version "1.0.0" { entity Asset { field title: String; } }"#,
+                0o644,
+            ),
+        ])
+    };
+    PluginArchiveReceipt::inspect(&submission("fixture.assets")?)?;
+    assert!(
+        PluginArchiveReceipt::inspect(&submission("other.assets")?).is_err()
+    );
+    Ok(())
+}

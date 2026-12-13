@@ -128,6 +128,26 @@ impl LibraryNotifications {
 }
 
 impl Database {
+    /// Enumerates only tenants with due private archive jobs. The inventory
+    /// policy cannot disclose scope, revision contents or publication pins.
+    pub(super) async fn archive_tenants(&self) -> Result<Vec<String>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT set_config('app.gol_archive_maintenance','on',true)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let tenants = sqlx::query_scalar(
+            "SELECT tenant_id FROM gol_instance_archive_schedule
+             WHERE due_at <= statement_timestamp()
+             GROUP BY tenant_id ORDER BY min(due_at), tenant_id LIMIT 32",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(tenants)
+    }
+
     /// Lists tenants by their oldest eligible indexing job.
     pub async fn document_index_tenants(&self) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await?;
@@ -193,6 +213,33 @@ impl Database {
         .await?;
         tx.commit().await?;
         Ok(tenants)
+    }
+
+    /// Reclaims ciphertext through expired locators only. The maintenance
+    /// context cannot read vault values.
+    ///
+    /// # Errors
+    /// Returns storage errors so the maintenance scheduler can retry.
+    pub(super) async fn expire_vault_entries(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('app.vault_maintenance', 'on', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "WITH expired AS (
+               SELECT tenant_id, scope_id, reference FROM plugin_vault_retention
+               WHERE expires_at <= extract(epoch FROM statement_timestamp())
+               ORDER BY expires_at LIMIT 100
+             )
+             DELETE FROM plugin_vault_retention USING expired
+             WHERE plugin_vault_retention.tenant_id = expired.tenant_id
+               AND plugin_vault_retention.scope_id = expired.scope_id
+               AND plugin_vault_retention.reference = expired.reference",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Keeps lifecycle serialization across durable commits and native grants.

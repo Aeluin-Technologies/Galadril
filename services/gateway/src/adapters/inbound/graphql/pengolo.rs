@@ -325,6 +325,7 @@ choice!(DocumentSearchMode, Hybrid => "hybrid", Lexical => "lexical", Semantic =
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSearchInput {
     pub query: String,
+    pub embedding_profile: Option<String>,
     pub project_id: Option<String>,
     pub file_ids: Option<Vec<String>>,
     pub mime_types: Option<Vec<String>>,
@@ -525,6 +526,17 @@ pub struct Upload {
     pub headers: Vec<UploadHeader>,
 }
 
+/// Selects an exact installation and root for an isolated model lookup.
+#[derive(Serialize, GraphQLInputObject)]
+#[graphql(name = "PengoloPluginContextInput")]
+pub struct PluginContextInput {
+    pub capability_id: String,
+    pub version: String,
+    pub revision: String,
+    pub workspace_id: String,
+    pub instance_id: String,
+}
+
 #[derive(Serialize, GraphQLInputObject)]
 #[serde(rename_all = "camelCase")]
 #[graphql(name = "PengoloSendInput")]
@@ -548,6 +560,8 @@ pub struct SendInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_ids: Option<Vec<String>>,
     pub graph_context: Option<GraphContextInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_context: Option<PluginContextInput>,
     pub web_query: Option<String>,
     #[graphql(default = Some(false))]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -797,6 +811,15 @@ mod tests {
                 .and_then(|input| input.execution_context)
         }
 
+        fn plugin_root(input: SendInput) -> Option<String> {
+            crate::domain::pengolo::SendInput::parse(
+                serde_json::to_value(input).ok()?,
+            )
+            .ok()?
+            .plugin_context
+            .map(|selection| selection.instance_id)
+        }
+
         fn send(input: SendInput) -> bool {
             serde_json::to_value(input).is_ok_and(|value| {
                 crate::domain::pengolo::SendInput::parse(value).is_ok_and(
@@ -856,6 +879,34 @@ mod tests {
                 serde_json::json!({"project": context})
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_context_coordinates_survive_graphql_coercion()
+    -> anyhow::Result<()> {
+        let schema = juniper::RootNode::new(
+            InputContractQuery,
+            juniper::EmptyMutation::<()>::new(),
+            juniper::EmptySubscription::<()>::new(),
+        );
+        let root = "12345678-1234-1234-1234-123456789abc";
+        let variables = serde_json::from_value(serde_json::json!({"input":{
+            "idempotencyKey":root, "prompt":"Associations", "modelAlias":"fixture", "temporary":true,
+            "pluginContext":{"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
+        }}))?;
+        let (result, errors) = juniper::execute_sync(
+            "query($input:PengoloSendInput!) { pluginRoot(input:$input) }",
+            None,
+            &schema,
+            &variables,
+            &(),
+        )?;
+        anyhow::ensure!(errors.is_empty(), "Plugin input unavailable");
+        assert_eq!(
+            serde_json::to_value(result)?,
+            serde_json::json!({"pluginRoot":root})
+        );
         Ok(())
     }
 

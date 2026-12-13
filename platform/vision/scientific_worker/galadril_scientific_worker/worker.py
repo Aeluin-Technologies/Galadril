@@ -22,7 +22,11 @@ from galadril_pipeline.config import (
 )
 from galadril_pipeline.events import Failure, PipelineCommand
 from galadril_pipeline.telemetry_contract import ErrorCode, VisionPhase
-from galadril_vision.adapters.builtin import BuiltinStepAdapter
+from galadril_vision.adapters.builtin import (
+    BuiltinStepAdapter,
+    builtin_validator,
+)
+from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
 from galadril_vision.adapters.memory import MemorySink
 from galadril_vision.application.errors import execution_failure
 from galadril_vision.application.execution import (
@@ -35,7 +39,6 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFence,
     ExecutionFenceLost,
 )
-from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
@@ -82,7 +85,7 @@ def _validate_builtin(step: PipelineStep) -> None:
         raise WorkerBindingError("Profile capability is unsupported")
     try:
         # The host catalog is packaged with the pipeline contracts.
-        Draft202012Validator(capability.parameters_schema).validate(
+        builtin_validator(capability.parameters_schema).validate(
             step.params.model_extra or {}
         )
     except (ValidationError, RecursionError):
@@ -178,6 +181,8 @@ class PublishedWorker:
             self._adapter = CausalStep(config)
         elif step.capability_id == "core.output.hipporag2":
             self._adapter = MemorySink(config)
+        elif step.model == EntityEmbeddingStep.MODEL:
+            self._adapter = EntityEmbeddingStep(config)
         elif step.type is StepType.ROUTE:
             try:
                 self._adapter = (
@@ -362,6 +367,7 @@ class PublishedWorker:
                 (
                     BuiltinStepAdapter,
                     CausalStep,
+                    EntityEmbeddingStep,
                     MemorySink,
                     SlmBranchClassifier,
                 ),

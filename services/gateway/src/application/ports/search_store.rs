@@ -3,6 +3,9 @@
 use anyhow::Result;
 use serde_json::Value;
 
+use crate::application::ports::embedding_profiles::EmbeddingProfile;
+use crate::domain::profiled_embedding::ProfiledEmbedding;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventRow {
     pub event_id: String,
@@ -18,12 +21,22 @@ pub struct EmbeddingRow {
     pub modality: String,
     pub created_at_ms: i64,
     pub metadata: Value,
-    /// Distance/similarity score (lower is closer using L2 distance).
+    pub profile_id: String,
+    /// Distance within this profile only. Lower is closer.
     pub score: f32,
 }
 
 #[async_trait::async_trait]
 pub trait SearchStore: Send + Sync {
+    /// Skip inference when the tenant has no searchable vector for this
+    /// modality.
+    async fn has_embeddings(
+        &self,
+        tenant: &str,
+        modality: Option<&str>,
+        profile: &EmbeddingProfile,
+    ) -> Result<bool>;
+
     /// Returns bounded candidates; callers must authorize every event before
     /// use.
     async fn evidence_page(
@@ -55,7 +68,7 @@ pub trait SearchStore: Send + Sync {
         &self,
         tenant_id: &str,
         modality: Option<&str>,
-        embedding: &[f32; 1024],
+        embedding: &ProfiledEmbedding,
         limit: usize,
         offset: u32,
     ) -> Result<Vec<EmbeddingRow>> {
@@ -78,7 +91,7 @@ pub trait SearchStore: Send + Sync {
         &self,
         tenant_id: &str,
         modality: Option<&str>,
-        embedding: &[f32; 1024],
+        embedding: &ProfiledEmbedding,
         k: usize,
     ) -> Result<Vec<EmbeddingRow>>;
 }

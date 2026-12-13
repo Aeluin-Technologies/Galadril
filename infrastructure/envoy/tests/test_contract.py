@@ -23,6 +23,7 @@ _STRINGS = TypeAdapter(list[str])
 _EXECUTABLE_CAPABILITY_RPCS = {
     f"/galadril.registry.v1.Registry/{method}"
     for method in (
+        "ListEmbeddingProfiles",
         "ListExecutableCapabilities",
         "ResolveExecutableCapability",
         "SetExecutableCapabilityActivation",
@@ -569,6 +570,12 @@ class TrustBoundaryTest(unittest.TestCase):
         )
 
     def test_native_routing_is_a_vision_only_private_operation(self) -> None:
+        self._assert_vision_operation("pipeline_routing", "/pipeline/route")
+
+    def test_entity_indexing_is_a_vision_only_private_operation(self) -> None:
+        self._assert_vision_operation("pipeline_embedding", "/pipeline/embed")
+
+    def _assert_vision_operation(self, name: str, path: str) -> None:
         config = load_yaml(ROOT / "scribe.yaml")
         internal = next(
             item
@@ -586,7 +593,7 @@ class TrustBoundaryTest(unittest.TestCase):
             if item["name"] == "envoy.filters.http.rbac"
         )
         policy = configuration_at(
-            rbac, "typed_config", "rules", "policies", "pipeline_routing"
+            rbac, "typed_config", "rules", "policies", name
         )
         self.assertEqual(
             configuration_at(policy, "principals"),
@@ -610,11 +617,7 @@ class TrustBoundaryTest(unittest.TestCase):
                                     "string_match": {"exact": "POST"},
                                 }
                             },
-                            {
-                                "url_path": {
-                                    "path": {"exact": "/pipeline/route"}
-                                }
-                            },
+                            {"url_path": {"path": {"exact": path}}},
                         ]
                     }
                 }
@@ -632,6 +635,30 @@ class TrustBoundaryTest(unittest.TestCase):
             configuration_at(listener, "address", "socket_address"),
             {"address": "127.0.0.1", "port_value": 8092},
         )
+        routes = mappings(
+            configuration_at(
+                listener,
+                "filter_chains",
+                0,
+                "filters",
+                0,
+                "typed_config",
+                "route_config",
+                "virtual_hosts",
+                0,
+                "routes",
+            )
+        )
+        self.assertIn(
+            {
+                "path": path,
+                "headers": [
+                    {"name": ":method", "string_match": {"exact": "POST"}}
+                ],
+            },
+            [route["match"] for route in routes],
+        )
+        self.assertNotIn(path, (ROOT / "gateway.yaml").read_text())
         policies = load_yaml_documents(ROOT.parent / "kubernetes/security.yaml")
         rules = [
             rule
@@ -639,7 +666,7 @@ class TrustBoundaryTest(unittest.TestCase):
             if item["kind"] == "AuthorizationPolicy"
             for rule in mappings(mapping(item["spec"]).get("rules", []))
             if any(
-                "/pipeline/route"
+                path
                 in _STRINGS.validate_python(
                     mapping(target.get("operation", {})).get("paths", []),
                     strict=True,
@@ -664,7 +691,7 @@ class TrustBoundaryTest(unittest.TestCase):
                 {
                     "operation": {
                         "methods": ["POST"],
-                        "paths": ["/pipeline/route"],
+                        "paths": [path],
                         "ports": ["8091"],
                     }
                 }
@@ -724,6 +751,55 @@ class TrustBoundaryTest(unittest.TestCase):
         self.assertIn("path: /generations", scribe)
         self.assertIn("spiffe://galadril/gateway", scribe)
         self.assertIn("^/generations/[a-f0-9]{32}/(?:cancel|answers)$", scribe)
+
+    def test_vault_keeps_owner_jwt_and_browser_origin(self) -> None:
+        for name in ("local", "gateway"):
+            public = next(
+                item
+                for item in mappings(
+                    configuration_at(
+                        load_yaml(ROOT / f"{name}.yaml"),
+                        "static_resources",
+                        "listeners",
+                    )
+                )
+                if item["name"] == "public"
+            )
+            manager = configuration_at(
+                public, "filter_chains", 0, "filters", 0, "typed_config"
+            )
+            routes = mappings(
+                configuration_at(
+                    manager, "route_config", "virtual_hosts", 0, "routes"
+                )
+            )
+            vault = [
+                route
+                for route in routes
+                if mapping(route["match"]).get("path") == "/plugin-vault/v1"
+            ]
+            self.assertEqual(len(vault), 1)
+            self.assertEqual(
+                configuration_at(
+                    vault[0], "match", "headers", 0, "string_match", "exact"
+                ),
+                "POST",
+            )
+            self.assertEqual(
+                configuration_at(vault[0], "route", "cluster"), "application"
+            )
+            self.assertIn("envoy.filters.http.jwt_authn", json.dumps(manager))
+        ingress = (ROOT.parent / "kubernetes/ingress.yaml").read_text()
+        self.assertIn(
+            'path == "/plugin-vault/v1" or headers:get(":method") == "PUT"',
+            ingress,
+        )
+        local = (ROOT / "local.yaml").read_text()
+        self.assertIn('or path:match("^/plugin%-vault/v1") then', local)
+        self.assertIn(
+            "match: {path: /plugin-vault/v1}\n                requires: {provider_name: identity}",
+            local,
+        )
 
     def test_pengolo_browser_files_are_authenticated_on_every_public_route(
         self,

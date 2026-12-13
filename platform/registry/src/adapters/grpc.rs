@@ -26,6 +26,7 @@ use crate::domain::activation::{
     CapabilityResolution, CapabilityState, PipelineReleaseRetired,
 };
 use crate::domain::capabilities::{ExecutableBinding, ReleaseKind};
+use crate::domain::embedding::{EmbeddingCatalog, EmbeddingProfile};
 use crate::domain::gol::{GolDiagnostic, GolFile};
 use crate::domain::state::GolBindingRecord;
 use crate::proto;
@@ -73,6 +74,41 @@ fn encode_gateway_key(key: &[u8]) -> Result<String> {
 }
 
 impl RegistryClient {
+    /// Resolves live tenant profiles and verifies all fingerprints on receipt.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid identities, RPC failure, a crossed tenant, invalid
+    /// encoders, oversized selections and duplicate space identities.
+    pub async fn embedding_profiles(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        ensure!(
+            crate::domain::identity::valid_tenant(tenant),
+            "Invalid embedding tenant"
+        );
+        let response = self
+            .clone()
+            .list_embedding_profiles(proto::ListEmbeddingProfilesRequest {
+                tenant_id: tenant.to_owned(),
+            })
+            .await
+            .context("Registry embedding profiles unavailable")?
+            .into_inner();
+        ensure!(response.tenant_id == tenant, "Unexpected profile tenant");
+        let profiles = response
+            .profiles_json
+            .into_iter()
+            .map(|bytes| serde_json::from_slice::<EmbeddingProfile>(&bytes))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                anyhow::anyhow!("Invalid Registry profile response")
+            })?;
+        EmbeddingCatalog::validate_selection(&profiles)?;
+        Ok(profiles)
+    }
+
     /// Discovers initialized tenants without accepting event-supplied
     /// identities.
     ///
@@ -482,6 +518,29 @@ where
             head_revision_id: request.revision_id,
             record,
         })?))
+    }
+
+    async fn list_embedding_profiles(
+        &self,
+        request: Request<proto::ListEmbeddingProfilesRequest>,
+    ) -> Result<Response<proto::ListEmbeddingProfilesResponse>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let profiles = self
+            .registry
+            .embedding_profiles(&request.tenant_id)
+            .await
+            .map_err(domain_status)?;
+        let profiles_json = profiles
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                Status::internal("Embedding profile encoding failed")
+            })?;
+        Ok(Response::new(proto::ListEmbeddingProfilesResponse {
+            tenant_id: request.tenant_id,
+            profiles_json,
+        }))
     }
 
     async fn list_executable_capabilities(

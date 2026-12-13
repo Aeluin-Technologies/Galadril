@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from galadril_ontology import GolDenied, GolEffect, make_gol_state_effect
+from galadril_pipeline.embedding_profiles import EmbeddingProfile
 from galadril_vision.common.config import PostgresConnectorConfig
 from galadril_vision.common.exceptions import VectorSearchError
 from galadril_vision.common.types import EntityEmbedding
@@ -27,6 +29,40 @@ from galadril_vision.identity.contracts import ResolutionDecision
 from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from pydantic import JsonValue, TypeAdapter
+
+
+def _space() -> EmbeddingProfile:
+    return EmbeddingProfile.model_validate_json(
+        Path(
+            "platform/pipeline/tests/fixtures/embedding_profile.json"
+        ).read_bytes()
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "embedding_profile",
+        "embedding_execution_id",
+        "embedding_artifact_sha256",
+        "profile_id",
+    ],
+)
+def test_untrusted_metadata_cannot_supply_a_space(key: str) -> None:
+    record = EntityEmbedding(
+        tenant_id="tenant-a",
+        modality="text",
+        vector=[1.0],
+        metadata={key: "a" * 64},
+    )
+    with patch(
+        "galadril_vision.common.eskg.scoped_instance_id",
+        return_value="test-row",
+    ):
+        with pytest.raises(VectorSearchError, match="Conflicting"):
+            VectorStore.embedding_write_effect(
+                record, "person", "example::Embedding"
+            )
 
 
 @pytest.mark.anyio
@@ -705,7 +741,13 @@ async def test_similarity_rejects_invalid_vectors_before_connection(
     store = VectorStore(mock_postgres_client.client, postgres_config)
 
     with pytest.raises(VectorSearchError, match=message):
-        await store.find_similar(embedding, None, "tenant-a")
+        await store.find_similar(
+            embedding,
+            None,
+            "tenant-a",
+            profile=_space(),
+            query_encoder=_space().query,
+        )
 
     mock_postgres_client.tenant_connection.assert_not_called()
 
@@ -724,9 +766,34 @@ async def test_similarity_limits_result_budget_before_tenant_connection(
 
     with pytest.raises(VectorSearchError, match="Invalid vector search limit"):
         await store.find_similar(
-            [0.1, 0.2, 0.3, 0.4], modality, "tenant-a", top_k=257
+            [0.1, 0.2, 0.3, 0.4],
+            modality,
+            "tenant-a",
+            top_k=257,
+            profile=_space(),
+            query_encoder=_space().query,
         )
 
+    mock_postgres_client.tenant_connection.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_query_cannot_use_index_encoder(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = VectorStore(
+        mock_postgres_client.client,
+        postgres_config.model_copy(update={"vector_dimensions": 1024}),
+    )
+    with pytest.raises(VectorSearchError, match="Incompatible"):
+        await store.find_similar(
+            [1.0] + [0.0] * 1023,
+            None,
+            "tenant-a",
+            profile=_space(),
+            query_encoder=_space().index,
+        )
     mock_postgres_client.tenant_connection.assert_not_called()
 
 
@@ -737,13 +804,22 @@ async def test_vector_codec_registers_once_across_connection_leases(
     mock_postgres_client: _ClientMock,
     postgres_config: PostgresConnectorConfig,
 ) -> None:
-    store = VectorStore(mock_postgres_client.client, postgres_config)
+    store = VectorStore(
+        mock_postgres_client.client,
+        postgres_config.model_copy(update={"vector_dimensions": 1024}),
+    )
     cursor = MagicMock(execute=AsyncMock(), fetchall=AsyncMock(return_value=[]))
     conn, _ = _connection_mock(cursor=cursor, registered=False)
     mock_postgres_client.tenant_connection.return_value = nullcontext(conn)
 
     for _ in range(2):
-        await store.find_similar([0.1, 0.2, 0.3, 0.4], None, "tenant-a")
+        await store.find_similar(
+            [1.0] + [0.0] * 1023,
+            None,
+            "tenant-a",
+            profile=_space(),
+            query_encoder=_space().query,
+        )
 
     register.assert_awaited_once_with(conn)
 
@@ -763,7 +839,10 @@ async def test_find_similar_applies_the_tenant_transaction_timeout(
     limit: int,
 ) -> None:
     config = postgres_config.model_copy(
-        update={"vector_search_timeout_ms": timeout_ms}
+        update={
+            "vector_search_timeout_ms": timeout_ms,
+            "vector_dimensions": 1024,
+        }
     )
     store = VectorStore(mock_postgres_client.client, config)
     execute = AsyncMock()
@@ -776,7 +855,9 @@ async def test_find_similar_applies_the_tenant_transaction_timeout(
     mock_postgres_client.tenant_connection.return_value = nullcontext(conn)
 
     results = await store.find_similar(
-        embedding=[0.1, 0.2, 0.3, 0.4],
+        embedding=[1.0] + [0.0] * 1023,
+        profile=_space(),
+        query_encoder=_space().query,
         modality=modality,
         tenant_id="tenant-a",
         top_k=top_k,
@@ -789,8 +870,23 @@ async def test_find_similar_applies_the_tenant_transaction_timeout(
         (statement_timeout,),
     )
     arguments: tuple[object, ...] = execute.await_args_list[-1].args
-    _, parameters = arguments
+    query, parameters = arguments
+    assert isinstance(query, sql.Composable)
+    text = query.as_string(None)
+    assert "compatible AS MATERIALIZED" in text
+    assert "embedding_profile = %s" in text
+    assert (
+        "embedding_execution_id" in text and "embedding_artifact_sha256" in text
+    )
     assert isinstance(parameters, tuple)
+    assert parameters[:6] == (
+        "tenant-a",
+        _space().space_id,
+        _space().index.execution_id,
+        _space().index.artifact_sha256,
+        _space().index.model,
+        _space().index.revision,
+    )
     assert parameters[-1] == limit
     mock_postgres_client.tenant_connection.assert_called_once_with("tenant-a")
 
@@ -837,9 +933,11 @@ async def test_has_embeddings_conditions(
     conn, _ = _connection_mock(cursor=cursor)
     mock_postgres_client.tenant_connection.return_value = nullcontext(conn)
 
-    assert await store.has_embeddings(tenant_id="tenant-a", modality=None)
+    assert await store.has_embeddings(
+        tenant_id="tenant-a", modality=None, profile=_space()
+    )
     assert not await store.has_embeddings(
-        tenant_id="tenant-a", modality="image"
+        tenant_id="tenant-a", modality="image", profile=_space()
     )
 
 
@@ -850,7 +948,7 @@ async def test_store_embeddings_batch_processing(
     """Write all authorized embeddings with a single batched cursor call."""
     store = VectorStore(mock_postgres_client.client, postgres_config)
     write = AsyncMock()
-    conn, _ = _connection_mock(cursor=MagicMock(executemany=write))
+    conn, _ = _connection_mock(cursor=MagicMock(executemany=write, rowcount=2))
     mock_postgres_client.tenant_connection.return_value = nullcontext(conn)
 
     await store.store_embeddings_batch([])
@@ -904,7 +1002,9 @@ async def test_batch_keeps_one_permit_through_the_tenant_transaction(
 
     async def write(
         _statement: object,
-        rows: list[tuple[str, str, str, list[float], str, str, datetime]],
+        rows: list[
+            tuple[str, str, str, list[float], str, str, datetime, str | None]
+        ],
     ) -> None:
         assert active
         (row,) = rows
@@ -914,7 +1014,9 @@ async def test_batch_keeps_one_permit_through_the_tenant_transaction(
             raise RuntimeError("fixture insert failed")
 
     execute = AsyncMock(side_effect=write)
-    conn, _ = _connection_mock(cursor=MagicMock(executemany=execute))
+    conn, _ = _connection_mock(
+        cursor=MagicMock(executemany=execute, rowcount=1)
+    )
 
     @asynccontextmanager
     async def lease() -> AsyncGenerator[AsyncConnection[TupleRow]]:
@@ -990,7 +1092,9 @@ async def test_explicit_embedding_publishes_the_admitted_row_and_proposal(
 
     async def write(
         _statement: object,
-        rows: list[tuple[str, str, str, list[float], str, str, datetime]],
+        rows: list[
+            tuple[str, str, str, list[float], str, str, datetime, str | None]
+        ],
     ) -> None:
         (row,) = rows
         assert row[:5] == (
@@ -1003,10 +1107,13 @@ async def test_explicit_embedding_publishes_the_admitted_row_and_proposal(
         metadata = TypeAdapter(dict[str, JsonValue]).validate_json(row[5])
         assert metadata["gol_value"] == proposals[0]
         assert metadata["gol_receipt"] == "signed-receipt"
+        assert row[7] is None
         assert row[6] == datetime(2026, 3, 29, 12, tzinfo=UTC)
 
     execute = AsyncMock(side_effect=write)
-    conn, _ = _connection_mock(cursor=MagicMock(executemany=execute))
+    conn, _ = _connection_mock(
+        cursor=MagicMock(executemany=execute, rowcount=1)
+    )
     with (
         patch(
             "galadril_vision.common.eskg.scoped_instance_id",
@@ -1026,6 +1133,30 @@ async def test_explicit_embedding_publishes_the_admitted_row_and_proposal(
 
     execute.assert_awaited_once()
     mock_postgres_client.tenant_connection.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_legacy_write_cannot_replace_profiled_row(
+    mock_postgres_client: _ClientMock,
+    postgres_config: PostgresConnectorConfig,
+) -> None:
+    store = VectorStore(mock_postgres_client.client, postgres_config)
+    conn, _ = _connection_mock(
+        cursor=MagicMock(executemany=AsyncMock(), rowcount=0)
+    )
+    with pytest.raises(VectorSearchError, match="conflict"):
+        await store.store_embeddings_batch_on_connection(
+            conn,
+            [
+                (
+                    EntityEmbedding(
+                        tenant_id="tenant-a", vector=[1.0, 0.0, 0.0, 0.0]
+                    ),
+                    "entity",
+                )
+            ],
+            "tenant-a",
+        )
 
 
 @pytest.mark.anyio
@@ -1151,7 +1282,7 @@ async def test_vector_sql_is_inside_the_live_effect_scope(
     ):
         assert await VectorStore(
             mock_postgres_client.client, postgres_config
-        ).has_embeddings(tenant_id="tenant-a", modality=None)
+        ).has_embeddings(tenant_id="tenant-a", modality=None, profile=_space())
     assert not held
 
 

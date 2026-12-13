@@ -84,10 +84,10 @@ py_library(
 py_library(
     name = "proposal_worker_lib",
     srcs = ["proposal_worker.py"],
-    visibility = ["//plugins/tests:__pkg__"],
+    visibility = ["//plugins/tests:__pkg__", "//tests/e2e/fixtures/prism:__pkg__"],
     deps = [
-        ":proposal_image_lib",
         "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_runtime",
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "@pip//pydantic",
     ],
@@ -99,7 +99,7 @@ native_py_binary(
     main = "proposal_worker.py",
     precompile = "disabled",
     visibility = ["//visibility:public"],
-    deps = [":proposal_worker_lib"],
+    deps = [":proposal_image_lib", ":proposal_worker_lib"],
 )
 
 # Proposal isolation excludes the service, MCP adapters and account dependencies.

@@ -25,6 +25,41 @@ pub struct WorkspaceIdentity {
     pub lifetime: Duration,
 }
 
+fn reference_selection(
+    input: &Value,
+) -> Result<crate::domain::pengolo::PluginSelection> {
+    let invalid = || anyhow::anyhow!("Invalid plugin reference request");
+    let request = input.as_object().ok_or_else(invalid)?;
+    ensure!(
+        request.len() == 2 &&
+            request.get("operation").and_then(Value::as_str) ==
+                Some("plugin_references"),
+        "Invalid plugin reference envelope"
+    );
+    let fields = request
+        .get("selection")
+        .and_then(Value::as_object)
+        .filter(|fields| fields.len() == 5)
+        .ok_or_else(invalid)?;
+    let field = |key: &str, limit: usize| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| (1..=limit).contains(&value.len()))
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    };
+    let selection = crate::domain::pengolo::PluginSelection {
+        capability_id: field("capability_id", 128)?,
+        version: field("version", 64)?,
+        revision: field("revision", 36)?,
+        workspace_id: field("workspace_id", 36)?,
+        instance_id: field("instance_id", 36)?,
+    };
+    selection.validate()?;
+    Ok(selection)
+}
+
 impl ChatTools {
     pub(super) async fn authorize_conversation_mcp(
         &self,
@@ -231,6 +266,16 @@ impl ChatTools {
             user: &identity.user,
             context: &identity.context,
         };
+        if input.request.get("operation").and_then(Value::as_str) ==
+            Some("plugin_references")
+        {
+            ensure!(input.project_id.is_none(), "Project override denied");
+            let selection = reference_selection(&input.request)?;
+            return self
+                .pengolo_service()?
+                .plugin_references(&actor, &selection)
+                .await;
+        }
         if input.request.get("operation").and_then(Value::as_str) ==
             Some("request_document_signature")
         {
@@ -509,4 +554,36 @@ fn workspace_public_origin() -> Result<String> {
         "Invalid MCP public origin"
     );
     Ok(origin)
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_complete_scoped_selection_is_accepted() -> Result<()> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let selection = json!({"capability_id":"test.records","version":"1.0.0",
+            "revision":id,"workspace_id":id,"instance_id":id});
+        let mut input =
+            json!({"operation":"plugin_references","selection":selection});
+        assert!(reference_selection(&input).is_ok());
+        for key in
+            ["revision", "instance_id", "workspace_id", "tenant", "owner"]
+        {
+            let mut invalid = input.clone();
+            invalid
+                .get_mut("selection")
+                .and_then(Value::as_object_mut)
+                .context("Missing selection in test request")?
+                .insert(key.to_owned(), json!("invalid"));
+            assert!(reference_selection(&invalid).is_err());
+        }
+        input
+            .as_object_mut()
+            .context("Expected a test request object")?
+            .insert("project_id".to_owned(), json!(id));
+        assert!(reference_selection(&input).is_err());
+        Ok(())
+    }
 }

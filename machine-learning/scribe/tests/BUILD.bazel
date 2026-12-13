@@ -1,6 +1,6 @@
 # gazelle:ignore
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_test(
     name = "generation_lifecycle_test",
@@ -50,6 +50,28 @@ py_test(
     main = "test_legal_mcp_unavailable.py",
     legacy_create_init = False,
     deps = ["//machine-learning/scribe/python/galadril_scribe", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
+)
+
+py_library(
+    name = "graph_fixture",
+    testonly = True,
+    srcs = ["graph_fixture.py"],
+    imports = ["."],
+    deps = ["//platform/pipeline/src/galadril_pipeline"],
+)
+
+py_test(
+    name = "plugin_context_tool_test",
+    srcs = ["test_plugin_context_tool.py"],
+    main = "test_plugin_context_tool.py",
+    legacy_create_init = False,
+    deps = [
+        ":graph_fixture",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
 )
 
 py_test(
@@ -432,6 +454,36 @@ py_test(
         "//tests/e2e/fixtures:unprivileged_supervisor",
         "@pip//anyio",  # keep: pytest loads the plugin
         "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "instance_retrieval_test",
+    srcs = ["test_instance_retrieval.py"],
+    main = "test_instance_retrieval.py",
+    env = {"MPL_IGNORE_SYSTEM_FONTS": "1"},
+    legacy_create_init = False,
+    deps = [
+        ":graph_fixture",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "profiled_embeddings_test",
+    srcs = ["test_profiled_embeddings.py"],
+    main = "test_profiled_embeddings.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//fastapi",
+        "@pip//httpx",
         "@pip//pytest",
     ],
 )

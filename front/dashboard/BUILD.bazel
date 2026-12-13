@@ -33,7 +33,7 @@ js_test(
 js_test(
     name = "extension_ui_test",
     copy_data_to_bin = False,
-    data = ["app/utils/extension-ui.ts", "app/utils/extension-consent.ts", "shared/records.ts", "package.json"],
+    data = ["app/utils/extension-ui.ts", "app/utils/plugin-instances.ts", "app/utils/extension-consent.ts", "shared/records.ts", "package.json"],
     entry_point = "tests/extension-ui.test.ts",
 )
 

@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import httpx
 import orjson
@@ -34,7 +34,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    FiniteFloat,
     JsonValue,
     TypeAdapter,
 )
@@ -80,17 +79,7 @@ class Extracted(Contract):
     warnings: tuple[str, ...] = Field(default=(), max_length=8)
 
 
-class Embedded(Contract):
-    profile_id: _ID
-    vectors: tuple[
-        Annotated[
-            tuple[FiniteFloat, ...], Field(min_length=1, max_length=4096)
-        ],
-        ...,
-    ] = Field(min_length=1, max_length=32)
-
-
-type _PassageFeatures = tuple[str, tuple[Fact, ...], str, tuple[float, ...]]
+type _PassageFeatures = tuple[str, tuple[Fact, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +146,7 @@ class _Transfer:
     effects: tuple[GolEffect, ...]
 
 
-class MemorySink:
+class ScribeTransport:
     """Keeps Scribe connections actor-local and releases idle connection pools."""
 
     __slots__ = (
@@ -166,7 +155,6 @@ class MemorySink:
         "_http_users",
         "_idle_http_close",
         "_owned_http",
-        "_state",
     )
 
     def __init__(
@@ -183,7 +171,6 @@ class MemorySink:
         self._owned_http: httpx.AsyncClient | None = None
         self._http_users = 0
         self._idle_http_close: asyncio.Task[None] | None = None
-        self._state = PostgresRuntimeState()
 
     @asynccontextmanager
     async def _inference_client(self) -> AsyncGenerator[httpx.AsyncClient]:
@@ -231,30 +218,24 @@ class MemorySink:
             self._idle_http_close = None
 
     async def close(self) -> None:
-        """Close the connections owned by a drained memory worker."""
-        async with AsyncExitStack() as stack:
-            if (stores := self._state.stores) is not None:
-                stack.push_async_callback(stores.client.close)
-            if (closing := self._idle_http_close) is not None:
-                if self._owned_http is not None:
-                    closing.cancel()
-                    await asyncio.gather(closing, return_exceptions=True)
-                else:
-                    await asyncio.shield(closing)
-                self._idle_http_close = None
-            if (http := self._owned_http) is not None:
-                await http.aclose()
-                self._owned_http = None
-        self._state.stores = None
+        """Close the connections owned by a drained Scribe client."""
+        if (closing := self._idle_http_close) is not None:
+            if self._owned_http is not None:
+                closing.cancel()
+                await asyncio.gather(closing, return_exceptions=True)
+            else:
+                await asyncio.shield(closing)
+            self._idle_http_close = None
+        if (http := self._owned_http) is not None:
+            await http.aclose()
+            self._owned_http = None
 
-    async def _operation(
+    async def _extract(
         self,
         http: httpx.AsyncClient,
-        operation: str,
         payload: dict[str, JsonValue],
         transfer: _Transfer | None,
     ) -> bytes:
-        endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
         async with AsyncExitStack() as scope:
             headers = None
             remote = None
@@ -273,15 +254,32 @@ class MemorySink:
                 )
                 headers = remote.request_headers(deadline)
 
-            response = await scope.enter_async_context(
-                http.stream(
-                    "POST",
-                    f"{endpoint}/documents/{operation}",
-                    json=payload,
-                    headers=headers,
-                )
+            return await self._request(
+                http,
+                "/documents/extract",
+                payload,
+                headers,
+                remote,
             )
-            if transfer is not None and response.status_code == 408:
+
+    async def _request(
+        self,
+        http: httpx.AsyncClient,
+        path: Literal["/pipeline/embed", "/documents/extract"],
+        payload: dict[str, JsonValue],
+        headers: dict[str, str] | None,
+        remote: RemoteEffect | None,
+    ) -> bytes:
+        """Bound response size and verify completion while retaining any permit."""
+        endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
+        async with http.stream(
+            "POST",
+            f"{endpoint}{path}",
+            json=payload,
+            headers=headers,
+            follow_redirects=False,
+        ) as response:
+            if remote is not None and response.status_code == 408:
                 raise TimeoutError("Scribe evidence transfer expired")
             response.raise_for_status()
             body = bytearray()
@@ -296,6 +294,27 @@ class MemorySink:
                     response.headers.get_list(EFFECT_COMPLETE_HEADER)
                 )
             return bytes(body)
+
+
+class MemorySink(ScribeTransport):
+    """Commit derived memory and its durable receipt in one transaction."""
+
+    __slots__ = ("_state",)
+
+    def __init__(
+        self, config: VisionConfig, *, http: httpx.AsyncClient | None = None
+    ) -> None:
+        super().__init__(config, http=http)
+        self._state = PostgresRuntimeState()
+
+    async def close(self) -> None:
+        """Drain both the scientific transport and tenant pool."""
+        try:
+            await super().close()
+        finally:
+            if (stores := self._state.stores) is not None:
+                await stores.client.close()
+                self._state.stores = None
 
     async def execute(
         self,
@@ -359,9 +378,8 @@ class MemorySink:
             for start in range(0, len(units), 8):
                 batch = units[start : start + 8]
                 extracted = Extracted.model_validate_json(
-                    await self._operation(
+                    await self._extract(
                         http,
-                        "extract",
                         {
                             "passages": cast(list[JsonValue], batch),
                             "ontology": projection,
@@ -377,22 +395,8 @@ class MemorySink:
                 }:
                     raise ValueError("Evidence inference source mismatch")
 
-                embedded = Embedded.model_validate_json(
-                    await self._operation(
-                        http,
-                        "embed",
-                        {"texts": [unit["text"] for unit in batch]},
-                        transfer,
-                    )
-                )
-                if len(embedded.vectors) != len(batch):
-                    raise ValueError("Evidence inference source mismatch")
-
                 features.extend(
-                    (unit["id"], facts[unit["id"]], embedded.profile_id, vector)
-                    for unit, vector in zip(
-                        batch, embedded.vectors, strict=True
-                    )
+                    (unit["id"], facts[unit["id"]]) for unit in batch
                 )
         return features
 
@@ -462,7 +466,7 @@ class MemorySink:
                     for fact in facts
                 ],
             }
-            for _, facts, _, _ in features
+            for _, facts in features
         )
         writes = tuple(
             GolEffect(
@@ -473,7 +477,7 @@ class MemorySink:
                 proposal=value,
                 instanceId=unit_ids[unit_id],
             )
-            for (unit_id, _, _, _), value in zip(features, values, strict=True)
+            for (unit_id, _), value in zip(features, values, strict=True)
         )
         async with AsyncExitStack() as scope:
             effect_deadline = None
@@ -488,7 +492,7 @@ class MemorySink:
                 protected_gol_effects(writes, tenant_id=command.tenant_id)
             )
             unit_proofs: dict[str, dict[str, JsonValue]] = {}
-            for (unit_id, _, _, _), value, receipt in zip(
+            for (unit_id, _), value, receipt in zip(
                 features, values, receipts, strict=True
             ):
                 if not receipt:
@@ -525,14 +529,10 @@ class MemorySink:
                         {**metadata, **unit_proofs[unit["id"]]}
                     ).decode(),
                     orjson.dumps(value["facts"]).decode(),
-                    profile,
-                    list(vector),
                     pipeline,
                     revision,
                 )
-                for unit, (_, _, profile, vector), value in zip(
-                    units, features, values, strict=True
-                )
+                for unit, value in zip(units, values, strict=True)
             ]
             client, _, _ = await get_pg_stores(
                 self._config.postgres, self._state
@@ -551,11 +551,11 @@ class MemorySink:
                 async with connection.cursor() as cursor:
                     await cursor.executemany(
                         """
-                        INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,profile_id,embedding,pipeline_id,revision_id)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s)
+                        INSERT INTO pipeline_evidence(tenant_id,source_id,unit_id,event_id,event_time,checksum,text,metadata,facts,pipeline_id,revision_id)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s)
                         ON CONFLICT(tenant_id,source_id,unit_id) DO UPDATE SET
                           checksum=EXCLUDED.checksum,text=EXCLUDED.text,metadata=EXCLUDED.metadata,
-                          facts=EXCLUDED.facts,profile_id=EXCLUDED.profile_id,embedding=EXCLUDED.embedding,
+                          facts=EXCLUDED.facts,profile_id=NULL,embedding=NULL,
                           pipeline_id=EXCLUDED.pipeline_id,revision_id=EXCLUDED.revision_id,updated_at=now()
                     """,
                         rows,

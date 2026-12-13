@@ -12,7 +12,13 @@ if TYPE_CHECKING:
     from galadril_scribe.dependencies import Dependencies
 
 _CONTROL = frozenset(
-    {"agent_state", "conversation_memory", "mcp_delegate", "mcp_authorize"}
+    {
+        "agent_state",
+        "conversation_memory",
+        "mcp_delegate",
+        "mcp_authorize",
+        "plugin_context",
+    }
 )
 
 

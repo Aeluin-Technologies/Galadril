@@ -15,6 +15,7 @@ workspace's existing `semver` and `tracing` dependencies.
 | `external_type` | `ExternalTypeId`, `ExternalTypeRegistry`, `ExternalTypeDescriptor`, `ExternalSchema`, `TypeCapability`, `AdapterContract` |
 | `expression` | `Reference`, `FieldRef`, `Expression`, `TypedExpression`, `Predicate`, `Invariant`, `Derivation`, `View`, `Action`, `Effect`, `Idempotence` |
 | `security` | `SecurityContract`, `AccessBinding`, `RelationshipPermission`, `ContextPolicy`, `IfcLabel`, `Classification`, `FlowContract`, `TransferConstraint` |
+| `instance` | `DefinitionPin`, `Instance`, `InstanceBody`, `Assertion`, `InstanceReference`, `Validated`, `transition`, `validate`, `validate_with_definitions` |
 | `error` | `ModelError` |
 
 Compiler, security validation, artifact format and storage components will
@@ -57,8 +58,69 @@ types belongs to semantic analysis.
 Registry still owns tenant context, immutable revisions, and publication.
 An `OntologyVersion` is the version declared by GOL, while Registry and ESKG
 pin server-owned immutable revisions in the existing tenant-scoped contract.
-A future integration must map these explicitly. See [Registry](ontology.md)
-and the [ESKG contract](eskg.md).
+See [Registry publication](gol-registry.md) and the [ESKG contract](eskg.md).
+
+## Concrete instances
+
+The [instance module](../../../platform/ontology/rust/src/instance/mod.rs)
+uses the `archive` feature for wire records and lifecycle checks. The `export`
+feature enables value validation against a complete, authorized description.
+Neither operation requires the parser. Updating an instance leaves the
+published ontology unchanged.
+
+A record carries its tenant, workspace, installation, actor, instance UUID,
+revision, lifecycle state, definition pin and body. The host resolves the
+scope and actor. The pin identifies one entity or relation by module, exact
+semantic version, local name, category, source commit, generation and SHA-256
+of the GOLC header. `DefinitionPin::check` checks the logical symbol and
+pin syntax. The host compares all seven values with the active publication
+before interpreting a body. See [instance authorization](gol-instance-authorization.md)
+for admission, migration and disclosure rules.
+
+The following illustrative replacement asserts the field `count` using one
+attached document. The actual field names and types come from the release.
+
+```json
+{
+  "fields": {"count": "42", "enabled": true},
+  "roles": {},
+  "documents": ["0123456789abcdef0123456789abcdef"],
+  "assertions": [{"field": "count", "document": "0123456789abcdef0123456789abcdef"}]
+}
+```
+
+| Member | Admitted representation |
+| --- | --- |
+| `fields` | Up to 64 declared values. Integers use canonical decimal strings at their exact Rust width. Booleans and floats use JSON booleans and numbers. A character is one Unicode scalar. Optional fields allow omission or null. Lists and owned attributes use arrays within the declared bounds. |
+| `roles` | Up to 32 declared relation roles. Each maps to distinct participant UUIDs within its cardinality. A `Ref<T>` field also uses a UUID. The definition supplies the expected entity type. The combined reference limit is 128. |
+| `documents` | Up to 32 distinct Library IDs of 32 lowercase hexadecimal digits. |
+| `assertions` | Up to 64 distinct pairs of a supplied field and an attached document. The actor and revision identify who recorded the assertion and when in the revision history. |
+
+Omitted collections default to empty. Compact serialized bodies have a
+64 KiB limit. Instance IDs use nonzero lowercase hyphenated UUIDs.
+`validate_with_definitions` resolves named enums, aliases and owned attributes
+from authorized definitions. Structured and external values and unsupported
+invariant operations fail closed. For an entity or relation, the host uses
+`describe_instance_checked` to reject a partial field or role projection.
+The [validator](../../../platform/ontology/rust/src/instance/check.rs)
+checks the complete shape and the owner-pinned invariant contract. It
+returns typed endpoint obligations and a SHA-256 digest of the composite
+key, encoded as compact JSON with sorted member names. Floating-point,
+optional and list keys are rejected.
+
+The store checks endpoint existence, scope, type, generation and business
+key uniqueness transactionally. `transition` checks the locked predecessor.
+Creation starts at active revision one. Each replacement advances exactly
+one revision within the same scope. Ordinary writes preserve the business
+key and definition. Explicit migration requires a different generation
+of the same logical symbol. Retirement preserves the final body and is
+terminal. An archive or snapshot cannot authorize a transition.
+
+The [instance tests](../../../platform/ontology/rust/tests/support/instances/mod.rs)
+cover state changes, identity substitutions, exact numeric ranges, Unicode,
+cardinalities, evidence links and predicate failures. The
+[export tests](../../../platform/ontology/rust/tests/export.rs) exercise
+incomplete field and role disclosure against compiled archives.
 
 ## External types and security
 

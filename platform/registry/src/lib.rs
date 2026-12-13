@@ -16,6 +16,7 @@ pub mod domain {
     pub mod authoring;
     pub mod capabilities;
     pub mod composition;
+    pub mod embedding;
     pub mod frontend;
     pub mod gol;
     pub mod identity;

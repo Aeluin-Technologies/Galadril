@@ -10,6 +10,7 @@ exports_files(
         "sql/004_identity_prototype_revision.sql",
         "sql/005_execution_lease_fence.sql",
         "sql/007_identity_runtime_fence.sql",
+        "sql/008_embedding_profile.sql",
     ],
     visibility = [
         "//platform/vision/rust:__pkg__",
@@ -35,6 +36,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/identity:contracts",
         "@pip//geoalchemy2",

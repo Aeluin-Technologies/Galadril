@@ -1,12 +1,44 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 package(default_visibility = ["//platform/vision/tests:__pkg__"])
+
+py_library(
+    name = "vision_sink_fixtures",
+    srcs = ["vision_sink_fixtures.py"],
+    imports = ["."],
+    deps = [
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+    ],
+)
+
+py_library(
+    name = "profiled_branch",
+    srcs = ["profiled_branch.py"],
+    data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
+    imports = ["."],
+    deps = [
+        ":vision_sink_fixtures",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/adapters",
+        "//platform/vision/src/galadril_vision/adapters:memory",
+        "//platform/vision/src/galadril_vision/application",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)
 
 py_test(
     name = "test_eskg_contract_e2e",
     size = "large",
     srcs = ["test_eskg_contract_e2e.py"],
+    data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
     exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
     legacy_create_init = False,
     tags = [
@@ -16,7 +48,10 @@ py_test(
         "requires-docker",
     ],
     deps = [
+        ":profiled_branch",
+        ":vision_sink_fixtures",
         "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/connectors/postgres",
@@ -47,8 +82,10 @@ py_test(
     name = "test_vector",
     srcs = ["test_vector.py"],
     legacy_create_init = False,
+    data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
     deps = [
         "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "//platform/vision/src/galadril_vision/identity:contracts",

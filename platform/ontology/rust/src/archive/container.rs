@@ -55,11 +55,19 @@ pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Content {
+    Definitions = 0,
+    Revision = 1,
+    Snapshot = 2,
+}
+
 pub(super) fn header(
     bytes: &[u8; HEADER_LEN],
     length: u64,
     pin: ArchivePin,
-) -> Result<Pointer, ArchiveError> {
+) -> Result<(Pointer, Content), ArchiveError> {
     if digest(bytes) != pin.0 {
         return Err(ArchiveError::Invalid);
     }
@@ -83,9 +91,12 @@ pub(super) fn header(
     let mut offset = [0; 8];
     fields.read_exact(&mut offset)?;
     let root_len = read(&mut fields)? as usize;
-    if read(&mut fields)? != 0 {
-        return Err(ArchiveError::Version);
-    }
+    let content = match read(&mut fields)? {
+        0 => Content::Definitions,
+        1 => Content::Revision,
+        2 => Content::Snapshot,
+        _ => return Err(ArchiveError::Version),
+    };
     let mut sha256 = [0; 32];
     fields.read_exact(&mut sha256)?;
     let pointer = Pointer {
@@ -97,7 +108,7 @@ pub(super) fn header(
     if pointer.offset + pointer.length as u64 != length {
         return Err(ArchiveError::Invalid);
     }
-    Ok(pointer)
+    Ok((pointer, content))
 }
 
 pub(super) fn block(bytes: &[u8]) -> Result<Block<'_>, ArchiveError> {

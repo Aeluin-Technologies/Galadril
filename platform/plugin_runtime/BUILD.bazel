@@ -3,7 +3,7 @@ load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
     name = "plugin_runtime",
-    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_runtime/telemetry.py", "src/galadril_plugin_runtime/ingestion.py"]),
+    srcs = glob(["src/**/*.py"], exclude = ["src/galadril_plugin_runtime/telemetry.py", "src/galadril_plugin_runtime/ingestion.py", "src/galadril_plugin_runtime/instances.py"]),
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [
@@ -38,4 +38,18 @@ py_library(
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [":plugin_runtime", "@pip//httpx", "@pip//opentelemetry_api", "@pip//pydantic"],
+)
+
+py_library(
+    name = "instances",
+    srcs = ["src/galadril_plugin_runtime/instances.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":plugin_runtime",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
 )

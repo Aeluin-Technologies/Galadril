@@ -228,6 +228,19 @@ class PluginManifest(BaseModel):
             raise ValueError(
                 "Frontend contributions require an owned capability"
             )
+        for descriptor in self.frontend.values():
+            context = descriptor.business_context
+            if (
+                context is not None
+                and sum(
+                    package.id == context.ontology_id
+                    for package in self.ontologies
+                )
+                != 1
+            ):
+                raise ValueError(
+                    "Business context requires one packaged ontology"
+                )
         prefix = f"galadril_plugins.{self.id}."
         for path in (
             *(path for path in self.services.values() if isinstance(path, str)),

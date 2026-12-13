@@ -1241,6 +1241,7 @@ class GraphStore:
         *,
         expected_tenant_id: str,
         gol_target: str | None = None,
+        preserve_observation: bool = False,
         business_values: list[tuple[dict[str, JsonValue], str]] | None = None,
     ) -> None:
         """Appends states and their GOL receipts within an open transaction.
@@ -1250,6 +1251,8 @@ class GraphStore:
             states: Ordered batch of states from the same tenant.
             expected_tenant_id: Tenant bound to the caller's transaction.
             gol_target: Optional symbol that authorizes a distinct state value.
+            preserve_observation: A profiled vector may share its original signed
+                observation with another indexing branch for the same entity.
             business_values: Entity proposals and receipts aligned with states
                 when a separate state symbol is configured.
 
@@ -1333,15 +1336,37 @@ class GraphStore:
                     )
                 )
 
-            query = sql.SQL("""
+            query: sql.Composable = sql.SQL("""
                 INSERT INTO entity_states (
                     entity_id, event_id, state_type, state_value, geom, event_time,
                     tenant_id
                 )
                 VALUES (%s, %s, %s, %s::jsonb, ST_GeomFromEWKT(%s), %s, %s)
             """)
+            if preserve_observation:
+                # The state is unique per observation, while the vectors are
+                # unique per space. Preserve the first state and both receipts.
+                query += sql.SQL("""
+                    ON CONFLICT (tenant_id, entity_id, event_id, event_time)
+                    DO UPDATE SET state_value = entity_states.state_value
+                    WHERE entity_states.state_type = EXCLUDED.state_type
+                      AND entity_states.state_value->>'gol_state_id' =
+                          EXCLUDED.state_value->>'gol_state_id'
+                      AND entity_states.state_value->>'gol_state_symbol_key' =
+                          EXCLUDED.state_value->>'gol_state_symbol_key'
+                      AND entity_states.state_value->'gol_value' =
+                          EXCLUDED.state_value->'gol_value'
+                      AND (entity_states.state_value->'gol_state_value') -
+                          ARRAY['model_name','model_version','modality','raw_modality'] =
+                          (EXCLUDED.state_value->'gol_state_value') -
+                          ARRAY['model_name','model_version','modality','raw_modality']
+                """)
             async with conn.cursor() as cur:
                 await cur.executemany(query, params)
+                if preserve_observation and cur.rowcount != len(params):
+                    raise GraphOperationError(
+                        "graph_contract", "Entity observation conflict"
+                    )
 
     async def insert_entity_states_batch(
         self, states: list[EntityStateRecord]

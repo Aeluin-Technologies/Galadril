@@ -11,6 +11,7 @@ import statistics
 from collections import Counter
 from pathlib import Path
 
+from embedding_fixture import replay_profiles
 from galadril_scribe.retrieval import Fact, Passage, fuse_ranks
 from galadril_scribe.retrieval_contracts import (
     EmbeddedTexts,
@@ -258,17 +259,25 @@ class PhraseVectors(BaseModel):
 
 
 class CachedEmbedder:
-    __slots__ = ("data", "official_vectors")
+    __slots__ = ("_profiles", "_recording", "data", "official_vectors")
 
     def __init__(self, data: Benchmark) -> None:
         self.data = data
         from galadril_scribe.official_hipporag import triple
 
-        phrases = PhraseVectors.model_validate_json(
-            (
-                Path(__file__).parent / "fixtures" / "retrieval_phrases.json"
-            ).read_bytes()
+        root = Path(__file__).parent / "fixtures"
+        recording = (root / "retrieval.json").read_bytes()
+        phrase_recording = (root / "retrieval_phrases.json").read_bytes()
+        self._recording = Benchmark.model_validate_json(recording)
+        self._profiles = (
+            replay_profiles(
+                recording_sha256=hashlib.sha256(recording).hexdigest(),
+                phrases_sha256=hashlib.sha256(phrase_recording).hexdigest(),
+            )
+            if self._recording == data
+            else ()
         )
+        phrases = PhraseVectors.model_validate_json(phrase_recording)
         if phrases.profile_id != data.embedding_profile:
             raise ValueError("Phrase embedding profile changed")
         self.official_vectors = dict(phrases.vectors)
@@ -278,15 +287,36 @@ class CachedEmbedder:
                     f"{fact.subject} {fact.predicate} {fact.object}"
                 )
 
+    def _vectors(
+        self, recording: Benchmark, request: EmbedTexts
+    ) -> tuple[tuple[float, ...], ...]:
+        return tuple(
+            self.official_vectors[text]
+            if not request.query and text in self.official_vectors
+            else recording.vector(text, request.query)
+            for text in request.texts
+        )
+
     async def embed(self, request: EmbedTexts) -> EmbeddedTexts:
+        if request.execution_id is not None:
+            for profile in self._profiles:
+                encoder = profile.query if request.query else profile.index
+                if encoder.execution_id != request.execution_id or any(
+                    request.images
+                ):
+                    continue
+                vectors = self._vectors(self._recording, request)
+                if encoder.parameters["coordinate_order"] == "reverse":
+                    vectors = tuple(vector[::-1] for vector in vectors)
+                return EmbeddedTexts(
+                    encoder=encoder,
+                    profile_id=encoder.execution_id,
+                    vectors=vectors,
+                )
+            raise ValueError("Unapproved embedding execution for this role")
         return EmbeddedTexts(
             profile_id=self.data.embedding_profile,
-            vectors=tuple(
-                self.official_vectors[text]
-                if not request.query and text in self.official_vectors
-                else self.data.vector(text, request.query)
-                for text in request.texts
-            ),
+            vectors=self._vectors(self.data, request),
         )
 
 
@@ -315,6 +345,7 @@ class CachedReranker:
 
 
 async def evaluate(data: Benchmark, backend: str = "bge") -> dict[str, float]:
+    preferred, _ = replay_profiles()
     totals = {
         mode: 0.0 for mode in ("lexical", "semantic", "hybrid", "hipporag2")
     }
@@ -385,12 +416,17 @@ async def evaluate(data: Benchmark, backend: str = "bge") -> dict[str, float]:
             result = await runtime.rank(
                 RankPassages(
                     query=query.text,
+                    embedding_profile=preferred
+                    if mode == "hipporag2"
+                    else None,
                     passages=hashed,
                     facts=facts,
                     strategy=mode,
                     recognized=Recognition(indices=indices),
                 )
             )
+            if mode == "hipporag2" and result.engine != "hipporag2-official":
+                raise AssertionError("Pinned graph ranking was not exercised")
             totals[mode] += recall_at(
                 [source_by_unit[item.id] for item in result.passages],
                 set(query.relevant),

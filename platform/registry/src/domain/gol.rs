@@ -384,16 +384,52 @@ impl GolAuthorityConfig {
                 );
             for target in targets {
                 for (operation, rule) in &self.operations {
-                    let allowed=match operation {
-                        Operation::Describe|Operation::DescribeTransfer=>true,
-                        Operation::Execute=>matches!(target,Reference::Symbol(_)) && matches!(declaration,Declaration::Action(_)),
-                        Operation::Write=>matches!(declaration,Declaration::Entity(_)|Declaration::Relation(_)),
-                        Operation::Read|Operation::Transfer=>match &target {
-                            Reference::Field(field)=>fields.and_then(|fields|fields.get(field.name.as_str())).is_some_and(|field|matches!(&field.kind,galadril_ontology::FieldKind::Value(value) if scalar_value(value,project,0))),
-                            Reference::Symbol(_)=>matches!(declaration,Declaration::Entity(_)|Declaration::Relation(_)|Declaration::View(_)|Declaration::Derive(_)),
-                            _=>false,
+                    let field = match &target {
+                        Reference::Field(field) => fields
+                            .and_then(|fields| fields.get(field.name.as_str()))
+                            .map(|field| &field.kind),
+                        _ => None,
+                    };
+                    let allowed = match operation {
+                        Operation::Describe | Operation::DescribeTransfer => {
+                            true
                         },
-                        _=>false,
+                        Operation::Execute => {
+                            matches!(target, Reference::Symbol(_)) &&
+                                matches!(
+                                    declaration,
+                                    Declaration::Action(_)
+                                )
+                        },
+                        // Keys are created with the record and checked for
+                        // immutability by the store. A direct key write has
+                        // no route in the canonical security compiler.
+                        Operation::Write => {
+                            matches!(
+                                declaration,
+                                Declaration::Entity(_) |
+                                    Declaration::Relation(_)
+                            ) && !matches!(
+                                field,
+                                Some(galadril_ontology::FieldKind::Key(_))
+                            )
+                        },
+                        Operation::Read | Operation::Transfer => match &target
+                        {
+                            Reference::Field(_) => matches!(field,
+                                Some(galadril_ontology::FieldKind::Value(value) |
+                                     galadril_ontology::FieldKind::Key(value)) if scalar_value(value, project, 0)
+                            ),
+                            Reference::Symbol(_) => matches!(
+                                declaration,
+                                Declaration::Entity(_) |
+                                    Declaration::Relation(_) |
+                                    Declaration::View(_) |
+                                    Declaration::Derive(_)
+                            ),
+                            _ => false,
+                        },
+                        _ => false,
                     };
                     if !allowed {
                         continue;

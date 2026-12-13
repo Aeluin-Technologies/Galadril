@@ -2,6 +2,7 @@
 
 from galadril_plugin_sdk.contracts import Binding, PluginManifest, PluginScope
 from galadril_plugin_sdk.frontend import (
+    BusinessContext,
     FrontendCondition,
     FrontendDescriptor,
     FrontendEntry,
@@ -9,6 +10,7 @@ from galadril_plugin_sdk.frontend import (
     FrontendOption,
     FrontendResult,
     FrontendStep,
+    VaultRequirement,
 )
 from galadril_plugin_sdk.installation import (
     InstallationDependency,
@@ -23,6 +25,7 @@ from galadril_plugin_sdk.marketplace import (
 
 __all__ = [
     "Binding",
+    "BusinessContext",
     "FrontendCondition",
     "FrontendDescriptor",
     "FrontendEntry",
@@ -38,4 +41,5 @@ __all__ = [
     "MarketplaceInstallation",
     "PluginManifest",
     "PluginScope",
+    "VaultRequirement",
 ]

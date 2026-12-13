@@ -5,8 +5,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from embedding_fixture import replay_profiles
+from galadril_scribe.official_hipporag import triple
+from galadril_scribe.retrieval_contracts import EmbedTexts
 from retrieval_benchmark import (
     Benchmark,
+    CachedEmbedder,
+    PhraseVectors,
     evaluate,
     knowledge_metrics,
     load_benchmark,
@@ -17,6 +22,109 @@ from retrieval_benchmark import (
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_replay_checks_encoder_role_and_vector_space() -> None:
+    """The same dimension cannot authorize a different execution or role."""
+    data = load_benchmark()
+    replay = CachedEmbedder(data)
+    first, second = replay_profiles()
+    assert first.space_id > second.space_id
+    assert first.query.execution_id != first.index.execution_id
+    sample = data.queries[0].text
+    vectors: list[tuple[float, ...]] = []
+    for profile in (first, second):
+        response = await replay.embed(
+            EmbedTexts(
+                purpose="entity",
+                query=True,
+                texts=(sample,),
+                execution_id=profile.query.execution_id,
+            )
+        )
+        assert response.encoder == profile.query
+        assert response.profile_id == profile.query.execution_id
+        (vector,) = response.vectors
+        assert len(vector) == profile.dimension == 1024
+        vectors.append(vector)
+    assert vectors[0] == vectors[1][::-1]
+    assert vectors[0] != vectors[1]
+    changed, _ = replay_profiles(recording_sha256="f" * 64)
+    with pytest.raises(ValueError, match="Unapproved"):
+        await replay.embed(
+            EmbedTexts(
+                query=True,
+                texts=(sample,),
+                execution_id=changed.query.execution_id,
+            )
+        )
+    with pytest.raises(ValueError, match="Unapproved"):
+        await replay.embed(
+            EmbedTexts(
+                query=True,
+                texts=(sample,),
+                execution_id=first.index.execution_id,
+            )
+        )
+
+
+@pytest.mark.anyio
+async def test_pinned_hipporag_inputs_include_recorded_phrases() -> None:
+    """Resolve normalized subject and object phrases in both coordinate orders."""
+    data = load_benchmark()
+    replay = CachedEmbedder(data)
+    phrases = PhraseVectors.model_validate_json(
+        (
+            Path(__file__).parent / "fixtures" / "retrieval_phrases.json"
+        ).read_bytes()
+    )
+    document = data.documents[0]
+    fact = document.facts[0]
+    subject, _, obj = triple(fact)
+    fact_text = f"{fact.subject} {fact.predicate} {fact.object}"
+    expected = (
+        data.vector(document.text),
+        phrases.vectors[subject],
+        phrases.vectors[obj],
+        data.vector(fact_text),
+    )
+    for profile in replay_profiles():
+        request = EmbedTexts(
+            texts=(document.text, subject, obj, fact_text),
+            execution_id=profile.index.execution_id,
+        )
+        response = await replay.embed(request)
+        response.verify(request)
+        assert response.encoder == profile.index
+        reverse = profile.index.parameters["coordinate_order"] == "reverse"
+        assert response.vectors == tuple(
+            v[::-1] if reverse else v for v in expected
+        )
+
+
+@pytest.mark.anyio
+async def test_phrase_recording_change_invalidates_pinned_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing even a serialization detail must invalidate the approved artifact."""
+    data = load_benchmark()
+    preferred, _ = replay_profiles()
+    read = Path.read_bytes
+
+    def modified(path: Path) -> bytes:
+        raw = read(path)
+        return raw + b"\n" if path.name == "retrieval_phrases.json" else raw
+
+    monkeypatch.setattr(Path, "read_bytes", modified)
+    replay = CachedEmbedder(data)
+    with pytest.raises(ValueError, match="Unapproved"):
+        await replay.embed(
+            EmbedTexts(
+                texts=(data.documents[0].text,),
+                execution_id=preferred.index.execution_id,
+            )
+        )
 
 
 def test_recall_counts_unique_relevant_documents_and_rejects_invalid_qrels() -> (

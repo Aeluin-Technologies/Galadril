@@ -3,6 +3,7 @@
 mod admission;
 mod effect_scope;
 mod host;
+pub(crate) mod instances;
 mod native_settlement;
 mod receipts;
 pub(crate) mod runtime;
@@ -267,6 +268,12 @@ impl GolService {
             workers: host::Workers::new()?,
             native_settlements: None,
         })
+    }
+
+    /// The composition root uses the validated GOL bucket for private
+    /// instance archives. A disabled runtime has no publication worker.
+    pub(crate) fn artifact_bucket(&self) -> Option<&str> {
+        self.backend.as_ref().map(|backend| backend.bucket.as_str())
     }
 
     pub(crate) fn with_native_settlements(

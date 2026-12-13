@@ -1,0 +1,43 @@
+{
+  "space_id": "fffa88a6d59ac70bd6949602b6317ede28fc1b774dfafa6a7798ba76f0caeba1",
+  "version": 1,
+  "dimension": 1024,
+  "metric": "cosine",
+  "query": {
+    "execution_id": "a653cc096a7255c2a2436702966e0c1cd1c75c2485e843e127fcb82eb4f654bc",
+    "model": "fixture/query",
+    "revision": "1.0.0",
+    "artifact_sha256": "a8b771920b8319e47251d1360f5e880bc18e8d329b0f0d003ea3c7e615558947",
+    "modalities": [
+      "text"
+    ],
+    "preprocessing": "pixel-v1",
+    "tokenizer": "synthetic-v1",
+    "pooling": "last-token",
+    "normalization": "l2",
+    "parameters": {
+      "precision": "bf16",
+      "dimensions": "1024"
+    },
+    "instruction": "Trouver un élément."
+  },
+  "index": {
+    "execution_id": "c780a197e66968ce0b42c092698637830337cb350fb56ab82dfd983812924ec9",
+    "model": "fixture/index",
+    "revision": "1.0.0",
+    "artifact_sha256": "1bc04b5291c26a46d918139138b992d2de976d6851d0893b0476b85bfbdfc6e6",
+    "modalities": [
+      "image",
+      "text"
+    ],
+    "preprocessing": "pixel-v1",
+    "tokenizer": "synthetic-v1",
+    "pooling": "last-token",
+    "normalization": "l2",
+    "parameters": {
+      "precision": "bf16",
+      "dimensions": "1024"
+    },
+    "instruction": "Index a passage."
+  }
+}

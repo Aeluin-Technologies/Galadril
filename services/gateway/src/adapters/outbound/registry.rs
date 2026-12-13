@@ -13,11 +13,21 @@ use crate::application::ports::control_plane_store::{
     GolValidation, GolWorkspace, GolWrite, PipelineExecution,
     PipelineOntologyBinding,
 };
+use crate::application::ports::embedding_profiles::{
+    EmbeddingProfile, EmbeddingProfiles,
+};
 use crate::application::ports::pipeline_store::{
     NewPipelineRevision, PipelineDefinition, PipelineStore,
 };
 
 const HARD_LIMIT: usize = 100;
+
+#[async_trait::async_trait]
+impl EmbeddingProfiles for RegistryClient {
+    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+        self.embedding_profiles(tenant).await
+    }
+}
 
 pub struct RegistryStore {
     client: RegistryClient,

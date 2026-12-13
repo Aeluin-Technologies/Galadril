@@ -28,6 +28,8 @@ pub struct AppContext {
     pub control_plane: Arc<ControlPlaneService>,
     pub conversations: Arc<ConversationService>,
     pub pengolo: Arc<crate::application::usecases::pengolo::PengoloService>,
+    pub(crate) instances:
+        Arc<crate::application::usecases::instances::InstanceService>,
     pub pipelines: Arc<PipelineService>,
     pub identity: Arc<IdentityService>,
     pub iam_admin: Arc<IamAdminService>,

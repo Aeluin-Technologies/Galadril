@@ -89,7 +89,7 @@ pub(super) async fn marketplace(ctx: &AppContext) -> FieldResult<DynamicJson> {
         .map_err(|_| discovery_error(DiscoveryError::Unavailable))
 }
 
-async fn exact_release(
+pub(super) async fn exact_release(
     ctx: &AppContext,
     capability_id: &str,
     version: &str,
