@@ -14,6 +14,7 @@ from check import LANGUAGES, Finding, architecture_violations
 from evidence import capture, open_evidence, source_fingerprint
 from metrics import findings_for, measure, summarize
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from rust_policy import checked_targets, rust_flags, rust_policy
 from tools import tool_command
 
 # These sources are generated or vendored. Keep their producers and contract tests
@@ -265,6 +266,8 @@ def main() -> int:
         "check",
         choices=[
             "architecture",
+            "rust-targets",
+            "rust-flags",
             "python",
             "python-ci",
             "python-diagnostics",
@@ -289,6 +292,19 @@ def main() -> int:
     if args.warn_missing_coverage and args.check != "crap":
         parser.error("--warn-missing-coverage requires the crap check")
     root = Path(os.environ["BUILD_WORKSPACE_DIRECTORY"]).resolve()
+    if args.check == "rust-flags":
+        print("\n".join(rust_flags(root)))
+        return 0
+    if args.check == "rust-targets":
+        if args.artifact is None or args.output is None:
+            parser.error(
+                "rust-targets requires Bazel query XML and an output path"
+            )
+        if print_findings(rust_policy(root)):
+            return 1
+        labels = checked_targets(args.artifact.read_text(encoding="utf-8"))
+        args.output.write_text("\n".join(labels) + "\n", encoding="utf-8")
+        return 0
     paths = source_paths(root)
     if not paths:
         parser.error("No first-party source files in the workspace")

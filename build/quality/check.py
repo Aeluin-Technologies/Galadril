@@ -133,6 +133,111 @@ def _typed_imports(language: str, source: str) -> list[tuple[int, str]]:
     return imports
 
 
+# Whole-module expectations are restricted to generated declarations and
+# standalone harnesses that compile only a subset of a production module.
+RUST_MODULES = {
+    "platform/registry/src/lib.rs": 'pubmodproto{include!("generated/galadril.registry.v1.rs");}',
+    "platform/document-compiler/src/lib.rs": 'pubmodproto{include!("generated/galadril.document_compiler.v1.rs");}',
+    "platform/ontology/rust/wire/src/lib.rs": "modblock_generated;",
+}
+TEST_MODULES = {
+    "services/gateway/tests/auth_server.rs": "modfederation;",
+    "services/gateway/tests/extension_client.rs": "modextension;",
+    "services/gateway/tests/mcp_workspace.rs": "modpolicy;",
+    "platform/ontology/rust/tests/ifc_security.rs": "modfixture;",
+}
+# Positive lists also reject future compiler groups without having to enumerate them.
+LOCAL_EXPECTATIONS = {
+    "dead_code",
+    "clippy::too_many_arguments",
+    "clippy::needless_pass_by_value",
+    "clippy::cast_possible_truncation",
+}
+GENERATED_EXPECTATIONS = {
+    "clippy::allow_attributes",
+    "clippy::allow_attributes_without_reason",
+    "clippy::missing_errors_doc",
+}
+
+
+def _module_exception(path: str, item: str, lints: set[str]) -> bool:
+    """Check the entire module body, not just its declared name."""
+    compact = "".join(item.split())
+    if path in RUST_MODULES:
+        permitted = GENERATED_EXPECTATIONS.copy()
+        if path == "platform/ontology/rust/wire/src/lib.rs":
+            permitted.update(
+                {
+                    "unsafe_code",
+                    "dead_code",
+                    "clippy::extra_unused_lifetimes",
+                    "clippy::undocumented_unsafe_blocks",
+                    "clippy::unwrap_used",
+                    "clippy::missing_panics_doc",
+                    "clippy::missing_safety_doc",
+                }
+            )
+        else:
+            permitted.add("clippy::clone_on_ref_ptr")
+            if path == "platform/registry/src/lib.rs":
+                permitted.add("missing_docs")
+        return compact == RUST_MODULES[path] and lints <= permitted
+    if path in TEST_MODULES:
+        return compact == TEST_MODULES[path] and lints == {"dead_code"}
+    return (
+        path == "services/gateway/src/application/usecases/iam_admin.rs"
+        and compact.startswith("pub(crate)modtests{")
+        and lints == {"clippy::items_after_test_module"}
+    )
+
+
+def _rust_exemptions(path: str, source: str) -> list[Finding]:
+    """Examine attributes before cfg expansion, including inactive branches."""
+    data = source.encode()
+    tree = parser_for("rust").parse(data)
+    findings: list[Finding] = []
+    for node in descendants(tree.root_node):
+        if node.type not in {"attribute_item", "inner_attribute_item"}:
+            continue
+        identifiers = {
+            data[item.start_byte : item.end_byte].decode().removeprefix("r#")
+            for item in descendants(node)
+            if item.type == "identifier"
+        }
+        if not identifiers.intersection({"allow", "warn", "expect"}):
+            continue
+        line = node.start_point[0] + 1
+        if node.type == "inner_attribute_item":
+            findings.append(Finding(path, line, "global-lint", "Rust"))
+            continue
+        text = data[node.start_byte : node.end_byte].decode()
+        match = re.fullmatch(
+            r'#\s*\[\s*expect\s*\(([\w\s:,]+),\s*reason\s*=\s*"[^"]*\S[^"]*"\s*,?\s*\)\s*\]',
+            text,
+        )
+        if not match or "cfg_attr" in identifiers:
+            findings.append(
+                Finding(path, line, "lint-exemption", "use local expect")
+            )
+            continue
+        lints = set("".join(match[1].split()).split(","))
+        target = node.next_named_sibling
+        while target and target.type in {
+            "attribute_item",
+            "line_comment",
+            "block_comment",
+        }:
+            target = target.next_named_sibling
+        if target and target.type == "mod_item":
+            item = data[target.start_byte : target.end_byte].decode()
+            if _module_exception(path, item, lints):
+                continue
+            findings.append(Finding(path, line, "module-exemption", "Rust"))
+        elif not lints <= LOCAL_EXPECTATIONS:
+            findings.append(Finding(path, line, "lint-group", "Rust"))
+    return findings
+
+
 def architecture_violations(path: str, source: str) -> list[Finding]:
     """Enforce inward imports, plugin isolation and Python typing directives."""
 
@@ -167,9 +272,11 @@ def architecture_violations(path: str, source: str) -> list[Finding]:
         if forbidden:
             for script in vue.scripts:
                 imports.extend(_typed_imports("typescript", script))
+    elif path.endswith(".rs"):
+        findings.update(_rust_exemptions(path, source))
+        imports = _typed_imports("rust", source) if forbidden else []
     elif forbidden:
-        grammar = "rust" if path.endswith(".rs") else "typescript"
-        imports = _typed_imports(grammar, source)
+        imports = _typed_imports("typescript", source)
     else:
         return []
 

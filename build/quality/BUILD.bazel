@@ -14,6 +14,7 @@ py_library(
         "coverage_records.py",
         "evidence.py",
         "metrics.py",
+        "rust_policy.py",
         "tools.py",
     ],
     imports = ["."],
