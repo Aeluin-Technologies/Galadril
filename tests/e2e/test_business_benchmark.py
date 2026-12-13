@@ -552,22 +552,47 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
 
         key, other = "a" * 64, "b" * 64
         labels = Judgments({key, other}, {other}, {key: "2026-03-20"})
-        sample = {
+        events = [
+            {
+                "date": "2026-03-20",
+                "statement": "Filing received.",
+                "sources": ["M01", "D01"],
+            }
+        ]
+        sample: dict[str, object] = {
             "ranking": [key],
-            "events": [{"date": "2026-03-20", "sources": [key, "c" * 64]}],
+            "events": [{**events[0], "sources": [key, "c" * 64]}],
+            "grounds": [],
+            "exhibits": [],
         }
+
+        def record(symbol: str, fields: dict[str, str]) -> dict[str, object]:
+            return {
+                "revision": 1,
+                "symbol": symbol,
+                "body": {"fields": fields, "documents": ["mail-1", "file-1"]},
+            }
+
+        timeline = record(
+            "TimelineEntry",
+            {"occurred_on": "2026-03-20", "description": "Filing received."},
+        )
+        fact = record(
+            "FactAssessment",
+            {
+                "statement": "Filing received.",
+                "rationale": key + " " + "c" * 64,
+            },
+        )
         with TemporaryDirectory() as work:
             folder = Path(work)
             raw = json.dumps(
                 {
-                    "events": [
-                        {"date": "2026-03-20", "sources": ["M01", "D01"]}
-                    ],
+                    "events": events,
                     "grounds": [],
                     "exhibits": [],
                 }
             )
-            sample.update(grounds=[], exhibits=[])
             artifacts = {
                 "answer.json": raw,
                 "generation.json": {
@@ -582,10 +607,11 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                     "admitted": [key],
                     "selected_documents": ["c" * 64],
                     "originals": {"c" * 64: "file-1"},
+                    "messages": {"mail-1": key},
                     "consulted": 1,
                     "modes": [],
                 },
-                "instances.json": [{"revision": 1}],
+                "instances.json": [timeline, fact],
                 "pleading.json": {"body": "test"},
             }
             for name, value in artifacts.items():
@@ -608,6 +634,34 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report.dated_sources, 1)
             self.assertEqual(report.cited_sources, 2)
             self.assertEqual(report.cited_documents, 1)
+            changed: dict[str, object] = {
+                "revision": 1,
+                "symbol": "TimelineEntry",
+                "body": {
+                    "fields": {
+                        "description": "Filing received.",
+                        "occurred_on": "2026-03-20",
+                    },
+                    "documents": ["foreign-file", "file-1"],
+                },
+            }
+
+            def reseal(rows: list[dict[str, object]]) -> None:
+                current = json.dumps(rows).encode()
+                (folder / "instances.json").write_bytes(current)
+                seal["artifacts"] = {
+                    p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in folder.iterdir()
+                    if p.suffix == ".json" and p.name != "journey.json"
+                }
+                (folder / "journey.json").write_text(json.dumps(seal))
+
+            for rows in ([changed, fact], [timeline]):
+                reseal(rows)
+                with self.assertRaises(ValueError):
+                    evaluate_trial(folder, labels)
+            reseal([timeline, fact])
+            evaluate_trial(folder, labels)
             (folder / "requete.pdf").write_bytes(pdf + b"changed")
             with self.assertRaises(ValueError):
                 evaluate_trial(folder, labels)

@@ -199,6 +199,55 @@ def sealed(folder: Path) -> dict[str, object]:
     return data
 
 
+def _verify_timeline(
+    data: dict[str, object],
+    search: dict[str, object],
+    events: list[dict[str, object]],
+) -> None:
+    """Match each claimed fact and occurrence to the exact admitted Library files."""
+    mail = _record(search["messages"])
+    files = {_text(digest): identifier for identifier, digest in mail.items()}
+    originals = _record(search["originals"])
+    if (
+        len(files) != len(mail)
+        or set(files) != set(_keys(search["admitted"]))
+        or set(files).intersection(originals)
+    ):
+        raise ValueError("Ambiguous mail provenance")
+    for digest in _keys(search["selected_documents"]):
+        files[digest] = _text(originals.get(digest))
+    if len(set(files.values())) != len(files):
+        raise ValueError("Overlapping Library files")
+    rows = _rows(data["instances.json"])
+    entries = [
+        _record(row["body"]) for row in rows if row["symbol"] == "TimelineEntry"
+    ]
+    facts = [
+        _record(row["body"])
+        for row in rows
+        if row["symbol"] == "FactAssessment"
+    ]
+    if not events:
+        raise ValueError("Missing timeline")
+    for event, entry, fact in zip(events, entries, facts, strict=True):
+        keys = _keys(event["sources"])
+        documents = [files.get(key) for key in keys]
+        occurrence = _record(entry["fields"])
+        assessment = _record(fact["fields"])
+        statement = _text(event["statement"])
+        if (
+            not keys
+            or None in documents
+            or entry.get("documents") != documents
+            or fact.get("documents") != documents
+            or occurrence.get("description") != statement
+            or occurrence.get("occurred_on") != event["date"]
+            or assessment.get("statement") != statement
+            or assessment.get("rationale") != " ".join(keys)
+        ):
+            raise ValueError("Unbound timeline evidence")
+
+
 def evaluate_trial(folder: Path, reference: Judgments) -> Report:
     """Measure dated evidence matches separately from the meaning of an event."""
     data = sealed(folder)
@@ -217,7 +266,9 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
         raise ValueError("Invalid document provenance")
     authorized = set(ranking) | documents
     matches = total = document_count = 0
-    for event in _rows(submission["events"]):
+    events = _rows(submission["events"])
+    _verify_timeline(data, search, events)
+    for event in events:
         keys = _keys(event["sources"])
         if not keys or not authorized.issuperset(keys):
             raise ValueError("Invalid event source")
