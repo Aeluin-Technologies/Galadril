@@ -188,6 +188,47 @@ uses the repository's `rbe_network_linux_x86_64`/`rbe_network_linux_arm64`
 execution platforms to fetch its Cargo dependencies; tests are not switched to
 local execution.
 
+## Request budgeting and structured answers
+
+Before each coordinator or specialist request, Scribe estimates the visible
+instructions, Skills, function schemas, history, evidence and media. It
+calibrates changes against the last reported input size. The planner reserves
+a verification pass when affordable and a closing answer with room for
+reasoning. When only synthesis fits, it disables further tool choices for
+text answers. Provider usage limits still apply. The estimate cannot predict
+the size of a future tool result or hidden provider framing.
+
+Identical document hits within the same request point back to the first
+full result by tool call, position and digest. Protected results and separate
+source identities remain intact. Evidence archives retain originals.
+OpenAI Responses cache routing keys belong to a single agent run. They never
+encode an actor, tenant, document or query. Cached input counts in full for
+limits. Reuse across unrelated requests is neither assumed nor required.
+
+For selected GOL facts, Pengolo binds a temporary conversation to a root,
+revision, definition digest and consented field names. Gateway checks scope
+and transfer authority on each read. A changed or unavailable selection
+aborts the next model request. The source of record remains in GOL with its
+roles and links to the original documents. The model receives no reusable
+access grant. Reopen through the current authorized context.
+
+A Pengolo project can request a single data object by setting its entire
+project instruction to a media type line and a closed record shape.
+
+```text
+application/json
+{"result":"string","evidence":[{"reference":"string","verified":"boolean"}]}
+```
+
+All keys are required. Scalars accept string, boolean, integer and number.
+One array entry describes the element type. Depth is limited to four and
+each object to 32 ASCII identifier keys. Schema references and arbitrary
+keywords are unsupported. Compatible OpenAI Responses models receive a
+strict native schema. Other providers receive the preference as instructions.
+Clients must independently validate values, evidence membership and permissions.
+A shape cannot request additional tools or authorize a write. In registered
+execution contexts the caller handles rendering for this format.
+
 ## Conversations and reconnecting
 
 Use authenticated `ask` subscriptions on Gateway's `/graphql` WebSocket route.

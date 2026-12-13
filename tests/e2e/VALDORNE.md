@@ -153,10 +153,30 @@ The user-facing stopwatch starts when the deployment is ready. Track runner
 queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
 It is a failure boundary, not a measured runtime guarantee. Scribe has up to
-12 model requests per generation, a 90,000 token total budget and 240 seconds.
+12 model requests per generation and 240 seconds. The metered drafting
+overlay permits 250,000 cumulative tokens for research, including repeated
+instructions and tool responses. The title lookup retains its 90,000 token
+chat ceiling. Scribe forecasts the next request, reserves a closing
+turn, then checks provider usage after each response. Estimates can differ
+from billed usage. Do not waive a provider-side overshoot. Neither ceiling changes the number
+of messages or document excerpts exposed to the writer. The test records
+the original mission digest separately from the format and tool protocol.
 A second, isolated title lookup has a 60-second polling limit. The attempt
 after revocation must fail before inference. Usage and cost come from
 Scribe's cumulative activity records. Unknown charges remain null.
+
+Only the live fixture exports numeric context samples. Each `ctx budget`
+line lists estimated instruction, Skill, tool, history, evidence and media
+tokens, the calibrated forecast including headroom, cumulative cache reads,
+reserved tokens, output allowance and a final-turn flag. Each `ctx totals`
+line reports actual input, output, cached input and elapsed milliseconds.
+Treat the second chat as a separate generation. Cached input is a subset
+of input. Never sum cumulative snapshots. The attribution measures visible
+payloads before provider framing. Specialist missions count as Skill text.
+Use the same model, effort, mission, protocol, retrieval settings and limits
+for paired comparisons. Keep a failed baseline in the report and distinguish
+failure time from successful delivery latency. A recorded search tool call
+alone does not demonstrate a verified citation.
 
 The host searches all authenticated primary mail using normalized headers,
 unquoted body, attachment names and extracted spans. Utils computes BM25
@@ -182,6 +202,12 @@ document_search. No raw file tool is available in this context. Each published
 private batch must carry the pseudonymization receipt. The GLiNER worker
 runs locally on the executor. Indexing has no inference provider, embedding
 catalog entries, graph extraction or retry for missing vectors.
+
+The writing project declares an application/json output shape containing
+field types only. The trial records its digest separately. It supplies no
+example answers, source choices or conclusions. A provider schema cannot
+replace validation by business_submission, business_references and the
+independent evaluator. Never complete or repair a partial generation by hand.
 
 Keep the lexical results frozen. M01 and D01 denote the first admitted
 message and document. Both the solver and offline evaluator resolve the

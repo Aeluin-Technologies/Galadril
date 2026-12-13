@@ -166,6 +166,46 @@ class PipelineFailureEvent(TypedDict):
     retry_scheduled: NotRequired[bool]
 
 
+def context_samples(logs: str) -> Iterator[str]:
+    """Expose only bounded numeric counters from the isolated Scribe fixture."""
+    fields = {
+        "scribe.context.budget": (
+            "instructions",
+            "skills",
+            "tools",
+            "history",
+            "evidence",
+            "media",
+            "estimate",
+            "cache_read",
+            "reserved",
+            "output",
+            "closing",
+        ),
+        "scribe.context.totals": (
+            "input",
+            "output",
+            "cache_read",
+            "milliseconds",
+        ),
+    }
+    for line in logs.splitlines()[-350:]:
+        if len(line) > 2048 or "scribe.context." not in line:
+            continue
+        try:
+            row = _JSON.validate_json(line)
+        except ValidationError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        event = row.get("event")
+        if not isinstance(event, str) or event not in fields:
+            continue
+        counts = [row.get(k) for k in fields[event]]
+        if all(type(v) is int and 0 <= v <= 10**9 for v in counts):
+            yield event.rsplit(".", 1)[-1] + " " + " ".join(map(str, counts))
+
+
 def _collector_log_records(line: str) -> Iterator[dict[str, object]]:
     """Read log records while skipping malformed JSON and mixed-value batches."""
     try:
@@ -1867,6 +1907,18 @@ async def pipeline_environment(
             yield environment
         finally:
             phases["scenario"] = monotonic() - phase_started
+            if isinstance(qualification_key, Path):
+                with suppress(Exception):
+                    (container,) = await environment.cpu_vision_container_ids(
+                        ("scribe",)
+                    )
+                    logs = await _run(
+                        ("docker", "logs", "--tail", "350", container),
+                        check=False,
+                        timeout_seconds=5,
+                    )
+                    for sample in context_samples(logs):
+                        print(f"E2E stage: ctx {sample}", flush=True)
     except BaseException as error:
         primary_error = error
         if output:

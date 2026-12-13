@@ -2910,6 +2910,10 @@ def test_qualification_requires_official_scribe_and_a_scoped_secret() -> None:
     overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
     assert "chat-model" not in overlay and "base_url" not in overlay
     drafting = E2E_COMPOSE.with_name("drafting.yaml").read_text()
+    assert 'SCRIBE_RESEARCH_TOKEN_LIMIT: "250000"' in drafting
+    assert "SCRIBE_RESEARCH_MODEL_REQUESTS" not in drafting
+    assert "SCRIBE_RESEARCH_TIMEOUT_SECONDS" not in drafting
+    assert "SCRIBE_CHAT_TOKEN_LIMIT" not in drafting
     assert (
         "E2E_OPENAI_KEY_FILE" not in overlay
         and "E2E_OPENAI_KEY_FILE" in drafting
@@ -3557,3 +3561,26 @@ def test_gol_readiness_checks_registry_and_creation_grants(
             return await gateway.gol_authoring_ready("fixture-token")
 
     assert asyncio.run(exercise()) is ready
+
+
+def test_budget_samples_export_counts_only() -> None:
+    row = {
+        "event": "scribe.context.totals",
+        "input": 123,
+        "output": 52,
+        "cache_read": 11,
+        "milliseconds": 1250,
+        "secret": "omit",
+    }
+    logs = "\n".join(
+        (
+            "broken",
+            json.dumps(row),
+            json.dumps({**row, "output": "secret"}),
+            json.dumps({**row, "input": True}),
+            json.dumps({**row, "event": "other"}),
+        )
+    )
+    assert list(e2e_environment.context_samples(logs)) == [
+        "totals 123 52 11 1250"
+    ]
