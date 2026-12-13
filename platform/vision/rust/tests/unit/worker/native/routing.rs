@@ -10,7 +10,7 @@ const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn published_route(
     strategy: &str,
-    parameters: Value,
+    parameters: &Value,
 ) -> Result<Publication, Box<dyn Error>> {
     let identity = PublicationId::new("tenant", "mail", REVISION)?;
     let document = json!({
@@ -38,7 +38,7 @@ async fn metadata_routes_distinguish_types_and_missing_from_null()
         "match_branch":"match","default_branch":"other",
         "gol_transfer_symbol_key":"mail::Document"
     });
-    let route = published_route("metadata", parameters)?;
+    let route = published_route("metadata", &parameters)?;
     let binding = NativeBinding::compile(&route, "classify")?;
 
     for (input, expected) in [
@@ -79,7 +79,7 @@ async fn metadata_routes_compare_large_integers_and_signed_zero_exactly()
         "match_branch":"match","default_branch":"other"
     }"#,
     )?;
-    let route = published_route("metadata", large)?;
+    let route = published_route("metadata", &large)?;
     let binding = NativeBinding::compile(&route, "classify")?;
 
     for (input, expected) in [
@@ -94,7 +94,7 @@ async fn metadata_routes_compare_large_integers_and_signed_zero_exactly()
 
     let route = published_route(
         "metadata",
-        json!({
+        &json!({
             "conditions":{"score":1.0},"match_branch":"match","default_branch":"other"
         }),
     )?;
@@ -107,7 +107,7 @@ async fn metadata_routes_compare_large_integers_and_signed_zero_exactly()
 
 #[test]
 fn registry_rejects_conditions_as_a_published_route() {
-    assert!(published_route("conditions", json!({
+    assert!(published_route("conditions", &json!({
         "conditions":[{"field":"subject","operator":"contains","value":"invoice"}]
     })).is_err());
 }
@@ -120,11 +120,11 @@ fn route_validation_rejects_non_scalars_invalid_labels_and_unsupported_strategie
         json!({"conditions":{"a":1},"match_branch":"undeclared","default_branch":"other"}),
         json!({"conditions":{},"match_branch":"match","default_branch":"other"}),
     ] {
-        let route = published_route("metadata", parameters)?;
+        let route = published_route("metadata", &parameters)?;
         assert!(NativeBinding::compile(&route, "classify").is_err());
     }
     for strategy in ["regex", "slm"] {
-        let route = published_route(strategy, json!({}))?;
+        let route = published_route(strategy, &json!({}))?;
         assert!(matches!(
             NativeBinding::compile(&route, "classify"),
             Err(WorkerServiceError::UnsupportedStep)

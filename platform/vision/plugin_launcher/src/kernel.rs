@@ -56,7 +56,7 @@ fn argument(index: u8, value: u64) -> Value {
     json!({"index": index, "type": "qword", "op": "eq", "val": value})
 }
 
-fn syscall(name: &str, args: Vec<Value>) -> Value {
+fn syscall(name: &str, args: &[Value]) -> Value {
     json!({"syscall": name, "args": args})
 }
 
@@ -75,23 +75,23 @@ fn apply_seccomp(fd: RawFd) -> Result<()> {
     }
     filter.push(syscall(
         "execveat",
-        vec![
+        &[
             argument(0, u64::try_from(fd)?),
             argument(4, u64::try_from(AtFlags::AT_EMPTY_PATH.bits())?),
         ],
     ));
     // Only stdin reads and protocol stdout writes can reach the supervisor.
     for name in ["read", "readv"] {
-        filter.push(syscall(name, vec![argument(0, 0)]));
+        filter.push(syscall(name, &[argument(0, 0)]));
     }
     for name in ["write", "writev"] {
-        filter.push(syscall(name, vec![argument(0, 1)]));
+        filter.push(syscall(name, &[argument(0, 1)]));
     }
     // A read-only process limit query and standard FD availability checks.
-    filter.push(syscall("prlimit64", vec![argument(0, 0), argument(2, 0)]));
+    filter.push(syscall("prlimit64", &[argument(0, 0), argument(2, 0)]));
     filter.push(syscall(
         "fcntl",
-        vec![argument(1, u64::try_from(nix::libc::F_GETFD)?)],
+        &[argument(1, u64::try_from(nix::libc::F_GETFD)?)],
     ));
 
     let policy = serde_json::to_vec(&json!({

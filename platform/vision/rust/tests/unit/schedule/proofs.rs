@@ -21,7 +21,7 @@ fn entry() -> Value {
     })
 }
 
-fn load(value: Value) -> Result<ScheduledProofFile, ScheduleError> {
+fn load(value: &Value) -> Result<ScheduledProofFile, ScheduleError> {
     let source = Cursor::new(value.to_string().into_bytes());
     ScheduledProofFile::from_reader(
         source,
@@ -33,7 +33,7 @@ fn load(value: Value) -> Result<ScheduledProofFile, ScheduleError> {
 #[test]
 fn proof_manifest_matches_exact_command_target_and_instant()
 -> Result<(), Box<dyn std::error::Error>> {
-    let proofs = load(json!({"proofs":[entry()]}))?;
+    let proofs = load(&json!({"proofs":[entry()]}))?;
     let identity = PublicationId::new(
         "tenant",
         "causes",
@@ -77,7 +77,7 @@ fn proof_manifest_matches_exact_command_target_and_instant()
 #[tokio::test]
 async fn missing_proof_cannot_be_reported_as_a_confirmed_denial()
 -> Result<(), Box<dyn std::error::Error>> {
-    let proofs = load(json!({"proofs":[entry()]}))?;
+    let proofs = load(&json!({"proofs":[entry()]}))?;
     let identity = PublicationId::new(
         "tenant",
         "causes",
@@ -119,13 +119,13 @@ fn accepts_only_bounded_unique_proofs_for_the_trusted_source_bucket()
             .ok_or("invalid fixture")?
             .insert(field.to_owned(), invalid);
         assert!(matches!(
-            load(json!({"proofs":[changed]})),
+            load(&json!({"proofs":[changed]})),
             Err(ScheduleError::ProofFile)
         ));
     }
 
     assert!(matches!(
-        load(json!({"proofs":[entry(), entry()]})),
+        load(&json!({"proofs":[entry(), entry()]})),
         Err(ScheduleError::ProofFile)
     ));
     let max = NonZeroUsize::new(2).ok_or("invalid fixture limit")?;

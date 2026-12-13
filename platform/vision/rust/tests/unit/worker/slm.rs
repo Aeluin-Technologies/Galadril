@@ -8,8 +8,8 @@ use super::*;
 use crate::publication::{Publication, PublicationId};
 
 fn publication(
-    model: Value,
-    fallbacks: Value,
+    model: &Value,
+    fallbacks: &Value,
 ) -> Result<Publication, Box<dyn Error>> {
     let identity = PublicationId::new(
         "tenant",
@@ -40,7 +40,7 @@ fn object(value: Value) -> Result<Map<String, Value>, Box<dyn Error>> {
 #[test]
 fn rejects_undeclared_branch_unpinned_fallback_and_changes_to_source()
 -> Result<(), Box<dyn Error>> {
-    let publication = publication(json!("primary"), json!(["backup"]))?;
+    let publication = publication(&json!("primary"), &json!(["backup"]))?;
     let route = publication.step("classify").ok_or("step missing")?;
     let authority = SlmAuthority::compile(route)?;
     let source = object(
@@ -97,7 +97,7 @@ fn preserves_unknown_default_and_open_catalog_fallbacks_but_honors_explicit_empt
             false,
         ),
     ] {
-        let publication = publication(model, fallbacks)?;
+        let publication = publication(&model, &fallbacks)?;
         let route = publication.step("classify").ok_or("step missing")?;
         let authority = SlmAuthority::compile(route)?;
         let proposal = object(

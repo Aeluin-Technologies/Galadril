@@ -17,7 +17,7 @@ fn pinned_response_must_match_pipeline_and_revision()
             ..Default::default()
         };
         assert!(matches!(
-            pinned_publication(&identity, message),
+            pinned_publication(&identity, &message),
             Err(RegistryError::InvalidResponse)
         ));
     }

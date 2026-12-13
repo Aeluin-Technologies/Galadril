@@ -17,7 +17,7 @@ fn filter(conditions: Value) -> Result<Filter, Box<dyn Error>> {
     Ok(Filter::compile(&source)?)
 }
 
-fn payload(metadata: Value, content: Value) -> Map<String, Value> {
+fn payload(metadata: &Value, content: &Value) -> Map<String, Value> {
     Map::from_iter([(
         "record".to_owned(),
         json!({
@@ -44,8 +44,8 @@ fn filter_matches_exact_python_casefold_and_named_fields()
         "recipient": ["STRASSE@example.org"],
         "subject": "Courrier: ὀδυσσεύς",
     });
-    assert!(filter.matches(&payload(matching, json!("ﬃ: Invoice"))));
-    assert!(!filter.matches(&payload(missing_account, json!("ﬃ: Invoice"))));
+    assert!(filter.matches(&payload(&matching, &json!("ﬃ: Invoice"))));
+    assert!(!filter.matches(&payload(&missing_account, &json!("ﬃ: Invoice"))));
     Ok(())
 }
 
@@ -55,8 +55,8 @@ fn filter_rejects_mixed_lists_unknown_fields_and_blank_values()
     let conditions = json!([{"field":"recipient","operator":"equals","value":"billing@example.org"}]);
     let positive = filter(conditions)?;
     assert!(!positive.matches(&payload(
-        json!({"recipient":["BILLING@example.org",42]}),
-        Value::Null,
+        &json!({"recipient":["BILLING@example.org",42]}),
+        &Value::Null,
     )));
     assert!(filter(json!([{"field":"record.tenant_id","operator":"equals","value":"tenant"}])).is_err());
     assert!(
@@ -70,10 +70,10 @@ fn filter_rejects_mixed_lists_unknown_fields_and_blank_values()
         json!([{"field":"station","operator":"equals","value":"Nord"}]),
     )?;
     assert!(
-        renamed.matches(&payload(json!({"station":["nord"]}), Value::Null))
+        renamed.matches(&payload(&json!({"station":["nord"]}), &Value::Null))
     );
     assert!(
-        !renamed.matches(&payload(json!({"other":["nord"]}), Value::Null))
+        !renamed.matches(&payload(&json!({"other":["nord"]}), &Value::Null))
     );
     Ok(())
 }
@@ -85,10 +85,11 @@ fn filter_truncates_code_points_before_casefold_expansion()
         filter(json!([{"field":"body","operator":"contains","value":"ss"}]))?;
     let prefix = "é".repeat(FILTER_CHARACTER_LIMIT - 1);
     assert!(
-        positive.matches(&payload(Value::Null, json!(format!("{prefix}ß"))))
+        positive.matches(&payload(&Value::Null, &json!(format!("{prefix}ß"))))
     );
     assert!(
-        !positive.matches(&payload(Value::Null, json!(format!("{prefix}éß"))))
+        !positive
+            .matches(&payload(&Value::Null, &json!(format!("{prefix}éß"))))
     );
     Ok(())
 }

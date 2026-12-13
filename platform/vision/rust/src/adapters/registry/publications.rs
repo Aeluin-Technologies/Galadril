@@ -64,7 +64,7 @@ impl PublicationRepository for RegistryPublications {
             }))
             .await?
             .into_inner();
-        pinned_publication(identity, response)
+        pinned_publication(identity, &response)
     }
 
     /// Loads a consistent set of current tenant publications from Registry.
@@ -214,7 +214,7 @@ fn bounded<T>(message: T) -> Request<T> {
 
 fn pinned_publication(
     identity: &PublicationId,
-    message: proto::Pipeline,
+    message: &proto::Pipeline,
 ) -> Result<Publication, RegistryError> {
     if message.pipeline_id != identity.pipeline_id() ||
         message.head_revision_id != identity.revision_id()

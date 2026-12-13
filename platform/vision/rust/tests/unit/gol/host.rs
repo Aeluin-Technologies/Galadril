@@ -168,7 +168,7 @@ fn open() -> Exchange {
     )
 }
 
-fn begin(command_id: Uuid, receipt: Value) -> Exchange {
+fn begin(command_id: Uuid, receipt: &Value) -> Exchange {
     (
         Rpc::Begin,
         json!({
@@ -261,7 +261,7 @@ async fn broker_send_occurs_between_fresh_permit_and_completion()
     let gateway = Script::new([
         open(),
         open(),
-        begin(command_id, json!(["signed-handoff"])),
+        begin(command_id, &json!(["signed-handoff"])),
         finish(true),
     ]);
     let command = authorize(&gateway, source()?, AUTH).await?;
@@ -296,7 +296,7 @@ async fn missing_signed_handoff_finishes_failed_without_touching_broker()
     let gateway = Script::new([
         open(),
         open(),
-        begin(command_id, json!([null])),
+        begin(command_id, &json!([null])),
         finish(false),
     ]);
     let command = authorize(&gateway, source()?, AUTH).await?;
@@ -383,7 +383,7 @@ async fn delivery_ack_and_completion_failure_remain_distinct()
     let gateway = Script::new([
         open(),
         open(),
-        begin(command_id, json!(["signed-handoff"])),
+        begin(command_id, &json!(["signed-handoff"])),
         (
             Rpc::Finish,
             json!({"succeeded":true}),
@@ -414,7 +414,7 @@ async fn unconfirmed_delivery_cancellation_leaves_the_host_permit_held()
     let gateway = Script::new([
         open(),
         open(),
-        begin(command_id, json!(["signed-handoff"])),
+        begin(command_id, &json!(["signed-handoff"])),
     ]);
     let command = authorize(&gateway, source()?, AUTH).await?;
     let sink = scope("sink", "s3://raw/tenant/unicode%2Fname/../value")?;

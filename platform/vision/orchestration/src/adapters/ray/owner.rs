@@ -31,6 +31,7 @@ const RETIREMENT_INITIAL_DELAY: Duration = Duration::from_millis(250);
 const RETIREMENT_MAX_DELAY: Duration = Duration::from_secs(30);
 
 /// Admission and transport bounds for one trusted Ray driver.
+#[derive(Clone, Copy)]
 pub struct RayLimits {
     /// Controller capacity across all actor generations.
     pub capacity: ResourceVector,

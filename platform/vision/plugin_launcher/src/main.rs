@@ -1,4 +1,13 @@
 //! Runs an operator-approved native plugin as one supervised Linux process.
+#![forbid(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::mem_forget,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 #![forbid(unsafe_code)]
 
 mod artifact;
