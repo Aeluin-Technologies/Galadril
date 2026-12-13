@@ -324,17 +324,17 @@ impl Fixture {
             }]
         }))?;
         let pipelines = PipelineService::with_catalog(
-            registry.clone(),
-            identity.clone(),
-            authorization.clone(),
-            audit.clone(),
+            std::sync::Arc::clone(&registry) as _,
+            std::sync::Arc::clone(&identity),
+            std::sync::Arc::clone(&authorization) as _,
+            std::sync::Arc::clone(&audit),
             Some(Arc::new(catalog)),
         )
-        .with_executable_catalog(registry.clone());
+        .with_executable_catalog(std::sync::Arc::clone(&registry) as _);
         let uploads = UploadService::new(
-            storage.clone(),
-            identity.clone(),
-            authorization.clone(),
+            std::sync::Arc::clone(&storage) as _,
+            std::sync::Arc::clone(&identity),
+            std::sync::Arc::clone(&authorization) as _,
             audit,
             Arc::new(Admission),
         );
@@ -398,7 +398,7 @@ impl Fixture {
                     },
                 ),
             )
-            .with_state(self.clone())
+            .with_state(std::sync::Arc::clone(self))
     }
 
     fn set_denied(&self, permissions: Vec<Permission>) -> Result<()> {

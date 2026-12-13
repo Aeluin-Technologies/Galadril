@@ -96,7 +96,7 @@ async fn plugin_activation_preserves_tenant_authority_and_exact_cas()
 -> Result<()> {
     let registry = Arc::new(FixtureRegistry::default());
     let (service, evidence) =
-        service(AuthorizationDecision::Allow, registry.clone());
+        service(AuthorizationDecision::Allow, Arc::clone(&registry));
     let context = QueryContext::default();
     let activate = CapabilityActivationRequest::new(
         ID,
@@ -179,7 +179,7 @@ async fn plugin_activation_denies_foreign_service_and_nonadministrators_before_r
         ("tenant-a", "actor", AuthorizationDecision::Deny),
         ("tenant-a", "actor", AuthorizationDecision::Fail),
     ] {
-        let (service, evidence) = service(decision, registry.clone());
+        let (service, evidence) = service(decision, Arc::clone(&registry));
         assert!(
             service
                 .set_executable_capability_activation(

@@ -973,7 +973,7 @@ mod tests {
             )
             .is_err()
         );
-        let mut shared = catalog.clone();
+        let mut shared = catalog;
         let capability = shared
             .capabilities
             .first_mut()

@@ -2629,6 +2629,7 @@ fn worker_origin(
 }
 
 /// Provenance from the completed authorization pass and its retained inputs.
+#[derive(Clone, Copy)]
 struct EffectAttestation<'a> {
     tenant: &'a str,
     generation: &'a str,
@@ -2986,7 +2987,7 @@ mod tests {
         let store = fixture.connect().await?;
         let (first, admission, worker) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
-        let first = first.with_native_settlements(store.clone());
+        let first = first.with_native_settlements(Arc::clone(&store));
         let id = Uuid::new_v4();
         let permit = id.simple().to_string();
         let boundary = Arc::clone(&worker.gate).try_lock_owned()?;
@@ -3035,7 +3036,7 @@ mod tests {
         let (restarted, _, _) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
         let store = fixture.connect().await?;
-        let restarted = restarted.with_native_settlements(store.clone());
+        let restarted = restarted.with_native_settlements(Arc::clone(&store));
         for (tenant, generation) in [
             ("foreign", "native_generation"),
             (TENANT, "foreign_generation"),
@@ -3075,7 +3076,7 @@ mod tests {
         drop(restarted);
         let (restarted, _, _) =
             runtime_fixture(Arc::new(IdentityProbe::default()))?;
-        let restarted = restarted.with_native_settlements(store.clone());
+        let restarted = restarted.with_native_settlements(Arc::clone(&store));
         assert!(matches!(
             restarted
                 .runtime_effect(
@@ -3605,7 +3606,7 @@ mod tests {
 
         for incoming in [
             [compatible.clone(), conflicting.clone()],
-            [conflicting.clone(), compatible.clone()],
+            [conflicting, compatible.clone()],
         ] {
             let mut pins = initial.clone();
             assert!(record_generation_pins(&mut pins, incoming).is_err());

@@ -79,7 +79,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         )?,
         identity: identity(true),
         iam: Arc::new(MemoryIamStore::default()),
-        auth: auth.clone(),
+        auth: std::sync::Arc::clone(&auth) as _,
         admissions: super::super::super::admission::AdmissionRegistry::new(
             8,
             Duration::from_secs(60),

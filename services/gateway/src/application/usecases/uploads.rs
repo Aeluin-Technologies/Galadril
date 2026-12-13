@@ -478,9 +478,9 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, audit_store) = audit();
         let service = UploadService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
             Arc::new(PermittedAdmission),
         );
@@ -589,7 +589,7 @@ mod tests {
         let store = Arc::new(MemoryUploadStore::default());
         let (audit, audit_store) = audit();
         let service = UploadService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Deny),
             audit,
@@ -630,7 +630,7 @@ mod tests {
         let store = Arc::new(MemoryUploadStore::default());
         let (audit, _) = audit();
         let service = UploadService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             identity(true),
             Arc::new(ScopedAuthorization),
             audit,

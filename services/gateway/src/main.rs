@@ -1,5 +1,14 @@
 //! Gateway API for Galadril.
 
+#![forbid(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::mem_forget,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 #![forbid(clippy::missing_safety_doc)]
 
 mod adapters;
@@ -475,7 +484,7 @@ async fn build_services(
     let relations_store = Arc::new(PgAgeRelationsStore::new(database.clone()));
 
     let explore = Arc::new(ExploreService::new(
-        state_store.clone(),
+        Arc::clone(&state_store) as _,
         relations_store,
         Arc::clone(&authorization),
         config.database.graph_name.clone(),
@@ -492,7 +501,7 @@ async fn build_services(
             Arc::clone(&authorization),
             Arc::clone(&audit),
         )
-        .with_access_store(access_store.clone())
+        .with_access_store(Arc::clone(&access_store) as _)
         .with_capability_activation(Arc::new(registry_client.clone()))
         .with_plugin_archive(Arc::new(registry_client.clone())),
     );
@@ -553,7 +562,7 @@ async fn build_services(
     });
     let registry_store =
         Arc::new(RegistryStore::new(registry_client, database.clone()));
-    let control_plane_store = registry_store.clone();
+    let control_plane_store = Arc::clone(&registry_store);
     let control_plane = ControlPlaneService::new(
         control_plane_store,
         Arc::clone(&identity),
@@ -587,7 +596,7 @@ async fn build_services(
         .await?,
     );
     let uploads = Arc::new(UploadService::new(
-        s3.clone(),
+        Arc::clone(&s3) as _,
         Arc::clone(&identity),
         Arc::clone(&authorization),
         Arc::clone(&audit),
@@ -640,7 +649,7 @@ async fn build_services(
             Arc::clone(&search),
             Arc::clone(&explore),
             Arc::clone(&causal),
-            conversation_store.clone(),
+            Arc::clone(&conversation_store) as _,
         ));
     let extension = Arc::new(
         crate::adapters::outbound::extension::ExtensionClient::from_environment()?,
@@ -648,8 +657,9 @@ async fn build_services(
     let scribe_runtime =
         ScribeAgent::new(&config.scribe, Arc::clone(&chat_tools.capabilities))
             .context("Failed to initialize pipeline capability runtime")?;
-    let control_plane =
-        Arc::new(control_plane.with_plugin_catalog(scribe_runtime.clone()));
+    let control_plane = Arc::new(
+        control_plane.with_plugin_catalog(Arc::clone(&scribe_runtime) as _),
+    );
     let pipeline_runtime: Arc<dyn ConversationAgent> = scribe_runtime;
     let scribe = crate::adapters::outbound::scribe::chat_agent(
         config.scribe.enabled,
@@ -670,7 +680,7 @@ async fn build_services(
         crate::application::usecases::documents::DocumentRetrieval::new(
             document_index,
             Arc::clone(&scribe),
-            s3.clone(),
+            Arc::clone(&s3) as _,
             Arc::clone(&authorization),
             Arc::clone(&profiles),
         ),
@@ -679,7 +689,7 @@ async fn build_services(
     let pengolo = crate::application::usecases::pengolo::PengoloService::new(
         pengolo_store,
         Arc::clone(&scribe),
-        s3.clone(),
+        Arc::clone(&s3) as _,
         Arc::clone(&identity),
         Arc::clone(&authorization),
         Arc::clone(&iam_store),
@@ -721,7 +731,7 @@ async fn build_services(
         ConversationService::new(
             conversation_store,
             scribe,
-            s3.clone(),
+            s3,
             Arc::clone(&identity),
             Arc::clone(&authorization),
             Arc::clone(&audit),

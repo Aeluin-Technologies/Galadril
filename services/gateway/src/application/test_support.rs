@@ -222,5 +222,5 @@ impl AuditStore for TestAuditStore {
 /// Creates an audit service and its observable append-only store.
 pub(crate) fn audit() -> (Arc<AuditService>, Arc<TestAuditStore>) {
     let store = Arc::new(TestAuditStore::default());
-    (Arc::new(AuditService::new(store.clone())), store)
+    (Arc::new(AuditService::new(Arc::clone(&store) as _)), store)
 }

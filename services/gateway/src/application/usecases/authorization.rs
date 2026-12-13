@@ -593,6 +593,7 @@ fn compiled_tenant_policy(
     Ok(Some(policies))
 }
 
+#[derive(Clone, Copy)]
 struct CedarIdentity<'a> {
     user_id: &'a str,
     roles: &'a [String],

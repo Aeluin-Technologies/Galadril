@@ -954,15 +954,15 @@ mod tests {
         let iam = Arc::new(IamAdminService::new(
             Arc::new(MemoryIamStore::default()),
             identity(true),
-            authorization.clone(),
-            audit.clone(),
+            Arc::clone(&authorization) as _,
+            Arc::clone(&audit),
         ));
         (
             SsoAdminService::new(
-                store.clone(),
-                broker.clone(),
+                Arc::clone(&store) as _,
+                Arc::clone(&broker) as _,
                 iam,
-                authorization.clone(),
+                Arc::clone(&authorization) as _,
                 audit,
             ),
             store,
@@ -1012,7 +1012,7 @@ mod tests {
             r#"{"connectionId":"connection","claim":"groups","enabled":true,"mappings":[{"externalGroup":"Research","roleName":"analyst"}]}"#,
         )?;
         let (denied, _, _, _) = service(AuthorizationDecision::Deny, true);
-        let denied = denied.with_federation_store(fixture.clone());
+        let denied = denied.with_federation_store(Arc::clone(&fixture) as _);
         assert!(
             denied
                 .configure_role_sync(
@@ -1026,7 +1026,7 @@ mod tests {
         );
         let (allowed, store, _, _) =
             service(AuthorizationDecision::Allow, true);
-        let allowed = allowed.with_federation_store(fixture.clone());
+        let allowed = allowed.with_federation_store(Arc::clone(&fixture) as _);
         assert!(
             allowed
                 .configure_role_sync(

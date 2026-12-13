@@ -65,6 +65,10 @@ impl RegistryStore {
 
     /// Converts Registry failures without exposing transport internals
     /// upstream.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "Result::map_err consumes the source error at this transport boundary"
+    )]
     fn request_error(status: tonic::Status) -> anyhow::Error {
         anyhow::anyhow!("Registry request failed: {}", status.message())
     }

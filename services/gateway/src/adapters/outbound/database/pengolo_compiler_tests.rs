@@ -181,13 +181,13 @@ impl Workspace {
         let auth = TestAuthorization::new(AuthorizationDecision::Allow);
         let relationships = Arc::new(TemplateRelationships::default());
         let service = PengoloService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             agent,
-            objects.clone(),
+            Arc::clone(&objects) as _,
             identity(true),
-            auth.clone(),
+            Arc::clone(&auth) as _,
             Arc::new(PgIamStore::new(database)),
-            relationships.clone(),
+            Arc::clone(&relationships) as _,
         );
         Ok(Self {
             service,

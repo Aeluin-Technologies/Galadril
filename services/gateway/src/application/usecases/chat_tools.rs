@@ -1606,7 +1606,9 @@ mod tests {
     -> Result<()> {
         let fixture = tool_fixture(None).await?;
         let compiler = Arc::new(CompilerOperations::default());
-        fixture.tools.set_document_compiler(compiler.clone())?;
+        fixture
+            .tools
+            .set_document_compiler(Arc::clone(&compiler) as _)?;
         let mut generation = scope();
         generation.pengolo = true;
         let lease = fixture.tools.capabilities.issue(generation)?;

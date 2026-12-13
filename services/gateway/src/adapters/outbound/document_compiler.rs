@@ -100,7 +100,7 @@ impl CompilerClient {
 fn failure(_: tonic::Status) -> anyhow::Error {
     anyhow::anyhow!("Compilation operation denied or unavailable")
 }
-fn job(value: proto::Job) -> Value {
+fn job(value: &proto::Job) -> Value {
     json!({"job_id":value.job_id,"status":value.status,"failure_code":value.failure_code})
 }
 
@@ -279,7 +279,7 @@ impl DocumentCompiler for CompilerClient {
             document_json: serde_json::to_vec(&input.document)?,
             idempotency_key: input.idempotency_key,
         };
-        Ok(job(self
+        Ok(job(&self
             .client
             .clone()
             .submit(Self::request(capability, request)?)
@@ -303,7 +303,7 @@ impl DocumentCompiler for CompilerClient {
         } else {
             client.get_job(request).await
         };
-        Ok(job(response.map_err(failure)?.into_inner()))
+        Ok(job(&response.map_err(failure)?.into_inner()))
     }
 
     async fn template(

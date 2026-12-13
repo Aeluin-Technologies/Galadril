@@ -598,10 +598,10 @@ pub(crate) mod tests {
         let service = IamAdminService::new(
             Arc::new(MemoryIamStore::default()),
             Arc::new(IdentityService::new(Arc::new(GrantDirectory))),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         )
-        .with_access_store(access.clone());
+        .with_access_store(Arc::clone(&access) as _);
         let ctx = QueryContext::default();
         let tuple = AccessTuple {
             resource_type: "document".into(),
@@ -699,7 +699,7 @@ pub(crate) mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit,
         )
-        .with_access_store(access.clone());
+        .with_access_store(Arc::clone(&access) as _);
         let mut tuple = AccessTuple {
             resource_type: "document".into(),
             resource_id: "report".into(),
@@ -841,7 +841,7 @@ pub(crate) mod tests {
             TestAuthorization::new(AuthorizationDecision::Deny),
             audit,
         )
-        .with_access_store(access.clone());
+        .with_access_store(Arc::clone(&access) as _);
         ensure!(
             service
                 .access_graph(
@@ -894,9 +894,9 @@ pub(crate) mod tests {
                 TestAuthorization::new(AuthorizationDecision::Allow);
             let (audit, _) = audit();
             let service = IamAdminService::new(
-                iam.clone(),
+                Arc::clone(&iam) as _,
                 identity(true),
-                authorization.clone(),
+                Arc::clone(&authorization) as _,
                 audit,
             );
             let context = QueryContext::default();
@@ -946,9 +946,9 @@ pub(crate) mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, audit_store) = audit();
         let service = IamAdminService::new(
-            iam.clone(),
+            Arc::clone(&iam) as _,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         );
         let context = QueryContext {
@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         let iam = Arc::new(MemoryIamStore::default());
         let (audit, audit_store) = audit();
         let service = IamAdminService::new(
-            iam.clone(),
+            Arc::clone(&iam) as _,
             identity(true),
             TestAuthorization::new(AuthorizationDecision::Allow),
             audit,
@@ -1118,7 +1118,7 @@ pub(crate) mod tests {
         let service = IamAdminService::new(
             iam,
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             admin_audit,
         );
         service
@@ -1167,7 +1167,7 @@ pub(crate) mod tests {
         let denied = IamAdminService::new(
             Arc::new(MemoryIamStore::default()),
             identity(true),
-            denied_auth.clone(),
+            Arc::clone(&denied_auth) as _,
             denied_audit,
         );
         ensure!(

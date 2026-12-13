@@ -404,14 +404,20 @@ mod tests {
     -> Result<()> {
         let semantic =
             SearchInput::parse(json!({"query":"charte","mode":"semantic"}))?;
-        assert!(std::ptr::eq(semantic.for_index(true).as_ref(), &semantic));
+        assert!(std::ptr::eq(
+            semantic.for_index(true).as_ref(),
+            &raw const semantic
+        ));
         let fallback = semantic.for_index(false);
         assert_eq!(fallback.parameters().mode, SearchMode::Lexical);
         assert_eq!(semantic.parameters().mode, SearchMode::Semantic);
 
         let hybrid =
             SearchInput::parse(json!({"query":"charte","mode":"hybrid"}))?;
-        assert!(std::ptr::eq(hybrid.for_index(false).as_ref(), &hybrid));
+        assert!(std::ptr::eq(
+            hybrid.for_index(false).as_ref(),
+            &raw const hybrid
+        ));
         Ok(())
     }
 

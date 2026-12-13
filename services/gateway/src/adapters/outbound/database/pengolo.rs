@@ -3139,8 +3139,8 @@ mod tests {
             data: json!({"name":"proof.txt","mime":"text/plain","size":5,"key":"tenant_a/actor/pengolo/proof","stagingKey":"tenant_a/actor/pengolo/staged","stagingExpiresAt":now()+1000,"checksum":"checksum","status":"uploading"}),
         };
         let record = store.reserve_file("tenant_a", &record, false).await?;
-        let worker_store = store.clone();
-        let worker_objects = objects.clone();
+        let worker_store = Arc::clone(&store);
+        let worker_objects = Arc::clone(&objects);
         let promotion = tokio::spawn(async move {
             worker_store
                 .promote_file(
@@ -3164,8 +3164,8 @@ mod tests {
         });
         objects.started.notified().await;
         tokio::time::sleep(Duration::from_millis(1100)).await;
-        let cleaner_store = store.clone();
-        let cleaner_objects = objects.clone();
+        let cleaner_store = Arc::clone(&store);
+        let cleaner_objects = Arc::clone(&objects);
         let cleaner_id = id.clone();
         let mut cleanup = tokio::spawn(async move {
             cleaner_store

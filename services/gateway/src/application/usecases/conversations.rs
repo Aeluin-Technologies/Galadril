@@ -1490,7 +1490,7 @@ mod tests {
         let store = Arc::new(MemoryConversationStore::default());
         let (audit, _) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(FastAgent::default()),
             Arc::new(MemoryAttachmentStore),
             identity(true),
@@ -1596,7 +1596,7 @@ mod tests {
         let store = Arc::new(MemoryConversationStore::default());
         let (audit, _) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(MemoryAgent),
             Arc::new(MemoryAttachmentStore),
             identity(true),
@@ -1664,7 +1664,7 @@ mod tests {
                     let store = Arc::new(MemoryConversationStore::default());
                     let (audit, _) = audit();
                     let service = ConversationService::new(
-                        store.clone(),
+                        Arc::clone(&store) as _,
                         Arc::new(FastAgent {
                             chunks: CHUNKS,
                             fragment: FRAGMENT,
@@ -2286,11 +2286,11 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Allow);
         let (audit, audit_store) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(MemoryAgent),
             Arc::new(MemoryAttachmentStore),
             identity(true),
-            authorization.clone(),
+            Arc::clone(&authorization) as _,
             audit,
         );
         let context = QueryContext {
@@ -2511,7 +2511,7 @@ mod tests {
         });
         let (audit, _) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(StreamFailureAgent),
             Arc::new(MemoryAttachmentStore),
             identity(true),
@@ -2581,7 +2581,7 @@ mod tests {
             let resume = Arc::new(Notify::new());
             let (audit, _) = audit();
             let service = ConversationService::new(
-                store.clone(),
+                Arc::clone(&store) as _,
                 Arc::new(PausedAgent {
                     resume: Arc::clone(&resume),
                 }),
@@ -2688,7 +2688,7 @@ mod tests {
         let store = Arc::new(MemoryConversationStore::default());
         let (audit, _) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(FastAgent {
                 chunks: 129,
                 fragment: std::str::from_utf8(&BLOCK)?,
@@ -2751,7 +2751,7 @@ mod tests {
             });
             let (audit, audit_store) = audit();
             let service = ConversationService::new(
-                store.clone(),
+                Arc::clone(&store) as _,
                 Arc::new(StartFailureAgent),
                 Arc::new(ExpiredAttachmentStore),
                 identity(true),
@@ -2841,7 +2841,7 @@ mod tests {
         store.reject_completion.store(true, Ordering::Release);
         let (audit, audit_store) = audit();
         let service = ConversationService::new(
-            store.clone(),
+            Arc::clone(&store) as _,
             Arc::new(MemoryAgent),
             Arc::new(MemoryAttachmentStore),
             identity(true),
