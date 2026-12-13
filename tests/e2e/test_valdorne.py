@@ -390,9 +390,9 @@ async def exercise(
         "mission_sha256": hashlib.sha256(inputs.mission.encode()).hexdigest(),
         "research_limits": {
             "requests": 12,
-            "tokens": 300000,
+            "tokens": 500000,
             "seconds": 240,
-            "synthesis_max": 16384,
+            "pooled": os.environ["GALADRIL_DRAFT_MODEL"] == "gpt-5.4-mini",
         },
         "protocol_sha256": hashlib.sha256(_FORMAT.encode()).hexdigest(),
         "format_sha256": hashlib.sha256(_SHAPE.encode()).hexdigest(),

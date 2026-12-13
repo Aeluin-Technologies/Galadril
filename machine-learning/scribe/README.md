@@ -235,12 +235,15 @@ for answer space inside the same output allowance. It does not change the
 model, total tokens, request count, cost ceiling or timeout. Evaluate factual
 and legal quality separately before enabling it for a deployment.
 
-An independent per-model option, `structured_synthesis_tokens`, can allocate
-512 to 16,384 tokens to a reserved structured answer. It defaults to the
-ordinary per-call limit. It only applies to research after a prior model
-request and requires a finite total budget. The planner reserves this
-allowance while researching and then caps it at the projected balance.
-It cannot expand the total run budget.
+For structured research, a deployment can declare a per-model
+`structured_window` with integer `context` and `output` limits matching the
+provider. The finite cumulative run budget is then shared by all requests.
+The planner subtracts actual spend, the forecast of the next input and a
+reserve for verification and writing. Each request can use the remaining
+balance up to the provider's context and output limits. The closing answer
+can use the entire projected balance. Only actual usage is charged on the
+next turn. The ordinary per-call setting remains a forecast reference in
+this mode. Other modes and models keep the per-request ceiling by default.
 
 A shape cannot request additional tools or authorize a write. In registered
 execution contexts the caller handles rendering for this format.

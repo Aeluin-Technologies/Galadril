@@ -154,7 +154,7 @@ queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
 It is a failure boundary, not a measured runtime guarantee. Scribe has up to
 12 model requests per generation and 240 seconds. The metered drafting
-overlay permits 300,000 cumulative tokens for research, including repeated
+overlay permits 500,000 cumulative tokens for research, including repeated
 instructions and tool responses. The title lookup retains its 90,000 token
 chat ceiling. Scribe forecasts the next request, reserves a closing
 turn, then checks provider usage after each response. Estimates can differ
@@ -204,9 +204,12 @@ runs locally on the executor. Indexing has no inference provider, embedding
 catalog entries, graph extraction or retry for missing vectors.
 
 The original comparison used 250,000 tokens and 8,192 per request. Keep
-that baseline separate from the expanded profile. The latter limits normal
-requests to 8,192 and allows up to 16,384 only during reserved synthesis,
-subject to the remaining cumulative budget and the preflight forecast.
+that baseline separate from the intermediate 300,000-token profile and
+the pooled profile. For gpt-5.4-mini, the pooled profile enforces the
+[provider limits](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+of 400,000 tokens in context and 128,000 generated per response. No smaller
+fixed output allowance applies to this project's structured research.
+Never infer spend from these ceilings. Consult the observed totals.
 
 The live profile opts into structured output reservation. Research and
 review use medium effort. Only a reserved final synthesis can use low effort.

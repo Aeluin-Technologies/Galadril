@@ -674,7 +674,7 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
             "models": {
                 "cloud": {
                     **configuration("cloud").models["cloud"].model_dump(),
-                    "structured_synthesis_tokens": 16384,
+                    "structured_window": {"context": 400000, "output": 128000},
                     "reserve_structured_output": True,
                 }
             },
@@ -717,8 +717,8 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
         _JSON_OBJECT.validate_python(first["reasoning"])["effort"] == "medium"
     )
     assert _JSON_OBJECT.validate_python(last["reasoning"])["effort"] == "low"
-    assert first["max_output_tokens"] == configured.max_output_tokens
-    assert last["max_output_tokens"] == 16384
+    assert first["max_output_tokens"] == 128000
+    assert last["max_output_tokens"] == 128000
     assert not last.get("tools")
     history = _JSON_OBJECTS.validate_python(last["input"])
     assert not any(row.get("type") == "reasoning" for row in history)

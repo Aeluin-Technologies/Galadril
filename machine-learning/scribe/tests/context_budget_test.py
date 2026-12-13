@@ -7,6 +7,7 @@ from galadril_scribe.context_budget import (
     project_evidence,
     unique_blocks,
 )
+from galadril_scribe.contracts import TokenWindow
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
@@ -93,14 +94,14 @@ class PlanningTests(unittest.TestCase):
                     incoming=50000,
                     maximum=8192,
                     calls=calls,
-                    synthesis_limit=16384,
+                    window=TokenWindow(context=400000, output=16384),
                 )
                 self.assertLessEqual(plan.output + plan.reserved, left)
                 self.assertEqual(
                     plan.output,
                     min(left, 16384)
                     if plan.final
-                    else min(8192, left - plan.reserved),
+                    else min(16384, left - plan.reserved),
                 )
                 if not plan.final:
                     self.assertGreaterEqual(plan.reserved, 50000 + 16384)
@@ -119,11 +120,50 @@ class PlanningTests(unittest.TestCase):
                 incoming=26499,
                 maximum=8192,
                 calls=calls,
-                synthesis_limit=16384,
+                window=TokenWindow(context=400000, output=16384),
             )
             self.assertEqual(plan.final, calls <= 3)
             self.assertEqual(plan.review, calls == 4)
-            self.assertEqual(plan.output, 16384 if calls <= 3 else 8192)
+            self.assertEqual(
+                plan.output, min(16384, 300000 - 168499 - 26499 - plan.reserved)
+            )
+
+    def test_shared_pool_caps_only_at_remaining_total_and_provider_limits(
+        self,
+    ) -> None:
+        window = TokenWindow(context=400000, output=128000)
+        for calls in (1, 4, 9):
+            for incoming, spent in (
+                (20000, 0),
+                (90000, 345000),
+                (390000, 1000),
+            ):
+                plan = Forecast.plan(
+                    limit=500000,
+                    spent=spent,
+                    incoming=incoming,
+                    maximum=8192,
+                    calls=calls,
+                    window=window,
+                )
+                self.assertEqual(
+                    plan.output,
+                    min(
+                        128000,
+                        400000 - incoming,
+                        500000 - spent - incoming - plan.reserved,
+                    ),
+                )
+                self.assertGreater(plan.output, 8192)
+        with self.assertRaises(UsageLimitExceeded):
+            Forecast.plan(
+                limit=500000,
+                spent=0,
+                incoming=400000,
+                maximum=8192,
+                calls=1,
+                window=window,
+            )
 
     def test_partial_overlap_preserves_new_sources(self) -> None:
         hit = {

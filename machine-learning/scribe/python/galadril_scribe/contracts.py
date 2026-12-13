@@ -355,6 +355,20 @@ class DocumentPage(BaseModel):
     engine: str | None = Field(default=None, max_length=64)
 
 
+class TokenWindow(BaseModel):
+    """Provider limits for combined context and generated tokens per response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    context: int = Field(ge=1024, le=2**31 - 1)
+    output: int = Field(ge=512, le=2**31 - 1)
+
+    @model_validator(mode="after")
+    def consistent(self) -> "TokenWindow":
+        if self.output >= self.context:
+            raise ValueError("Output must leave space for input")
+        return self
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     provider: Literal["openai", "vllm"] = "vllm"
@@ -364,9 +378,7 @@ class ModelConfig(BaseModel):
     reasoning_efforts: tuple[ReasoningEffort, ...] = ()
     default_reasoning_effort: ReasoningEffort | None = None
     reserve_structured_output: bool = Field(default=False, strict=True)
-    structured_synthesis_tokens: int | None = Field(
-        default=None, ge=512, le=16384, strict=True
-    )
+    structured_window: TokenWindow | None = None
 
     @model_validator(mode="after")
     def provider_configuration(self) -> "ModelConfig":

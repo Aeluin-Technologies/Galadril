@@ -39,6 +39,7 @@ from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import UsageLimits
 from structlog.stdlib import get_logger
 
+from galadril_scribe.contracts import TokenWindow
 from galadril_scribe.dependencies import Dependencies
 
 logger = get_logger(__name__)
@@ -72,30 +73,39 @@ class Forecast:
         incoming: int,
         maximum: int,
         calls: int,
-        synthesis_limit: int | None = None,
+        window: TokenWindow | None = None,
     ) -> Forecast:
         available = limit - spent - incoming
         if calls < 1 or available < min(maximum, 512):
             raise UsageLimitExceeded("Insufficient budget for the next answer")
-        writing = synthesis_limit if synthesis_limit is not None else maximum
+        # Reserve a working allowance, without locking the provider's full
+        # window into a future request. Unused capacity stays in the pool.
+        ceiling = (
+            maximum
+            if window is None
+            else min(window.output, window.context - incoming)
+        )
+        if ceiling < min(maximum, 512):
+            raise UsageLimitExceeded("Model context window exhausted")
+        writing = maximum if window is None else min(ceiling, 2 * maximum)
         closing = incoming + writing + max(512, incoming // 5)
         verification = incoming + min(maximum, 1536)
         final = (
             calls == 1
             or available < closing + min(1024, maximum)
-            or (synthesis_limit is not None and conclusion_due(calls))
+            or (window is not None and conclusion_due(calls))
         )
         reserve = 0 if final else closing
         if (
             not final
             and calls > 2
-            and not (synthesis_limit is not None and conclusion_due(calls - 1))
+            and not (window is not None and conclusion_due(calls - 1))
             and available >= closing + verification + maximum
         ):
             reserve += verification
         return cls(
             final,
-            min(writing if final else maximum, available - reserve),
+            min(ceiling, available - reserve),
             reserve,
             not final and reserve == closing,
         )
@@ -384,7 +394,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
     recheck: Callable[[Dependencies], Awaitable[None]] | None = None
     output: OutputObjectDefinition | None = None
     reserve_structured_output: bool = False
-    synthesis_limit: int | None = None
+    window: TokenWindow | None = None
     cache_key: str = field(
         default_factory=lambda: uuid4().hex, init=False, repr=False
     )
@@ -436,10 +446,8 @@ class ContextBudget(AbstractCapability[Dependencies]):
         usage = ctx.usage
         structured = self.output is not None and parameters.allow_text_output
         plan = Forecast.plan(
-            synthesis_limit=self.synthesis_limit
-            if structured
-            and usage.requests > 0
-            and limits.total_tokens_limit is not None
+            window=self.window
+            if structured and limits.total_tokens_limit is not None
             else None,
             limit=limits.total_tokens_limit
             if limits.total_tokens_limit is not None

@@ -803,7 +803,9 @@ class ComposeEnvironment:
                     "model": model,
                     "reasoning_efforts": ["medium", "low"],
                     "reserve_structured_output": True,
-                    "structured_synthesis_tokens": 16384,
+                    "structured_window": {"context": 400000, "output": 128000}
+                    if model == "gpt-5.4-mini"
+                    else None,
                     "default_reasoning_effort": "medium",
                 }
             }

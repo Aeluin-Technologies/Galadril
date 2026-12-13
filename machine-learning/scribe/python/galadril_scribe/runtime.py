@@ -2460,9 +2460,9 @@ class Runtime:
                                 coordination,
                                 facts.check if facts is not None else None,
                                 output=output_contract,
-                                synthesis_limit=self.settings.models[
+                                window=self.settings.models[
                                     alias
-                                ].structured_synthesis_tokens
+                                ].structured_window
                                 if request.execution_mode == "research"
                                 else None,
                                 reserve_structured_output=request.execution_mode
