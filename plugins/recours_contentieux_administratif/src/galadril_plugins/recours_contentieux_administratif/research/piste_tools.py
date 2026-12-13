@@ -44,7 +44,7 @@ def research_tools() -> FunctionToolset[Dependencies]:
         if ctx.deps.progress is not None:
             await ctx.deps.progress("mcp")
         try:
-            return await delegated_call(
+            result: dict[str, JsonValue] = await delegated_call(
                 ctx.deps.client,
                 ctx.deps.tools_url,
                 ctx.deps.capability,
@@ -57,10 +57,20 @@ def research_tools() -> FunctionToolset[Dependencies]:
                 arguments=arguments,
             )
         except MCPUnavailable:
-            return {
+            result = {
                 "status": "unavailable",
                 "fallback": "Use authorized public web research. No source or citation has been verified by this failed call.",
             }
+
+        if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+            status = result.get("legifrance_status", result.get("status"))
+            get_logger(__name__).info(
+                "scribe.context.provider",
+                consult=int(tool == "fetch"),
+                throttled=int(status == "rate_limited"),
+                failed=int(status in ("rate_limited", "unavailable")),
+            )
+        return result
 
     @result.tool
     async def search_decisions(

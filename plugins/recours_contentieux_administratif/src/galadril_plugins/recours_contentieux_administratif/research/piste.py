@@ -103,12 +103,18 @@ def register(
                 ) from None
         return client
 
-    def unavailable() -> dict[str, JsonValue]:
+    def unavailable(provider: Provider) -> dict[str, JsonValue]:
         """Missing credentials are an availability result, never a fabricated legal source."""
         logging.getLogger("galadril_plugins.mcp").warning(
             "Legal provider unavailable",
             extra={"event.name": "mcp.legal.unavailable"},
         )
+        if client is not None and client.throttled(provider):
+            return {
+                "status": "rate_limited",
+                "verified": False,
+                "fallback": "Do not retry this provider now. Record a gap. Discovery alone cannot verify a citation.",
+            }
         return {
             "status": "unavailable",
             "verified": False,
@@ -207,18 +213,27 @@ def register(
             raise ToolError("Dated normative searches require an explicit date")
         async with concurrency:
             if provider == "judilibre":
-                return (
-                    await official_search(provider, query, fund, at_date, page)
-                    or unavailable()
-                )
+                return await official_search(
+                    provider, query, fund, at_date, page
+                ) or unavailable(provider)
             official, libre = await asyncio.gather(
                 official_search(provider, query, fund, at_date, page),
                 search_librejustice(http, query, fund, at_date, page),
             )
         if official is None and libre is None:
-            return unavailable()
+            return unavailable(provider)
 
-        return _federated_result(official, libre)
+        result = _federated_result(official, libre)
+        if (
+            official is None
+            and client is not None
+            and client.throttled(provider)
+        ):
+            result["legifrance_status"] = "rate_limited"
+            result["fallback"] = (
+                "Do not retry Légifrance now. Keep leads provisional."
+            )
+        return result
 
     @server.tool(annotations=annotations, meta=metadata)
     async def fetch(
@@ -230,7 +245,7 @@ def register(
             async with concurrency:
                 return await piste().decision(provider, identifier)
         except PisteUnavailable:
-            return unavailable()
+            return unavailable(provider)
 
     @server.tool(annotations=annotations, meta=metadata)
     async def verify_citation(citation: Citation) -> dict[str, JsonValue]:
@@ -251,4 +266,4 @@ def register(
                     ),
                 )
         except PisteUnavailable:
-            return unavailable()
+            return unavailable(citation.provider)

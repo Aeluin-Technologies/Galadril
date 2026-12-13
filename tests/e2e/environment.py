@@ -169,6 +169,8 @@ class PipelineFailureEvent(TypedDict):
 def context_samples(logs: str) -> Iterator[str]:
     """Expose only bounded numeric counters from the isolated Scribe fixture."""
     fields = {
+        "scribe.context.facts": ("milliseconds", "outcome"),
+        "scribe.context.provider": ("consult", "throttled", "failed"),
         "scribe.context.reasoning": ("tokens",),
         "scribe.context.reservation": ("reduced",),
         "scribe.context.budget": (

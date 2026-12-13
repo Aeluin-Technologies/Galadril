@@ -180,6 +180,45 @@ for paired comparisons. Keep a failed baseline in the report and distinguish
 failure time from successful delivery latency. A recorded search tool call
 alone does not demonstrate a verified citation.
 
+### Closed-record comparison
+
+The Scribe workflow test has a separate, explicitly billable mode. Build
+`//machine-learning/scribe/tests:workflows_test` in the isolated runner with
+`--remote_download_outputs=all`. Only after the build, stream the private
+OpenAI key file into the executable's standard input with `--live-pair`.
+Never pass the key as a command argument or Bazel setting. Ordinary tests
+use a deterministic function model and do not read credentials.
+
+Both arms run the same synthetic packet and final criterion with
+`gpt-5.4-mini`, medium effort, eight calls and 32,000 total tokens per arm.
+One arm makes a direct assessment. The other requests parallel factual
+and adversarial reviews, then releases those two findings to the assessor.
+Order alternates between packets. The comparison measures this particular
+delegation decision. It does not evaluate autonomous task selection, source
+discovery, GOL persistence, legal drafting or PDF production.
+
+Each PAIR line gives case, distributed flag, requests, input, cached input,
+output, reported USD cost, elapsed milliseconds, strict conclusion and format
+match, correct citations, distinct citations and expected citations. The
+scorer sees only the final report. The model receives neither the expected
+answer nor the list of expected identifiers. Raw responses are not exported.
+
+The coordinator stores completed question keys in dependency order. A resumed
+run reads the corresponding generation-scoped checkpoints and rechecks the
+role binding, inputs and report identity before admitting a finding. Reopening
+uses a new question key. Invalidated descendants remain in the audit history.
+An absent or changed checkpoint stops recovery.
+
+The disposable qualification also reports provider counters (exact-read
+attempt, rate limited, unavailable or rate limited) and selected-fact latency
+in milliseconds followed by an outcome code. Codes 0–6 mean verified, timeout,
+transport failure, access denied, other HTTP failure, invalid response and
+revision, digest or field mismatch, respectively. All failures leave the
+selected value unavailable. Never infer absence of supporting law from a
+rate limit or an unverified shortlist.
+
+### Evidence retrieval
+
 The host searches all authenticated primary mail using normalized headers,
 unquoted body, attachment names and extracted spans. Utils computes BM25
 on this account only. The optional Library expansion uses documents with at

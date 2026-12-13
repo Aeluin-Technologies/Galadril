@@ -25,6 +25,52 @@ _REQUEST_BODY = TypeAdapter(dict[str, JsonValue])
 
 
 class PisteTest(unittest.IsolatedAsyncioTestCase):
+    async def test_throttled_consultation_stops_search_until_provider_reset(
+        self,
+    ) -> None:
+        requested = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal requested
+            if request.url.host == "oauth.piste.gouv.fr":
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "fixture",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                    },
+                )
+            requested += 1
+            if requested == 1:
+                return httpx.Response(429, headers={"Retry-After": "120"})
+            return httpx.Response(200, json={"results": []})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http:
+            client = PisteClient(
+                http,
+                PisteCredentials(
+                    client_id=SecretStr("fixture"),
+                    client_secret=SecretStr("fixture"),
+                    judilibre_key=SecretStr("fixture"),
+                ),
+            )
+            with self.assertRaises(PisteUnavailable):
+                await client.decision("legifrance", "LEGIARTI000000000123")
+            with self.assertRaises(PisteUnavailable):
+                await client.search("legifrance", "question")
+            self.assertEqual(requested, 1)
+            await client.search("judilibre", "question")
+            self.assertEqual(requested, 2)
+            with patch(
+                "galadril_plugins.recours_contentieux_administratif.research.piste_api.time",
+                monotonic=lambda: 1e15,
+            ):
+                await client.search("legifrance", "question")
+            self.assertEqual(requested, 3)
+
     def test_oauth_credentials_work_without_a_judilibre_api_key_file(
         self,
     ) -> None:

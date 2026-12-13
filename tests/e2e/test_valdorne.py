@@ -429,6 +429,16 @@ async def exercise(
         f"E2E stage: analysis receipts passages={len(library.delivered(observed))} versions={len(consulted)} propositions={len(inquiry.issues)} questions={len(inquiry.questions)}",
         flush=True,
     )
+    delivered = library.delivered(observed)
+    print(
+        f"E2E stage: analysis workers={calls.get('worker_phases', 0)} "
+        f"used={len(inquiry.evidence())} unseen={len(inquiry.evidence() - delivered)} "
+        f"unverified={sum(row.fingerprint() not in consulted for row in inquiry.versions)} "
+        f"open={sum(bool(issue.gap) for issue in inquiry.issues)}",
+        flush=True,
+    )
+    inquiry.validate_record(delivered, consulted, day)
+    mark("analysis evidence and version receipts checked")
     prepared = await record_inquiry(
         Writer(law, []),
         case=opened.case,
@@ -436,7 +446,7 @@ async def exercise(
         claimant=opened.claimant,
         aliases=library.aliases(),
         inquiry=inquiry,
-        observed=library.delivered(observed),
+        observed=delivered,
         consulted=consulted,
         day=day,
     )

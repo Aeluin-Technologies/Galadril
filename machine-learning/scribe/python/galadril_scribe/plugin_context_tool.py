@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import IntEnum
+from time import perf_counter
 
 import httpx
 from galadril_pipeline.embedding_profiles import Digest
@@ -13,6 +16,7 @@ from galadril_plugin_sdk.instances import InstanceHit, Name
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
+from structlog.stdlib import get_logger
 
 from galadril_scribe.contracts import FieldConsent
 from galadril_scribe.dependencies import Dependencies
@@ -39,13 +43,33 @@ class _SelectedFacts(BaseModel):
     )
 
 
+class _Outcome(IntEnum):
+    VERIFIED = 0
+    TIMEOUT = 1
+    TRANSPORT = 2
+    DENIED = 3
+    HTTP_ERROR = 4
+    INVALID = 5
+    STALE_OR_UNRELATED = 6
+
+
 async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
     """Return only the selected names and verified scalar values for this run."""
+    started = perf_counter()
+    outcome = _Outcome.TRANSPORT
     try:
         response = await dependency_request(
             deps, {"operation": "plugin_facts"}, timeout=30
         )
-        if response.status_code != 200 or len(response.content) > 65536:
+        if response.status_code != 200:
+            outcome = (
+                _Outcome.DENIED
+                if response.status_code in {401, 403}
+                else _Outcome.HTTP_ERROR
+            )
+            raise ValueError("Facts unavailable")
+        outcome = _Outcome.INVALID
+        if len(response.content) > 65536:
             raise ValueError("Facts unavailable")
         facts = _SelectedFacts.model_validate_json(response.content)
         if (
@@ -62,10 +86,22 @@ async def read_facts(deps: Dependencies, consent: FieldConsent) -> str:
                 for value in facts.fields.values()
             )
         ):
+            outcome = _Outcome.STALE_OR_UNRELATED
             raise ValueError("Unrelated response")
+        outcome = _Outcome.VERIFIED
         return facts.model_dump_json()
+    except httpx.TimeoutException:
+        outcome = _Outcome.TIMEOUT
+        return '{"status":"unavailable"}'
     except (ValueError, httpx.HTTPError):
         return '{"status":"unavailable"}'
+    finally:
+        if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+            get_logger(__name__).info(
+                "scribe.context.facts",
+                outcome=int(outcome),
+                milliseconds=round((perf_counter() - started) * 1000),
+            )
 
 
 @dataclass(frozen=True, slots=True)

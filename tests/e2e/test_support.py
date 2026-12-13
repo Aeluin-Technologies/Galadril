@@ -3583,8 +3583,34 @@ def test_budget_samples_export_counts_only() -> None:
             json.dumps({**row, "output": "secret"}),
             json.dumps({**row, "input": True}),
             json.dumps({**row, "event": "other"}),
+            json.dumps(
+                {
+                    "event": "scribe.context.facts",
+                    "milliseconds": 19,
+                    "outcome": 2,
+                    "private": "omit",
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "scribe.context.facts",
+                    "milliseconds": 19,
+                    "outcome": "secret",
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "scribe.context.provider",
+                    "consult": 1,
+                    "throttled": 1,
+                    "failed": 1,
+                    "url": "omit",
+                }
+            ),
         )
     )
     assert list(e2e_environment.context_samples(logs)) == [
-        "totals 123 52 11 1250"
+        "totals 123 52 11 1250",
+        "facts 19 2",
+        "provider 1 1 1",
     ]

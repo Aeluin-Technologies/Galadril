@@ -149,6 +149,7 @@ class PisteClient:
         "token",
         "expires",
         "lock",
+        "paused_until",
     )
 
     def __init__(
@@ -169,6 +170,11 @@ class PisteClient:
         self.token: SecretStr | None = None
         self.expires = 0.0
         self.lock = asyncio.Lock()
+        self.paused_until: dict[Provider, float] = {}
+
+    def throttled(self, provider: Provider) -> bool:
+        """Share provider cooldowns across calls, never credentials or results."""
+        return self.paused_until.get(provider, 0) > time.monotonic()
 
     async def _json(
         self,
@@ -181,6 +187,13 @@ class PisteClient:
         data: dict[str, str] | None = None,
     ) -> dict[str, JsonValue]:
         """Bound I/O and trace outcomes without exporting queries, bodies or secrets."""
+        provider: Provider = (
+            "judilibre"
+            if url.startswith(self.origin + "/cassation/")
+            else "legifrance"
+        )
+        if self.throttled(provider):
+            raise PisteUnavailable("Provider rate limited")
         with trace.get_tracer("galadril.mcp").start_as_current_span(
             "mcp.piste.request",
             attributes={
@@ -204,6 +217,21 @@ class PisteClient:
                     span.set_attribute(
                         "http.response.status_code", response.status_code
                     )
+                    if response.status_code == 429:
+                        hint = (
+                            response.headers["Retry-After"]
+                            if "Retry-After" in response.headers
+                            else ""
+                        )
+                        seconds = (
+                            int(hint)
+                            if re.fullmatch(r"[0-9]{1,6}", hint)
+                            else 60
+                        )
+                        self.paused_until[provider] = max(
+                            self.paused_until.get(provider, 0),
+                            time.monotonic() + min(86400, max(1, seconds)),
+                        )
                     if response.status_code != 200:
                         raise PisteUnavailable(
                             f"PISTE returned HTTP {response.status_code}"
@@ -220,6 +248,8 @@ class PisteClient:
 
     async def _headers(self, provider: Provider) -> dict[str, str]:
         """Serialize token renewal and keep credentials in transport headers only."""
+        if self.throttled(provider):
+            raise PisteUnavailable("Provider rate limited")
         if provider == "judilibre":
             key = self.credentials.judilibre_key
             if key is None or not (value := key.get_secret_value().strip()):
