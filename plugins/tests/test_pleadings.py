@@ -208,6 +208,25 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_knowledge_graph_rechecks_every_evidence_endpoint(
+        self,
+    ) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+            WorkingRecord,
+        )
+
+        exhibit = await self.store.get(uid(11))
+        authority = await self.store.get(uid(14))
+        graph = WorkingRecord((authority, exhibit), {}, {}, {})
+        await graph.recheck(self.store)
+        self.store.revoked.update(exhibit.body.documents)
+        with self.assertRaises(PermissionError):
+            await graph.recheck(self.store)
+        self.store.revoked.clear()
+        self.store.rows[uid(14)] = authority.model_copy(update={"revision": 2})
+        with self.assertRaises(ValueError):
+            await graph.recheck(self.store)
+
     async def test_signing_city_is_explicit_and_optional(self) -> None:
         draft = await prepare_pleading(self.store, self.selection)
         self.assertEqual(draft.variables["signature_city"], "")

@@ -28,6 +28,97 @@ from pydantic import JsonValue, ValidationError
 
 
 class InstructionTest(unittest.TestCase):
+    def test_inquiry_requires_delivery_contradictions_and_dated_authorities(
+        self,
+    ) -> None:
+        import json
+
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+
+        authority = {
+            "identifier": "LEGIARTI000000000123",
+            "label": "Article 12",
+            "start": "2022-01-01",
+            "end": "2028-01-01",
+        }
+        for subject in ("retrait de bourse", "mutation individuelle"):
+            issue = {
+                "topic": "admissibility",
+                "rule": subject,
+                "conditions": "Portée de la demande",
+                "on": "2024-01-01",
+                "support": ["D01"],
+                "against": ["M01"],
+                "objection": "Contestation sérieuse",
+                "gap": "Date de réception",
+                "authorities": [authority["identifier"]],
+            }
+            data = {
+                "issues": [
+                    issue,
+                    {**issue, "topic": "venue"},
+                    {**issue, "topic": "power"},
+                    {**issue, "topic": "merits"},
+                ],
+                "versions": [authority],
+            }
+            plan = Inquiry.model_validate_json(json.dumps(data))
+            hashes = {plan.versions[0].fingerprint(): "a" * 64}
+            plan.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            for delivered, consulted, day in (
+                ({"D01"}, hashes, date(2024, 2, 1)),
+                ({"D01", "M01"}, {}, date(2024, 2, 1)),
+                ({"D01", "M01"}, hashes, date(2023, 1, 1)),
+            ):
+                with self.assertRaises(ValueError):
+                    plan.validate_record(delivered, consulted, day)
+            with self.assertRaises(ValueError):
+                Inquiry.model_validate_json(
+                    json.dumps({**data, "issues": [issue]})
+                ).validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+
+    def test_official_version_receipt_excludes_search_results_and_wrong_ids(
+        self,
+    ) -> None:
+        import hashlib
+        import json
+
+        from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+            official_version,
+        )
+
+        key = "LEGIARTI000000000123"
+        article: dict[str, JsonValue] = {
+            "id": key,
+            "num": "R101",
+            "dateDebut": "2021-01-01",
+            "dateFin": "2023-01-01",
+            "texte": "Règle applicable aux aides.",
+        }
+        data: dict[str, JsonValue] = {"article": article}
+        raw: dict[str, JsonValue] = {
+            "provider": "legifrance",
+            "operation": "consult",
+            "id": key,
+            "data": data,
+            "sha256": hashlib.sha256(
+                json.dumps(data, sort_keys=True, ensure_ascii=False).encode()
+            ).hexdigest(),
+        }
+        receipt = official_version(raw)
+        self.assertIsNotNone(receipt)
+        if receipt is not None:
+            self.assertTrue(receipt.applies(date(2022, 1, 1)))
+            self.assertFalse(receipt.applies(date(2023, 1, 1)))
+        for patch in (
+            {"operation": "search"},
+            {"id": "LEGIARTI000000000456"},
+            {"sha256": "0" * 64},
+        ):
+            self.assertIsNone(official_version({**raw, **patch}))
+
     def test_decomposition_preserves_original_passages_and_valid_dependencies(
         self,
     ) -> None:

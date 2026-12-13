@@ -47,6 +47,21 @@ def tools() -> FunctionToolset[Dependencies]:
             "recours_contentieux_administratif.skill.relecture",
         ),
         research_factory=research_tools,
+        workers={
+            "facts": ("recours_contentieux_administratif.skill.faits",),
+            "admissibility": (
+                "recours_contentieux_administratif.skill.recevabilite",
+            ),
+            "authorities": (
+                "recours_contentieux_administratif.skill.jurisprudence",
+                "recours_contentieux_administratif.skill.citations",
+            ),
+            "objections": (
+                "recours_contentieux_administratif.skill.recevabilite",
+            ),
+        },
+        library_workers=("facts", "admissibility", "objections"),
+        research_workers=("admissibility", "authorities", "objections"),
         role_instructions=dict.fromkeys(
             ("objections", "procedure", "rejet"), incidence
         ),

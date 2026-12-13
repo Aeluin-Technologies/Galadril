@@ -10,11 +10,15 @@ from galadril_plugins.recours_contentieux_administratif.research.legal import (
     NormRead,
     NormSearch,
 )
+from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+    official_version,
+)
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import MediatedToolset
 from pydantic import JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
+from structlog.stdlib import get_logger
 
 Provider = Literal["legifrance", "judilibre"]
 Fund = Literal["CETAT", "JURI", "CODE_DATE", "LODA_DATE", "JORF"]
@@ -121,9 +125,26 @@ def research_tools() -> FunctionToolset[Dependencies]:
         ctx: RunContext[Dependencies], provider: Provider, identifier: str
     ) -> dict[str, JsonValue]:
         """Read the exact official decision or article. Verify identity, grounds, factual scope and temporal applicability separately."""
-        return await call(
+        result = await call(
             ctx, "fetch", {"provider": provider, "identifier": identifier}
         )
+        version = official_version(result)
+        if (
+            version is not None
+            and version.identifier == identifier
+            and provider == "legifrance"
+        ):
+            if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+                get_logger(__name__).info(
+                    "scribe.context.authority",
+                    receipt=version.fingerprint(),
+                    source=result["sha256"],
+                )
+            return {
+                "official_version": version.model_dump(mode="json"),
+                **result,
+            }
+        return result
 
     @result.tool
     async def verify_official_citation(

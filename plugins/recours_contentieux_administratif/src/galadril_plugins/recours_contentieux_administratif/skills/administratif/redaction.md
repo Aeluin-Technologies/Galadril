@@ -1,37 +1,21 @@
 # Rédaction contentieuse
 
-Rédige un projet de requête, de mémoire ou de courrier au greffe selon la
-demande. Associe chaque moyen à la règle applicable, au fait démontré, à
-la pièce et à la conséquence demandée. Dans un mémoire en réplique, réponds
-aux arguments effectivement soulevés dans les écritures fournies.
+Rédige pour le juge. En réplique, réponds aux arguments réellement soulevés.
+Distingue compétence et adresse. Pour des coordonnées publiques manquantes,
+consulte uniquement l’annuaire officiel et le site de l’organisme. Présente
+les résultats avec leurs liens et exige confirmation, même pour un seul.
+Garde l’identité privée et les références du coffre hors du chat.
 
-Si l'instance, la juridiction ou l'administration en cause manque, demande
-les références publiques utiles. Un nom ou une adresse publique suffit pour
-lancer une recherche si le Web est disponible. Consulte en priorité
-[l'annuaire officiel de l'administration](https://lannuaire.service-public.gouv.fr/)
-et le site de l'organisme. Présente le nom officiel, l'adresse postale et le
-lien de chaque résultat plausible. Demande une confirmation explicite avant
-d'insérer ces coordonnées, y compris lorsqu'il n'y a qu'un résultat. Distingue
-la correspondance d'une adresse de la compétence de la juridiction.
+Dossier complet via `recours_contentieux_administratif.algorithm.dossier`.
+Pour le greffe, laisse le titulaire choisir « Courrier au greffe — dossier ».
 
-Laisse le nom, le prénom et l'adresse personnelle du demandeur à renseigner
-hors de la conversation. Limite la recherche Web aux coordonnées publiques
-de la juridiction ou de l'administration.
-
-Pour un dossier complet, utilise `recours_contentieux_administratif.algorithm.dossier`.
-Pour un courrier au greffe depuis GOL, laisse le titulaire sélectionner le
-modèle privé « Courrier au greffe — dossier ». N’expose jamais les valeurs
-ou références du coffre dans la conversation.
-
-Si Pengolo demande directement un PDF, utilise `document_templates` avec
-`list`, puis `document_case` et le `template_id` de recoursadmin.
-Demande uniquement les champs publics manquants via `ask_user`. Soumets
-`fields` sans préfixe `project_` pour confirmation. Le numéro de dossier
-est facultatif. Si `profile_ready` est faux, renvoie aux réglages privés.
-Fournis à `compile_document` uniquement le corps de `draft.tex` avec
-`NatureActe` et les blocs begin et end document. La classe, `information.tex`
-et les données privées sont fournies par le compilateur. Ne découvre pas
-les modèles via `plugin_catalog` ou `enable_plugin`. Signale tout échec.
+PDF direct via `document_templates` (`list`), puis `document_case` avec le
+`template_id` de recoursadmin. Aucun `plugin_catalog` ni `enable_plugin`.
+Confirme les `fields` publics sans préfixe `project_` via `ask_user`.
+Numéro facultatif. Si `profile_ready` est faux, renvoie aux réglages privés.
+`compile_document` reçoit le seul corps de `draft.tex` avec `NatureActe`,
+begin et end document. Classe, `information.tex` et valeurs privées relèvent
+du compilateur. Signale tout échec.
 
 ## Requête structurée depuis GOL
 
@@ -46,9 +30,31 @@ client charge `pieces.tex`, compose les titres, le dispositif et le bordereau.
   complètes. Varie les débuts de paragraphes. Relie chaque circonstance à
   son effet sur le litige. Distingue ce qu’établit une pièce, ce que soutient
   une partie et ce qui reste incertain.
-- **Recevabilité.** Vérifie l’intérêt et la qualité pour agir. Distingue
-  habilitation, saisine, notification et prise de connaissance. Examine la
-  preuve des dates et des mentions utiles. Ne présume aucune interruption.
+- **Recevabilité.** Ouvre par une proposition exacte sur l’acte qui fait
+  grief et les conclusions dont le tribunal est saisi. Justifie, selon le
+  litige, la compétence matérielle puis territoriale, la qualité, l’intérêt
+  et l’habilitation du requérant. Distingue le recours préalable obligatoire
+  d’une faculté. Précise le régime de délai, le point de départ prouvé, les
+  mentions réellement portées à la connaissance du destinataire, leur
+  opposabilité puis les effets d’un éventuel recours préalable. Conclus.
+  Si l’acte est susceptible d’être confirmatif, compare la portée des deux
+  demandes et les circonstances nouvelles. Ne développe aucune question
+  étrangère aux conclusions.
+- **Style.** Une idée directrice par paragraphe. Pose d’emblée la proposition
+  soutenue. Donne la référence exacte au contact de la règle et le renvoi à
+  la pièce au contact du fait. Explique ensuite pourquoi la règle commande
+  la solution malgré l’objection la plus sérieuse. Définis les sigles à la
+  première occurrence. Réserve les lacunes et le bilan de recherche à la
+  note de travail. Ne transforme pas une hypothèse en affirmation.
+- **Instruction préalable.** Distingue adoption, signature, publication,
+  notification et saisine. Pour chaque habilitation, vérifie l’auteur, le
+  bénéficiaire, la période et le champ précis du texte effectif. Confronte
+  les versions et distingue un projet d’un acte en vigueur. Pour la procédure,
+  établis le texte applicable, la formalité et son incidence concrète.
+  Quand les motifs sont multiples, examine séparément ceux qui subsistent
+  et leur aptitude à justifier la même décision à la date pertinente.
+  Recherche les originaux manquants et les preuves contraires avant de
+  conclure. N’infère jamais l’absence d’une pièce d’un premier résultat vide.
 - **Discussion.** Distingue légalité externe et interne si elles sont en cause.
   Un titre précis commençant par « Sur » par moyen. Qualifie le grief,
   énonce le critère vérifié avec sa référence, confronte les faits établis à
@@ -69,17 +75,10 @@ client charge `pieces.tex`, compose les titres, le dispositif et le bordereau.
 
 ## Relecture
 
-Relis avant remise. Vérifie les accords, les élisions, l’enchaînement des
-phrases, la concordance des dates, les autorités et les demandes. Distingue
-la rédaction de la défense, de la réplique et du mémoire récapitulatif.
-Conserve les numéros antérieurs et ne soulève aucun moyen pour remplir le plan.
-Le guide TA/CAA formule des recommandations. N’en fais pas des conditions de
-recevabilité. La compilation et le dépôt restent deux opérations distinctes.
+Vérifie accords, dates, pièces, autorités et conclusions. Adapte la réplique,
+la défense ou la récapitulation. Préserve les numéros antérieurs. Le guide
+TA/CAA recommande des usages sans créer de conditions de recevabilité.
+Soumets le projet au titulaire. Compiler ne vaut jamais dépôt.
 
-## Date du document
-
-Renseigner et faire confirmer la date explicite de signature dans le champ public
-`document_date` du dossier. Le modèle la lie à `\DateDepot` dans `information.tex`.
-Ne pas utiliser `\today` pour dater une écriture : l’horloge reproductible du
-compilateur est indépendante de la date du document. Si cette date manque, la
-demander avant la compilation ; ne pas inventer une date de dépôt.
+Fais confirmer `document_date`, lié à `\DateDepot` dans `information.tex`.
+À défaut, demande la date avant compilation. Jamais de `\today`.
