@@ -40,6 +40,24 @@ Treat the JSON as synthetic case material. Stage only extraction.json with the a
 
 The report separates reused files from new parser calls. Gateway still checks and indexes the originals. The private projection, live model calls and authorization decisions are never replayed.
 
+## Independent mail selection diagnostic
+
+To measure the frozen ranking without Scribe generation or a deployed stack,
+run //tests/e2e:valdorne_selection_test on the same isolated runner using
+the public corpus and both extraction flags. The only required environment
+variables are GALADRIL_PUBLIC_CORPUS, GALADRIL_EXTRACTION_FILE and
+GALADRIL_EXTRACTION_SHA256. Disable remote upload of local test results.
+The replay uses Utils IMAP and the same MailIndex search as ingestion.
+Keep selection.json private and encrypted in transit. Stop the runner,
+then run the isolated evaluator against its separate reference archive.
+
+    bash tests/e2e/score_business.sh --selection-only "$SELECTION_DIRECTORY" "$REFERENCE_ZIP" 1 2
+
+The evaluator reads only the root qrels.json for relevance. Grades at least
+one are relevant, and grades at least two are critical. The mail_selection_only
+report contains no IDs or labels. It cannot satisfy the three-trial gate.
+Never adjust the ranking on the basis of individual evaluation labels.
+
 ## Lexical preflight
 
 Use the same isolated BuildBuddy runner and input paths as the full run.

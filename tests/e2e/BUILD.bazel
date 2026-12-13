@@ -52,6 +52,15 @@ py_test(
 )
 
 py_test(
+    name = "valdorne_selection_test",
+    srcs = ["valdorne_selection.py"],
+    main = "valdorne_selection.py",
+    legacy_create_init = False,
+    tags = ["manual", "benchmark", "no-remote-exec", "no-remote-cache"],
+    deps = [":business_mail", ":business_retrieval"],
+)
+
+py_test(
     name = "official_memory_test",
     srcs = ["test_official_memory.py"],
     main = "test_official_memory.py",

@@ -82,7 +82,7 @@ class Judgments:
             (entry,) = (
                 item
                 for item in source.infolist()
-                if item.filename.endswith(".json")
+                if item.filename == "qrels.json"
             )
             if entry.file_size > 16_000_000:
                 raise ValueError("Oversized reference")
@@ -245,6 +245,41 @@ def evaluate_trial(folder: Path, reference: Judgments) -> Report:
         search.get("ingestion_ms"),
         search.get("extraction"),
     )
+
+
+def evaluate_selection(
+    receipt: object, judgments: Judgments
+) -> dict[str, object]:
+    """Score only the frozen mail selection without issuing a trial verdict."""
+    data = _record(receipt)
+    ranking = _keys(data["ranking"])
+    if (
+        set(data) != {"ranking", "consulted"}
+        or type(data["consulted"]) is not int
+        or not ranking
+        or len(ranking) != data["consulted"]
+    ):
+        raise ValueError("Invalid retrieval receipt")
+    scores = score(ranking, judgments.relevant, judgments.critical)
+    selected = set(ranking)
+    return {
+        "scope": "mail_selection_only",
+        "selected": len(selected),
+        "relevant": len(judgments.relevant),
+        "hits": len(selected & judgments.relevant),
+        "critical": len(judgments.critical),
+        "critical_hits": len(selected & judgments.critical),
+        "scores": asdict(scores),
+    }
+
+
+def selection_diagnostic() -> None:
+    """Expose aggregate mail metrics only on the isolated evaluator."""
+    judgments = Judgments.load(
+        Path("/reference.zip"), int(sys.argv[1]), int(sys.argv[2])
+    )
+    receipt = _load(_read(Path("/selection.json")))
+    print(json.dumps(evaluate_selection(receipt, judgments)))
 
 
 def main() -> int:

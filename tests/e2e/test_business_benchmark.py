@@ -280,6 +280,51 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
                 '{"ranking":[],"events":[],"grade":1}'
             )
 
+    def test_judge_selects_only_the_designated_qrels(self) -> None:
+        import hashlib
+        import zipfile
+
+        from score_business import Judgments
+
+        with TemporaryDirectory() as work:
+            archive = Path(work) / "reference.zip"
+            with zipfile.ZipFile(archive, "w") as data:
+                data.writestr("other.json", "[]")
+                data.writestr(
+                    "qrels.json",
+                    '{"qrels":[{"message_id":"example","grade":2}]}',
+                )
+                data.writestr("guide.json", "{}")
+            result = Judgments.load(archive, 1, 2)
+            self.assertEqual(
+                result.relevant, {hashlib.sha256(b"example").hexdigest()}
+            )
+            self.assertEqual(result.critical, result.relevant)
+            with zipfile.ZipFile(archive, "w") as data:
+                data.writestr("other.json", '{"qrels":[]}')
+            with self.assertRaises(ValueError):
+                Judgments.load(archive, 1, 2)
+
+    def test_selection_diagnostic_cannot_claim_a_complete_journey(self) -> None:
+        from score_business import Judgments, evaluate_selection
+
+        key, other = "a" * 64, "b" * 64
+        labels = Judgments({key, other}, {other}, {})
+        receipt = {"ranking": [key], "consulted": 1}
+        report = evaluate_selection(receipt, labels)
+        self.assertEqual(report["scope"], "mail_selection_only")
+        self.assertEqual(report["hits"], 1)
+        self.assertEqual(report["critical_hits"], 0)
+        self.assertNotIn("ranking", report)
+        for invalid in (
+            {**receipt, "consulted": 2},
+            {**receipt, "consulted": True},
+            {**receipt, "journey": True},
+            {"ranking": [key, key], "consulted": 2},
+        ):
+            with self.assertRaises(ValueError):
+                evaluate_selection(invalid, labels)
+
     def test_judge_requires_the_identical_live_answer(self) -> None:
         import hashlib
         import json
