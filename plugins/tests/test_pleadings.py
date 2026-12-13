@@ -208,6 +208,100 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_preparatory_findings_expire_with_their_case(self) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+        from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+            record_inquiry,
+        )
+
+        class Writer:
+            def __init__(self) -> None:
+                self.saved: list[Instance] = []
+
+            async def entity(
+                self,
+                symbol: str,
+                *,
+                documents: tuple[str, ...] = (),
+                **fields: JsonValue,
+            ) -> Instance:
+                row = record(100 + len(self.saved), symbol)
+                row = row.model_copy(
+                    update={
+                        "body": InstanceBody(fields=fields, documents=documents)
+                    }
+                )
+                self.saved.append(row)
+                return row
+
+            async def link(
+                self, symbol: str, **roles: Instance | tuple[Instance, ...]
+            ) -> None:
+                self.saved.append(
+                    record(
+                        100 + len(self.saved),
+                        symbol,
+                        {
+                            key: tuple(
+                                item.instance_id
+                                for item in (
+                                    value
+                                    if isinstance(value, tuple)
+                                    else (value,)
+                                )
+                            )
+                            for key, value in roles.items()
+                        },
+                    )
+                )
+
+        inquiry = Inquiry.model_validate(
+            {
+                "issues": [
+                    dict(
+                        topic=topic,
+                        rule="Condition de renouvellement",
+                        conditions="Durée du stage",
+                        on=date(2025, 1, 1),
+                        support=["D01"],
+                        against=["D02"],
+                        objection="Interruption",
+                        gap="Une attestation manque",
+                        authorities=[],
+                    )
+                    for topic in ("venue", "admissibility", "power", "merits")
+                ],
+                "versions": [],
+            }
+        )
+        case = await self.store.get(uid(1))
+        graph = await record_inquiry(
+            Writer(),
+            case=case,
+            proceeding=await self.store.get(uid(2)),
+            claimant=await self.store.get(uid(5)),
+            aliases={"D01": "a" * 32, "D02": "b" * 32},
+            inquiry=inquiry,
+            observed=inquiry.evidence(),
+            consulted={},
+            day=date(2025, 1, 2),
+        )
+        self.store.rows.update({row.instance_id: row for row in graph.records})
+        self.assertFalse(graph.labels)
+        assessments = [
+            row
+            for row in graph.records
+            if row.definition.symbol == "FactAssessment"
+        ]
+        self.assertEqual(len(assessments), 12)
+        self.assertEqual(assessments[1].body.documents, ("b" * 32,))
+        await graph.recheck(self.store)
+        self.store.rows[uid(1)] = case.model_copy(update={"revision": 2})
+        with self.assertRaises(ValueError):
+            await graph.recheck(self.store)
+
     async def test_knowledge_graph_rechecks_every_evidence_endpoint(
         self,
     ) -> None:
@@ -217,7 +311,17 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
 
         exhibit = await self.store.get(uid(11))
         authority = await self.store.get(uid(14))
-        graph = WorkingRecord((authority, exhibit), {}, {}, {})
+        graph = WorkingRecord(
+            (authority, exhibit),
+            {},
+            {},
+            {},
+            (
+                await self.store.get(uid(1)),
+                await self.store.get(uid(2)),
+                await self.store.get(uid(5)),
+            ),
+        )
         await graph.recheck(self.store)
         self.store.revoked.update(exhibit.body.documents)
         with self.assertRaises(PermissionError):

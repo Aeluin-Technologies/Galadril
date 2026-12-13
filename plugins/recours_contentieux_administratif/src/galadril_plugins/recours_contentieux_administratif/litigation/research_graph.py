@@ -44,11 +44,13 @@ class WorkingRecord:
     notes: dict[str, Instance]
     labels: dict[str, str]
     source_sets: dict[str, set[str]]
+    anchors: tuple[Instance, Instance, Instance]
 
     async def recheck(self, store: ReadingPort) -> None:
         """Recheck each participant under the active principal before reuse."""
-        for start in range(0, len(self.records), 4):
-            group = self.records[start : start + 4]
+        pinned = self.anchors + self.records
+        for start in range(0, len(pinned), 4):
+            group = pinned[start : start + 4]
             current = await asyncio.gather(
                 *(store.get(row.instance_id) for row in group)
             )
@@ -165,4 +167,10 @@ async def record_inquiry(
         InstanceContext(
             version=1, instances=(case, *writer.saved[start : start + 63])
         )
-    return WorkingRecord(tuple(writer.saved), notes, labels, source_sets)
+    return WorkingRecord(
+        tuple(writer.saved),
+        notes,
+        labels,
+        source_sets,
+        (case, proceeding, claimant),
+    )
