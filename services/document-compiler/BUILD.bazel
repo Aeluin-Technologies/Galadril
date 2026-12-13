@@ -366,6 +366,7 @@ py_binary(
 
 genrule(
     name = "worker_logic_bundle",
+    visibility = ["//tests/e2e/law_document:__pkg__"],
     testonly = True,
     srcs = [
         "@document_latex_fixture//:files",
@@ -395,6 +396,7 @@ rust_binary(
         name = name,
         testonly = testonly,
         srcs = [":" + binary],
+        visibility = ["//tests/e2e/law_document:__pkg__"] if name == "isolated_worker" else ["//visibility:private"],
     )
     for name, binary, testonly in [
         ("isolated_worker", "compiler-worker", False),

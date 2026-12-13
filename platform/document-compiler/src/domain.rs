@@ -326,7 +326,8 @@ impl Template {
         self.variables.iter().filter(|(name, _)| {
             self.scope == Scope::Plugin &&
                 (name.starts_with("project_") ||
-                    name.starts_with("profile_"))
+                    name.starts_with("profile_") ||
+                    name.starts_with("vault_"))
         })
     }
 

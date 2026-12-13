@@ -83,8 +83,19 @@ impl Authorizer for Authority {
             project: None,
             temporary_session: None,
             bindings: if request.action == Action::Bind {
+                let policy =
+                    request.template.context("Binding requires a template")?;
+                let name = if policy.plugin.as_deref() == Some("prism") {
+                    ensure!(
+                        policy.version.len() == 64,
+                        "Missing compiler revision"
+                    );
+                    "vault_annotation"
+                } else {
+                    "profile_name"
+                };
                 BTreeMap::from([(
-                    "profile_name".into(),
+                    name.into(),
                     serde_json::json!("SYNTHETIC_APPLICANT"),
                 )])
             } else {
@@ -370,20 +381,22 @@ async fn assert_binding_confidentiality(
     client: &mut DocumentCompilerClient<Channel>,
     compiler: &Compiler,
     objects: &dyn ObjectStore,
+    plugin: &str,
+    name: &str,
 ) -> Result<()> {
     let mut private_template = draft();
     private_template.scope = Scope::Plugin;
-    private_template.plugin = Some("fixture".into());
+    private_template.plugin = Some(plugin.into());
     private_template.assets.push(Asset {
         path: "draft.tex".into(),
         data: b"Default".to_vec(),
     });
     private_template.assets.push(Asset {
         path: "information.tex".into(),
-        data: b"<<galadril:profile_name>>".to_vec(),
+        data: format!("<<galadril:{name}>>").into_bytes(),
     });
     private_template.variables.insert(
-        "profile_name".into(),
+        name.into(),
         Variable {
             kind: VariableKind::Text,
             required: true,
@@ -716,8 +729,18 @@ async fn grpc_s3_libsql_preserve_revisions_tenants_idempotence_and_live_revocati
         &reference,
     )
     .await?;
-    assert_binding_confidentiality(&mut client, &compiler, objects.as_ref())
+    for (plugin, name) in
+        [("fixture", "profile_name"), ("prism", "vault_annotation")]
+    {
+        assert_binding_confidentiality(
+            &mut client,
+            &compiler,
+            objects.as_ref(),
+            plugin,
+            name,
+        )
         .await?;
+    }
     assert_cancellation_during_final_authorization(
         &compiler,
         &engine,

@@ -20,6 +20,9 @@ pub enum Action {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TemplatePolicy {
+    /// Immutable compiler revision. Legacy delegations may omit it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     pub id: String,
     pub scope: Scope,
     pub owner: String,
@@ -52,6 +55,7 @@ pub struct Grant {
 impl From<&crate::domain::Template> for TemplatePolicy {
     fn from(value: &crate::domain::Template) -> Self {
         Self {
+            version: value.version.clone(),
             id: value.id.clone(),
             scope: value.scope,
             owner: value.owner.clone(),

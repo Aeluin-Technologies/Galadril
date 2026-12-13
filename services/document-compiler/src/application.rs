@@ -133,6 +133,7 @@ impl Compiler {
             grant,
             action,
             TemplatePolicy {
+                version: version.into(),
                 id: id.into(),
                 scope: galadril_document_compiler::domain::Scope::Tenant,
                 owner: String::new(),

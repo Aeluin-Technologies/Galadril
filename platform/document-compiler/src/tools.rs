@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Asset, Document, Scope, Variable};
+use crate::domain::{Asset, Document, Scope, Template, Variable};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,4 +98,30 @@ pub fn plugin_template_id(tenant: &str, plugin: &str, key: &str) -> String {
     let mut id = String::from("f");
     id.extend(digest.chars().take(31));
     id
+}
+
+impl PluginTemplate {
+    /// Seals a deployed template with the tenant's stable catalog ID and
+    /// authoritative plugin scope, independently of any draft metadata.
+    ///
+    /// # Errors
+    /// Rejects invalid template assets, variables or plugin identities.
+    pub fn installed(self, tenant: &str) -> anyhow::Result<Template> {
+        let draft = self.template;
+        let mut template = Template {
+            id: plugin_template_id(tenant, &self.plugin_id, &self.key),
+            version: String::new(),
+            owner: format!("plugin:{}", self.plugin_id),
+            project: None,
+            scope: Scope::Plugin,
+            plugin: Some(self.plugin_id),
+            name: draft.name,
+            description: draft.description,
+            entrypoint: draft.entrypoint,
+            assets: draft.assets,
+            variables: draft.variables,
+        };
+        template.seal()?;
+        Ok(template)
+    }
 }
