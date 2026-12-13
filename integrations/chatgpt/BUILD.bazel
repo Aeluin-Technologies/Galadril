@@ -1,0 +1,32 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "galadril_chatgpt",
+    srcs = glob(["src/galadril_chatgpt/*.py"]),
+    data = glob(["src/galadril_chatgpt/client_plugin/**/*"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/mcp:galadril_mcp_core",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "package_plugin",
+    srcs = ["src/galadril_chatgpt/package_plugin.py"],
+    main = "src/galadril_chatgpt/package_plugin.py",
+    deps = [":galadril_chatgpt"],
+)
+
+py_test(
+    name = "package_test",
+    srcs = ["tests/test_package.py"],
+    main = "tests/test_package.py",
+    visibility = ["//plugins/tests:__pkg__"],
+    deps = [
+        ":galadril_chatgpt",
+        "@pip//pydantic",
+    ],
+)
