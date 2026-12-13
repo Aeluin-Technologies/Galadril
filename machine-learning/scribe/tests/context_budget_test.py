@@ -60,6 +60,28 @@ class PlanningTests(unittest.TestCase):
                 self.assertGreater(plan.output, 0)
                 self.assertFalse(plan.final and plan.review)
 
+    def test_ranking_score_changes_cannot_duplicate_or_erase_evidence(
+        self,
+    ) -> None:
+        source = {
+            "sourceId": "s",
+            "unitId": "page",
+            "sourceChecksum": "a" * 64,
+            "text": "x" * 1500,
+        }
+        first = ToolReturnPart(
+            "document_search", {"hits": [{**source, "relevance": 0.95}]}, "left"
+        )
+        repeat = ToolReturnPart(
+            "document_search",
+            {"hits": [{**source, "relevance": 0.87}]},
+            "right",
+        )
+        grouped = project_evidence([ModelRequest(parts=[first, repeat])])
+        self.assertIn("0.87", str(grouped))
+        self.assertEqual(str(grouped).count("x" * 1500), 1)
+        self.assertIn("identical_hit_of", str(grouped))
+
     def test_partial_overlap_preserves_new_sources(self) -> None:
         hit = {
             "text": "x" * 1500,

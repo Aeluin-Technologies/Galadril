@@ -703,7 +703,16 @@ async def test_project_output_preserves_tools_until_synthesis() -> None:
     assert len(bodies) == 4
     first, last, other, _ = bodies
     assert first["tools"]
-    assert last.get("tool_choice") == "none" or not last.get("tools")
+    assert not last.get("tools")
+    history = _JSON_OBJECTS.validate_python(last["input"])
+    assert not any(row.get("type") == "reasoning" for row in history)
+    assert all(
+        "id" not in row for row in history if row.get("type") == "function_call"
+    )
+    assert (
+        sum(row.get("type") == "function_call_output" for row in history) == 4
+    )
+    assert any(row.get("output") == "42" for row in history)
     assert (
         first["prompt_cache_key"]
         == last["prompt_cache_key"]

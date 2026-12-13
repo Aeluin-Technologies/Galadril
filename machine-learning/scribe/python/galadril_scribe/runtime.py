@@ -953,6 +953,10 @@ class _GenerationAccounting:
             cache_read=self.usage.cache_read_tokens,
             milliseconds=int(self.elapsed_seconds() * 1000),
         )
+        logger.info(
+            "scribe.context.reasoning",
+            tokens=self.usage.output_reasoning_tokens,
+        )
         attributes = {"model_alias": alias, "execution_mode": mode}
         runtime.iterations.add(
             max(0, self.usage.requests - requests), attributes

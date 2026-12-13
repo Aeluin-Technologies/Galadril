@@ -18,8 +18,11 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    NativeToolCallPart,
+    NativeToolReturnPart,
     SystemPromptPart,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -117,8 +120,16 @@ def project_evidence(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
             ):
                 compacted.append(row)
                 continue
+            scores = {
+                key: row[key]
+                for key in ("similarity", "relevance", "graphScore")
+                if key in row
+            }
             encoded = json.dumps(
-                row, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                {k: v for k, v in row.items() if k not in scores},
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
             ).encode()
             key = hashlib.sha256(encoded).digest()
             if key not in passages or len(encoded) < 512:
@@ -128,6 +139,7 @@ def project_evidence(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
             origin, position = passages[key]
             compacted.append(
                 {
+                    **scores,
                     "identical_hit_of": origin,
                     "index": position,
                     "sha256": key.hex(),
@@ -296,6 +308,55 @@ class Components:
         )
 
 
+def _synthesis(
+    context: ModelRequestContext, maximum: int
+) -> ModelRequestContext:
+    """Close structured research without replaying private reasoning or changing evidence roles."""
+    # Hosted results may exist only by provider item ID. In that case the
+    # original response sequence, including paired reasoning, must be replayed.
+    hosted = any(
+        isinstance(part, (NativeToolCallPart, NativeToolReturnPart))
+        for message in context.messages
+        for part in message.parts
+    )
+    settings: ModelSettings = {**(context.model_settings or {})}
+    if not hosted and isinstance(context.model, OpenAIResponsesModel):
+        settings.update(
+            OpenAIResponsesModelSettings(openai_send_reasoning_ids=False)
+        )
+    messages: list[ModelMessage] = []
+    for message in context.messages:
+        if not hosted and isinstance(message, ModelResponse):
+            kept = [
+                part
+                for part in message.parts
+                if not isinstance(part, ThinkingPart)
+            ]
+            if kept:
+                messages.append(replace(message, parts=kept))
+        else:
+            messages.append(message)
+    parameters = context.model_request_parameters
+    return replace(
+        context,
+        messages=messages,
+        model_settings=settings,
+        model_request_parameters=replace(
+            parameters,
+            native_tools=[],
+            function_tools=[],
+            instruction_parts=[
+                *(parameters.instruction_parts or ()),
+                InstructionPart(
+                    f"Research has ended. The only task now is to fill the final JSON object. The hard limit is {maximum} tokens for reasoning and answer combined. "
+                    "Proceed directly to writing. Preserve all supported claims, contrary evidence, dates and source references. Express gaps briefly inside the relevant fields. "
+                    "Omit process commentary, transcripts, planning and tool simulations. Use concise prose and avoid repeating details across fields. Complete every field."
+                ),
+            ],
+        ),
+    )
+
+
 @dataclass
 class ContextBudget(AbstractCapability[Dependencies]):
     """Run-owned prediction. Cached inputs still count against the token ceiling."""
@@ -367,6 +428,14 @@ class ContextBudget(AbstractCapability[Dependencies]):
             )
             - usage.requests,
         )
+        structured = self.output is not None and parameters.allow_text_output
+        if plan.final and structured:
+            context = _synthesis(
+                replace(context, model_settings=settings), plan.output
+            )
+            settings = {**(context.model_settings or {})}
+            parameters = context.model_request_parameters
+            components = Components.measure(context, self.skills)
         logger.info(
             "scribe.context.budget",
             instructions=components.instructions,
@@ -393,7 +462,7 @@ class ContextBudget(AbstractCapability[Dependencies]):
                     ),
                 ],
             )
-        if plan.final and parameters.allow_text_output:
+        if plan.final and parameters.allow_text_output and not structured:
             settings["tool_choice"] = "none"
             parameters = replace(
                 parameters,
