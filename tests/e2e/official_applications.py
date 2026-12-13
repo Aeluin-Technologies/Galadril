@@ -51,13 +51,23 @@ class ApplicationSession:
     release: str
     generation: str
     store: GatewayInstances
+    project: bool = False
+
+    @property
+    def selector(self) -> str:
+        """Only explicit project sessions may reserve a project resource."""
+        return "project:" + self.workspace if self.project else self.workspace
 
     def grant(
         self, row: Instance, role: Literal["readers", "mailbox_owner_subject"]
     ) -> RelationshipSpec:
         """Return the exact tuple controlled by the isolated operator."""
         resource = resource_id(
-            self.installation, self.workspace, row.instance_id, row.definition
+            self.installation,
+            self.workspace,
+            row.instance_id,
+            row.definition,
+            owner=row.actor_id,
         )
         return RelationshipSpec(
             "gol_resource", resource, role, "user", UPLOADER_ID
@@ -76,20 +86,32 @@ class ApplicationSession:
         pin = (await self.store.describe(symbol)).definition
         assert pin.generation == self.generation
         identifier = instance_id or await self.app.reserve(
-            self.scenario, self.installation, self.workspace, symbol
+            self.scenario, self.installation, self.selector, symbol
         )
         if mailbox:
+            resource = resource_id(
+                self.installation,
+                self.workspace,
+                identifier,
+                pin,
+                owner=self.selector if self.project else UPLOADER_ID,
+            )
             await self.scenario.spicedb.touch(
                 RelationshipSpec(
                     "gol_resource",
-                    resource_id(
-                        self.installation, self.workspace, identifier, pin
-                    ),
+                    resource,
                     "mailbox_owner_subject",
                     "user",
                     UPLOADER_ID,
                 )
             )
+            for permission in ("read", "write", "mailbox_owner"):
+                assert await self.scenario.spicedb.allowed(
+                    resource_type="gol_resource",
+                    resource_id=resource,
+                    permission=permission,
+                    user_id=UPLOADER_ID,
+                ), permission
         return InstanceCommit(
             instance_id=identifier,
             request_id=str(uuid4()),
@@ -123,6 +145,7 @@ async def install(
     workspace: str,
     *,
     foundation: ApplicationSession | None = None,
+    project: bool = False,
 ) -> ApplicationSession:
     """Activate the exact release and bind its provider's published generation."""
     app = application(plugin, capability)
@@ -157,7 +180,13 @@ async def install(
         generation = publication.generation
     await grant_project(scenario, installation)
     await grant_source(scenario, installation)
-    store = app.client(http, scenario.uploader_token, installation, workspace)
+    store = app.client(
+        http,
+        scenario.uploader_token,
+        installation,
+        workspace,
+        workspace_kind="project" if project else "personal",
+    )
     return ApplicationSession(
         scenario,
         app,
@@ -166,4 +195,5 @@ async def install(
         release,
         generation,
         store,
+        project,
     )
