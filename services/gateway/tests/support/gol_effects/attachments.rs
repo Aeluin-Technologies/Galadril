@@ -118,7 +118,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
             worker_key: None,
             handoff_issuer_key: None,
             attachment_receiver_key: Some(
-                super::super::super::to_channel_key([43; 32]),
+                super::super::super::to_channel_key(&[43; 32]),
             ),
             document_receiver_key: None,
             document_transfers: super::super::super::DocumentTransfers::new(),

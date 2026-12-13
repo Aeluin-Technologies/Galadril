@@ -445,11 +445,11 @@ mod tests {
 
         let worker = [1; 32];
         let signer = [2; 32];
-        let issuer = to_channel_key([3; 32]);
-        let other_receiver = to_channel_key([4; 32]);
+        let issuer = to_channel_key(&[3; 32]);
+        let other_receiver = to_channel_key(&[4; 32]);
         let select = |candidate| {
             select_scribe_document_receiver_key(
-                candidate,
+                &candidate,
                 Some(&worker),
                 Some(&signer),
                 Some(&issuer),

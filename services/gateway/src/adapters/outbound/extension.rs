@@ -9,6 +9,7 @@ use anyhow::{Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use galadril_registry::domain::marketplace::InstallationValues;
+use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::Value;
@@ -185,7 +186,10 @@ pub(crate) fn credential_file(
         .join("service-key"))
 }
 
-fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<String> {
+fn read_bounded_file(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Zeroizing<String>> {
     let root = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Missing extension mount"))?;
@@ -210,8 +214,11 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<String> {
         file.metadata()?.is_file(),
         "Invalid extension configuration file"
     );
-    let mut buffer = String::new();
-    file.take((max_bytes + 1) as u64)
+    let capacity = max_bytes
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("Invalid extension file limit"))?;
+    let mut buffer = Zeroizing::new(String::with_capacity(capacity));
+    file.take(u64::try_from(capacity)?)
         .read_to_string(&mut buffer)?;
     ensure!(
         buffer.len() <= max_bytes,
@@ -269,10 +276,13 @@ impl ExtensionService for ExtensionClient {
             body.len() <= 16 * 1024 * 1024,
             "Extension request exceeds limit"
         );
+        let mut key =
+            reqwest::header::HeaderValue::from_str(self.key.expose_secret())?;
+        key.set_sensitive(true);
         let mut outbound = self
             .client
             .post(&self.endpoint)
-            .header("x-extension-key", self.key.expose_secret())
+            .header("x-extension-key", key)
             .header("x-extension-tenant", tenant)
             .header("x-extension-user", user)
             .header("x-extension-delegated", "false")
@@ -281,8 +291,9 @@ impl ExtensionService for ExtensionClient {
         if let Some(parameters) =
             installation.filter(|parameters| !parameters.is_empty())
         {
+            let raw = Zeroizing::new(serde_json::to_vec(parameters)?);
             let encoded =
-                URL_SAFE_NO_PAD.encode(serde_json::to_vec(parameters)?);
+                Zeroizing::new(URL_SAFE_NO_PAD.encode(raw.as_slice()));
             let mut context =
                 reqwest::header::HeaderValue::from_str(&encoded)?;
             context.set_sensitive(true);
