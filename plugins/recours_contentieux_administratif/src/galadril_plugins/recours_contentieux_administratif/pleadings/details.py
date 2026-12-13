@@ -217,6 +217,24 @@ def subject_line(title: str, acts: tuple[Instance, ...], procedure: str) -> str:
     return " — ".join((title, *missing))
 
 
+_WORK_REFERENCE = re.compile(r"(?<!\w)[MD][0-9]{2}(?!\w)", re.IGNORECASE)
+_FILE_LABEL = re.compile(
+    r"(?i)(?:\.(?:docx?|png|pdf|jpe?g|eml|odt)$|^pièce\s+(?:n[°ºo]?\s*)?\d+\b|^(?:scan|img|dsc)[ _-]*\d)"
+)
+_VAGUE_AMOUNT = re.compile(
+    r"(?i)\bune somme (?:au titre|à déterminer|non (?:chiffrée|précisée))\b"
+)
+
+
+def check_pleading_text(variables: dict[str, str]) -> None:
+    """Fail before review and compilation. Never rewrite a signed request silently."""
+    for name in ("subject", "contested", "facts", "body", "relief", "exhibits"):
+        if _WORK_REFERENCE.search(variables[name]):
+            raise ValueError(f"Unresolved working reference in {name}")
+    if _VAGUE_AMOUNT.search(" ".join(variables["relief"].split())):
+        raise ValueError("Unspecified monetary request")
+
+
 def inventory(exhibits: tuple[Instance, ...], *, initial: bool) -> str:
     """Accept only a continuous inventory, retaining numbering in later submissions."""
     labels: dict[int, str] = {}
@@ -226,7 +244,10 @@ def inventory(exhibits: tuple[Instance, ...], *, initial: bool) -> str:
         raw = text(exhibit, "number")
         if not re.fullmatch(r"[1-9][0-9]{0,3}", raw) or int(raw) in labels:
             raise ValueError("Invalid exhibit number")
-        labels[int(raw)] = text(exhibit, "title")
+        title = text(exhibit, "title")
+        if _FILE_LABEL.search(title.strip()):
+            raise ValueError("Expected a descriptive exhibit title")
+        labels[int(raw)] = title
     start = 1 if initial else min(labels, default=1)
     if sorted(labels) != list(range(start, start + len(labels))):
         raise ValueError("Discontinuous inventory")

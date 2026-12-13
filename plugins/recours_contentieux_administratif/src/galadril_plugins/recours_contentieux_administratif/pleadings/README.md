@@ -23,6 +23,15 @@ seule publication active de `law.socle` en version `0.7.0`.
 | Sources | Relier chaque `ResearchNote` par `CaseResearch` à la position et à l’instance. Vérifier le texte officiel, la version, la date d’application et le passage cité. `AuthorityTreatment` fournit le lien vers `AuthorityCitation` et son repère. Employer des dates `AAAA-MM-JJ`. Le contrôle des dates ne vérifie pas lui-même l’autorité ni la portée de la source. |
 | Pièces | `CaseExhibits` doit préciser affaire, instance et écriture. Chaque `Exhibit` doit comporter au moins un document Library accessible dans `body.documents`. `Exhibit.number` va de 1 à 9999, sans zéro initial, doublon ni trou. Le premier numéro est 1 pour la requête. Vérifier la continuité avec les dépôts antérieurs pour chaque mémoire. |
 
+## Vérifier le texte avant compilation
+
+Pour chaque pièce, conserver son empreinte et son lien Library. Donner un
+intitulé précis permettant de distinguer les originaux. Indiquer la nature,
+l’objet et, si elle est établie, la date. Ne pas recopier le nom de fichier.
+Les codes de recherche restent dans les références de provenance. Un code
+résiduel dans les faits, la discussion, le dispositif ou une pièce bloque
+le rendu. Reprendre la rédaction à la source sans modifier le PDF.
+
 ## Produire les renvois
 
 Le compilateur remplit `pieces.tex` avec les intitulés échappés du bordereau.

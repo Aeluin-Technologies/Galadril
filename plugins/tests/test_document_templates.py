@@ -175,6 +175,9 @@ Autre extrait.
         self.assertIn("UNTS", norms)
         writing = skills["recours_contentieux_administratif.skill.redaction"]
         for marker in (
+            "nature, date et objet",
+            "sans avocat",
+            "identifiants de travail",
             r"\ModeREP",
             "légalité externe",
             "avant dire droit",

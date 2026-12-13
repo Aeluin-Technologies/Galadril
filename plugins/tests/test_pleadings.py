@@ -251,6 +251,33 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
         fresh = await prepare_pleading(self.store, self.selection)
         self.assertEqual(fresh.variables["facts"], "")
 
+    async def test_filing_rejects_working_aliases_before_compilation(
+        self,
+    ) -> None:
+        for index, field, value in (
+            (3, "body", "Les courriels M01, M02, M03 montrent une difficulté."),
+            (3, "body", "Voir [d04]."),
+            (3, "body", "Pièces à vérifier : D02."),
+            (3, "title", "Annulation du refus M12"),
+            (
+                13,
+                "relief",
+                "de mettre à sa charge une somme au titre des frais",
+            ),
+            (11, "title", "scan_2024_10_17.pdf"),
+        ):
+            with self.subTest(field=field, value=value):
+                store = Records()
+                source = store.rows[uid(index)]
+                body = source.body.model_copy(
+                    update={"fields": {**source.body.fields, field: value}}
+                )
+                store.rows[uid(index)] = source.model_copy(
+                    update={"body": body}
+                )
+                with self.assertRaises(ValueError):
+                    await prepare_pleading(store, self.selection)
+
     async def test_party_kind_and_appearance_are_independent(self) -> None:
         for kind, prefix in (
             ("natural_person", "demeurant"),

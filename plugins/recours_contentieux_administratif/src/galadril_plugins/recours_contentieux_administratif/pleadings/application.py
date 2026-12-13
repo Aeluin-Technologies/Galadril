@@ -13,6 +13,7 @@ from galadril_plugins.recours_contentieux_administratif.litigation.letter_reques
 )
 from galadril_plugins.recours_contentieux_administratif.pleadings.details import (
     challenged,
+    check_pleading_text,
     chronology,
     inventory,
     parties,
@@ -132,6 +133,7 @@ async def prepare_pleading(
         ),
         "relief": "\n\n".join(relief),
     }
+    check_pleading_text(variables)
     return Pleading(
         selection,
         case.workspace_id,
