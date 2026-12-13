@@ -396,3 +396,55 @@ async fn document_sources_recheck_records_relations_and_attached_files()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn projection_batches_live_reads_and_rejects_mixed_revisions()
+-> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut targets = (0..15).map(|_| item(&installation)).collect::<Vec<_>>();
+    targets.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    let mut edge = item(&installation);
+    edge.definition.kind = "relation".into();
+    edge.definition.symbol = "Link".into();
+    let mut expected = vec![root.instance_id.clone()];
+    expected.extend(targets.iter().map(|item| item.instance_id.clone()));
+    edge.body
+        .roles
+        .insert("participants".into(), expected.clone());
+    expected.push(edge.instance_id.clone());
+    targets.extend([root.clone(), edge]);
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(targets, 32, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    let ids = view
+        .get("instances")
+        .and_then(Value::as_array)
+        .context("No context")?
+        .iter()
+        .map(|item| {
+            item.get("instance_id")
+                .and_then(Value::as_str)
+                .context("No pin")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(ids, expected);
+    let peak = store.concurrent_reads.load(Ordering::SeqCst);
+    assert!(
+        (2..=4).contains(&peak),
+        "Unexpected read concurrency {peak}"
+    );
+    store
+        .change_on_reload
+        .set(root.instance_id.clone())
+        .map_err(|_| anyhow::anyhow!("Already configured"))?;
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
