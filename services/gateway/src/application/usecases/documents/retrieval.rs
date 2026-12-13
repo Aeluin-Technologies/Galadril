@@ -1332,23 +1332,29 @@ impl DocumentRetrieval {
 
     /// Polls each tenant's eligible sources in bounded slots and renews the
     /// active leases. A failed operation is recorded against its own lease.
+    /// Returns true if any slot succeeded so the host can immediately poll
+    /// another fair round. Empty or entirely failed rounds require backoff.
     ///
     /// # Errors
     ///
     /// Returns an error if tenant discovery, claiming a source, or persisting
     /// its failure fails. Claimed work handles its own outcome before the
     /// sibling slots' errors are returned.
-    pub async fn tick(&self) -> Result<()> {
+    pub async fn tick(&self) -> Result<bool> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         use crate::application::usecases::document_scheduling::{
             BATCH_SIZE, run,
         };
 
+        let progressed = AtomicBool::new(false);
         let mut first_failure = None;
         for tenant in self.index.tenants_with_work().await? {
             let tenant = tenant.as_str();
 
             // Claim within each bounded slot so a failed claim cannot strand
             // a lease already acquired by another slot.
+            let progressed = &progressed;
             let operations = (0..BATCH_SIZE).map(|_| async move {
                 let Some(mut job) = self.index.claim(tenant).await? else {
                     return Ok(());
@@ -1363,7 +1369,9 @@ impl DocumentRetrieval {
                     indexing,
                 )
                 .await;
-                if !matches!(result, Ok(Ok(()))) {
+                if matches!(result, Ok(Ok(()))) {
+                    progressed.store(true, Ordering::Relaxed);
+                } else {
                     tracing::warn!(
                         event.name = "document.index.interrupted",
                         timeout = result.is_err()
@@ -1386,7 +1394,7 @@ impl DocumentRetrieval {
         }
         match first_failure {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Ok(progressed.into_inner()),
         }
     }
 }

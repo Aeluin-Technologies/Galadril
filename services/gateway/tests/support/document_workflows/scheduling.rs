@@ -36,7 +36,9 @@ async fn empty_claim_slot_does_not_prevent_a_resumed_job_from_publishing()
     resumed.profiles = vec![PROFILE.into()];
     journal.schedule([Ok(None), Ok(Some(resumed))])?;
 
-    retrieval.tick().await?;
+    assert!(retrieval.tick().await?);
+    journal.schedule([Ok(None), Ok(None)])?;
+    assert!(!retrieval.tick().await?);
     assert_eq!(
         journal.drain()?,
         [
@@ -57,7 +59,7 @@ async fn rotation_requests_a_fresh_revision_without_publishing_old_features()
     resumed.completed.insert("completed".into());
     resumed.profiles = vec!["a".repeat(64)];
     journal.schedule([Ok(Some(resumed)), Ok(None)])?;
-    retrieval.tick().await?;
+    assert!(!retrieval.tick().await?);
     assert_eq!(journal.drain()?, [Call::Failed("profile_changed".into())]);
     Ok(())
 }
