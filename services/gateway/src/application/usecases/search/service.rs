@@ -151,7 +151,9 @@ fn parse_global_query(q: &str) -> ParsedQuery<'_> {
 
     // Scan tokens by whitespace; keep the first occurrence of known keys.
     for part in out.free_text.split_whitespace() {
-        let Some(relative_start) = out.free_text[cursor..].find(part) else {
+        let Some(relative_start) =
+            out.free_text.get(cursor..).and_then(|tail| tail.find(part))
+        else {
             break;
         };
         let part_start = cursor + relative_start;
@@ -185,10 +187,11 @@ fn parse_global_query(q: &str) -> ParsedQuery<'_> {
     if let Some(free_start) = first_free_start {
         out.free_text = match first_filter_start {
             Some(filter_start) if free_start < filter_start => {
-                out.free_text[free_start..filter_start].trim()
+                out.free_text.get(free_start..filter_start)
             },
-            _ => out.free_text[free_start..].trim(),
-        };
+            _ => out.free_text.get(free_start..),
+        }
+        .map_or(out.free_text, str::trim);
     } else if first_filter_start.is_some() {
         out.free_text = "";
     }

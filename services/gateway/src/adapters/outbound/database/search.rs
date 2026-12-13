@@ -15,7 +15,7 @@ use crate::application::ports::search_store::{
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
-const HARD_LIMIT: usize = 50;
+const HARD_LIMIT: i64 = 50;
 
 /// Pin the signed index role and its space as one JSONB predicate.
 fn index_identity(profile: &EmbeddingProfile) -> Value {
@@ -71,7 +71,9 @@ impl PgSearchStore {
 
     /// Bounds SQL result counts to the public search contract.
     fn clamp_limit(limit: usize) -> i64 {
-        (limit.clamp(1, HARD_LIMIT)) as i64
+        i64::try_from(limit)
+            .unwrap_or(i64::MAX)
+            .clamp(1, HARD_LIMIT)
     }
 
     /// Converts PostgreSQL timestamps to Unix milliseconds.
@@ -328,7 +330,15 @@ impl SearchStore for PgSearchStore {
             let metadata: Value = row.try_get("metadata")?;
             let score: f64 = row.try_get("score")?;
 
-            anyhow::ensure!(score.is_finite(), "Invalid distance");
+            anyhow::ensure!(
+                score.abs() <= f64::from(f32::MAX),
+                "Invalid distance"
+            );
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "EmbeddingRow stores a binary32 score after checking the finite range"
+            )]
+            let score = score as f32;
             out.push(EmbeddingRow {
                 profile_id: embedding.profile().to_owned(),
                 id,
@@ -336,7 +346,7 @@ impl SearchStore for PgSearchStore {
                 modality,
                 created_at_ms: Self::to_ms(created_at),
                 metadata,
-                score: score as f32,
+                score,
             });
         }
 

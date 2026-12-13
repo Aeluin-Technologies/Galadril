@@ -90,7 +90,11 @@ impl PgConversationStore {
 
     /// Converts PostgreSQL timestamps without truncating before milliseconds.
     fn to_ms(value: OffsetDateTime) -> i64 {
-        value.unix_timestamp_nanos() as i64 / 1_000_000
+        let seconds = value.unix_timestamp();
+        let millis = i64::from(value.millisecond());
+        let round_toward_zero =
+            seconds < 0 && !value.nanosecond().is_multiple_of(1_000_000);
+        seconds * 1_000 + millis + i64::from(round_toward_zero)
     }
 
     /// Maps one database conversation row into the application projection.
@@ -1344,12 +1348,19 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_conversion_preserves_milliseconds() {
-        let timestamp =
-            OffsetDateTime::from_unix_timestamp_nanos(1_234_000_000);
-        assert!(
-            matches!(timestamp, Ok(value) if PgConversationStore::to_ms(value) == 1_234)
-        );
+    fn timestamp_conversion_preserves_milliseconds() -> Result<()> {
+        for (nanos, expected_ms) in [
+            (1_234_000_000, 1_234),
+            (1_234_999_999, 1_234),
+            (-1, 0),
+            (-1_234_000_000, -1_234),
+            (-1_234_999_999, -1_234),
+            (10_000_000_000_000_000_000_i128, 10_000_000_000_000),
+        ] {
+            let timestamp = OffsetDateTime::from_unix_timestamp_nanos(nanos)?;
+            assert_eq!(PgConversationStore::to_ms(timestamp), expected_ms);
+        }
+        Ok(())
     }
 
     #[tokio::test]
