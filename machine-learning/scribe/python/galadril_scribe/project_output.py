@@ -34,6 +34,34 @@ def project_output(preference: str) -> OutputObjectDefinition | None:
             "number",
         }:
             return {"type": node}
+        if node == "date":
+            return {"type": "string", "format": "date"}
+        if isinstance(node, str) and node.startswith("enum:"):
+            choices = node[5:].split("|")
+            if (
+                2 <= len(choices) <= 32
+                and len(set(choices)) == len(choices)
+                and all(
+                    re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", value)
+                    for value in choices
+                )
+            ):
+                return {"type": "string", "enum": list[JsonValue](choices)}
+            raise ValueError("Invalid choice list")
+        if isinstance(node, list) and len(node) == 3:
+            item, lower, upper = node
+            if (
+                type(lower) is not int
+                or type(upper) is not int
+                or not 0 <= lower <= upper <= 64
+            ):
+                raise ValueError("Invalid list bounds")
+            return {
+                "type": "array",
+                "items": schema(item, depth + 1),
+                "minItems": lower,
+                "maxItems": upper,
+            }
         if isinstance(node, list) and len(node) == 1:
             return {"type": "array", "items": schema(node[0], depth + 1)}
         if (

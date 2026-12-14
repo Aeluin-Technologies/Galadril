@@ -221,6 +221,25 @@ class PlanningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 project_output("application/json\n" + raw)
 
+    def test_native_shape_limits_and_choices(self) -> None:
+        from galadril_scribe.project_output import project_output
+
+        result = project_output(
+            'application/json\n{"type":"enum:one|two","items":["date",1,5]}'
+        )
+        assert result is not None
+        self.assertIn("minItems", str(result.json_schema))
+        self.assertIn("maxItems", str(result.json_schema))
+        self.assertIn("enum", str(result.json_schema))
+        for bad in (
+            '["string",3,2]',
+            '["string",0,10000]',
+            '"enum:a|a"',
+            '"enum:one|!"',
+        ):
+            with self.assertRaises(ValueError):
+                project_output('application/json\n{"type":' + bad + "}")
+
     def test_exact_repetition_only(self) -> None:
         self.assertEqual(
             unique_blocks(("safety", "skill", "safety", "Skill")),
