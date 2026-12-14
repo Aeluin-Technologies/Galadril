@@ -292,6 +292,17 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(selected[0], expected)
             self.assertEqual(len(selected), 2)
 
+    def test_receipts_survive_log_rotation_without_trusting_unknown_markers(
+        self,
+    ) -> None:
+        from business_retrieval import evidence_delivery
+
+        markers = {"early": "M01", "late": "D02", "never": "M03"}
+        report = evidence_delivery(markers, {"early"}, {"late", "foreign"})
+        self.assertEqual(report, {"M01", "D02"})
+        self.assertNotIn("M03", report)
+        self.assertEqual(evidence_delivery({}, {"early"}, {"late"}), set())
+
     def test_library_receipts_distinguish_partial_and_private_indexes(
         self,
     ) -> None:

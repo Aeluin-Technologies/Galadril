@@ -30,7 +30,7 @@ from business_library import (
     verify_isolation,
 )
 from business_persistence import Writer, open_case, persist
-from business_retrieval import MailIndex
+from business_retrieval import MailIndex, evidence_delivery
 from business_submission import (
     Owner,
     close_trial,
@@ -622,7 +622,7 @@ async def exercise(
     ):
         raise ValueError("Forward-dated fact or decision")
     final_observed, _ = await session.environment.research_receipts()
-    delivered = library.delivered(final_observed)
+    delivered = evidence_delivery(library.receipts, observed, final_observed)
     by_digest = {
         **{key: f"M{i:02}" for i, key in enumerate(library.mail.values(), 1)},
         **{
@@ -635,6 +635,14 @@ async def exercise(
         for row in (*answer.events, *answer.grounds)
         for key in row.sources
     }
+    missing = used - delivered
+    print(
+        f"E2E stage: final evidence transmitted={len(delivered)} used={len(used)} "
+        f"earlier_only={len(library.delivered(observed - final_observed) - library.delivered(final_observed))} "
+        f"missing_mail={sum(key.startswith('M') for key in missing)} "
+        f"missing_documents={sum(key.startswith('D') for key in missing)}",
+        flush=True,
+    )
     if not used <= delivered:
         raise ValueError("Final references were not transmitted")
     cited = {by_digest[row.digest] for row in answer.exhibits}

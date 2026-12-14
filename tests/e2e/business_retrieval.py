@@ -23,6 +23,13 @@ _QUOTE = re.compile(
 )
 
 
+def evidence_delivery(
+    markers: Mapping[str, str], initial: set[str], final: set[str]
+) -> set[str]:
+    """Resolve both bounded log snapshots against the current trial's random markers."""
+    return {markers[key] for key in initial | final if key in markers}
+
+
 class _Receipt(BaseModel):
     """Selected GraphQL fields for a Library checkpoint or publication."""
 
