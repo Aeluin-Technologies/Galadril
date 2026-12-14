@@ -74,7 +74,10 @@ def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
 
 
 @pytest.mark.anyio
-async def test_stream_finishes_tools_after_a_text_preamble() -> None:
+@pytest.mark.parametrize("structured", [False, True])
+async def test_stream_finishes_tools_after_a_text_preamble(
+    structured: bool,
+) -> None:
     from galadril_scribe.activity import PythonActivity
     from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import (
@@ -90,6 +93,9 @@ async def test_stream_finishes_tools_after_a_text_preamble() -> None:
         if isinstance(latest, ModelRequest) and any(
             isinstance(part, ToolReturnPart) for part in latest.parts
         ):
+            if structured:
+                yield '{"result":42}'
+                return
             yield "The result is "
             yield "42."
             return
@@ -107,11 +113,22 @@ async def test_stream_finishes_tools_after_a_text_preamble() -> None:
             model=FunctionModel(stream_function=response),
             sandbox=sandbox,
         )
-        chunks = [chunk async for chunk in runtime.stream(request())]
+        selected = request()
+        if structured:
+            selected = selected.model_copy(
+                update={
+                    "project_instructions": 'application/json\n{"result":"integer"}'
+                }
+            )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
     assert chunks[-1].kind == "completed"
     assert "".join(
         chunk.content for chunk in chunks if chunk.kind == "content"
-    ) == ("I will calculate it. \n\nThe result is 42.")
+    ) == (
+        '{"result":42}'
+        if structured
+        else "I will calculate it. \n\nThe result is 42."
+    )
     activity = [
         _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks

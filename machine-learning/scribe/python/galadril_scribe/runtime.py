@@ -740,14 +740,21 @@ async def _publish_agent_text(
     policy: SecretPolicy,
     emit: ActivitySink,
     publish_usage: Callable[[], Awaitable[None]],
+    *,
+    structured: bool,
 ) -> AsyncGenerator[Chunk]:
-    """Publish bounded text blocks while completing the whole model and tool graph."""
+    """Stream prose incrementally, but publish only the terminal structured turn."""
     wrote_response = False
     async for node in run:
         if not Agent.is_model_request_node(node):
             continue
 
         await publish_usage()
+        if structured:
+            async with node.stream(run.ctx) as events:
+                async for _ in events:
+                    pass
+            continue
         started_block = False
         async with aclosing(
             _stream_model_text(node.stream(run.ctx), policy)
@@ -764,6 +771,15 @@ async def _publish_agent_text(
                     yield Chunk(
                         kind="content", content=text[offset : offset + 4096]
                     )
+
+    if structured:
+        result = run.result
+        if result is None:
+            raise ValueError("Missing structured response")
+        text = policy.public_text(result.output)
+        await emit(PhaseActivity(phase="writing").model_dump_json())
+        for offset in range(0, len(text), 4096):
+            yield Chunk(kind="content", content=text[offset : offset + 4096])
 
 
 def _specialist_consultation_program(
@@ -2514,7 +2530,11 @@ class Runtime:
                     ) as run:
                         async with aclosing(
                             _publish_agent_text(
-                                run, policy, emit, accounting.publish
+                                run,
+                                policy,
+                                emit,
+                                accounting.publish,
+                                structured=output_contract is not None,
                             )
                         ) as publication:
                             async for chunk in publication:
