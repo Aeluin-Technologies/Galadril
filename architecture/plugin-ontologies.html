@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,7 +181,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="plugin-gol-sources"><a class="header" href="#plugin-gol-sources">Plugin GOL sources</a></h1>
-<p>Law and Utils ship bounded <code>.gol</code> source files. Their manifests contain package
+<p>The official plugins ship bounded <code>.gol</code> source files. Their manifests contain package
 identity/version, source paths, capability requirements and optional editor binding
 metadata. The catalog transports <code>files: [{path, text}]</code>; it contains no JSON
 ontology graph. Python neither parses GOL nor resolves imports or inheritance.
@@ -190,12 +190,14 @@ Imports use explicit module aliases to avoid collisions between local labels and
 imported type names. Local permissions are <code>read_access</code> and <code>write_access</code> because
 <code>read</code> and <code>write</code> are reserved GOL words; their external bindings remain <code>read</code>
 and <code>write</code>.</p>
-<p>The Law modules are <code>law.socle</code>, <code>law.ecritures</code>, <code>law.moyens</code>, <code>law.preuves</code>,
-<code>law.contentieux</code>, <code>law.administratif</code>, <code>law.judiciaire</code> and <code>law.penal</code>. Previously
-inherited fields are explicit declarations in the authored branch sources. They
-do not assert an unsupported GOL subtype relationship. Legal
-fields carry Restricted classification and the Legal compartment. Authenticated
-identities remain external to those business types.</p>
+<p>Law owns the shared legal modules <code>law.socle</code>, <code>law.ecritures</code>,
+<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. The identifiers retain
+their historical spelling to preserve generation identity. The optional
+<code>law.correspondence</code> integration requires Utils. Two dependent distributions
+own the French modules. <code>recours_contentieux_administratif</code> publishes
+<code>law.administratif</code>. <code>contentieux_judiciaire</code> publishes <code>law.judiciaire</code>
+and <code>law.penal</code>. Legal fields use the Restricted classification and the
+Legal compartment. Authenticated identities remain external to those types.</p>
 <p>Utils provides <code>communication.people</code>, <code>communication.content</code>,
 <code>documents.attachments</code>, <code>communication.threads</code> and <code>communication.mail</code>. Its
 Instant import is an explicit registered external contract, <code>gal.time.Instant</code>
@@ -233,7 +235,8 @@ draft in the standard GOL editor. The same authorization, validation and
 publication workflow applies to all installed drafts. The standard pipeline
 editor can bind a published generation after its independent authorization
 checks. Law’s current publication order is <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code>, <code>law.contentieux</code>, and the three branch modules.
+<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. Publish a specialist
+module only after its approved dependencies are available.
 Utils has one package with the original five mail modules and
 <code>communication.delivery</code>.</p>
 <p>Installation takes place on explicit request from a tenant administrator.
@@ -256,14 +259,40 @@ plugin-specific workers. The package catalog follows the new inventory.
 Tenant-authored revisions, published artifacts and their evidence are retained.
 Automated tenant activation, identity revocation and draining in-flight work
 remain separate lifecycle work.</p>
+<h2 id="migrating-earlier-specialist-packages"><a class="header" href="#migrating-earlier-specialist-packages">Migrating earlier specialist packages</a></h2>
+<p>Existing tenant drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and
+<code>law.penal</code> can carry the previous <code>law</code> origin. Registry’s
+<a href="../../../platform/registry/src/domain/gol/source.rs">package upgrade check</a>
+requires the same plugin identity and an untouched package digest. A new
+distribution with the same ontology ID cannot take over a prior draft.</p>
+<p>Before changing any generation, inventory the active pins, approved
+dependencies, customized sources, affected records, assertions and links.
+Preserve an authorized baseline and reconcile pending edits with the
+tenant’s authors. First update the shared Law modules in dependency order.
+For a previously installed specialist draft, an authorized tenant author can
+review the new source against the existing draft and submit the merged source
+with <code>saveGolOntology</code> and its exact expected revision. Validate, review the
+dependency pins and publish through the ordinary source workflow. An edit
+retains the original package origin. Future changes require tenant review
+as well. There is no automatic transfer of package ownership. Keep the
+original data intact if publication or an authorization check fails.</p>
+<p>A new deployment can install the specialist package directly. Neither path
+moves workspace data, delegates grants or recovers a different installation
+identity. Use the <a href="plugin-migrations.html">linked migration workflow</a> for
+reviewed heads within the same authorized namespace. Verify record counts,
+revisions, assertions and links against the inventory and inspect denials.
+Cross-installation copies remain outside this workflow.</p>
 <h2 id="versioned-domain-contracts"><a class="header" href="#versioned-domain-contracts">Versioned domain contracts</a></h2>
-<p>The core Law packages at 0.5.0 represent filing revisions and claims, arguments attributed to their
+<p>The specialist Law packages represent filing revisions and claims, arguments attributed to their
 authors, allegations, evidence assessments and judicial findings. A procedural
 event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
-versions of normative sources. The only new Law invariant checks that a stored
-filing revision number is positive.</p>
+versions of normative sources. The administrative plugin uses
+<a href="../../../plugins/law/src/galadril_plugins/law/ontologies/README.html">law.socle 0.6.0</a>
+as its Studio workspace. Invariants check positive filing revisions and
+nonempty evidence spans on positive page numbers. Representation belongs to
+a participation in a particular proceeding.</p>
 <p>Utils package 1.1.0 adds mailbox-local occurrences, IMAP synchronization
 checkpoints, observed correspondents, reply drafts and delivery receipts.
 Occurrences refer to a logical message and retain a reference to the original

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,6 +304,32 @@ provenance retains those permissions for later replay. Phrase strings remain
 retrieval hypotheses, separate from canonical ESKG identities. Temporal propagation
 and whole-corpus persistent HippoRAG indexing are outside this bounded integration.
 See <a href="retrieval_audit.html">the retrieval audit</a> for the exact scope and benchmarks.</p>
+<h2 id="searching-evidence-linked-to-a-gol-root"><a class="header" href="#searching-evidence-linked-to-a-gol-root">Searching evidence linked to a GOL root</a></h2>
+<p>The browser can supply <code>pluginContext</code> on <code>DocumentSearchInput</code>. It uses
+the same <code>capabilityId</code>, <code>version</code>, activation <code>revision</code>, <code>workspaceId</code> and
+<code>instanceId</code> as a scoped Pengolo run. Omit <code>fileIds</code> and <code>projectId</code>.
+Gateway admits the active root, declared relationships and endpoints, checks
+each Library link, and derives the distinct source IDs before querying the
+index. An empty set, more than 128 files, conflicting filters or a refused
+link fails the request. A personal workspace selects personal Library files.
+A <code>project:&lt;uuid&gt;</code> selector additionally restricts the index to that project.
+The bounded neighborhood can omit relations that exceed its node budget.</p>
+<p>This path uses PostgreSQL text ranking within each document and exact cosine
+distance within the approved embedding space. Global BM25 term statistics and
+approximate neighbor selection could let unrelated files affect the order.
+The ordinary Library search retains its existing backend choices. For
+<code>mode: hipporag2</code>, the existing evidence engine checks ESKG event and entity
+permissions before using document links, then rechecks them after ranking.
+The private-project policy still forces lexical retrieval. Check <code>engine</code>,
+<code>embeddingProfile</code> and <code>warnings</code> before interpreting a result. For source
+attribution retain <code>sourceId</code>, <code>sourceChecksum</code>, <code>unitId</code>, page, offsets and
+authorized <code>eskgRefs</code>.</p>
+<p>Gateway checks every resulting source against the bound set and rebuilds
+the admitted scope before returning the page. A changed installation,
+instance revision, definition pin or link invalidates the search. These checks
+span independent services and do not provide a distributed transaction.
+This browser selection never extends a model tool’s permissions or supplies
+GOL field values to the ranker.</p>
 <h2 id="associative-lookup-of-gol-instances"><a class="header" href="#associative-lookup-of-gol-instances">Associative lookup of GOL instances</a></h2>
 <h3 id="explicit-multi-space-ranking"><a class="header" href="#explicit-multi-space-ranking">Explicit multi-space ranking</a></h3>
 <p>The <code>pluginContext</code> GraphQL query accepts a JSON request with
@@ -343,7 +369,18 @@ must request the same delegated installation, workspace and root on every
 call. A browser projection or a stored context cannot substitute for this call.
 The SDK checks that up to 64 distinct instances share the actor, tenant,
 installation, workspace and exact compiled ontology. Scribe requires an active
-entity root and active participants for every projected relation role.</p>
+entity root in the first position and active participants for every projected
+relation role. The separate <code>current_references()</code> tool reads the same live
+binding without ranking. It returns IDs, revisions, immutable definition pins
+and role bindings. Tenant, owner, installation and workspace coordinates,
+business fields, documents, assertions and encoder profiles stay outside the
+tool response.</p>
+<p>When a user selects approved fields for a single generation, the separate
+<code>current_facts()</code> tool reads that root under renewed GOL transfer checks.
+Gateway compares the revision and definition digest with the user’s selection.
+A changed binding invalidates the run. Field values stay out of the embedding
+projection and graph. The browser’s linked document search accepts no field
+consent and cannot supply file contents to this tool.</p>
 <p>The local embedding model receives the query and synthetic text made from
 symbol names, role names and temporary node numbers. The projection omits
 business values, durable IDs and files. Each relation has its own node.

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -423,6 +423,9 @@ installed or granted permissions implicitly.</p>
 <code>expectedReleaseSha256</code> for the reviewed release, <code>expectedActivationRevision</code>
 for an existing installation, and <code>installationJson</code> for the full input
 object. A replacement adds <code>replacesVersion</code> and <code>replacesRevision</code>.
+Use <code>resumeInstallation: true</code> to restore a retained installation after
+deactivation. See <a href="plugin-installation.html">installation identity</a> for
+recovery, upgrades and fresh installation isolation.
 Registry validates values against the approved schema and pins dependency
 revisions. Losing a dependency invalidates dependent operations. An operator
 must review the updated dependencies before reactivation. Only managers

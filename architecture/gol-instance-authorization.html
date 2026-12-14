@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,27 +181,89 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="gol-instance-authorization"><a class="header" href="#gol-instance-authorization">GOL instance authorization</a></h1>
-<p>Gateway binds each record to the authenticated tenant and owner, the current
-installation revision, a private workspace UUID, the record UUID and an exact
-published GOL symbol. A plugin cannot supply a principal, a SpiceDB object,
-an IFC label or a storage destination. Registry publication provides schema
-metadata. It does not create business instance grants.</p>
-<h2 id="deployment-and-creation"><a class="header" href="#deployment-and-creation">Deployment and creation</a></h2>
-<p>The existing <a href="../../../schemas/spicedb/schema.zed">SpiceDB contract</a> requires a
-source and current object authority for writes. An administrator must provision
-each concrete <code>gol_resource</code> before the first write. This includes relations.
-Installing a plugin, selecting a workspace or attaching a Library document
-cannot provision those grants. A deployment without a qualifying source
-cannot create records under this policy.</p>
+<p>Gateway binds each record to the authenticated tenant, a personal or project
+namespace, the <a href="plugin-installation.html">durable installation</a>, the workspace
+UUID, the record UUID and an exact published GOL symbol. A plugin cannot
+supply a principal, a SpiceDB object, an IFC label or a storage destination.
+Registry publication provides schema metadata. It grants no instance rights.</p>
+<h2 id="preparing-authoring-access"><a class="header" href="#preparing-authoring-access">Preparing authoring access</a></h2>
+<p>Publish the GOL package and activate its approved release. Give the user
+tenant membership, appropriate ontology access, GOL IAM clearance and
+metadata access to the declaration, all fields and each referenced
+definition. Registry creates the publisher’s <code>__schema</code> tuples at publication.</p>
+<p>Use the initial activation UUID as the installation ID. Reconfiguration,
+explicit recovery and approved version replacement preserve this identity.
+A fresh installation receives a different UUID and requires separate grants.
+Each request still supplies the current activation revision.</p>
+<p>For interactive creation, a trusted operator prepares two resources in
+<a href="../../../schemas/spicedb/schema.zed">SpiceDB</a>. Bind both to the tenant
+through their <code>parent</code> relationship.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Resource</th><th>Required access</th></tr>
+</thead>
+<tbody>
+<tr><td><code>raw:&lt;tenant&gt;/gol-authoring/&lt;installation_id&gt;</code></td><td>The trusted source of manually authored data requires <code>view</code>. Use a scoped reader grant.</td></tr>
+<tr><td>Personal authoring project <code>project:&lt;tenant&gt;/gol-&lt;installation_id&gt;</code></td><td>Require <code>edit</code> for reservation in personal workspaces.</td></tr>
+<tr><td>Existing Pengolo project <code>project:&lt;tenant&gt;/&lt;32-hex-project-id&gt;</code></td><td>For a project workspace require current project visibility and <code>edit</code> instead of the personal authoring grant.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The authoring source is an operator-controlled IAM anchor. A document
+upload, a plugin manifest and a model proposal cannot select or create it.
+The existing source permission remains necessary on subsequent reads and
+writes.</p>
+<h2 id="reserving-one-identity"><a class="header" href="#reserving-one-identity">Reserving one identity</a></h2>
+<p>An authenticated Studio user may reserve a fresh entity or relation ID.</p>
+<pre><code class="language-graphql">mutation Reserve($capability: String!, $version: String!, $revision: String!,
+                 $workspace: String!, $symbol: String!) {
+  reservePluginInstance(capabilityId: $capability, version: $version,
+                        revision: $revision, workspaceId: $workspace,
+                        symbol: $symbol)
+}
+</code></pre>
+<p><a href="../../../services/gateway/src/application/usecases/instances/reservation.rs">Gateway</a>
+checks the approved release and current metadata. Its
+<a href="../../../services/gateway/src/application/usecases/gol/instances/provision.rs">provisioner</a>
+requires tenant view, project edit, ontology edit and source view with the
+authenticated context. It generates a UUID and atomically creates the
+<code>scope</code>, <code>ontology</code>, <code>source</code> and <code>writers</code> relationships only if the
+concrete resource has no relationships. Only the authenticated user receives
+the writer tuple. There is no owner, transfer, execution, metadata or
+domain-specific grant. The authority rechecks the release before returning
+the ID. Plugins have no reservation or grant administration method.</p>
+<p>Keep the UUID and use it with the current definition pin and revision zero
+in the ordinary commit operation. Custom GOL permissions must be granted
+separately. A reserved ID carries no payload. Reservation and commit are
+separate operations. An interrupted reservation can leave unused tuples.
+Reconcile orphan grants as an operator before removal. Repeating a reservation
+requests a different UUID. Retry an ambiguous commit with the original ID,
+request ID and command.</p>
+<h2 id="personal-and-project-namespaces"><a class="header" href="#personal-and-project-namespaces">Personal and project namespaces</a></h2>
+<p>A lowercase hyphenated UUID selects the authenticated user’s namespace.
+The explicit selector <code>project:&lt;uuid&gt;</code> selects the corresponding Pengolo
+project. Gateway stores the canonical UUID in <code>workspace_id</code> and the tagged
+namespace in <code>actor_id</code>. The latter remains the personal user ID on private
+records. PostgreSQL records the authenticated writer separately in
+<code>gol_instance_revisions.writer_id</code> and compares it during replay.
+Existing personal revisions use their original owner as the writer.</p>
+<p>Project reads require live Pengolo ownership or a visible shared role and
+project view. A tombstone or role removal overrides a stale structural
+grant. Writes additionally require project edit. Each resource still
+requires its own GOL permissions. To collaborate, an operator grants the
+appropriate users, roles or groups access to the concrete resources and
+the trusted source. A project does not share the owner’s vault.</p>
+<p>A project attachment must be a live Library file of that exact project.
+A non-owner also requires <code>document:view</code> on that file. Gateway checks
+visibility, project restrictions and expiration independently. Temporary
+files and confidential compiler exports are excluded. The transaction
+locks the selected Library rows and checks the project before linking.
+Project replacements recheck prior attachments to prevent blind unlinking.
+An inaccessible or expired project attachment therefore blocks replacement
+until operator reconciliation.</p>
+<h2 id="existing-grants-and-additional-authorization"><a class="header" href="#existing-grants-and-additional-authorization">Existing grants and additional authorization</a></h2>
 <ol>
-<li>Publish the GOL package with its read, write, describe and transfer
-contracts. Activate the approved release. Give the user tenant membership,
-the required ontology access, GOL IAM clearance and metadata access to the
-declaration, all fields and each referenced definition. Registry creates
-the publisher’s <code>__schema</code> tuples at publication.</li>
-<li>Select the workspace and reserve a new lowercase hyphenated UUID for each
-instance. Use the actual activation revision as the installation ID. The
-administrator and the caller must use exactly the same identifiers.</li>
 <li>Derive the logical data ID in trusted provisioning code. Serialize the
 ordered array <code>[owner_id, installation_id, workspace_id, instance_id]</code> as
 compact UTF-8 JSON with the escaping of Rust <code>serde_json::to_vec</code>. Prefix
@@ -219,10 +281,6 @@ Grant <code>writers</code> to the actor for ordinary create, read and replacemen
 The current policy requires ontology edit for writes. An independent
 <code>readers</code> or <code>owner</code> grant can also allow transfer. Keep the grant set
 minimal. Never copy schema metadata tuples onto data objects.</li>
-<li>Supply the reserved UUID to Studio or the SDK with the exact definition pin
-returned by the describe query. A different owner, workspace, installation,
-module or local symbol selects another object. Re-activation changes the
-installation revision and requires provisioning that distinct namespace.</li>
 </ol>
 <h2 id="decision-boundaries"><a class="header" href="#decision-boundaries">Decision boundaries</a></h2>
 <p>Each admission verifies authentication and live ontology access, opens the
@@ -274,7 +332,7 @@ do not establish atomicity across external authorities.</p>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../architecture/plugin-instances.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../architecture/plugin-migrations.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -288,7 +346,7 @@ do not establish atomicity across external authorities.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../architecture/plugin-instances.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../architecture/plugin-migrations.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

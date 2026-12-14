@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -182,8 +182,8 @@
                     <main>
                         <h1 id="plugin-application-data"><a class="header" href="#plugin-application-data">Plugin application data</a></h1>
 <p>An operator approves a versioned plugin release. Registry activates that
-release for one tenant and publishes its GOL package. An authenticated owner
-then works in a private workspace with a bounded set of root entities,
+release for one tenant and publishes its GOL package. An authorized user
+then works in a personal or project workspace with a bounded set of root entities,
 relations, documents and vault slots. The <a href="galadril_plugin_api.html">release descriptor</a>
 contains the choices. GOL defines the fields, types, keys, participants and
 invariants. Gateway does not dispatch on business names.</p>
@@ -195,12 +195,13 @@ provenance, revocation and reindexing.</p>
 <a href="../../../tests/e2e/fixtures/prism/README.html">Prism package</a> and
 <a href="../../../platform/plugin_sdk/README.html">SDK contracts</a>.</li>
 <li>Approve the artifact and its presentation contract. Activate the exact
-release, publish the ontology and obtain the activation revision from
-Registry. Keep the workspace UUID stable across requests. A fresh
-activation isolates all prior records, including after reinstallation.</li>
-<li>Provision the <a href="gol-instance-authorization.html">existing instance grants</a>
-for each UUID and its trusted source. Provisioning is an operator
-responsibility. Selecting a UUID has no effect on access control.</li>
+release, publish the ontology and obtain the current activation revision
+and <a href="plugin-installation.html">durable installation ID</a>. Keep the workspace
+UUID stable across requests. Explicit recovery and compatible upgrades
+preserve the data namespace. A fresh installation isolates prior records.</li>
+<li>Prepare the <a href="gol-instance-authorization.html">authoring project and source</a>
+for Studio reservations, or provision each UUID independently.
+Selecting a UUID has no effect on access control.</li>
 <li>Use the authorized schema to build the editor or validate a reviewed
 pipeline proposal. Configure the <a href="plugin-vault.html">vault</a> separately.
 A secret must never enter a GOL body, a prompt or a diagnostic.</li>
@@ -209,7 +210,8 @@ A secret must never enter a GOL body, a prompt or a diagnostic.</li>
 <p>Both operations use GraphQL variables. The JSON scalar takes and returns a
 JSON string. The authenticated request provides tenant, principal and
 policy context. The caller supplies four selectors and one bounded request.
-Only the opaque activation revision identifies the installation.</p>
+Send the current activation revision. Gateway resolves the durable installation
+ID from the approved release and checks it against every returned record.</p>
 <pre><code class="language-graphql">query Read($capability: String!, $version: String!, $revision: String!,
            $workspace: String!, $request: JSON!) {
   pluginContext(capabilityId: $capability, version: $version, revision: $revision,
@@ -232,7 +234,7 @@ mutation Save($capability: String!, $version: String!, $revision: String!,
 <tr><td><code>describe</code></td><td><code>symbol</code></td><td>The current definition pin and authorized field and role metadata</td></tr>
 <tr><td><code>get</code></td><td><code>instance_id</code></td><td>A revision with its pin, lifecycle, body and scope</td></tr>
 <tr><td><code>entity_reference</code></td><td><code>instance_id</code></td><td>The existing ESKG <code>GolReference</code> for an active GOL entity</td></tr>
-<tr><td><code>search</code></td><td><code>symbol</code>, optional <code>fields</code>, <code>document_id</code>, <code>related_to</code>, <code>after</code>, <code>limit</code></td><td>Active revisions in ID order, with exact conjunctive equality including full arrays</td></tr>
+<tr><td><code>search</code></td><td><code>symbol</code>, optional <code>instance_id</code>, <code>fields</code>, <code>document_id</code>, <code>related_to</code>, <code>after</code>, <code>limit</code></td><td>Active revisions in ID order, with exact conjunctive equality including full arrays</td></tr>
 <tr><td><code>context</code></td><td><code>instance_id</code></td><td>Version 1 with the root and a bounded neighborhood</td></tr>
 <tr><td><code>model_context</code></td><td><code>instance_id</code></td><td>Independently transfer-authorized neighborhood with only roles in each body</td></tr>
 </tbody>
@@ -260,13 +262,45 @@ replacement after publication changes. The previous pin must equal the
 locked head. The new pin must be current. Migrate targets before their
 sources where the module version is unchanged. Reads across generations
 fail closed. Incoming links prevent migration to a different module version
-and prevent retirement. This interface performs one aggregate transaction
-at a time. It does not migrate cyclic groups as a single transaction.</p>
+and prevent retirement. For linked upgrades and cycles,
+<a href="plugin-migrations.html">submit an atomic migration group</a> using
+<code>migratePluginInstances</code>. The group shares one destination publication.</p>
 <p>Retry an ambiguous result with the same request ID and identical input.
 Gateway rechecks permissions even for an accepted replay. A stale revision
 or reused ID with different input produces <code>INSTANCE_CONFLICT</code>. A malformed
 request produces <code>INSTANCE_INVALID</code>. Other failures use a generic denial.
 The caller must discard protected state on loss of access.</p>
+<h2 id="associating-an-authorized-document-from-another-application"><a class="header" href="#associating-an-authorized-document-from-another-application">Associating an authorized document from another application</a></h2>
+<p>A destination may declare <code>document_imports</code> in its business context. Each
+entry fixes the source capability, version, entity symbol and allowed
+destination entity. This optional declaration does not install a connector
+or authorize a lookup. It is separate from sharing an ontology.</p>
+<p>After reviewing the intended transfer, submit an ordinary create with one
+document and an SDK <code>DocumentImport</code>. The selection pins the source activation
+revision, definition, instance ID and positive record revision. Both sessions
+use the caller’s tenant and workspace. Gateway resolves the durable source
+installation, checks read and transfer access and verifies the selected
+document is attached. Destination admission independently checks the Library
+file and proposed body. Source fields, credentials and grants stay behind.
+Workers cannot select an import through a proposal.</p>
+<p>An import rule can also name a local field in <code>source_digest_field</code>. For
+example, the Attachment rule uses <code>sha256</code>. Gateway requires the source
+revision to assert that exact field against the selected document. Its
+lowercase hexadecimal SHA-256 must match the checksum verified by the
+Library during upload. A missing assertion, missing checksum or mismatch
+blocks the import, including a replay. This checks the selected source
+revision. It cannot prove the original connector supplied the digest if
+a source writer can replace both the digest and its assertion. Only one
+rule may bind a given source capability, version, symbol and destination
+entity.</p>
+<p>PostgreSQL locks the active source head in the destination transaction
+while keeping tenant, workspace and owner fixed. An immutable receipt
+binds the source selection and installation to the accepted request.
+Changing the source on replay conflicts, and retrying an unchanged request
+still requires current access. There is no distributed transaction with
+external authorization services. Revoking source access prevents a new
+transfer. Already admitted references retain independent file and
+destination checks.</p>
 <h2 id="ownership-and-evidence"><a class="header" href="#ownership-and-evidence">Ownership and evidence</a></h2>
 <p><a href="../../../schemas/postgres/README.html">PostgreSQL</a> stores the immutable revision
 ledger, head, live indexes and publication work in a single transaction with
@@ -344,11 +378,11 @@ benchmarks, periodic jobs or image layout checks.</p>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../architecture/plugin_extensibility.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../architecture/plugin-installation.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../architecture/gol-instance-authorization.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../architecture/plugin-migrations.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -358,11 +392,11 @@ benchmarks, periodic jobs or image layout checks.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../architecture/plugin_extensibility.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../architecture/plugin-installation.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../architecture/gol-instance-authorization.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../architecture/plugin-migrations.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

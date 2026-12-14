@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-22771229.js";
+            window.path_to_searchindex_js = "searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-f8bba198.js"></script>
+        <script src="toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -728,6 +728,71 @@ Official releases published globally appear in every tenant’s catalog.
 Each tenant activates its own releases independently.
 See the <a href="#importing-a-package-for-review">package requirements</a>
 and <a href="#plugin-marketplace">marketplace contract</a>.</p>
+<p>When a deactivated release still has a retained installation, choose whether
+to resume it or start fresh. Resume keeps the original data namespace. A
+fresh installation detaches the old namespace from the catalog. It cannot
+be recovered later through this control. A compatible version replacement
+carries the existing namespace forward. Review the
+<a href="#installation-identity-and-recovery">installation lifecycle</a> before
+confirming a change.</p>
+<h2 id="working-with-plugin-records"><a class="header" href="#working-with-plugin-records">Working with plugin records</a></h2>
+<p>Open an activated application page. For a plugin with a business context,
+Studio uses the approved GOL schema for its editor. A page ID matching a
+lowercase object or relation name selects that type initially. Other pages
+start with the first declared root.</p>
+<ol>
+<li>Choose a workspace. The default personal workspace uses the installation
+UUID. Keep any custom UUID for the next visit. <strong>Choose a project</strong> lists
+projects available to your account. Access to individual records and
+documents still depends on their own permissions.</li>
+<li>Select an object or relation and <strong>Load records</strong>. Use <strong>Filter by</strong> and
+<strong>Exact value</strong> to narrow the results. <strong>Order this page by</strong> sorts the
+current batch. Choose an ISO date field to read events in chronological
+order. <strong>Next page</strong> loads another batch in record ID order.</li>
+<li>Choose <strong>New record</strong>. Enter an assigned ID or use <strong>Reserve record ID</strong>
+if the operator has configured <a href="#gol-instance-authorization">authoring access</a>.
+Select existing records for references and relation participants.
+String fields support multiline drafts. Enter lists as JSON arrays and
+qualified enumeration values as JSON strings with double quotes.</li>
+<li>Save the record. To change it later, select <strong>Edit</strong>. If the record or
+definition changed while editing, reload and review the current revision
+before retrying. Changing workspace or closing the page discards drafts.</li>
+<li>Open <strong>Related records</strong> on an entity to inspect the authorized fields,
+participants and linked documents in its bounded neighborhood.</li>
+</ol>
+<p>See the <a href="#plugin-application-data">plugin application data contract</a>
+for authorization requirements and schema limits.</p>
+<h3 id="documents-and-private-values"><a class="header" href="#documents-and-private-values">Documents and private values</a></h3>
+<p>Use <strong>Choose from Library</strong> to link an accessible file or <strong>Upload to Library</strong>
+to create one. Canceling an edit leaves the uploaded file in Library. Saving
+the record establishes the link.</p>
+<p>When creating a record with no documents, an approved source plugin may
+appear under <strong>Find documents</strong>. Use the same workspace ID in both plugins.
+For personal workspaces the two installation defaults may differ. Choose
+one source document, review the indicated revision and save. Gateway
+checks both releases, the source revision and your current access to the
+<a href="#private-documents-from-plugin-instances">document</a>.</p>
+<p>In a personal workspace, <strong>Manage vault</strong> becomes available for declared
+slots once a record has an ID, even before its first save. For a connector
+that accepts a credential pair, select <strong>Store a username and password</strong>.
+Use <strong>Private value</strong> alone when the connector expects a single value.
+Keep secrets out of ordinary record fields, prompts and attachments.
+Copy only the returned reference and revision into the corresponding
+record fields when the schema requires them. Canceling a record edit
+leaves the vault entry in place. Check its retention period and use the
+<a href="#plugin-vault">owner controls</a> to replace or revoke it.</p>
+<h3 id="search-and-questions"><a class="header" href="#search-and-questions">Search and questions</a></h3>
+<p>Use <strong>Explore associations</strong> with an approved embedding space ID to rank
+records in the current context. <strong>Search linked documents</strong> uses HippoRAG
+and shows available passage locations and ESKG references. Results depend
+on the document index, embedding profile and live permissions.</p>
+<p><strong>Ask Pengolo</strong> starts a separate temporary chat for each question. By
+default Studio supplies a scope for authorized references and sends no
+selected record fields. To share approved values, review each displayed
+value, check the ones you want and confirm sharing with the selected model
+for this question. Changing the model, question or selection clears consent.
+Gateway checks the current revision, definition and permissions before
+reading the selected values. The next question starts with no selection.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="dashboard-builder"><a class="header" href="#dashboard-builder">Dashboard Builder</a></h1>
 <p>The <strong>Dashboard Builder</strong> is Galadril’s visual editor for composing monitoring
@@ -1920,7 +1985,7 @@ cancellation. It is included in <code>bazel test //...</code>; no preconfigured 
 context is required. Docker tests use the existing BuildBuddy Firecracker
 execution profile in CI and the local Docker engine on macOS.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="read-only-mail-ingestion"><a class="header" href="#read-only-mail-ingestion">Read-only Mail ingestion</a></h1>
+<h1 id="mail-collection-and-communication-records"><a class="header" href="#mail-collection-and-communication-records">Mail collection and communication records</a></h1>
 <p>The optional Utils plugin collects messages and attachments from IMAP.
 Its <code>utils.input.email</code> release owns the <code>communication.mail</code> ontology,
 the versioned email record and the declarative mailbox settings. The
@@ -1935,8 +2000,14 @@ descriptor and the operator-reviewed marketplace metadata.</li>
 <li>Apply the Utils deployment overlay and reload the operator catalogue in
 Registry. A tenant administrator reviews the marketplace entry and confirms
 activation of the exact approved release. The activation uses the existing
-<code>setExecutableCapabilityActivation</code> operation. Subsequent changes use the
-current activation revision.</li>
+<code>setExecutableCapabilityActivation</code> operation. Pin <code>expectedReleaseSha256</code>
+to the reviewed catalog entry. The optional <code>deployment_name</code> is a public
+installation label. Never enter an account or secret in that input.
+Subsequent changes use the current activation revision.</li>
+<li>Publish version 1.2.0 of the <code>communication.mail</code> package from Utils 1.1.0.
+Provision the workspace, source, resource grants, Mailbox clearance and vault
+policies described in the <a href="../../plugins/utils/src/galadril_plugins/utils/ontologies/README.html">communication model</a>.
+Follow the <a href="../../plugins/utils/README.html">managed worker configuration</a>.</li>
 <li>Verify the mailbox panel from an authorized user session. Deactivation
 withdraws discovery and denies new operations without changing historical
 records or deleting connections.</li>
@@ -1949,6 +2020,12 @@ prefix. Omit <code>--existing-catalog</code> when provisioning an empty catalogu
   --existing-catalog &lt; /operator/executable-capabilities.json \
   &gt; /release/executable-capabilities.json
 </code></pre>
+<p>For isolated proposals add <code>--proposal-image-digest "$UTILS_PROPOSAL_DIGEST"</code>
+with the independently reviewed worker image digest. Approve and activate
+<code>utils.algorithm.message_observation</code> and <code>utils.algorithm.attachment_observation</code>
+separately. Their inputs are restricted to the corresponding versioned metadata
+projections. Omitting this option leaves existing approvals untouched and adds
+only the source release. The collector digest never selects a proposal image.</p>
 <p>Review the generated JSON before installation. If an already approved version
 needs a different artifact or descriptor, publish a new release. Saved pipeline
 and ontology revisions retain their history. To move a pipeline from an
@@ -1984,7 +2061,7 @@ caller’s rights for each account and operation.</p>
       "binding": {
         "protocol": 1,
         "capability": "utils.input.email",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "resource": "mailbox",
         "group": "email",
         "issuer": "service:utils",
@@ -2033,9 +2110,13 @@ identity. Give mailbox SQLite a separate persistent data directory.</p>
 <p>The Kubernetes overlay uses <code>utils-email-private</code> for worker secrets and
 <code>utils-email-service-key</code> for the scoped service key. Gateway and Scribe
 receive the service key for the private bridge callbacks and document parser.
-Only the worker receives its mailbox encryption keyring. The current secret
-store remains in the worker. A future vault integration can preserve the
-credential input and authorization boundaries defined here.</p>
+Only the worker receives its mailbox encryption keyring. Standalone accounts
+still use it for credentials. The <a href="../../plugins/utils/README.html#managed-deployment">managed deployment</a>
+uses a dedicated database and authenticates a password account with the
+central vault. The operator pins the GOL owner, mailbox, installation,
+activation and workspace. The owner enrolls a JSON login object in the
+credential slot using the private SDK. A plain password string is invalid.
+Keep the credential bridge key separate from the extension service key.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -2043,6 +2124,7 @@ credential input and authorization boundaries defined here.</p>
 </thead>
 <tbody>
 <tr><td><code>UTILS_DATABASE_PATH</code></td><td>Persistent mailbox SQLite database</td></tr>
+<tr><td><code>UTILS_MAILBOX_FILE</code></td><td>Optional private managed account deployment descriptor</td></tr>
 <tr><td><code>UTILS_KEYRING_FILE</code></td><td>Private encryption keyring</td></tr>
 <tr><td><code>UTILS_SERVICE_KEY_FILE</code></td><td>Private service authentication key</td></tr>
 <tr><td><code>UTILS_GATEWAY_URL</code></td><td>Internal Gateway origin for live authorization</td></tr>
@@ -2054,7 +2136,7 @@ credential input and authorization boundaries defined here.</p>
 </tbody>
 </table>
 </div>
-<h2 id="connect-a-mailbox"><a class="header" href="#connect-a-mailbox">Connect a mailbox</a></h2>
+<h2 id="connect-a-standalone-mailbox"><a class="header" href="#connect-a-standalone-mailbox">Connect a standalone mailbox</a></h2>
 <ol>
 <li>Open <strong>Plugin catalog → Installed plugins → Utils → Open configuration</strong> and select <strong>Connect an email account</strong>.
 The wizard discovers candidate servers from the address, then lets you
@@ -2086,7 +2168,7 @@ on the provider application. To enable the trusted consent controls,
 set the public Studio runtime variable <code>NUXT_PUBLIC_EXTENSION_CONSENT</code>
 (in Kubernetes, the optional <code>galadril-studio-runtime</code> ConfigMap).
 Use the exact provider client ID and scope registered on the worker.</p>
-<pre><code class="language-json">[{"capabilityId":"utils.input.email","version":"1.0.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
+<pre><code class="language-json">[{"capabilityId":"utils.input.email","version":"1.1.0","route":"/settings/email","provider":"google","clientId":"PUBLIC_CLIENT_ID","scope":"https://mail.google.com/"}]
 </code></pre>
 <p>Never include the private client secret. Without a matching pin Studio
 suppresses the provider controls. For Microsoft use <code>microsoft</code> and
@@ -3693,6 +3775,32 @@ provenance retains those permissions for later replay. Phrase strings remain
 retrieval hypotheses, separate from canonical ESKG identities. Temporal propagation
 and whole-corpus persistent HippoRAG indexing are outside this bounded integration.
 See <a href="#retrieval-audit-and-projection-boundaries">the retrieval audit</a> for the exact scope and benchmarks.</p>
+<h2 id="searching-evidence-linked-to-a-gol-root"><a class="header" href="#searching-evidence-linked-to-a-gol-root">Searching evidence linked to a GOL root</a></h2>
+<p>The browser can supply <code>pluginContext</code> on <code>DocumentSearchInput</code>. It uses
+the same <code>capabilityId</code>, <code>version</code>, activation <code>revision</code>, <code>workspaceId</code> and
+<code>instanceId</code> as a scoped Pengolo run. Omit <code>fileIds</code> and <code>projectId</code>.
+Gateway admits the active root, declared relationships and endpoints, checks
+each Library link, and derives the distinct source IDs before querying the
+index. An empty set, more than 128 files, conflicting filters or a refused
+link fails the request. A personal workspace selects personal Library files.
+A <code>project:&lt;uuid&gt;</code> selector additionally restricts the index to that project.
+The bounded neighborhood can omit relations that exceed its node budget.</p>
+<p>This path uses PostgreSQL text ranking within each document and exact cosine
+distance within the approved embedding space. Global BM25 term statistics and
+approximate neighbor selection could let unrelated files affect the order.
+The ordinary Library search retains its existing backend choices. For
+<code>mode: hipporag2</code>, the existing evidence engine checks ESKG event and entity
+permissions before using document links, then rechecks them after ranking.
+The private-project policy still forces lexical retrieval. Check <code>engine</code>,
+<code>embeddingProfile</code> and <code>warnings</code> before interpreting a result. For source
+attribution retain <code>sourceId</code>, <code>sourceChecksum</code>, <code>unitId</code>, page, offsets and
+authorized <code>eskgRefs</code>.</p>
+<p>Gateway checks every resulting source against the bound set and rebuilds
+the admitted scope before returning the page. A changed installation,
+instance revision, definition pin or link invalidates the search. These checks
+span independent services and do not provide a distributed transaction.
+This browser selection never extends a model tool’s permissions or supplies
+GOL field values to the ranker.</p>
 <h2 id="associative-lookup-of-gol-instances"><a class="header" href="#associative-lookup-of-gol-instances">Associative lookup of GOL instances</a></h2>
 <h3 id="explicit-multi-space-ranking"><a class="header" href="#explicit-multi-space-ranking">Explicit multi-space ranking</a></h3>
 <p>The <code>pluginContext</code> GraphQL query accepts a JSON request with
@@ -3732,7 +3840,18 @@ must request the same delegated installation, workspace and root on every
 call. A browser projection or a stored context cannot substitute for this call.
 The SDK checks that up to 64 distinct instances share the actor, tenant,
 installation, workspace and exact compiled ontology. Scribe requires an active
-entity root and active participants for every projected relation role.</p>
+entity root in the first position and active participants for every projected
+relation role. The separate <code>current_references()</code> tool reads the same live
+binding without ranking. It returns IDs, revisions, immutable definition pins
+and role bindings. Tenant, owner, installation and workspace coordinates,
+business fields, documents, assertions and encoder profiles stay outside the
+tool response.</p>
+<p>When a user selects approved fields for a single generation, the separate
+<code>current_facts()</code> tool reads that root under renewed GOL transfer checks.
+Gateway compares the revision and definition digest with the user’s selection.
+A changed binding invalidates the run. Field values stay out of the embedding
+projection and graph. The browser’s linked document search accepts no field
+consent and cannot supply file contents to this tool.</p>
 <p>The local embedding model receives the query and synthetic text made from
 symbol names, role names and temporary node numbers. The projection omits
 business values, durable IDs and files. Each relation has its own node.
@@ -4280,11 +4399,9 @@ registration endpoints remain future work.</p>
 <a href="https://pydantic.dev/docs/ai/harness/ask-user/">Ask User</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="official-plugin-runtime-contract"><a class="header" href="#official-plugin-runtime-contract">Official plugin runtime contract</a></h1>
-<p>Galadril’s public contracts are shared by all plugins. The official Law and
-Utils implementations are independent Python distributions. Deploy each
-reviewed artifact only to the hosts that use it. Core Gateway, Registry,
-Intake, Vision, Scribe, Workspace MCP and Studio builds do not need either
-distribution.</p>
+<p>The host runs without the official distributions. An operator selects
+the artifacts for each deployment, reviews their capabilities and publishes
+the required GOL modules. Tenants then activate specific releases.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -4293,11 +4410,56 @@ distribution.</p>
 <tbody>
 <tr><td><code>galadril-plugin-sdk</code></td><td>Typed manifests, schemas, extension bindings and resource provenance contracts.</td><td>Shared dependency of plugins and hosts.</td></tr>
 <tr><td><code>galadril-plugin-runtime</code></td><td>Discovery and validation, factory loading, generic worker lifecycle and ingestion support.</td><td>Shared host infrastructure. An empty inventory is valid.</td></tr>
-<tr><td><code>galadril-plugin-law</code></td><td>Legal ontology packages, Skills and contexts, templates, legal MCP provider and ChatGPT client packaging.</td><td>Load the reviewed package in the chosen host. The separately published Law MCP image layers the provider on Workspace MCP.</td></tr>
-<tr><td><code>galadril-plugin-utils</code></td><td>Mail ingestion, mailbox management, mail record schema and GOL modules. Its manifest supplies declarative Studio settings.</td><td>Deploy the opt-in worker and its descriptor/schema mounts. Approve the frontend descriptor with the source release and activate it per tenant.</td></tr>
+<tr><td><a href="../../plugins/law/src/galadril_plugins/law/README.html">Law</a></td><td>Legal vocabulary, neutral case opening and case records.</td><td>Independent foundation. An optional correspondence module uses Utils.</td></tr>
+<tr><td><a href="../../plugins/recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/README.html">Administrative litigation</a></td><td>French procedure, evidence proposals, research provider, specialist teams, pleadings and templates.</td><td>Install alongside Law. Load the provider only on a host intended for legal research.</td></tr>
+<tr><td><a href="../../plugins/contentieux_judiciaire/src/galadril_plugins/contentieux_judiciaire/ontologies/README.html">Civil and criminal litigation</a></td><td>Separate judicial and criminal modules and isolated review contexts.</td><td>Install alongside Law, independently of administrative litigation.</td></tr>
+<tr><td><a href="#mail-collection-and-communication-records">Utils</a></td><td>Mailbox configuration, connectors, message and attachment records, delivery and mail ontology.</td><td>Activate the descriptor and deploy the reviewed worker with its own credential authority.</td></tr>
+<tr><td><a href="../../integrations/chatgpt">ChatGPT client</a></td><td>Portable connection to the deployed workspace and its authorized tools.</td><td>Build separately from the server and from application distributions.</td></tr>
 </tbody>
 </table>
 </div>
+<h2 id="from-publication-to-a-working-application"><a class="header" href="#from-publication-to-a-working-application">From publication to a working application</a></h2>
+<p>The extraction in PR 199 separated distribution discovery from the host.
+PR 200 supplied persistent records, exact publication pins and scoped context.
+The following constraints affect deployments based on those releases.</p>
+<ul>
+<li>The activation revision used to identify both permission epoch and storage.
+Use <a href="#installation-identity-and-recovery">installation recovery</a> before upgrading an
+existing release. The service cannot infer a discarded installation UUID.</li>
+<li>Configure <a href="#gol-instance-authorization">resource authorization</a>. A
+record ID must be reserved by Gateway with live workspace, source and GOL
+access. Only the authenticated host can provision the narrow writer grant.</li>
+<li>Preserve the <a href="#plugin-gol-sources">ontology publication order</a>. Upgrading
+a group with cycles requires a <a href="#linked-instance-migrations">reviewed atomic migration</a>.
+The migration keeps the original installation. Changing package ownership
+requires a separate review.</li>
+<li>Use the <a href="#plugin-vault">vault</a> for private fields and connector secrets.
+<a href="#private-documents-from-plugin-instances">Document rendering</a> binds private values during
+compilation. A worker cannot ask for arbitrary entries or read the vault key.</li>
+<li>Select an authorized <a href="#plugin-application-data">record context</a>. Sharing fields
+with a model requires a separate user decision and transfer approval.
+Recheck document and retrieval permissions before returning any result.</li>
+</ul>
+<h3 id="installing-a-specialization"><a class="header" href="#installing-a-specialization">Installing a specialization</a></h3>
+<p>Review the image digests from BuildBuddy. Run <code>//plugins:law_approval</code> with
+<code>--image-digest</code> and the neutral proposal digest. Pass the resulting catalog
+on standard input to <code>//plugins:administrative_approval</code> with
+<code>--existing-catalog</code> and its own <code>--image-digest</code>. Both commands generate
+operator review material only. Review the merged catalog and deploy it using
+Registry’s ordinary approval configuration. Keep existing releases needed for
+rollback. Never replace an approved digest in place.</p>
+<p>Publish the reviewed Law modules and activate <code>law.algorithm.open_case</code>
+0.4.0 before activating the dependent application. Publish the administrative
+module with its exact imports. The provider owns type definitions. Each
+application has its own record namespace. The administrative workspace opens
+its own cases using those public definitions. It does not automatically see
+cases opened in a different installation. To add a jurisdiction, publish a
+new package with its own imports, dependencies, contexts and release bindings.</p>
+<h3 id="deploying-mcp"><a class="header" href="#deploying-mcp">Deploying MCP</a></h3>
+<p>Use the <a href="../../services/mcp/README.html">Python MCP hub</a> to compose reviewed
+providers. Keep the ChatGPT package independent of the installed inventory.
+The operator controls which providers are available. Caller authorization,
+tool consent and audience checks remain in force for each request.</p>
 <p>The runtime discovers installed manifests, validates namespaced ownership and
 exact versions, and resolves declared dependencies. Public discovery exposes
 metadata. Factory loading stays inside the declared package namespace. Set
@@ -4326,7 +4488,7 @@ owner-scoped staging upload and finalizes it through Gateway before
 acknowledging a durable checkpoint. Credentials for Gateway stay off
 presigned storage uploads. A worker should reconcile ambiguous mutation
 outcomes before retrying.</p>
-<p><a href="#read-only-mail-ingestion">Utils installation</a> documents read-only mailbox
+<p><a href="#mail-collection-and-communication-records">Utils installation</a> documents read-only mailbox
 collection and the authorized configuration UI. Historical mail resources
 continue to follow their existing access and retention rules. The
 <a href="#galadril-plugin-api">Plugin API</a> documents release activation, application
@@ -4344,13 +4506,13 @@ Gateway authorizes each disclosure and invocation for the current actor.</p>
 <tr><th>Area</th><th>Coupling examined</th><th>Host boundary and deployment owner</th></tr>
 </thead>
 <tbody>
-<tr><td>Python distribution and imports</td><td>A shared namespace previously bundled discovery, validation, ingestion and both official implementations.</td><td><a href="../../platform/plugin_sdk">Plugin SDK</a> owns manifest and validation contracts. <a href="../../platform/plugin_runtime">Plugin runtime</a> owns discovery, loading and generic execution support. Law and Utils are independent distributions under <a href="../../plugins">plugins</a>.</td></tr>
+<tr><td>Python distribution and imports</td><td>A shared namespace previously bundled discovery, validation, ingestion and both official implementations.</td><td><a href="../../platform/plugin_sdk">Plugin SDK</a> owns manifest and validation contracts. <a href="../../platform/plugin_runtime">Plugin runtime</a> owns discovery, loading and generic execution support. Law, its two specializations and Utils are independent distributions under <a href="../../plugins">plugins</a>.</td></tr>
 <tr><td>Registry, GOL and Protobuf</td><td>Implementation loading, artifact selection, activation, schema publication, cross-package imports and reserved authority.</td><td>Registry resolves exact operator-approved releases and tenant activations through the <a href="../../schemas/registry/v1/registry.proto">Registry v1 contract</a>. GOL source and imports go through the <a href="#plugin-gol-sources">existing ontology lifecycle</a>. Operators own authority maps, classification floors and authorized targets.</td></tr>
 <tr><td>Gateway, GraphQL and authorization</td><td>Mail-specific routes and payload interpretation, callback principals, resource selection and document delivery.</td><td>The private extension bridge rechecks its credential, operator pin, active release and live actor permissions. Gateway verifies secondary resource provenance and controls destination, admission and settlement. Studio discovery and operations use the same release authority.</td></tr>
 <tr><td>Intake, Avro and ingestion</td><td>Schema packaging, content type, source selectors, upload delegation, retries and routing.</td><td>Intake validates the selected source and wire schema. The optional Utils deployment supplies its own Avro schema. The connector owns polling, provider behavior and source checkpoints.</td></tr>
 <tr><td>Vision and GOL effects</td><td>Evidence projection, condition evaluation, isolated execution, resource resolution, replay and downstream privileges.</td><td>The host reads versioned evidence and condition fields and evaluates generic rules. Registry and the runtime pin executable artifacts and approved projections. Gateway and Vision verify effect provenance, permits and settlement.</td></tr>
 <tr><td>Scribe and retrieval</td><td>Toolsets, model aliases, Skills, team profiles, ingestion extraction and late document binding.</td><td>Scribe loads trusted extensions through the generic runtime and uses admitted tools and profiles. The private document parser remains generic. Retrieval and model bindings use capability and version, and Gateway controls delegated access.</td></tr>
-<tr><td>MCP and client packaging</td><td>Legal search, provider namespaces, client manifests and provider credentials.</td><td>Workspace MCP is the base service. Law provides an optional legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials.</td></tr>
+<tr><td>MCP and client packaging</td><td>Legal search, provider namespaces, client manifests and provider credentials.</td><td>Workspace MCP is the base service. The administrative litigation extension supplies a French legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials.</td></tr>
 <tr><td>Studio and authorization state</td><td>Mail-specific settings, route selection and pipeline authoring.</td><td>The single Studio image renders a live, authorized UI catalogue. Plugin-independent pipeline controls read presentation metadata and use the registered resource selector. Utils supplies the declarative mailbox views and service operations.</td></tr>
 <tr><td>Bazel, Cargo, Python, OCI and deployment</td><td>Direct and transitive dependencies, runfiles, image layers, Compose and Kubernetes defaults.</td><td>Closure tests inspect production inputs. OCI tests inspect the built layers and the Studio bundle. Core runs with an empty plugin inventory. The optional deployments supply reviewed artifacts, contracts and secrets.</td></tr>
 </tbody>
@@ -4424,7 +4586,7 @@ third-party workloads remains separate.</p>
 <h2 id="private-inputs-and-late-document-binding"><a class="header" href="#private-inputs-and-late-document-binding">Private inputs and late document binding</a></h2>
 <p>The claimant’s name, address and other private profile fields must be entered
 through a dedicated private form, not chat messages, <code>ask_user</code> answers, prompts
-or generated tool arguments. The existing law template separates
+or generated tool arguments. The administrative litigation template separates
 <code>information.tex</code>; this is an injection point, not an encrypted storage facility.
 An encrypted generic vault and its authorization/rendering integration remain
 to be implemented.</p>
@@ -4474,7 +4636,7 @@ Scribe request/history, question/event replay, search/index payload, queue objec
 tool results or telemetry. Also test two tenants/projects/plugins, a guessed
 reference, changed template/profile revisions, revocation, LaTeX metacharacters,
 compiler failure logs, artifact readback and approved export. These are generic
-host guarantees; law declares the claimant schema and its bindings.</p>
+host guarantees; the administrative litigation plugin declares the claimant schema and its bindings.</p>
 <h2 id="scoped-pseudonymization-before-model-admission"><a class="header" href="#scoped-pseudonymization-before-model-admission">Scoped pseudonymization before model admission</a></h2>
 <p>Status: required design, not a deployed sanitizer. Initials are display labels,
 not identity keys or a claim of irreversible anonymization. Reversible mapping
@@ -4573,10 +4735,125 @@ dashboard contracts. This does not establish a whole-workspace CI result:
 <code>bazel test //...</code> on the macOS host stops at the native document compiler’s
 unavailable toolchain. Vault and pseudonymization profiles above remain proposals.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="installation-identity-and-recovery"><a class="header" href="#installation-identity-and-recovery">Installation identity and recovery</a></h1>
+<p>Registry maintains one activation per tenant, capability and approved version.
+The <a href="../../platform/registry/src/domain/activation.rs">activation record</a>
+carries two distinct coordinates.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Coordinate</th><th>Purpose</th><th>Changes when</th></tr>
+</thead>
+<tbody>
+<tr><td><code>revision</code></td><td>Live release and compare-and-set precondition for an exact release</td><td>Revocation, activation, configuration change, dependency repair or version replacement</td></tr>
+<tr><td><code>installationId</code>, <code>installationVersion</code></td><td>Durable namespace and original version for GOL and vault data</td><td>A new installation starts</td></tr>
+</tbody>
+</table>
+</div>
+<p>The first activation assigns its UUID and version as the durable coordinates.
+Gateway obtains them from Registry over the authenticated release channel.
+A caller can present the activation revision but cannot choose a namespace.
+Each instance request still checks the current release, tenant, workspace,
+object grants, document permissions and exact GOL definition. A stale
+activation cannot authorize a read or a write. Neither coordinate confers
+access on its own.</p>
+<h2 id="lifecycle"><a class="header" href="#lifecycle">Lifecycle</a></h2>
+<p>Use the <a href="#installation-lifecycle-and-resource-configuration">catalog mutation</a>
+as an authorized tenant manager. Read the current catalog again after a
+conflict, a timeout or a lost response.</p>
+<ul>
+<li><strong>Configure</strong> an active release using its exact revision. An unchanged
+request preserves the revision. Configuration changes retain the data ID.</li>
+<li><strong>Deactivate</strong> with <code>state: REVOKED</code> and the current
+<code>expectedActivationRevision</code>. This retains data and rotates the revision.</li>
+<li><strong>Resume</strong> with <code>state: ACTIVE</code>, <code>resumeInstallation: true</code> and the
+revision of the disabled release. Review its dependencies and supply the
+required consent digest and parameters. Registry rejects stale revisions,
+missing retained identities and simultaneous version replacements.</li>
+<li><strong>Install fresh</strong> by activating an explicitly revoked release without
+recovery. This creates a separate namespace and removes the old association
+from the current catalog. The old records remain subject to retention.
+Standard reactivation cannot later restore a superseded association.</li>
+<li><strong>Replace</strong> a version using its <code>replacesVersion</code> and <code>replacesRevision</code>
+and the target’s own preconditions. Registry transfers the durable identity
+and retires the source in one tenant commit. The source cannot resume the
+transferred identity. A target with a separate retained installation
+rejects replacement. The business ontology ID and existing vault slot
+kinds and retention periods must remain unchanged. Slots may narrow their
+purposes. New slots are allowed.</li>
+</ul>
+<p>A release disabled by a stale dependency still owns its namespace. Reviewing
+and refreshing the dependency pins preserves that identity. Registry never
+reuses an old activation epoch for published executable effects.</p>
+<h2 id="migration-and-operation"><a class="header" href="#migration-and-operation">Migration and operation</a></h2>
+<p>Upgrade Registry before Gateway, then upgrade clients. Quiesce activation
+changes during mixed-version deployment. Old Registry binaries cannot read
+the new identity field and reject the dedicated gRPC <code>RESUME</code> transition.
+Before rollout, preserve a restorable tenant snapshot and verify the current
+active release coordinates. Legacy active records derive the original identity
+from the existing revision and version on read. The next transition persists it.
+This requires no GOL row rewrite, grant replacement or vault re-encryption.
+Compare <code>installationId</code> and <code>installationVersion</code> with the recorded values
+after rollout and after a test reconfiguration. A legacy revocation that
+already lost its original UUID cannot be inferred safely. Recovery of such
+data requires separate reconciliation against trusted historical snapshots.</p>
+<p>Use <code>InstanceSettings.installation_id</code> for the durable ID and
+<code>InstanceSettings.activation_revision</code> for the live revision. Omitting the
+latter works for a first activation only. For active <a href="#plugin-vault">vault</a>
+operations the HTTP field named <code>installation_id</code> retains its original wire
+meaning of activation revision. Gateway maps it to the original version and
+UUID. Keep the durable coordinates and handle available for owner erasure
+after deactivation.</p>
+<p>A Registry transition does not publish an ontology, migrate a GOL generation,
+extend retention or restore revoked grants. <a href="#plugin-application-data">Instance migration</a>
+requires separate admission and revision preconditions. Registry, PostgreSQL
+and the external authorization services do not share a transaction.</p>
+<h2 id="verification-4"><a class="header" href="#verification-4">Verification</a></h2>
+<p>The <a href="../../platform/registry/tests/grpc_security.rs">Registry transition test</a>
+covers changes to configuration, stale replacement, upgrade, recovery,
+dependency revocation and repair, and attempts to recover a transferred
+namespace. <a href="../../platform/registry/tests/unit/frontend_activation.rs">Domain tests</a>
+exercise legacy identity resolution and incompatible slot declarations.
+The <a href="../../plugins/tests/instance_sdk/test_projections.py">SDK projection test</a>
+checks that requests carry the new activation while results retain the old
+data ID. The <a href="../../tests/e2e/test_plugin_instances.py">Prism integration</a>
+exercises the service boundary separately. Run these with the BuildBuddy
+targets documented in <a href="#plugin-application-data">plugin application data</a>.</p>
+<h2 id="shared-package-publication"><a class="header" href="#shared-package-publication">Shared package publication</a></h2>
+<p>The <a href="../../platform/plugin_sdk/README.html#shared-gol-packages">SDK</a> records
+the package owner, plugin version and package version in each approval’s
+<code>ontology_binding</code>. Only the owner provides the source digest. Registry hashes
+each sorted package-relative path and its UTF-8 content, framing each byte
+sequence with an unsigned little-endian 64-bit length. Changing source bytes
+requires a new package version and a new approved release. These approvals
+do not modify older release fingerprints.</p>
+<ol>
+<li>Approve both releases with the consumer’s exact owner dependency. Activate
+the owner in the tenant.</li>
+<li>Publish the owner’s reviewed GOL package. Ordinary authoring can reproduce
+the publication with identical paths and bytes. Explicitly attributed
+publications must also match all three origin fields.</li>
+<li>Activate the consumer. Registry checks its pinned dependency revision and
+opens the current publication at its recorded source revision. Gateway
+checks that generation on instance operations and checks the live release
+again before returning data. A different draft leaves the active publication
+intact. Publishing a changed package blocks access through the old approval.</li>
+<li>Upgrade the owner and consumer approvals together. Publish the approved
+package, then update the consumer’s dependency and review its activation.
+Migrate existing records explicitly. Only migration may read the former
+generation as a source under the migration policy.</li>
+</ol>
+<p>While the publication is missing or incompatible, Marketplace shows a disabled
+entry and Registry withholds the executable and frontend. Publishing the
+approved bytes restores access for an otherwise active installation without
+rotating its revision. Revocation and recovery preserve the installation rules
+above. The package dependency grants no access to the owner’s records, vault or
+workspace.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="plugin-application-data"><a class="header" href="#plugin-application-data">Plugin application data</a></h1>
 <p>An operator approves a versioned plugin release. Registry activates that
-release for one tenant and publishes its GOL package. An authenticated owner
-then works in a private workspace with a bounded set of root entities,
+release for one tenant and publishes its GOL package. An authorized user
+then works in a personal or project workspace with a bounded set of root entities,
 relations, documents and vault slots. The <a href="#galadril-plugin-api">release descriptor</a>
 contains the choices. GOL defines the fields, types, keys, participants and
 invariants. Gateway does not dispatch on business names.</p>
@@ -4588,12 +4865,13 @@ provenance, revocation and reindexing.</p>
 <a href="../../tests/e2e/fixtures/prism/README.html">Prism package</a> and
 <a href="../../platform/plugin_sdk/README.html">SDK contracts</a>.</li>
 <li>Approve the artifact and its presentation contract. Activate the exact
-release, publish the ontology and obtain the activation revision from
-Registry. Keep the workspace UUID stable across requests. A fresh
-activation isolates all prior records, including after reinstallation.</li>
-<li>Provision the <a href="#gol-instance-authorization">existing instance grants</a>
-for each UUID and its trusted source. Provisioning is an operator
-responsibility. Selecting a UUID has no effect on access control.</li>
+release, publish the ontology and obtain the current activation revision
+and <a href="#installation-identity-and-recovery">durable installation ID</a>. Keep the workspace
+UUID stable across requests. Explicit recovery and compatible upgrades
+preserve the data namespace. A fresh installation isolates prior records.</li>
+<li>Prepare the <a href="#gol-instance-authorization">authoring project and source</a>
+for Studio reservations, or provision each UUID independently.
+Selecting a UUID has no effect on access control.</li>
 <li>Use the authorized schema to build the editor or validate a reviewed
 pipeline proposal. Configure the <a href="#plugin-vault">vault</a> separately.
 A secret must never enter a GOL body, a prompt or a diagnostic.</li>
@@ -4602,7 +4880,8 @@ A secret must never enter a GOL body, a prompt or a diagnostic.</li>
 <p>Both operations use GraphQL variables. The JSON scalar takes and returns a
 JSON string. The authenticated request provides tenant, principal and
 policy context. The caller supplies four selectors and one bounded request.
-Only the opaque activation revision identifies the installation.</p>
+Send the current activation revision. Gateway resolves the durable installation
+ID from the approved release and checks it against every returned record.</p>
 <pre><code class="language-graphql">query Read($capability: String!, $version: String!, $revision: String!,
            $workspace: String!, $request: JSON!) {
   pluginContext(capabilityId: $capability, version: $version, revision: $revision,
@@ -4625,7 +4904,7 @@ mutation Save($capability: String!, $version: String!, $revision: String!,
 <tr><td><code>describe</code></td><td><code>symbol</code></td><td>The current definition pin and authorized field and role metadata</td></tr>
 <tr><td><code>get</code></td><td><code>instance_id</code></td><td>A revision with its pin, lifecycle, body and scope</td></tr>
 <tr><td><code>entity_reference</code></td><td><code>instance_id</code></td><td>The existing ESKG <code>GolReference</code> for an active GOL entity</td></tr>
-<tr><td><code>search</code></td><td><code>symbol</code>, optional <code>fields</code>, <code>document_id</code>, <code>related_to</code>, <code>after</code>, <code>limit</code></td><td>Active revisions in ID order, with exact conjunctive equality including full arrays</td></tr>
+<tr><td><code>search</code></td><td><code>symbol</code>, optional <code>instance_id</code>, <code>fields</code>, <code>document_id</code>, <code>related_to</code>, <code>after</code>, <code>limit</code></td><td>Active revisions in ID order, with exact conjunctive equality including full arrays</td></tr>
 <tr><td><code>context</code></td><td><code>instance_id</code></td><td>Version 1 with the root and a bounded neighborhood</td></tr>
 <tr><td><code>model_context</code></td><td><code>instance_id</code></td><td>Independently transfer-authorized neighborhood with only roles in each body</td></tr>
 </tbody>
@@ -4653,13 +4932,45 @@ replacement after publication changes. The previous pin must equal the
 locked head. The new pin must be current. Migrate targets before their
 sources where the module version is unchanged. Reads across generations
 fail closed. Incoming links prevent migration to a different module version
-and prevent retirement. This interface performs one aggregate transaction
-at a time. It does not migrate cyclic groups as a single transaction.</p>
+and prevent retirement. For linked upgrades and cycles,
+<a href="#linked-instance-migrations">submit an atomic migration group</a> using
+<code>migratePluginInstances</code>. The group shares one destination publication.</p>
 <p>Retry an ambiguous result with the same request ID and identical input.
 Gateway rechecks permissions even for an accepted replay. A stale revision
 or reused ID with different input produces <code>INSTANCE_CONFLICT</code>. A malformed
 request produces <code>INSTANCE_INVALID</code>. Other failures use a generic denial.
 The caller must discard protected state on loss of access.</p>
+<h2 id="associating-an-authorized-document-from-another-application"><a class="header" href="#associating-an-authorized-document-from-another-application">Associating an authorized document from another application</a></h2>
+<p>A destination may declare <code>document_imports</code> in its business context. Each
+entry fixes the source capability, version, entity symbol and allowed
+destination entity. This optional declaration does not install a connector
+or authorize a lookup. It is separate from sharing an ontology.</p>
+<p>After reviewing the intended transfer, submit an ordinary create with one
+document and an SDK <code>DocumentImport</code>. The selection pins the source activation
+revision, definition, instance ID and positive record revision. Both sessions
+use the caller’s tenant and workspace. Gateway resolves the durable source
+installation, checks read and transfer access and verifies the selected
+document is attached. Destination admission independently checks the Library
+file and proposed body. Source fields, credentials and grants stay behind.
+Workers cannot select an import through a proposal.</p>
+<p>An import rule can also name a local field in <code>source_digest_field</code>. For
+example, the Attachment rule uses <code>sha256</code>. Gateway requires the source
+revision to assert that exact field against the selected document. Its
+lowercase hexadecimal SHA-256 must match the checksum verified by the
+Library during upload. A missing assertion, missing checksum or mismatch
+blocks the import, including a replay. This checks the selected source
+revision. It cannot prove the original connector supplied the digest if
+a source writer can replace both the digest and its assertion. Only one
+rule may bind a given source capability, version, symbol and destination
+entity.</p>
+<p>PostgreSQL locks the active source head in the destination transaction
+while keeping tenant, workspace and owner fixed. An immutable receipt
+binds the source selection and installation to the accepted request.
+Changing the source on replay conflicts, and retrying an unchanged request
+still requires current access. There is no distributed transaction with
+external authorization services. Revoking source access prevents a new
+transfer. Already admitted references retain independent file and
+destination checks.</p>
 <h2 id="ownership-and-evidence"><a class="header" href="#ownership-and-evidence">Ownership and evidence</a></h2>
 <p><a href="../../schemas/postgres/README.html">PostgreSQL</a> stores the immutable revision
 ledger, head, live indexes and publication work in a single transaction with
@@ -4733,28 +5044,175 @@ and <a href="https://app.buildbuddy.io/invocation/f24fd327-592c-4aca-a8b6-a403f2
 These runs cover successive working revisions. They do not include manual
 benchmarks, periodic jobs or image layout checks.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="gol-instance-authorization"><a class="header" href="#gol-instance-authorization">GOL instance authorization</a></h1>
-<p>Gateway binds each record to the authenticated tenant and owner, the current
-installation revision, a private workspace UUID, the record UUID and an exact
-published GOL symbol. A plugin cannot supply a principal, a SpiceDB object,
-an IFC label or a storage destination. Registry publication provides schema
-metadata. It does not create business instance grants.</p>
-<h2 id="deployment-and-creation"><a class="header" href="#deployment-and-creation">Deployment and creation</a></h2>
-<p>The existing <a href="../../schemas/spicedb/schema.zed">SpiceDB contract</a> requires a
-source and current object authority for writes. An administrator must provision
-each concrete <code>gol_resource</code> before the first write. This includes relations.
-Installing a plugin, selecting a workspace or attaching a Library document
-cannot provision those grants. A deployment without a qualifying source
-cannot create records under this policy.</p>
+<h1 id="linked-instance-migrations"><a class="header" href="#linked-instance-migrations">Linked instance migrations</a></h1>
+<p>A host can replace a connected group of active GOL instances in one
+Gateway transaction. This supports a module upgrade where a relation
+and its participants must change together, including cyclic references.
+The operation uses the same <a href="#plugin-application-data">authorized instance contract</a>
+as a single write. It never gives a worker access to a retired generation.</p>
+<h2 id="preparing-an-upgrade"><a class="header" href="#preparing-an-upgrade">Preparing an upgrade</a></h2>
 <ol>
-<li>Publish the GOL package with its read, write, describe and transfer
-contracts. Activate the approved release. Give the user tenant membership,
-the required ontology access, GOL IAM clearance and metadata access to the
-declaration, all fields and each referenced definition. Registry creates
-the publisher’s <code>__schema</code> tuples at publication.</li>
-<li>Select the workspace and reserve a new lowercase hyphenated UUID for each
-instance. Use the actual activation revision as the installation ID. The
-administrator and the caller must use exactly the same identifiers.</li>
+<li>Before publication, use the authorized read interface to collect each
+instance ID, revision, full body and source definition. Review the
+intended changes and any retained document evidence. Protect this
+temporary material under the same policy as the source records.</li>
+<li>Include every incoming source of a migrating target, transitively.
+Include outbound targets unless they already have the exact destination
+generation. An inaccessible participant or a missing grant means the
+upgrade cannot proceed as planned. Resolve access and size limits before
+publishing a new generation.</li>
+<li>Publish through Registry with its expected source revision and generation.
+Use <code>describe</code> to resolve the exact destination definitions. A retired
+definition only serves as a compare-and-set precondition. Publication
+and instance migration are separate operations. During that interval
+stale heads remain stored and ordinary reads of them fail closed.</li>
+<li>Send one full replacement per instance. Keep the instance ID, ontology,
+local symbol and declaration kind. Use a distinct request UUID for each
+replacement. Set <code>expected_revision</code> to the observed positive revision,
+<code>migrate_from</code> to the observed pin, <code>definition</code> to the destination pin
+and <code>state</code> to <code>active</code>. Supply the complete reviewed body. No value or
+authority is implicitly copied from the old row.</li>
+</ol>
+<h2 id="wire-contract-1"><a class="header" href="#wire-contract-1">Wire contract</a></h2>
+<p>The selector uses the current activation revision. Gateway resolves the
+durable installation and namespace from live authority. Encode the JSON
+scalar as a string containing one object with a <code>replacements</code> array.
+The response contains the admitted new revisions in input order.</p>
+<pre><code class="language-graphql">mutation Upgrade($capabilityId: String!, $version: String!, $revision: String!,
+                 $workspaceId: String!, $request: JSON!) {
+  migratePluginInstances(capabilityId: $capabilityId, version: $version,
+                         revision: $revision, workspaceId: $workspaceId,
+                         request: $request)
+}
+</code></pre>
+<p>The Python host calls <code>await client.migrate(InstanceMigration(replacements=commands))</code>
+with a tuple of reviewed <code>InstanceCommit</code> objects. It validates response
+length, scope, revision, definition, state and body against each input.
+Worker proposals, creations, retirements and document imports cannot be
+submitted as migration members. A group is limited to the approved
+<code>max_nodes</code> (1 through 64). Gateway checks a 256 KiB serialized request
+limit and the Python transport applies its existing 128 KiB limit.</p>
+<h2 id="atomicity-and-recovery"><a class="header" href="#atomicity-and-recovery">Atomicity and recovery</a></h2>
+<p>Gateway checks every replacement and resolves internal references against
+the proposed heads. Each participant, referenced endpoint and surviving
+Library file needs independent admission. PostgreSQL uses one forced-RLS
+transaction, processes heads in UUID order and validates each predecessor
+and transition. It removes the group’s old index entries, rejects remaining
+inbound edges and reconstructs links against the final heads. Immutable
+revisions, live keys, document links and archive outbox entries commit
+together. A business key collision, including a transient collision during
+a key swap, aborts the transaction. The database work and live commit
+checks have a 15-second budget before commit.</p>
+<p>Reconcile an ambiguous outcome by resending the identical commands.
+Idempotence is per member. All replacements must be new or all must match
+the recorded writer, command and current head. Mixing accepted commands
+with new ones fails. A later edit requires fresh reconciliation. The
+<a href="#gol-instance-authorization">authorization checks</a> run again at commit
+and the response requires current read access. A denial or timeout after
+commit cannot roll back a completed transaction. Registry, SpiceDB and
+PostgreSQL do not share one distributed transaction.</p>
+<p>There is no automatic conversion, cross-installation move or unbounded
+graph rewrite. A group exceeding a limit needs a separate reviewed plan.
+Never split a cycle into independently visible writes. Keep the reviewed
+inputs until successful reconciliation under the applicable retention
+policy.</p>
+<h2 id="verification-5"><a class="header" href="#verification-5">Verification</a></h2>
+<p>Run the following targets on BuildBuddy.</p>
+<ul>
+<li><code>//plugins/tests:instance_sdk_test</code> exercises malformed plans and
+truncated or reordered responses.</li>
+<li><code>//services/gateway:gateway_test</code> exercises authorization revocation,
+cyclic references, rollback, replay and index reconstruction in the
+Gateway use cases and PostgreSQL adapter.</li>
+<li><code>//tests/e2e:plugin_instances_test</code> exercises a second Registry publication,
+rejected partial migration, complete migration and replay through the
+<a href="../../tests/e2e/fixtures/prism/README.html">Prism operator</a>.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="gol-instance-authorization"><a class="header" href="#gol-instance-authorization">GOL instance authorization</a></h1>
+<p>Gateway binds each record to the authenticated tenant, a personal or project
+namespace, the <a href="#installation-identity-and-recovery">durable installation</a>, the workspace
+UUID, the record UUID and an exact published GOL symbol. A plugin cannot
+supply a principal, a SpiceDB object, an IFC label or a storage destination.
+Registry publication provides schema metadata. It grants no instance rights.</p>
+<h2 id="preparing-authoring-access"><a class="header" href="#preparing-authoring-access">Preparing authoring access</a></h2>
+<p>Publish the GOL package and activate its approved release. Give the user
+tenant membership, appropriate ontology access, GOL IAM clearance and
+metadata access to the declaration, all fields and each referenced
+definition. Registry creates the publisher’s <code>__schema</code> tuples at publication.</p>
+<p>Use the initial activation UUID as the installation ID. Reconfiguration,
+explicit recovery and approved version replacement preserve this identity.
+A fresh installation receives a different UUID and requires separate grants.
+Each request still supplies the current activation revision.</p>
+<p>For interactive creation, a trusted operator prepares two resources in
+<a href="../../schemas/spicedb/schema.zed">SpiceDB</a>. Bind both to the tenant
+through their <code>parent</code> relationship.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Resource</th><th>Required access</th></tr>
+</thead>
+<tbody>
+<tr><td><code>raw:&lt;tenant&gt;/gol-authoring/&lt;installation_id&gt;</code></td><td>The trusted source of manually authored data requires <code>view</code>. Use a scoped reader grant.</td></tr>
+<tr><td>Personal authoring project <code>project:&lt;tenant&gt;/gol-&lt;installation_id&gt;</code></td><td>Require <code>edit</code> for reservation in personal workspaces.</td></tr>
+<tr><td>Existing Pengolo project <code>project:&lt;tenant&gt;/&lt;32-hex-project-id&gt;</code></td><td>For a project workspace require current project visibility and <code>edit</code> instead of the personal authoring grant.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The authoring source is an operator-controlled IAM anchor. A document
+upload, a plugin manifest and a model proposal cannot select or create it.
+The existing source permission remains necessary on subsequent reads and
+writes.</p>
+<h2 id="reserving-one-identity"><a class="header" href="#reserving-one-identity">Reserving one identity</a></h2>
+<p>An authenticated Studio user may reserve a fresh entity or relation ID.</p>
+<pre><code class="language-graphql">mutation Reserve($capability: String!, $version: String!, $revision: String!,
+                 $workspace: String!, $symbol: String!) {
+  reservePluginInstance(capabilityId: $capability, version: $version,
+                        revision: $revision, workspaceId: $workspace,
+                        symbol: $symbol)
+}
+</code></pre>
+<p><a href="../../services/gateway/src/application/usecases/instances/reservation.rs">Gateway</a>
+checks the approved release and current metadata. Its
+<a href="../../services/gateway/src/application/usecases/gol/instances/provision.rs">provisioner</a>
+requires tenant view, project edit, ontology edit and source view with the
+authenticated context. It generates a UUID and atomically creates the
+<code>scope</code>, <code>ontology</code>, <code>source</code> and <code>writers</code> relationships only if the
+concrete resource has no relationships. Only the authenticated user receives
+the writer tuple. There is no owner, transfer, execution, metadata or
+domain-specific grant. The authority rechecks the release before returning
+the ID. Plugins have no reservation or grant administration method.</p>
+<p>Keep the UUID and use it with the current definition pin and revision zero
+in the ordinary commit operation. Custom GOL permissions must be granted
+separately. A reserved ID carries no payload. Reservation and commit are
+separate operations. An interrupted reservation can leave unused tuples.
+Reconcile orphan grants as an operator before removal. Repeating a reservation
+requests a different UUID. Retry an ambiguous commit with the original ID,
+request ID and command.</p>
+<h2 id="personal-and-project-namespaces"><a class="header" href="#personal-and-project-namespaces">Personal and project namespaces</a></h2>
+<p>A lowercase hyphenated UUID selects the authenticated user’s namespace.
+The explicit selector <code>project:&lt;uuid&gt;</code> selects the corresponding Pengolo
+project. Gateway stores the canonical UUID in <code>workspace_id</code> and the tagged
+namespace in <code>actor_id</code>. The latter remains the personal user ID on private
+records. PostgreSQL records the authenticated writer separately in
+<code>gol_instance_revisions.writer_id</code> and compares it during replay.
+Existing personal revisions use their original owner as the writer.</p>
+<p>Project reads require live Pengolo ownership or a visible shared role and
+project view. A tombstone or role removal overrides a stale structural
+grant. Writes additionally require project edit. Each resource still
+requires its own GOL permissions. To collaborate, an operator grants the
+appropriate users, roles or groups access to the concrete resources and
+the trusted source. A project does not share the owner’s vault.</p>
+<p>A project attachment must be a live Library file of that exact project.
+A non-owner also requires <code>document:view</code> on that file. Gateway checks
+visibility, project restrictions and expiration independently. Temporary
+files and confidential compiler exports are excluded. The transaction
+locks the selected Library rows and checks the project before linking.
+Project replacements recheck prior attachments to prevent blind unlinking.
+An inaccessible or expired project attachment therefore blocks replacement
+until operator reconciliation.</p>
+<h2 id="existing-grants-and-additional-authorization"><a class="header" href="#existing-grants-and-additional-authorization">Existing grants and additional authorization</a></h2>
+<ol>
 <li>Derive the logical data ID in trusted provisioning code. Serialize the
 ordered array <code>[owner_id, installation_id, workspace_id, instance_id]</code> as
 compact UTF-8 JSON with the escaping of Rust <code>serde_json::to_vec</code>. Prefix
@@ -4772,10 +5230,6 @@ Grant <code>writers</code> to the actor for ordinary create, read and replacemen
 The current policy requires ontology edit for writes. An independent
 <code>readers</code> or <code>owner</code> grant can also allow transfer. Keep the grant set
 minimal. Never copy schema metadata tuples onto data objects.</li>
-<li>Supply the reserved UUID to Studio or the SDK with the exact definition pin
-returned by the describe query. A different owner, workspace, installation,
-module or local symbol selects another object. Re-activation changes the
-installation revision and requires provisioning that distinct namespace.</li>
 </ol>
 <h2 id="decision-boundaries"><a class="header" href="#decision-boundaries">Decision boundaries</a></h2>
 <p>Each admission verifies authentication and live ontology access, opens the
@@ -4854,11 +5308,12 @@ receives an encryption key, a storage locator or an unrestricted read method.</p
 <tr><td><code>create</code></td><td>Enroll a UTF-8 value of 1 through 16,384 bytes. There is one current entry per scope.</td></tr>
 <tr><td><code>update</code></td><td>Replace a value at the exact current revision.</td></tr>
 <tr><td><code>human_read</code></td><td>Reveal only to the authenticated owner, for <code>private</code> or <code>restricted</code> slots. <code>secret</code> and <code>credential</code> slots cannot be read.</td></tr>
-<tr><td><code>service_use</code></td><td>The trusted pseudonymization service accepts a <code>secret</code> slot with a dedicated standard Base64 key containing at least 32 random bytes. It returns a scoped pseudonym. The owner selects the identifier.</td></tr>
+<tr><td><code>service_use</code></td><td>A trusted, operator-pinned connector can authenticate with a <code>credential</code> slot as described below. The trusted pseudonymization service accepts a <code>secret</code> slot with a dedicated standard Base64 key containing at least 32 random bytes. It returns a scoped pseudonym. The owner selects the identifier.</td></tr>
 <tr><td><code>rotate</code></td><td>Authenticate and re-encrypt the value under the active host key.</td></tr>
 <tr><td><code>revoke</code></td><td>Discard the encrypted value and preserve a tombstone with an incremented revision.</td></tr>
 <tr><td><code>delete</code></td><td>Remove the current entry or tombstone and its retention record.</td></tr>
-<tr><td><code>document_inject</code>, <code>export</code>, <code>transmit</code>, <code>model</code></td><td>Separate reserved purposes. No generic release sink is enabled for these purposes.</td></tr>
+<tr><td><code>document_inject</code></td><td>Bind <code>private</code> or <code>restricted</code> slots to an <a href="#private-documents-from-plugin-instances">owner-only PDF</a> during compilation.</td></tr>
+<tr><td><code>export</code>, <code>transmit</code>, <code>model</code></td><td>Separate reserved purposes. No generic release sink is enabled for these purposes.</td></tr>
 </tbody>
 </table>
 </div>
@@ -4875,7 +5330,13 @@ be recalled.</p>
 proxy as GraphQL. Browser cookie authentication requires the trusted origin.
 The endpoint accepts at most 32 KiB. No secret belongs in a URL, a tool call,
 a GOL field, a descriptor or a model prompt. Use server-issued UUIDs for the
-installation and handle, and canonical nonzero UUIDs for workspace and resource.</p>
+activation revision and handle, and canonical nonzero UUIDs for workspace and resource.
+For live operations, <code>installation_id</code> on this owner endpoint is the current
+activation revision and <code>version</code> is the current release version. Gateway
+resolves the durable installation ID and original installation version from
+the exact authorized release. After deactivation, revoke or delete with the
+durable ID and original version instead. Keep both coordinates with the
+handle for this purpose.</p>
 <pre><code class="language-json">{
   "capability_id": "example.algorithm.catalog",
   "version": "1.0.0",
@@ -4902,13 +5363,76 @@ random keys to prevent dictionary attacks. Pseudonyms remain sensitive.</p>
 <p>Responses carrying data are marked <code>private, no-store</code>. Invalid envelopes
 and authorization, revision or storage failures return generic errors. A successful deletion returns a
 final revision receipt, which cannot be used to recreate the entry.</p>
+<h2 id="trusted-connector-authentication"><a class="header" href="#trusted-connector-authentication">Trusted connector authentication</a></h2>
+<p>Use the authenticated owner’s <code>GatewayInstances.enroll_credential</code> to create
+a credential or <code>recover_credential</code> to reconcile an ambiguous response.
+Both return only the opaque handle. Store its reference and revision in the
+resource governed by GOL. Recovery does not prove that a new value matches
+a prior enrollment. Re-admit the current active entity before each login.</p>
+<p>Authentication is disabled by default. To enable it, deploy an isolated,
+reviewed transport and add these fields to its private <code>ServiceBinding</code> in
+the operator’s extension services file. Each grant admits exactly one
+destination and one operation for that workload, actor, capability and
+version. The release must be an approved active input and declare the exact
+slot with <code>kind: credential</code> and purpose <code>service_use</code>. The operator supplies
+the actual workload location for Cedar. No MFA or device claim is inferred.</p>
+<pre><code class="language-json">{
+  "workload_region": "Europe",
+  "credential_grants": [
+    {
+      "installation_id": "bb496cd3-d39c-41d0-ac18-45f2c37b45ff",
+      "workspace_id": "05a292fb-7610-4807-a85a-49e643d42a79",
+      "resource_id": "9dde068c-cf7e-4779-b479-f02f4cba7262",
+      "slot": "sensor_access",
+      "operation": "collect",
+      "destination": "sensor.example:443"
+    }
+  ]
+}
+</code></pre>
+<p>Mount a separate random workload key at
+<code>/run/galadril-credential-keys/&lt;key_slot&gt;/credential-key</code> in Gateway and
+only in the corresponding trusted connector. Use at least 32 random bytes
+encoded as visible ASCII. Never reuse a bridge key. Gateway reads grants
+and keys at startup. Reload both workloads after changing them. For immediate
+denial revoke the vault entry, resource permission or activation.</p>
+<p>The synchronous <code>galadril_plugin_runtime.credentials.CredentialClient</code>
+uses a dedicated private HTTPS origin. Pass a verifying TLS context with the
+client certificate for the internal Envoy listener. Only the extension
+bridge workload may POST to <code>/internal/extensions/v1/credential</code> there.
+The connector applies its network policy, address pinning and any required
+effect approval before invoking <code>authenticate</code>. It supplies an already
+verified TLS socket, a <code>CredentialUse</code> with the exact GOL resource revision
+and vault handle revision, and its own fixed protocol login callback.
+The runtime compares the verified hostname and peer port before requesting
+the credential and immediately before decrypting it.</p>
+<p>A dedicated HMAC-SHA256 proof authenticates the complete request including
+a fresh UUID and timestamp. The 4 KiB request has a 30-second validity
+window. The UUID is the audit event key. At most one competing use can
+commit. Gateway rechecks live resource and release authority after sealing,
+then checks the current vault revision and expiration before delivery.
+The response is AES-256-GCM ciphertext under a request-specific reply key.
+The request bytes are authenticated data. A stale response fails under the
+next request. The key stays outside the HTTP request and the owner API
+cannot select this operation.</p>
+<p>The connector process and its login adapter are trusted. They necessarily
+handle the clear credential in memory during login. Do not mount the key in
+a proposal worker, model host, general plugin runtime or tool process.
+Python and TLS libraries cannot guarantee complete memory erasure. This
+handoff does not grant authorization to send or transfer data. External
+services and PostgreSQL have no shared transaction. A credential already
+delivered to a trusted transport cannot be recalled.</p>
 <h2 id="isolation-and-persistence"><a class="header" href="#isolation-and-persistence">Isolation and persistence</a></h2>
 <p>The scope is a versioned SHA-256 digest of a canonical tuple of tenant,
-owner, capability, release version, activation UUID, workspace UUID,
+owner, capability, original installation version, durable installation UUID, workspace UUID,
 resource UUID and slot. The verified session supplies tenant and owner.
 The workspace and resource are personal namespace coordinates. Using a UUID
-here grants no access to the named instance, project or document. A new
-activation has a separate namespace.</p>
+here grants no access to the named instance, project or document. The first
+activation UUID remains the durable ID. Existing ciphertext therefore retains
+its original authenticated scope with no data rewrite. Reconfiguration,
+explicit resumption and a compatible version replacement retain the namespace.
+A fresh installation gets a distinct UUID and cannot recover the old entries.
+Reissue connector bindings for each new release or installation.</p>
 <p>The current entry, retention deadline and metadata-only audit use forced RLS.
 Every regular transaction installs tenant and scope with transaction-local
 settings. AES-256-GCM binds tenant, scope, reference, revision, key identifier
@@ -4916,7 +5440,7 @@ and deadline as authenticated data. A fresh 96-bit random nonce precedes
 each ciphertext and tag. Pengolo profile and signature envelopes share the
 same encoding and retain their existing key and authenticated context.
 Existing Pengolo template injection still uses its separate compiler grant.
-A plugin handle cannot be substituted into that grant.</p>
+Plugin handles require the <a href="#private-documents-from-plugin-instances">separate document delegation</a>.</p>
 <p>The adapter rechecks the predecessor revision and deadline under row locks and
 commits the audit record in the same transaction. A lost audit write prevents
 disclosure. PostgreSQL stores only the latest ciphertext. The audit retains
@@ -4954,6 +5478,139 @@ passed both Gateway and the receipt tests, including the container-backed
 vault lifecycle. The <a href="https://app.buildbuddy.io/invocation/c54bf739-d22a-4baf-b9ab-8c7c525ee1d7">Prism integration</a>
 exercised the owner route through the service stack. Deployments still need
 their own key custody, rotation, retention and restore procedures.</p>
+<p>The connector-specific regression targets are
+<code>//services/gateway:extension_client_test</code> (operator grants and proof),
+<code>//services/gateway:gateway_test</code> (PostgreSQL replay, rotation and revocation),
+<code>//infrastructure/envoy/tests:contract_test</code> (internal routing) and
+<code>//plugins/tests:instance_sdk_test</code> (ephemeral TLS peer, simulated Gateway
+response and owner enrollment). They do not prove external provider login
+or credential rotation on a deployed connector.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="private-documents-from-plugin-instances"><a class="header" href="#private-documents-from-plugin-instances">Private documents from plugin instances</a></h1>
+<p>An authenticated owner can request one confidential PDF from a current GOL
+entity. Gateway binds private text during rendering. The response is the
+download. No model tool receives the result or a reusable download capability.</p>
+<h2 id="preparing-a-release"><a class="header" href="#preparing-a-release">Preparing a release</a></h2>
+<ol>
+<li>Publish a plugin template through the <a href="#document-compiler">compiler catalog</a>.
+Enable the document plugin, synchronize the template and obtain its exact
+template ID and version. The template must be published before submission.
+Its plugin ID must own the capability namespace. Gateway checks the digest
+against the bytes in the installed catalog, including the asset paths.</li>
+<li>Declare a <a href="#plugin-application-data">business context</a> with <code>documents</code> enabled.
+List each <a href="#plugin-vault">vault</a> slot as <code>private</code> or <code>restricted</code> with
+<code>document_inject</code>. Enrollment requires <code>create</code>. A slot may omit
+<code>human_read</code>. Credentials and service keys are ineligible.</li>
+<li>Use a text variable named <code>vault_&lt;slot&gt;</code> for each private field. For example,
+<code>&lt;&lt;galadril:vault_annotation&gt;&gt;</code> in the installed TeX obtains the value
+from the owner’s <code>annotation</code> slot. Include a separate <code>draft.tex</code> asset.
+This path does not mix legacy project or profile bindings with vault slots.</li>
+<li>Save each value through the vault owner endpoint using the active revision,
+the personal workspace UUID and the entity UUID as the resource ID. Preserve
+only the returned opaque reference and revision. Refresh them after rotation.
+Never send private values in ordinary template variables. Those variables
+are part of the durable compiler submission.</li>
+</ol>
+<h2 id="requesting-a-download"><a class="header" href="#requesting-a-download">Requesting a download</a></h2>
+<p>Send an authenticated JSON POST to <code>/plugin-vault/v1</code>. Use a single top-level
+<code>document</code> member. The following example illustrates the wire shape using
+synthetic identifiers. The template must declare exactly the supplied vault
+bindings. Each request creates a fresh compilation.</p>
+<pre><code class="language-json">{
+  "document": {
+    "installation": {
+      "capability_id": "example.algorithm.sample",
+      "version": "1.0.0",
+      "revision": "310086b2-545c-4c80-babc-c1efd7bad4a7",
+      "workspace_id": "c7725268-32bb-449f-b5a3-4f5796f36182"
+    },
+    "instance_id": "5704b75f-8060-456a-8aac-ab047dd2c007",
+    "instance_revision": 2,
+    "sources": [
+      {"instance_id": "5704b75f-8060-456a-8aac-ab047dd2c007", "instance_revision": 2},
+      {"instance_id": "22e8a68f-aa66-4a70-9957-2e5e47b8da79", "instance_revision": 5}
+    ],
+    "template_id": "fba523a37376d5e9d55f14fdad645311",
+    "template_version": "f888e8c79e465a4602b33fb13649d9d83eb44e84cd5c52952bfcdd459c11de84",
+    "bindings": [
+      {
+        "slot": "annotation",
+        "reference": "425eecdf-b237-4386-860d-539d752af826",
+        "revision": 1
+      }
+    ],
+    "variables": {"title": "Sample report"}
+  }
+}
+</code></pre>
+<p>The required <code>sources</code> array identifies every reviewed entity and relation
+used to prepare the document. Include up to 64 distinct records counting
+the root. The root is always checked, so a root-only document may supply an
+empty array. If listed, the root must have the same revision. Other records
+cannot choose a different installation, owner, workspace or vault resource.
+Gateway checks the supplied pins. It cannot infer the provenance of arbitrary
+text entered into ordinary variables.</p>
+<p>A template restricted to an execution context also needs a Pengolo
+<code>project_id</code> inside <code>document</code>. The ID only selects the project to authorize.
+It cannot change the vault namespace or the recipient. The current endpoint
+supports personal workspace UUIDs. A shared GOL record does not implicitly
+share an owner’s private fields.</p>
+<p>The request is limited to 32 KiB and 1 through 16 bindings. Private fields
+must contain nonblank text without control characters. Gateway reserves 12 KiB
+for names and escaped values inside the bounded authorization response. Raw
+source overrides, caller-selected job IDs and publication destinations have
+no representation. Successful responses are PDF attachments with
+<code>Cache-Control: private, no-store</code>. Invalid or unavailable requests reveal
+no field values or diagnostics.</p>
+<h2 id="admission-and-retention"><a class="header" href="#admission-and-retention">Admission and retention</a></h2>
+<p>Gateway checks the active release, revision, state and read permission of
+every source, including access to its linked files and direct endpoints. Up to
+four records are verified concurrently in the same workspace. Gateway then
+issues an in-memory lease with a fresh generation.
+The compiler validates the immutable template and ordinary variables before
+queuing. Only the authenticated compiler binding callback can consume the
+lease’s substitution right, once. Gateway rechecks template permission,
+installed content, current GOL authority and exact live vault revisions.
+Each disclosed field commits a separate metadata-only <code>document_inject</code>
+audit event under row-level security. A missing audit write prevents release.
+The renderer escapes the text for TeX.</p>
+<p>The owner request waits up to 50 seconds, bounded by the authenticated
+session lifetime. Completion, cancellation or timeout drops the lease.
+Callbacks must reach the Gateway replica holding it. A restart loses the
+lease and requires a fresh request. The compiler checks authority during
+rendering and before PDF storage. Gateway checks all source
+revisions, file access and handles immediately before retrieving the PDF and
+again after retrieval. It revalidates the session before returning bytes. Independent systems do not commit atomically.
+A subsequent revocation cannot recall a delivered file.</p>
+<p>The normal compiler object lifecycle applies to the unbound input and final
+PDF, including cleanup after the seven-day job window. The vault retention
+deadline controls field use independently. This route never promotes the
+result to the Library, indexes it, attaches it to chat or creates an archive.
+A separately reviewed redacted projection needs its own publication decision.
+This route does not implement legal holds or automatic redaction. Process
+memory in the compiler and transport contains plaintext while rendering.</p>
+<h2 id="deployment-and-verification"><a class="header" href="#deployment-and-verification">Deployment and verification</a></h2>
+<p>Apply Gateway migration <code>202612130008_plugin_document_audit.sql</code> and deploy
+Gateway before the updated compiler. The callback now carries the template
+version. Earlier callbacks cannot bind a plugin vault field. Configure the
+existing compiler workload binding key and Gateway vault keyring independently.</p>
+<p>The targets <code>//platform/document-compiler:security_test</code>,
+<code>//services/document-compiler:transport_test</code> and
+<code>//services/gateway:gateway_test</code> cover substitution, persisted submissions,
+revision checks, vault permissions and audit persistence. The transport test
+uses a controlled renderer and authority with real gRPC, S3 and libSQL.
+Qualification of the complete owner request requires a deployed compiler,
+published template, active GOL instance and a real isolated TeX worker.</p>
+<p>The networkless Linux target <code>//tests/e2e/law_document:pdf_test</code> discovers
+the installed administrative litigation letter through the package registry.
+It seals the same tenant-scoped bytes as Gateway, submits the ordinary fields,
+checks the queue boundary, runs the production supervisor and isolated worker,
+and verifies one occurrence of each synthetic marker on the only PDF page.
+It rejects stale pins, outsider access and downloads after revocation. Test
+adapters replace external object storage and authorization. The nested Docker
+executor used for <code>//tests/e2e:official_plugin_instances_test</code> has previously
+refused the mandatory Landlock policy. That test exercises the owner request
+and refusal paths separately. Neither target relaxes worker confinement.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="native-pipeline-branch-routing"><a class="header" href="#native-pipeline-branch-routing">Native pipeline branch routing</a></h1>
 <p>Branch routing belongs to the current pipeline and works without plugins.
@@ -5793,6 +6450,14 @@ Within a layer, Cedar combines its permits and forbids. A forbid-only GOL
 layer restricts the native grant. It has an internal baseline permit that
 cannot satisfy the native bundle.</p>
 <h2 id="route-composition-and-ifc"><a class="header" href="#route-composition-and-ifc">Route composition and IFC</a></h2>
+<p>Registry requires the permission named by the deployment for each operation.
+A symbol can declare a second mandatory permission by appending <code>_guard</code> to
+that name. For example, with <code>read_access</code> as the read permission, declaring
+<code>read_access_guard</code> requires both bindings on the symbol and its fields.
+Data transfers inherit both read obligations and still require a distinct
+transfer permission. A read guard does not change schema description routes.
+GOLC records the resolved conjunction at compilation. Publish a new generation
+with a Registry supporting this convention before using these routes.</p>
 <p>Phase 7 adds explicit <code>Describe</code> and <code>DescribeTransfer</code> routes for schema
 metadata. A read route does not imply them. The metadata exporter checks each
 selected field and named type, preserving the same binding, Cedar, dependency
@@ -6450,7 +7115,7 @@ A future adapter needs these explicit contracts before exposing events.</p>
 </table>
 </div>
 <p>No Kafka or Schema Registry component is added.</p>
-<h2 id="verification-4"><a class="header" href="#verification-4">Verification</a></h2>
+<h2 id="verification-6"><a class="header" href="#verification-6">Verification</a></h2>
 <p><code>tests/export.rs</code> covers IR/archive equality, deterministic output, protected
 and unknown metadata, aliases, nested records, enums, nullable lists/references,
 external timestamps, precise integer domains, mapping rejection, profile
@@ -6526,7 +7191,7 @@ with generation and source provenance.</p>
 <code>dependencies</code>. A summary separates <code>sourceRevision</code> from <code>activeGeneration</code> and
 <code>activeSourceRevision</code>. Validation returns <code>valid</code>, <code>invalid</code> or
 <code>pending_authority</code>; correct syntax alone never proves security approval.</p>
-<h2 id="verification-5"><a class="header" href="#verification-5">Verification</a></h2>
+<h2 id="verification-7"><a class="header" href="#verification-7">Verification</a></h2>
 <p><code>//front/dashboard:ontology_contract_test</code> checks transport validation, source
 preservation, generation pins and Unicode diagnostic positions.
 <code>ontology-ui.spec.ts</code> in <code>//front/dashboard:ui_browser_test</code> uses explicit API fixtures to check UI
@@ -6786,7 +7451,7 @@ rejection cannot read that new metadata; coordinate the Registry rollout before
 creating new branches. Do not rewrite immutable history to facilitate a downgrade.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="plugin-gol-sources"><a class="header" href="#plugin-gol-sources">Plugin GOL sources</a></h1>
-<p>Law and Utils ship bounded <code>.gol</code> source files. Their manifests contain package
+<p>The official plugins ship bounded <code>.gol</code> source files. Their manifests contain package
 identity/version, source paths, capability requirements and optional editor binding
 metadata. The catalog transports <code>files: [{path, text}]</code>; it contains no JSON
 ontology graph. Python neither parses GOL nor resolves imports or inheritance.
@@ -6795,12 +7460,14 @@ Imports use explicit module aliases to avoid collisions between local labels and
 imported type names. Local permissions are <code>read_access</code> and <code>write_access</code> because
 <code>read</code> and <code>write</code> are reserved GOL words; their external bindings remain <code>read</code>
 and <code>write</code>.</p>
-<p>The Law modules are <code>law.socle</code>, <code>law.ecritures</code>, <code>law.moyens</code>, <code>law.preuves</code>,
-<code>law.contentieux</code>, <code>law.administratif</code>, <code>law.judiciaire</code> and <code>law.penal</code>. Previously
-inherited fields are explicit declarations in the authored branch sources. They
-do not assert an unsupported GOL subtype relationship. Legal
-fields carry Restricted classification and the Legal compartment. Authenticated
-identities remain external to those business types.</p>
+<p>Law owns the shared legal modules <code>law.socle</code>, <code>law.ecritures</code>,
+<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. The identifiers retain
+their historical spelling to preserve generation identity. The optional
+<code>law.correspondence</code> integration requires Utils. Two dependent distributions
+own the French modules. <code>recours_contentieux_administratif</code> publishes
+<code>law.administratif</code>. <code>contentieux_judiciaire</code> publishes <code>law.judiciaire</code>
+and <code>law.penal</code>. Legal fields use the Restricted classification and the
+Legal compartment. Authenticated identities remain external to those types.</p>
 <p>Utils provides <code>communication.people</code>, <code>communication.content</code>,
 <code>documents.attachments</code>, <code>communication.threads</code> and <code>communication.mail</code>. Its
 Instant import is an explicit registered external contract, <code>gal.time.Instant</code>
@@ -6838,7 +7505,8 @@ draft in the standard GOL editor. The same authorization, validation and
 publication workflow applies to all installed drafts. The standard pipeline
 editor can bind a published generation after its independent authorization
 checks. Law’s current publication order is <code>law.socle</code>, <code>law.ecritures</code>,
-<code>law.moyens</code>, <code>law.preuves</code>, <code>law.contentieux</code>, and the three branch modules.
+<code>law.moyens</code>, <code>law.preuves</code> and <code>law.contentieux</code>. Publish a specialist
+module only after its approved dependencies are available.
 Utils has one package with the original five mail modules and
 <code>communication.delivery</code>.</p>
 <p>Installation takes place on explicit request from a tenant administrator.
@@ -6861,14 +7529,40 @@ plugin-specific workers. The package catalog follows the new inventory.
 Tenant-authored revisions, published artifacts and their evidence are retained.
 Automated tenant activation, identity revocation and draining in-flight work
 remain separate lifecycle work.</p>
+<h2 id="migrating-earlier-specialist-packages"><a class="header" href="#migrating-earlier-specialist-packages">Migrating earlier specialist packages</a></h2>
+<p>Existing tenant drafts of <code>law.administratif</code>, <code>law.judiciaire</code> and
+<code>law.penal</code> can carry the previous <code>law</code> origin. Registry’s
+<a href="../../platform/registry/src/domain/gol/source.rs">package upgrade check</a>
+requires the same plugin identity and an untouched package digest. A new
+distribution with the same ontology ID cannot take over a prior draft.</p>
+<p>Before changing any generation, inventory the active pins, approved
+dependencies, customized sources, affected records, assertions and links.
+Preserve an authorized baseline and reconcile pending edits with the
+tenant’s authors. First update the shared Law modules in dependency order.
+For a previously installed specialist draft, an authorized tenant author can
+review the new source against the existing draft and submit the merged source
+with <code>saveGolOntology</code> and its exact expected revision. Validate, review the
+dependency pins and publish through the ordinary source workflow. An edit
+retains the original package origin. Future changes require tenant review
+as well. There is no automatic transfer of package ownership. Keep the
+original data intact if publication or an authorization check fails.</p>
+<p>A new deployment can install the specialist package directly. Neither path
+moves workspace data, delegates grants or recovers a different installation
+identity. Use the <a href="#linked-instance-migrations">linked migration workflow</a> for
+reviewed heads within the same authorized namespace. Verify record counts,
+revisions, assertions and links against the inventory and inspect denials.
+Cross-installation copies remain outside this workflow.</p>
 <h2 id="versioned-domain-contracts"><a class="header" href="#versioned-domain-contracts">Versioned domain contracts</a></h2>
-<p>The core Law packages at 0.5.0 represent filing revisions and claims, arguments attributed to their
+<p>The specialist Law packages represent filing revisions and claims, arguments attributed to their
 authors, allegations, evidence assessments and judicial findings. A procedural
 event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
-versions of normative sources. The only new Law invariant checks that a stored
-filing revision number is positive.</p>
+versions of normative sources. The administrative plugin uses
+<a href="../../plugins/law/src/galadril_plugins/law/ontologies/README.html">law.socle 0.6.0</a>
+as its Studio workspace. Invariants check positive filing revisions and
+nonempty evidence spans on positive page numbers. Representation belongs to
+a participation in a particular proceeding.</p>
 <p>Utils package 1.1.0 adds mailbox-local occurrences, IMAP synchronization
 checkpoints, observed correspondents, reply drafts and delivery receipts.
 Occurrences refer to a logical message and retain a reference to the original
@@ -7608,7 +8302,7 @@ the bounded bytes and digest before parsing and returns terminal proof for the
 exact request. Mail’s index, message structure and thread semantics belong to
 its plugin. The existing Mail-specific receiver is a residual path to replace
 before enabling the generic binding.</p>
-<h2 id="verification-6"><a class="header" href="#verification-6">Verification</a></h2>
+<h2 id="verification-8"><a class="header" href="#verification-8">Verification</a></h2>
 <p>The shared lifecycle tests cover scoped warm reuse, admission saturation,
 logical cancellation, confirmed process or actor stop, and rejection of
 malformed and uncorrelated replies. Application tests cover exact publication
@@ -7937,6 +8631,9 @@ installed or granted permissions implicitly.</p>
 <code>expectedReleaseSha256</code> for the reviewed release, <code>expectedActivationRevision</code>
 for an existing installation, and <code>installationJson</code> for the full input
 object. A replacement adds <code>replacesVersion</code> and <code>replacesRevision</code>.
+Use <code>resumeInstallation: true</code> to restore a retained installation after
+deactivation. See <a href="#installation-identity-and-recovery">installation identity</a> for
+recovery, upgrades and fresh installation isolation.
 Registry validates values against the approved schema and pins dependency
 revisions. Losing a dependency invalidates dependent operations. An operator
 must review the updated dependencies before reactivation. Only managers

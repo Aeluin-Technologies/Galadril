@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -218,6 +218,71 @@ Official releases published globally appear in every tenant’s catalog.
 Each tenant activates its own releases independently.
 See the <a href="../architecture/galadril_plugin_api.html#importing-a-package-for-review">package requirements</a>
 and <a href="../architecture/galadril_plugin_api.html#plugin-marketplace">marketplace contract</a>.</p>
+<p>When a deactivated release still has a retained installation, choose whether
+to resume it or start fresh. Resume keeps the original data namespace. A
+fresh installation detaches the old namespace from the catalog. It cannot
+be recovered later through this control. A compatible version replacement
+carries the existing namespace forward. Review the
+<a href="../architecture/plugin-installation.html">installation lifecycle</a> before
+confirming a change.</p>
+<h2 id="working-with-plugin-records"><a class="header" href="#working-with-plugin-records">Working with plugin records</a></h2>
+<p>Open an activated application page. For a plugin with a business context,
+Studio uses the approved GOL schema for its editor. A page ID matching a
+lowercase object or relation name selects that type initially. Other pages
+start with the first declared root.</p>
+<ol>
+<li>Choose a workspace. The default personal workspace uses the installation
+UUID. Keep any custom UUID for the next visit. <strong>Choose a project</strong> lists
+projects available to your account. Access to individual records and
+documents still depends on their own permissions.</li>
+<li>Select an object or relation and <strong>Load records</strong>. Use <strong>Filter by</strong> and
+<strong>Exact value</strong> to narrow the results. <strong>Order this page by</strong> sorts the
+current batch. Choose an ISO date field to read events in chronological
+order. <strong>Next page</strong> loads another batch in record ID order.</li>
+<li>Choose <strong>New record</strong>. Enter an assigned ID or use <strong>Reserve record ID</strong>
+if the operator has configured <a href="../architecture/gol-instance-authorization.html">authoring access</a>.
+Select existing records for references and relation participants.
+String fields support multiline drafts. Enter lists as JSON arrays and
+qualified enumeration values as JSON strings with double quotes.</li>
+<li>Save the record. To change it later, select <strong>Edit</strong>. If the record or
+definition changed while editing, reload and review the current revision
+before retrying. Changing workspace or closing the page discards drafts.</li>
+<li>Open <strong>Related records</strong> on an entity to inspect the authorized fields,
+participants and linked documents in its bounded neighborhood.</li>
+</ol>
+<p>See the <a href="../architecture/plugin-instances.html">plugin application data contract</a>
+for authorization requirements and schema limits.</p>
+<h3 id="documents-and-private-values"><a class="header" href="#documents-and-private-values">Documents and private values</a></h3>
+<p>Use <strong>Choose from Library</strong> to link an accessible file or <strong>Upload to Library</strong>
+to create one. Canceling an edit leaves the uploaded file in Library. Saving
+the record establishes the link.</p>
+<p>When creating a record with no documents, an approved source plugin may
+appear under <strong>Find documents</strong>. Use the same workspace ID in both plugins.
+For personal workspaces the two installation defaults may differ. Choose
+one source document, review the indicated revision and save. Gateway
+checks both releases, the source revision and your current access to the
+<a href="../architecture/plugin-documents.html">document</a>.</p>
+<p>In a personal workspace, <strong>Manage vault</strong> becomes available for declared
+slots once a record has an ID, even before its first save. For a connector
+that accepts a credential pair, select <strong>Store a username and password</strong>.
+Use <strong>Private value</strong> alone when the connector expects a single value.
+Keep secrets out of ordinary record fields, prompts and attachments.
+Copy only the returned reference and revision into the corresponding
+record fields when the schema requires them. Canceling a record edit
+leaves the vault entry in place. Check its retention period and use the
+<a href="../architecture/plugin-vault.html">owner controls</a> to replace or revoke it.</p>
+<h3 id="search-and-questions"><a class="header" href="#search-and-questions">Search and questions</a></h3>
+<p>Use <strong>Explore associations</strong> with an approved embedding space ID to rank
+records in the current context. <strong>Search linked documents</strong> uses HippoRAG
+and shows available passage locations and ESKG references. Results depend
+on the document index, embedding profile and live permissions.</p>
+<p><strong>Ask Pengolo</strong> starts a separate temporary chat for each question. By
+default Studio supplies a scope for authorized references and sends no
+selected record fields. To share approved values, review each displayed
+value, check the ones you want and confirm sharing with the selected model
+for this question. Changing the model, question or selection clears consent.
+Gateway checks the current revision, definition and permissions before
+reading the selected values. The next question starts with no selection.</p>
 
                     </main>
 

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-22771229.js";
+            window.path_to_searchindex_js = "../searchindex-0e61d754.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f8bba198.js"></script>
+        <script src="../toc-662ed299.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -232,6 +232,14 @@ Within a layer, Cedar combines its permits and forbids. A forbid-only GOL
 layer restricts the native grant. It has an internal baseline permit that
 cannot satisfy the native bundle.</p>
 <h2 id="route-composition-and-ifc"><a class="header" href="#route-composition-and-ifc">Route composition and IFC</a></h2>
+<p>Registry requires the permission named by the deployment for each operation.
+A symbol can declare a second mandatory permission by appending <code>_guard</code> to
+that name. For example, with <code>read_access</code> as the read permission, declaring
+<code>read_access_guard</code> requires both bindings on the symbol and its fields.
+Data transfers inherit both read obligations and still require a distinct
+transfer permission. A read guard does not change schema description routes.
+GOLC records the resolved conjunction at compilation. Publish a new generation
+with a Registry supporting this convention before using these routes.</p>
 <p>Phase 7 adds explicit <code>Describe</code> and <code>DescribeTransfer</code> routes for schema
 metadata. A read route does not imply them. The metadata exporter checks each
 selected field and named type, preserving the same binding, Cedar, dependency
