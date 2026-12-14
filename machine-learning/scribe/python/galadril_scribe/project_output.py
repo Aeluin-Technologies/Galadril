@@ -34,12 +34,17 @@ def project_output(preference: str) -> OutputObjectDefinition | None:
             "number",
         }:
             return {"type": node}
+        if isinstance(node, str) and re.fullmatch("code:[A-Z]{1,8}", node):
+            return {
+                "type": "string",
+                "pattern": "^[" + node[5:] + "][0-9]{2,3}$",
+            }
         if node == "date":
             return {"type": "string", "format": "date"}
         if isinstance(node, str) and node.startswith("enum:"):
             choices = node[5:].split("|")
             if (
-                2 <= len(choices) <= 32
+                1 <= len(choices) <= 32
                 and len(set(choices)) == len(choices)
                 and all(
                     re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", value)

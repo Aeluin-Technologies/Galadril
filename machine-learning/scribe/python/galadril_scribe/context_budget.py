@@ -122,6 +122,17 @@ def _has_metadata(part: _WithMetadata) -> bool:
     return part.metadata is not None
 
 
+def instruction_receipts(
+    skills: tuple[str, ...], parts: tuple[str, ...]
+) -> set[str]:
+    """Fingerprint only full registered blocks included in provider instructions."""
+    return {
+        hashlib.sha256(block.encode()).hexdigest()
+        for block in skills
+        if block and any(block in part for part in parts)
+    }
+
+
 def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
     """Hash anonymous per-passage canaries from returned hits, never prompts or replies."""
     result: set[str] = set()
@@ -449,6 +460,15 @@ class ContextBudget(AbstractCapability[Dependencies]):
             os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft"
             and response.usage.input_tokens
         ):
+            instructions = (
+                request_context.model_request_parameters.instruction_parts or ()
+            )
+            for digest in sorted(
+                instruction_receipts(
+                    self.skills, tuple(part.content for part in instructions)
+                )
+            ):
+                logger.info("scribe.context.instruction", receipt=digest)
             for digest in sorted(
                 delivery_receipts(request_context.messages) - self.delivered
             ):

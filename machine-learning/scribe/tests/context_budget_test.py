@@ -13,6 +13,19 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 
 class PlanningTests(unittest.TestCase):
+    def test_instruction_receipts_only_match_delivered_blocks(self) -> None:
+        import hashlib
+
+        from galadril_scribe.context_budget import instruction_receipts
+
+        self.assertEqual(
+            instruction_receipts(
+                ("public skill", "sealed", "public skill"),
+                ("preface public skill",),
+            ),
+            {hashlib.sha256(b"public skill").hexdigest()},
+        )
+
     def test_delivery_matches_only_receipts_inside_actual_search_hits(
         self,
     ) -> None:
@@ -228,6 +241,11 @@ class PlanningTests(unittest.TestCase):
             'application/json\n{"type":"enum:one|two","items":["date",1,5]}'
         )
         assert result is not None
+        codes = project_output('application/json\n{"evidence":"code:MD"}')
+        assert codes is not None
+        self.assertIn("^[MD][0-9]{2,3}$", str(codes.json_schema))
+        with self.assertRaises(ValueError):
+            project_output('application/json\n{"evidence":"code:.*"}')
         self.assertIn("minItems", str(result.json_schema))
         self.assertIn("maxItems", str(result.json_schema))
         self.assertIn("enum", str(result.json_schema))
