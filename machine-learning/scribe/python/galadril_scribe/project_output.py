@@ -8,6 +8,15 @@ from pydantic_ai.output import OutputObjectDefinition
 _SHAPE = TypeAdapter(dict[str, JsonValue])
 
 
+def object_payload(text: str) -> str:
+    """Accept one complete object, optionally wrapped in a single JSON fence."""
+    payload = text.strip()
+    if payload.startswith("```json\n") and payload.endswith("\n```"):
+        payload = payload[8:-4]
+    _SHAPE.validate_json(payload)
+    return payload
+
+
 def project_output(preference: str) -> OutputObjectDefinition | None:
     """Accept only a closed record of primitive types and homogeneous arrays.
 

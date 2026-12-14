@@ -74,6 +74,44 @@ def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
 
 
 @pytest.mark.anyio
+async def test_structured_response_retries_invalid_json_without_publishing_it() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    calls = 0
+
+    async def response(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal calls
+        calls += 1
+        yield (
+            'private preface {"result":1}'
+            if calls == 1
+            else '```json\n{"result":42}\n```'
+        )
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        selected = request().model_copy(
+            update={
+                "project_instructions": 'application/json\n{"result":"integer"}'
+            }
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+    assert calls == 2
+    assert chunks[-1].kind == "completed"
+    assert (
+        "".join(chunk.content for chunk in chunks if chunk.kind == "content")
+        == '{"result":42}'
+    )
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("structured", [False, True])
 async def test_stream_finishes_tools_after_a_text_preamble(
     structured: bool,

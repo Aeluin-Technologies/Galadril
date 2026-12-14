@@ -39,7 +39,7 @@ from openai import APIError
 from opentelemetry import metrics, trace
 from pydantic import JsonValue, ValidationError
 from pydantic_ai import Agent, AgentRun, RunContext, Tool
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ModelRetry, UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -143,7 +143,7 @@ from galadril_scribe.interactions import InteractionBroker
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.media import content as content
 from galadril_scribe.private_context import PrivateContextProcessor
-from galadril_scribe.project_output import project_output
+from galadril_scribe.project_output import object_payload, project_output
 from galadril_scribe.registered_mcp import (
     registered_mcp_ids,
     registered_mcp_toolsets,
@@ -735,6 +735,18 @@ async def _stream_model_text(
         yield tail
 
 
+def _validate_answer(ctx: RunContext[Dependencies], text: str) -> str:
+    """Keep syntax repair in the current run under its remaining usage limits."""
+    if not ctx.deps.structured_answer:
+        return text
+    try:
+        return object_payload(text)
+    except ValidationError:
+        raise ModelRetry(
+            "Return exactly one complete JSON object matching the requested fields. Use the existing results without repeating research."
+        ) from None
+
+
 async def _publish_agent_text(
     run: AgentRun[Dependencies, str],
     policy: SecretPolicy,
@@ -776,7 +788,7 @@ async def _publish_agent_text(
         result = run.result
         if result is None:
             raise ValueError("Missing structured response")
-        text = policy.public_text(result.output)
+        text = object_payload(policy.public_text(result.output))
         await emit(PhaseActivity(phase="writing").model_dump_json())
         for offset in range(0, len(text), 4096):
             yield Chunk(kind="content", content=text[offset : offset + 4096])
@@ -1370,6 +1382,7 @@ class Runtime:
         )
         # Framework exception spans can retain provider bodies even with content disabled.
         self.agent.instrument = False
+        self.agent.output_validator(_validate_answer)
         self.default_agent: AgentBinding = NativeAgentBinding(self.agent)
         reviewer: Agent[Dependencies, str] = Agent(deps_type=Dependencies)
         reviewer.instrument = False
@@ -2052,6 +2065,7 @@ class Runtime:
                     output_contract = project_output(
                         request.project_instructions
                     )
+                    deps.structured_answer = output_contract is not None
                     writing_mission = (
                         "First establish the scope, available evidence and important uncertainty. "
                         "Publish a brief supported introduction before investigating later sections when possible. "
