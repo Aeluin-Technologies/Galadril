@@ -195,6 +195,15 @@ Autre extrait.
         ]
         self.assertIn("current_facts", coordination)
         self.assertIn("reviewer_evidence", coordination)
+        for marker in (
+            "mono-agent",
+            "document_search",
+            "search_official_law",
+            "consult_official_law",
+            "si disponible",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, coordination)
 
     def test_saved_administrative_project_resolves_to_new_context(self) -> None:
         """Opening a saved project still uses the scoped specialist context."""
