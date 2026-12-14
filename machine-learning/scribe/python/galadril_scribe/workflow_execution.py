@@ -16,11 +16,13 @@ from galadril_scribe.activity import PhaseActivity
 from galadril_scribe.agents import AgentBinding, AgentInvocation, execute_agent
 from galadril_scribe.builtin import ActivitySink, SecretPolicy
 from galadril_scribe.builtin import capabilities as core_capabilities
+from galadril_scribe.context_budget import ContextBudget
 from galadril_scribe.contracts import RunRequest
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.teams import AgentDefinition, TeamRegistry
 from galadril_scribe.workflows import (
+    ProviderDeferred,
     StateAccess,
     TaskResult,
     TaskSpec,
@@ -76,6 +78,7 @@ class WorkflowExecutor:
     emit: ActivitySink
     storage: StateAccess
     team_id: str
+    library_tools: AbstractToolset[Dependencies] | None = None
 
     def _mission(self, spec: TaskSpec) -> str:
         """Enforce registered skills, isolation and evidence before creating context."""
@@ -83,6 +86,8 @@ class WorkflowExecutor:
             raise ValueError(
                 "Workflow skill is outside the selected plugin scope"
             )
+        if spec.question and spec.question.bind(self.workflow.workers) != spec:
+            raise ValueError("Invalid worker delegation")
         mission = self.teams.instructions(
             spec.skill_ids, self.catalog, self.request.execution_context
         )
@@ -155,10 +160,12 @@ class WorkflowExecutor:
     ) -> str:
         """Execute a fresh conversation with no implicit access to sibling reports."""
         mission = self._mission(spec)
+        # Question identifiers originate in model output. Only installed roles belong in telemetry.
+        agent_label = spec.role if spec.question else spec.id
         deps = self._dependencies()
         prompt = await self._prompt(spec, inputs, deps)
         await self.emit(
-            PhaseActivity(phase="agent", agent_id=spec.id).model_dump_json()
+            PhaseActivity(phase="agent", agent_id=agent_label).model_dump_json()
         )
         report = await execute_agent(
             self.agent,
@@ -173,17 +180,38 @@ class WorkflowExecutor:
                     FunctionToolset(
                         tools=[ArtifactReader(inputs).read_task_source]
                     ),
-                    self.workflow.research_factory(),
+                    *(
+                        [self.workflow.research_factory()]
+                        if spec.question is None
+                        or spec.role in self.workflow.research_workers
+                        else []
+                    ),
+                    *(
+                        [self.library_tools]
+                        if spec.question
+                        and self.library_tools
+                        and spec.role in self.workflow.library_workers
+                        else []
+                    ),
                 ],
-                capabilities=core_capabilities(
-                    self.policy, self.emit, agent_id=spec.id
-                ),
+                capabilities=[
+                    *core_capabilities(
+                        self.policy, self.emit, agent_id=agent_label
+                    ),
+                    *(
+                        [ContextBudget(limits=limits, skills=(mission,))]
+                        if spec.question
+                        else []
+                    ),
+                ],
                 usage=usage,
                 limits=limits,
             ),
             team_id=self.team_id,
-            agent_id=spec.id,
+            agent_id=agent_label,
         )
+        if spec.question is not None and deps.provider_delay is not None:
+            raise ProviderDeferred(deps.provider_delay)
         content = self.policy.public_text(report)
         identifier = sha256((spec.id + "\0" + content).encode()).hexdigest()
         await self.storage(

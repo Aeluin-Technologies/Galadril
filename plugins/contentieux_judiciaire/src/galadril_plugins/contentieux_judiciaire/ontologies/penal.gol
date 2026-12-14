@@ -2,7 +2,7 @@
 
 ontology law.penal version "0.5.0" {
     import law.contentieux version "0.5.0" as LawContentieux;
-    import law.socle version "0.6.0" as LawSocle;
+    import law.socle version "0.7.0" as LawSocle;
     security label LegalData {
         classification: Restricted;
         compartments: [Legal];

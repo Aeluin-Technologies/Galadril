@@ -54,6 +54,7 @@ py_library(
         "@pip//opentelemetry_api",
         "@pip//pydantic",
         "@pip//pydantic_ai_slim",
+        "@pip//structlog",
     ],
 )
 

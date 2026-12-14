@@ -10,6 +10,7 @@ from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.instance_retrieval import ProfiledModelContext
 from galadril_scribe.media import StorageMedia
 from galadril_scribe.plugin_context_tool import (
+    WorkingFacts,
     plugin_toolset,
     rank_references,
     read_facts,
@@ -111,6 +112,8 @@ class PluginToolTest(unittest.IsolatedAsyncioTestCase):
                 StorageMedia(client),
             )
             self.assertIn("approved", await read_facts(deps, consent))
+            memory, _ = await WorkingFacts.open(deps, consent)
+            await memory.check(deps)
             for invalid in (
                 {"fields": {"category": "value", "other": "private"}},
                 {"actor_id": "private"},
@@ -120,6 +123,8 @@ class PluginToolTest(unittest.IsolatedAsyncioTestCase):
             ):
                 snapshot = response.copy()
                 response.update(invalid)
+                with self.assertRaises(ValueError):
+                    await memory.check(deps)
                 self.assertEqual(
                     await read_facts(deps, consent), '{"status":"unavailable"}'
                 )
@@ -176,6 +181,8 @@ class PluginToolTest(unittest.IsolatedAsyncioTestCase):
                 StorageMedia(client),
             )
             result = await read_references(deps, _ROOT)
+            self.assertIn('"definitions"', result)
+            self.assertIn('"pin":0', result)
             for expected in ("Sample", "source_revision", "b" * 64, _ROOT):
                 self.assertIn(expected, result)
             for hidden in (

@@ -18,11 +18,13 @@ PLAYWRIGHT = "mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b
 
 async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     """Shares the real-session runner without proxying or replacing application calls."""
-    if spec not in {"live.spec.ts", "gol-live.spec.ts"}:
+    if spec not in {"live.spec.ts", "gol-live.spec.ts", "business.spec.ts"}:
         raise ValueError("Unknown browser scenario")
     name = "galadril-browser-" + uuid.uuid4().hex
     bundle = io.BytesIO()
-    helpers = ("wire.ts",) if spec == "live.spec.ts" else ()
+    helpers = (
+        ("wire.ts",) if spec in {"live.spec.ts", "business.spec.ts"} else ()
+    )
     files = {
         filename: runfile("tests/e2e/dashboard/" + filename).read_bytes()
         for filename in ("package.json", "package-lock.json", spec, *helpers)
@@ -34,6 +36,10 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         + json.dumps(spec)
         + ',workers:1,retries:0,timeout:240000,use:{baseURL:"https://127.0.0.1:18080",viewport:{width:1440,height:1000},screenshot:"only-on-failure",trace:"retain-on-failure"},outputDir:"/tmp/results/browser"});'
     ).encode()
+    if spec == "business.spec.ts":
+        files["playwright.config.ts"] = files["playwright.config.ts"].replace(
+            b"retain-on-failure", b"off"
+        )
     with tarfile.open(fileobj=bundle, mode="w") as archive:
         for filename, content in files.items():
             metadata = tarfile.TarInfo("suite/" + filename)

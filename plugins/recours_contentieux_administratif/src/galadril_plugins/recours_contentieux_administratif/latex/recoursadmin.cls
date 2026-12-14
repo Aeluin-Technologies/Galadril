@@ -1,5 +1,5 @@
 \NeedsTeXFormat{LaTeX2e}
-\ProvidesClass{recoursadmin}[2026/12/13 v3.0 Administrative litigation]
+\ProvidesClass{recoursadmin}[2026/12/13 v3.1 Administrative litigation]
 
 \LoadClass[a4paper,fontsize=11pt,DIV=12,BCOR=0mm,parskip=half,
   headings=normal,numbers=noenddot]{scrartcl}
@@ -22,7 +22,6 @@
 \RequirePackage{xcolor}
 \RequirePackage{needspace}
 \RequirePackage{lastpage}
-\RequirePackage{refcount}
 \RequirePackage{scrlayer-scrpage}
 \RequirePackage{etoolbox}
 \RequirePackage{xparse}
@@ -66,6 +65,7 @@
 \widowpenalty=10000
 \clubpenalty=10000
 \displaywidowpenalty=10000
+\setkomafont{descriptionlabel}{\normalfont\bfseries}
 \setkomafont{disposition}{\normalfont\bfseries\color{TitreTexte}}
 \setkomafont{section}{\normalfont\bfseries\large\color{TitreTexte}}
 \setkomafont{subsection}{\normalfont\bfseries\normalsize\color{TitreTexte}}
@@ -243,7 +243,7 @@
   \ifdefempty{\ra@titrelibre}{\MakeUppercase{\csuse{ra@acte@\ra@nature}}%
     \ifdefstring{\ra@nature}{memoire}{\ifdefempty{\ra@nummemoire}{}{~\No~\ra@nummemoire}}{}}{\MakeUppercase{\ra@titrelibre}}}
 \newcommand{\ra@piedauto}{%
-  \parbox[b]{.83\textwidth}{\raggedright\ra@titrebas
+  \parbox[t]{.83\textwidth}{\raggedright\ra@titrebas
     \ifdefempty{\ra@juridictioncourte}{}{ -- \ra@juridictioncourte}%
     \ifdefempty{\ra@numero}{}{\space\no~\ra@numero}}}
 \newcommand{\ra@decision}{}
@@ -268,18 +268,19 @@
   }
 \ExplSyntaxOff
 \newcommand{\ra@partie}[4]{%
-  \textbf{#1}, #2\ifblank{#3}{}{, #3}\ifblank{#4}{}{, #4}.\par}
+  \textbf{#1}\ifstrequal{#2}{partie défenderesse}{}{, #2}\ifblank{#3}{}{, #3}\ifblank{#4}{}{, #4}.\par}
 \newcommand{\ra@demandeur}{%
   \ifdefempty{\ra@nom}{}{%
     \textbf{\ifdefempty{\ra@civilite}{}{\ra@civilite{} }\ra@nom}%
-    \ifdefempty{\ra@qualite}{, partie requérante}{, \ra@qualite}%
+    \ifdefempty{\ra@qualite}{}{, \ra@qualite}%
     \ifdefstring{\ra@nature}{requete}{%
       \ifdefempty{\ra@adresse}{}{, \ra@adresse}%
       \ifdefempty{\ra@email}{}{, courriel : \ra@email}}{}.\par}}
 \newcommand{\ra@adversaire}{%
   \ifdefempty{\ra@defendeur}{}{%
     \textbf{\ra@defendeur}%
-    \ifdefempty{\ra@definitiondefendeur}{, partie défenderesse}{, \ra@definitiondefendeur}%
+    \ifdefempty{\ra@definitiondefendeur}{}{%
+      \ifdefstring{\ra@definitiondefendeur}{partie défenderesse}{}{, \ra@definitiondefendeur}}%
     \ifdefstring{\ra@nature}{requete}{\ifdefempty{\ra@siege}{}{, \ra@siege}}{}%
     \ifdefempty{\ra@representation}{}{, \ra@representation}.\par}}
 \AtBeginDocument{%
@@ -303,16 +304,8 @@
 \setkomafont{pageheadfoot}{\normalfont\footnotesize\color{MetaTexte}}
 \setkomafont{pagefoot}{\normalfont\footnotesize\color{MetaTexte}}
 \setkomafont{footsepline}{\color{Filet}}
-% Count only the filing. Preserve physical page numbers and PDF destinations.
-\makeatletter
-\newcommand{\ra@pagination}{%
-  \ifdefstring{\ra@nature}{bordereau}{}{%
-    \pagemark/%
-    \ifcsdef{r@ra-inventory-start}%
-      {\number\numexpr\getpagerefnumber{ra-inventory-start}-1\relax}%
-      {\pageref*{LastPage}}}}
-\ofoot*{\ra@pagination}
-\makeatother
+% One physical page count for the filing and its detached inventory.
+\ofoot*{\pagemark/\pageref*{LastPage}}
 \pagestyle{scrheadings}
 
 \makeatletter
@@ -328,24 +321,42 @@
  \endgroup\end{center}}
 
 \newcommand{\ra@rubrique}[1]{%
-  \par\needspace{3\baselineskip}\addvspace{.45em}{\bfseries\color{TitreTexte}#1 :}\par\nobreak\vspace{-.26em}}
+  \par\needspace{3\baselineskip}\addvspace{.45em}%
+  \noindent{\bfseries\color{TitreTexte}#1~:}\nobreak\enspace\ignorespaces}
 \newcommand{\ra@pourcontre}{%
   \ra@rubrique{POUR}%
   \ifdefstring{\ra@position}{defendeur}{\ra@adversaire}{\ra@demandeur}\ra@pour
   \ra@rubrique{CONTRE}%
-  \ifdefstring{\ra@position}{defendeur}{\ra@demandeur}{\ra@adversaire}\ra@contre
-  \ifdefempty{\ra@decision}{}{\textit{Décision attaquée :} \ra@decision\par}}
+  \ifdefstring{\ra@position}{defendeur}{\ra@demandeur}{\ra@adversaire}\ra@contre}
+\newcommand{\ra@catdossier}{%
+  \ifcsempty{ra@article@\ra@mode}{%
+    \ifboolexpr{test {\ifdefstring{\ra@mode}{fond}} or
+               test {\ifdefstring{\ra@mode}{rep}} or
+               test {\ifdefstring{\ra@mode}{plein-contentieux}}}%
+      {Fond}{\ra@nomregime}}{Référé}}
+\newcommand{\ra@ligneinstance}{%
+  \ifdefempty{\ra@numero}{%
+    \ifdefempty{\ra@qualifentete}{\ra@fondement}{\ra@qualifentete}%
+  }{%
+    Dossier \no~\ra@numero
+    \ifdefstring{\ra@mode}{autre}{}{~(\ra@catdossier)}%
+    \ifdefempty{\ra@qualifentete}{%
+      \ifcsempty{ra@article@\ra@mode}{}{%
+        \par Article \csuse{ra@article@\ra@mode} du code de justice administrative}%
+    }{\par\ra@qualifentete}%
+  }}
 \newcommand{\EnteteContentieux}{%
   \begin{center}
     {\large\bfseries\color{TitreTexte}\MakeUppercase{\ra@juridiction}\par}
-    {\small\color{MetaTexte}%
-      \ifdefempty{\ra@qualifentete}{\ra@fondement}{\ra@qualifentete}%
-      \ifdefempty{\ra@numero}{}{\quad Dossier \no~\ra@numero}\par}
+    {\small\color{MetaTexte}\ra@ligneinstance\par}
   \end{center}%
   \ifdefstring{\ra@nature}{bordereau}{%
     \ifdefempty{\ra@soustitre}{}{\begin{center}\small\ra@soustitre\end{center}}}{\ra@cartouchetitre}%
   \ra@pourcontre
-  \ifdefempty{\ra@objet}{}{\ra@rubrique{OBJET}\ra@objet\par}%
+  % Legacy sources may identify the decision without supplying a subject.
+  \ifdefempty{\ra@objet}
+    {\ifdefempty{\ra@decision}{}{\ra@rubrique{OBJET}\ra@decision\par}}
+    {\ra@rubrique{OBJET}\ra@objet\par}%
   \vspace{.35em}}
 
 \newcommand{\ra@afficherenteteinst}{%
@@ -494,7 +505,7 @@
   \ifdefstring{\ra@position}{defendeur}{\ra@signature{respondent}{\ra@signataire}}{\ra@signature{claimant}{\ra@signataire}}}
 \newcommand{\ra@signature}[2]{%
  \par\ifGaladrilSignatureFields\needspace{\dimexpr\ra@signatureheight+5\baselineskip\relax}\fi
- \addvspace{1.45em}\ifdefempty{\ra@ville}{Le}{Fait à \ra@ville, le} \ra@date.\par
+ \addvspace{1.45em}\ifdefempty{\ra@ville}{Le}{Fait à \ra@ville{} le} \ra@date.\par
  \ifGaladrilSignatureFields\else\vspace{1.4cm}\fi\hfill\begin{minipage}{.42\textwidth}
  \centering
  \ifGaladrilSignatureFields\GaladrilSignatureSlot{#1}{136bp}{\ra@signatureheight}\par\fi
@@ -509,7 +520,6 @@
 \newcommand{\TitreBordereau}[1]{%
  % A standalone inventory already carries its own court and parties heading.
  \ifdefstring{\ra@nature}{bordereau}{}{\clearpage}%
- \ofoot*{}%
  \phantomsection\label{ra-inventory-start}%
  \addcontentsline{toc}{section}{#1}%
  \begin{center}{\large\bfseries\color{TitreTexte}\MakeUppercase{#1}}\end{center}
@@ -560,8 +570,8 @@
   \ifRecoursCitationAttribution
     \ra_citation_piece:nn {#1}{#2}
   \else
-    \par\addvspace{.38\baselineskip}
-    \begingroup
+    \par\nobreak\addvspace{.38\baselineskip}\nobreak
+    \begingroup\interlinepenalty=10000
       \raggedleft\footnotesize\itshape\color{MetaTexte}
       \ra_citation_piece:nn {#1}{#2}\par
     \endgroup
@@ -569,7 +579,78 @@
   \fi
  }
 \NewDocumentCommand{\CitationPiece}{o m}{\exp_args:Nx \ra_citation_piece_display:nn {#2}{#1}}
+\NewCommandCopy{\CitePiece}{\CitationPiece}
 \NewCommandCopy{\pieceint}{\CitationPiece}
+
+% The compiler escapes all text. Only the class can select commands.
+\seq_new:N \l_ra_rows_seq
+\cs_new_protected:Npn \ra_load_piece:w #1.#2\q_stop
+ {\DeclarerPiece{#1}{#2}}
+\NewDocumentCommand{\ChargerPiecesGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \tl_if_blank:nF {##1}
+     {
+      \regex_match:nnTF {\A[1-9][0-9]{0,3}\.} {##1}
+       {\ra_load_piece:w ##1\q_stop}
+       {\ClassError{recoursadmin}{Invalid~inventory~row}{Check~the~GOL~projection.}}
+     }
+   }
+ }
+\cs_new_protected:Npn \ra_load_fact:w #1|#2\q_stop
+ {\needspace{5\baselineskip}#2\par\int_compare:nNnT {#1}>{0}{\CitePiece{#1}}}
+\NewDocumentCommand{\ChronologieGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \regex_match:nnTF {\A[0-9]{1,4}\|} {##1}
+     {\ra_load_fact:w ##1\q_stop}
+     {\ClassError{recoursadmin}{Invalid~timeline~row}{Check~the~GOL~projection.}}
+   }
+ }
+\cs_new_protected:Npn \ra_load_ground:w [moyen]#1\q_stop
+ {\ra@required{#1}\SousSousTitre{#1}}
+\NewDocumentCommand{\DiscussionGOL}{+m}
+ {
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \seq_map_inline:Nn \l_ra_rows_seq
+   {
+    \str_case:nnF {##1}
+     {
+      {[recevabilite]}{\SousTitre{Sur~la~recevabilité~de~la~requête}}
+      {[externe]}{\SousTitre{Sur~la~légalité~externe~de~la~décision~attaquée}}
+      {[interne]}{\SousTitre{Sur~la~légalité~interne~de~la~décision~attaquée}}
+      {[accessoires]}{\SousTitre{Sur~les~conclusions~accessoires}}
+     }
+     {
+      \regex_match:nnTF {\A\[moyen\]} {##1}
+       {\ra_load_ground:w ##1\q_stop}
+       {##1\par}
+     }
+   }
+ }
+
+\tl_new:N \l_ra_court_tl
+\NewDocumentCommand{\ConclusionsGOL}{+m}
+ {
+  \tl_set_eq:NN \l_ra_court_tl \ra@juridiction
+  \regex_replace_once:nnN {\A[Tt]ribunal\b} {tribunal} \l_ra_court_tl
+  \regex_replace_once:nnN {\A[Cc]our\b} {cour} \l_ra_court_tl
+  Il~est~demandé~
+  \exp_args:NnV \regex_match:nnTF {\Acour\b} \l_ra_court_tl {à~la~}{au~}
+  \tl_use:N \l_ra_court_tl~:\par\nobreak
+  \seq_set_split:Nnn \l_ra_rows_seq {\par} {#1}
+  \begin{itemize}[leftmargin=2.4em,labelsep=.55em,itemsep=.48em]
+   \seq_map_indexed_inline:Nn \l_ra_rows_seq
+    {
+     \ra@required{##2}
+     \item[##1\textsuperscript{o})] {##2}
+    }
+  \end{itemize}
+ }
 
 \NewDocumentCommand{\BordereauPieces}{}
  {
@@ -588,7 +669,7 @@
       labelwidth=2.20cm,
       labelsep=.25cm,
       topsep=.20em,
-      itemsep=.45em,
+      itemsep=.90em,
       parsep=0pt,
       partopsep=0pt]
       \seq_map_inline:Nn \g_ra_pieces_seq

@@ -13,9 +13,12 @@ from galadril_plugins.recours_contentieux_administratif.litigation.letter_reques
 )
 from galadril_plugins.recours_contentieux_administratif.pleadings.details import (
     challenged,
+    check_pleading_text,
+    chronology,
     inventory,
     parties,
     references,
+    subject_line,
 )
 from galadril_plugins.recours_contentieux_administratif.pleadings.graph import (
     Evidence,
@@ -24,11 +27,11 @@ from galadril_plugins.recours_contentieux_administratif.pleadings.graph import (
     role,
     text,
 )
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class Selection(BaseModel):
-    """The owner chooses identifiers and a signing date, never replacement metadata."""
+    """The signer confirms the place independently of the court and private address."""
 
     model_config = ConfigDict(
         frozen=True, strict=True, extra="forbid", hide_input_in_errors=True
@@ -38,6 +41,11 @@ class Selection(BaseModel):
     filing_id: InstanceId
     author_id: InstanceId
     signed_on: date
+    signature_city: str | None = Field(
+        default=None,
+        max_length=128,
+        pattern=r"^\p{L}(?:[\p{L}\p{M}0-9 .’'()-]*[\p{L}\p{M}0-9.)])?$",
+    )
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -100,14 +108,21 @@ async def prepare_pleading(
     if not positions:
         raise ValueError("Missing author relief")
     relief = dict.fromkeys(text(position, "relief") for position in positions)
+    contested = challenged(acts, details["procedure"])
+    subject = subject_line(text(filing, "title"), acts, details["procedure"])
     variables = {
         **details,
         "court": text(court, "name"),
         "number": text(proceeding, "number", optional=True),
+        "signature_city": selection.signature_city or "",
         "document_date": selection.signed_on.strftime("%d/%m/%Y"),
-        "contested": challenged(acts, details["procedure"]),
-        "subject": text(filing, "title"),
+        "contested": contested,
+        "subject": subject,
         "body": text(filing, "body"),
+        "facts": chronology(
+            await evidence.targets("CaseTimeline", "TimelineEntry", **scope),
+            exhibits,
+        ),
         "exhibits": inventory(exhibits, initial=details["nature"] == "requete"),
         "references": await references(
             evidence,
@@ -118,6 +133,7 @@ async def prepare_pleading(
         ),
         "relief": "\n\n".join(relief),
     }
+    check_pleading_text(variables)
     return Pleading(
         selection,
         case.workspace_id,

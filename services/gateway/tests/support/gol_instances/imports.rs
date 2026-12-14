@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 
 use super::super::{Conflict, InstanceScope, InstanceStore, PgInstanceStore};
-use super::fixture::{Guard, create, id, sample_scope, update};
+use super::fixture::{Guard, create, id, ready_file, sample_scope, update};
 use crate::application::ports::instances::{DocumentImport, ImportReceipt};
 
 pub(super) async fn assert_source_pin(store: &PgInstanceStore) -> Result<()> {
@@ -14,7 +14,9 @@ pub(super) async fn assert_source_pin(store: &PgInstanceStore) -> Result<()> {
         ..source.clone()
     };
     let mut first = create(&source);
-    first.instance.body.documents.push("d".repeat(32));
+    let document = id().replace('-', "");
+    ready_file(store, &source, &document).await?;
+    first.instance.body.documents.push(document);
     let row = store.commit(&source, &first, &Guard(true)).await?;
     let mut transfer = create(&destination);
     transfer
@@ -51,11 +53,11 @@ pub(super) async fn assert_source_pin(store: &PgInstanceStore) -> Result<()> {
     ] {
         let mut command = create(&foreign);
         command.document_import = Some(receipt());
-        command
-            .instance
-            .body
-            .documents
-            .clone_from(&row.body.documents);
+        // Each destination has a valid file of its own. Only the foreign
+        // source pin must prevent this transaction from committing.
+        let local = id().replace('-', "");
+        ready_file(store, &foreign, &local).await?;
+        command.instance.body.documents.push(local);
         let error = store
             .commit(&foreign, &command, &Guard(true))
             .await

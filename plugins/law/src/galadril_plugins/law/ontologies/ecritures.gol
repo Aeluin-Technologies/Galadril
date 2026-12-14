@@ -1,7 +1,7 @@
 // Authored GOL contract; security identities remain external.
 
 ontology law.ecritures version "0.6.0" {
-    import law.socle version "0.6.0" as LawSocle;
+    import law.socle version "0.7.0" as LawSocle;
     import type gal.time::Instant version "1.0.0";
     security label LegalData {
         classification: Restricted;

@@ -175,6 +175,9 @@ Autre extrait.
         self.assertIn("UNTS", norms)
         writing = skills["recours_contentieux_administratif.skill.redaction"]
         for marker in (
+            "nature, date et objet",
+            "sans avocat",
+            "identifiants de travail",
             r"\ModeREP",
             "légalité externe",
             "avant dire droit",
@@ -192,6 +195,15 @@ Autre extrait.
         ]
         self.assertIn("current_facts", coordination)
         self.assertIn("reviewer_evidence", coordination)
+        for marker in (
+            "mono-agent",
+            "document_search",
+            "search_official_law",
+            "consult_official_law",
+            "si disponible",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, coordination)
 
     def test_saved_administrative_project_resolves_to_new_context(self) -> None:
         """Opening a saved project still uses the scoped specialist context."""
@@ -383,6 +395,7 @@ Autre extrait.
             "recoursadmin.cls": source / "recoursadmin.cls",
             "main.tex": source / "pleadings/main.tex",
             "draft.tex": source / "pleadings/draft.tex",
+            "pieces.tex": source / "pleadings/pieces.tex",
         }
         for asset in assets:
             assert isinstance(asset, dict)

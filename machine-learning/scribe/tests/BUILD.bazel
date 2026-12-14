@@ -488,3 +488,11 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "context_budget_test",
+    size = "small",
+    srcs = ["context_budget_test.py"],
+    legacy_create_init = False,
+    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic_ai_slim"],
+)

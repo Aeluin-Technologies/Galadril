@@ -650,12 +650,15 @@ async def _case_search(
             case.instance_id,
             "Notification",
         )
-        return hits == {document}
+        if hits - {document}:
+            raise AssertionError("Search returned evidence from another case")
+        return document in hits
 
     await eventually(
         ready,
         timeout_seconds=90,
         description="Library evidence limited to the procedural case",
+        abort_on=(GraphQLOperationError, AssertionError, httpx.HTTPError),
     )
 
 
@@ -741,7 +744,7 @@ async def _reopen(
 async def test_official_application_lifecycle() -> None:
     """Import one authorized attachment twice, restart services, then reopen the case."""
     async with gateway_scenario(
-        approved_catalog=official_catalog()
+        models=True, approved_catalog=official_catalog()
     ) as scenario:
         workspace = str(uuid4())
         async with httpx.AsyncClient(

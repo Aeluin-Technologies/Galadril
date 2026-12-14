@@ -71,13 +71,13 @@ def probe_status(output: str) -> int:
 
 
 def kubectl(*args: str, payload: str | None = None, check: bool = True) -> str:
-    """Keeps cluster operations bounded and exposes the primary failure."""
+    """Keep checked diagnostics together and unchecked probe stdout machine-readable."""
     result = subprocess.run(
         ["kubectl", *args],
         input=payload,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.STDOUT if check else subprocess.PIPE,
         timeout=210,
         check=False,
     )

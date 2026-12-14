@@ -595,7 +595,7 @@ fn plugin_sources_are_semantically_and_security_valid_under_real_deployment_cont
 fn common_law_extension_compiles_without_french_plugins() -> Result<()> {
     let source = r#"
         ontology example.precedent version "1.0.0" {
-            import law.socle version "0.6.0" as LegalBase;
+            import law.socle version "0.7.0" as LegalBase;
             security label Record {
                 classification: Restricted;
                 compartments: [Legal];

@@ -273,12 +273,20 @@ py_test(
     deps = [":json_assertions", "//plugins:galadril_plugins", "@pip//httpx"],
 )
 
+py_library(
+    name = "mail_fixture",
+    testonly = True,
+    srcs = ["mail_fixture.py"],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = ["@pip//cryptography", "@pip//pydantic"],
+)
+
 py_test(
     name = "utils_e2e_test",
     srcs = ["test_utils_e2e.py"],
     main = "test_utils_e2e.py",
     legacy_create_init = False,
-    deps = [":json_assertions", "//plugins:galadril_plugins", "//platform/plugin_runtime:credentials", "//platform/plugin_sdk", "@pip//cryptography", "@pip//pydantic", "@pip//httpx"],
+    deps = [":json_assertions", ":mail_fixture", "//plugins:galadril_plugins", "//platform/plugin_runtime:credentials", "//platform/plugin_sdk", "@pip//pydantic", "@pip//httpx"],
 )
 
 py_test(

@@ -1,7 +1,7 @@
 // Case evidence may point to a protected message without copying its contents.
 
 ontology law.correspondence version "1.1.0" {
-    import law.socle version "0.6.0" as Cases;
+    import law.socle version "0.7.0" as Cases;
     import law.preuves version "0.5.0" as Evidence;
     import law.moyens version "0.5.0" as Arguments;
     import communication.delivery version "1.0.0" as Mailbox;

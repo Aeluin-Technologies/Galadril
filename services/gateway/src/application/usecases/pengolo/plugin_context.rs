@@ -17,10 +17,18 @@ use crate::domain::pengolo::{FieldConsent, PluginSelection};
 #[derive(Serialize)]
 struct ProfiledModelContext {
     context: Neighborhood,
-    embedding_profile: EmbeddingProfile,
+    embedding_profile: Option<EmbeddingProfile>,
 }
 
 impl ProfiledModelContext {
+    /// A consent-only binding has no ranker and exports no neighborhood.
+    fn ranker_payload(&self) -> Result<Value> {
+        if self.embedding_profile.is_none() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::to_value(self)?)
+    }
+
     fn bound_digest(&self, consent: Option<&FieldConsent>) -> Result<String> {
         let Some(consent) = consent else {
             return self.digest();
@@ -181,9 +189,19 @@ impl PengoloService {
                 .model_context(actor, &installation, &binding.instance_id)
                 .await?,
         )?;
-        let embedding_profile = service
-            .model_embedding_profile(actor, &installation)
-            .await?;
+        let embedding_profile = if binding.facts.is_some() &&
+            self.documents
+                .as_ref()
+                .is_some_and(|documents| documents.lexical_only())
+        {
+            None
+        } else {
+            Some(
+                service
+                    .model_embedding_profile(actor, &installation)
+                    .await?,
+            )
+        };
         Ok(ProfiledModelContext {
             context,
             embedding_profile,
@@ -270,7 +288,7 @@ impl PengoloService {
                 )
                 .await;
         }
-        Ok(serde_json::to_value(view)?)
+        view.ranker_payload()
     }
 
     pub(super) async fn check_plugin_generation(
@@ -319,7 +337,7 @@ mod tests {
     fn only_the_private_ranker_receives_the_approved_profile() -> Result<()> {
         let binding = ProfiledModelContext {
             context: sample()?,
-            embedding_profile: fixture()?,
+            embedding_profile: Some(fixture()?),
         };
         let wire = serde_json::to_value(&binding)?;
         assert_eq!(
@@ -342,15 +360,32 @@ mod tests {
     }
 
     #[test]
+    fn lexical_consent_is_distinct_from_a_ranked_context() -> Result<()> {
+        let mut view = ProfiledModelContext {
+            context: sample()?,
+            embedding_profile: None,
+        };
+        let digest = view.digest()?;
+        assert_eq!(view.ranker_payload()?, Value::Null);
+        view.embedding_profile = Some(fixture()?);
+        assert_ne!(digest, view.digest()?);
+        assert_ne!(view.ranker_payload()?, Value::Null);
+        Ok(())
+    }
+
+    #[test]
     fn changing_encoder_roles_invalidates_the_generation() -> Result<()> {
         use galadril_registry::domain::embedding::canonical_sha256;
 
         let mut binding = ProfiledModelContext {
             context: sample()?,
-            embedding_profile: fixture()?,
+            embedding_profile: Some(fixture()?),
         };
         let digest = binding.digest()?;
-        let profile = &binding.embedding_profile;
+        let profile = binding
+            .embedding_profile
+            .as_ref()
+            .context("Missing profile")?;
         let mut swapped = json!({
             "version":1,"dimension":profile.dimension(),"metric":profile.metric(),
             "query":profile.index(),"index":profile.query()
@@ -375,7 +410,7 @@ mod tests {
         );
         let mut binding = ProfiledModelContext {
             context: neighborhood,
-            embedding_profile: fixture()?,
+            embedding_profile: Some(fixture()?),
         };
         let digest = binding.digest()?;
         binding

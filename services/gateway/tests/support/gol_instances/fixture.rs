@@ -3,7 +3,9 @@ use galadril_ontology::instance::{DefinitionPin, InstanceBody, Validated};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::super::{CommitGuard, Instance, InstanceCommit, InstanceScope};
+use super::super::{
+    CommitGuard, Instance, InstanceCommit, InstanceScope, PgInstanceStore,
+};
 
 pub(super) struct Guard(pub(super) bool);
 
@@ -88,4 +90,26 @@ pub(super) fn update(original: &Instance) -> InstanceCommit {
             references: Vec::new(),
         },
     }
+}
+
+/// Create an authorized, durable Library file before exercising link
+/// permissions.
+pub(super) async fn ready_file(
+    store: &PgInstanceStore,
+    scope: &InstanceScope,
+    document: &str,
+) -> Result<()> {
+    let mut tx = store.database.tenant(&scope.tenant_id).await?;
+    sqlx::query(
+        "INSERT INTO pengolo_records
+        (tenant_id,kind,id,owner_id,expires_at,updated_at,data)
+        VALUES ($1,'file',$2,$3,4102444800000,1,'{\"status\":\"ready\"}')",
+    )
+    .bind(&scope.tenant_id)
+    .bind(document)
+    .bind(&scope.owner_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }

@@ -1,0 +1,104 @@
+"""Private, one-shot exchange between the Docker runner and the native test."""
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+
+_PUBLIC_FIELDS = frozenset(
+    {
+        "procedure",
+        "nature",
+        "brief",
+        "position",
+        "quality",
+        "address_intro",
+        "coparties",
+        "opponents",
+        "court",
+        "number",
+        "document_date",
+        "signature_city",
+        "contested",
+        "subject",
+        "facts",
+        "body",
+        "exhibits",
+        "references",
+        "relief",
+    }
+)
+
+
+class Receipt(BaseModel):
+    """Match the exact public projection and compiled bytes across executors."""
+
+    model_config = ConfigDict(
+        extra="forbid", strict=True, hide_input_in_errors=True
+    )
+    request: str
+    pdf: str
+
+    @classmethod
+    def measure(cls, payload: bytes, content: bytes) -> "Receipt":
+        return cls(
+            request=hashlib.sha256(payload).hexdigest(),
+            pdf=hashlib.sha256(content).hexdigest(),
+        )
+
+
+def public_fields(payload: bytes) -> dict[str, str]:
+    """Accept only a bounded projection without late-bound fields."""
+    if len(payload) > 500_000:
+        raise ValueError("Oversized pleading projection")
+    try:
+        fields = TypeAdapter(dict[str, str]).validate_json(payload, strict=True)
+    except ValueError:
+        raise ValueError("Invalid pleading projection") from None
+    if not fields.get("exhibits") or not _PUBLIC_FIELDS.issuperset(fields):
+        raise ValueError("Invalid public variables")
+    return fields
+
+
+def exchange(directory: Path, variables: dict[str, str]) -> bytes:
+    """Publish once into an empty private spool and require a matching receipt."""
+    if (
+        not directory.is_absolute()
+        or directory.is_symlink()
+        or directory.stat().st_mode & 0o077
+        or any(directory.iterdir())
+    ):
+        raise ValueError("Expected a fresh private compiler spool")
+    payload = json.dumps(variables, sort_keys=True).encode()
+    public_fields(payload)
+    staged = directory / "staging"
+    with staged.open("xb") as stream:
+        stream.write(payload)
+    staged.rename(directory / "request.json")
+    print("E2E stage: awaiting network-disabled compiler", flush=True)
+    for _ in range(360):
+        if (directory / "failed").exists():
+            raise RuntimeError("Dedicated worker rejected the document")
+        if (directory / "done").exists():
+            break
+        time.sleep(0.5)
+    else:
+        raise TimeoutError("Dedicated compiler deadline")
+    record = directory / "render.json"
+    document = directory / "requete.pdf"
+    for path, limit in ((record, 512), (document, 16_000_000)):
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or not 0 < path.stat().st_size <= limit
+        ):
+            raise ValueError("Invalid compiler output")
+    receipt = Receipt.model_validate_json(record.read_bytes())
+    content = document.read_bytes()
+    if not content.startswith(b"%PDF-") or receipt != Receipt.measure(
+        payload, content
+    ):
+        raise ValueError("Mismatched compiler receipt")
+    return content

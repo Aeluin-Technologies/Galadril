@@ -121,6 +121,11 @@ impl SearchInput {
 
     /// Limits private projects to lexical retrieval without graph enrichment.
     pub fn restrict_to_private_project(&mut self) {
+        self.restrict_to_lexical();
+    }
+
+    /// Disable graph expansion and model inference for the current search.
+    pub(crate) fn restrict_to_lexical(&mut self) {
         self.0.mode = SearchMode::Lexical;
         self.0.include_eskg = false;
     }

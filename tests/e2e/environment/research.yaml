@@ -1,0 +1,17 @@
+# Opt-in official source research. Neither file is mounted in Scribe.
+services:
+  mcp:
+    volumes:
+      - type: bind
+        source: ${E2E_LIBREJUSTICE_FILE:?}
+        target: /run/secrets/qualification-librejustice
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${E2E_PISTE_FILE:?}
+        target: /run/secrets/qualification-piste
+        read_only: true
+        bind: {create_host_path: false}
+    environment:
+      LIBREJUSTICE_API_KEY_FILE: /run/secrets/qualification-librejustice
+      LAW_PISTE_CREDENTIALS_FILE: /run/secrets/qualification-piste

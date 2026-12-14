@@ -74,7 +74,48 @@ def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
 
 
 @pytest.mark.anyio
-async def test_stream_finishes_tools_after_a_text_preamble() -> None:
+async def test_structured_response_retries_invalid_json_without_publishing_it() -> (
+    None
+):
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    calls = 0
+
+    async def response(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str]:
+        nonlocal calls
+        calls += 1
+        yield (
+            'private preface {"result":1}'
+            if calls == 1
+            else '```json\n{"result":42}\n```'
+        )
+
+    async with httpx.AsyncClient() as client:
+        runtime = Runtime(
+            settings(), client, model=FunctionModel(stream_function=response)
+        )
+        selected = request().model_copy(
+            update={
+                "project_instructions": 'application/json\n{"result":"integer"}'
+            }
+        )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
+    assert calls == 2
+    assert chunks[-1].kind == "completed"
+    assert (
+        "".join(chunk.content for chunk in chunks if chunk.kind == "content")
+        == '{"result":42}'
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("structured", [False, True])
+async def test_stream_finishes_tools_after_a_text_preamble(
+    structured: bool,
+) -> None:
     from galadril_scribe.activity import PythonActivity
     from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import (
@@ -90,6 +131,9 @@ async def test_stream_finishes_tools_after_a_text_preamble() -> None:
         if isinstance(latest, ModelRequest) and any(
             isinstance(part, ToolReturnPart) for part in latest.parts
         ):
+            if structured:
+                yield '{"result":42}'
+                return
             yield "The result is "
             yield "42."
             return
@@ -107,11 +151,22 @@ async def test_stream_finishes_tools_after_a_text_preamble() -> None:
             model=FunctionModel(stream_function=response),
             sandbox=sandbox,
         )
-        chunks = [chunk async for chunk in runtime.stream(request())]
+        selected = request()
+        if structured:
+            selected = selected.model_copy(
+                update={
+                    "project_instructions": 'application/json\n{"result":"integer"}'
+                }
+            )
+        chunks = [chunk async for chunk in runtime.stream(selected)]
     assert chunks[-1].kind == "completed"
     assert "".join(
         chunk.content for chunk in chunks if chunk.kind == "content"
-    ) == ("I will calculate it. \n\nThe result is 42.")
+    ) == (
+        '{"result":42}'
+        if structured
+        else "I will calculate it. \n\nThe result is 42."
+    )
     activity = [
         _JSON_OBJECT.validate_json(chunk.content)
         for chunk in chunks
@@ -1625,17 +1680,16 @@ async def test_stream_closes_generation_in_its_producer_under_backpressure(
     assert closed_in is opened_in
 
 
-def test_execution_budgets_distinguish_chat_from_research_without_tool_quotas() -> (
-    None
-):
+def test_execution_budgets_distinguish_chat_and_research_tool_quotas() -> None:
     from galadril_scribe.execution import ExecutionBudget
 
     ordinary = ExecutionBudget.for_request(settings(), request())
     research = ExecutionBudget.for_request(
         settings(), request().model_copy(update={"execution_mode": "research"})
     )
-    assert ordinary.limits.tool_calls_limit is None
-    assert research.limits.tool_calls_limit is None
+    assert ordinary.limits.tool_calls_limit == settings().chat_tool_limit
+    assert research.limits.tool_calls_limit == settings().research_tool_limit
+    assert settings().research_tool_limit > settings().chat_tool_limit
     assert research.timeout_seconds >= 8 * 3600
     ordinary_requests = ordinary.limits.request_limit
     research_requests = research.limits.request_limit
@@ -2678,7 +2732,10 @@ async def test_document_generation_remains_discoverable_after_a_previous_refusal
             info.instructions or ""
         )
         assert "previous assistant" in (info.instructions or "")
-        assert "Remaining tool calls: unlimited" in (info.instructions or "")
+        assert (
+            f"Remaining tool calls: {settings().chat_tool_limit - len(calls)};"
+            in (info.instructions or "")
+        )
         assert "Remaining tool calls: None" not in (info.instructions or "")
         if any(
             isinstance(message, ModelRequest)

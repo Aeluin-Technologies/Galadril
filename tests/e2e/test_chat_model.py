@@ -266,6 +266,49 @@ async def test_fixture_recognizes_graph_context_only_in_text_parts(
 
 
 @pytest.mark.anyio
+async def test_fact_receipt_covers_only_the_current_field_projection() -> None:
+    """A previous conversation cannot satisfy the new conversation probe."""
+    import hashlib
+
+    plan = json.dumps(
+        dict(
+            entity_id="unused",
+            causal_entity_id="unused",
+            question="Read current evidence",
+            fact_receipt=True,
+        )
+    )
+    prefix = "Current GOL facts, authorized for this turn only.\n"
+    body = '{"revision":1,"sha256":"abc","fields":{"name":"fixture"}}'
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://model"
+    ) as client:
+        for extra in ([], [{"type": "text", "text": prefix + body}]):
+            response = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "e2e",
+                    "messages": [
+                        {"role": "user", "content": prefix + body},
+                        {
+                            "role": "user",
+                            "content": [{"type": "text", "text": plan}, *extra],
+                        },
+                    ],
+                },
+            )
+            response.raise_for_status()
+            actual = _JSON_OBJECT.validate_json(
+                "".join(_stream_content(response.text))
+            )
+            assert actual == {
+                "facts": hashlib.sha256(body.encode()).hexdigest()
+                if extra
+                else None
+            }
+
+
+@pytest.mark.anyio
 async def test_fixture_streams_large_tool_results_in_bounded_chunks() -> None:
     """Exercises durable replay without synthetic per-token callback load."""
     evidence = {"text": "a" * 8192}

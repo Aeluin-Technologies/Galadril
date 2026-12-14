@@ -1,0 +1,291 @@
+"""Exercise context planning without any provider, dossier or reference corpus."""
+
+import unittest
+
+from galadril_scribe.context_budget import (
+    Forecast,
+    project_evidence,
+    unique_blocks,
+)
+from galadril_scribe.contracts import TokenWindow
+from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+
+class PlanningTests(unittest.TestCase):
+    def test_instruction_receipts_only_match_delivered_blocks(self) -> None:
+        import hashlib
+
+        from galadril_scribe.context_budget import instruction_receipts
+
+        self.assertEqual(
+            instruction_receipts(
+                ("public skill", "sealed", "public skill"),
+                ("preface public skill",),
+            ),
+            {hashlib.sha256(b"public skill").hexdigest()},
+        )
+
+    def test_delivery_matches_only_receipts_inside_actual_search_hits(
+        self,
+    ) -> None:
+        import hashlib
+
+        from galadril_scribe.context_budget import delivery_receipts
+
+        marker = "trace" + "e" * 32
+        page = {"hits": [{"text": marker}], "query": "trace" + "a" * 32}
+        message = ModelRequest(parts=[ToolReturnPart("document_search", page)])
+        self.assertEqual(
+            delivery_receipts([message, message]),
+            {hashlib.sha256(marker.encode()).hexdigest()},
+        )
+        self.assertFalse(
+            delivery_receipts(
+                [ModelRequest(parts=[ToolReturnPart("other", page)])]
+            )
+        )
+
+    def test_reserve_writing_and_verification_before_a_provider_request(
+        self,
+    ) -> None:
+        regular = Forecast.plan(
+            limit=90000, spent=9000, incoming=12000, maximum=4096, calls=7
+        )
+        self.assertFalse(regular.final)
+        last = Forecast.plan(
+            limit=90000, spent=60000, incoming=13000, maximum=4096, calls=5
+        )
+        self.assertTrue(last.final)
+        self.assertTrue(
+            Forecast.plan(
+                limit=90000, spent=0, incoming=500, maximum=4096, calls=1
+            ).final
+        )
+        for left in (0, 10, 1024, 12000):
+            with self.assertRaises(UsageLimitExceeded):
+                Forecast.plan(
+                    limit=90000,
+                    spent=90000 - left,
+                    incoming=12000,
+                    maximum=4096,
+                    calls=1,
+                )
+
+    def test_review_precedes_last_turn(self) -> None:
+        review = Forecast.plan(
+            limit=90000, spent=52000, incoming=13000, maximum=4096, calls=4
+        )
+        self.assertTrue(review.review)
+        self.assertFalse(review.final)
+        self.assertGreaterEqual(review.reserved, 13000 + 4096)
+        for calls in range(1, 7):
+            for remaining in range(15000, 90001, 1000):
+                plan = Forecast.plan(
+                    limit=90000,
+                    spent=90000 - remaining,
+                    incoming=13000,
+                    maximum=4096,
+                    calls=calls,
+                )
+                self.assertLessEqual(
+                    13000 + plan.output + plan.reserved, remaining
+                )
+                self.assertGreater(plan.output, 0)
+                self.assertFalse(plan.final and plan.review)
+
+    def test_ranking_score_changes_cannot_duplicate_or_erase_evidence(
+        self,
+    ) -> None:
+        source = {
+            "sourceId": "s",
+            "unitId": "page",
+            "sourceChecksum": "a" * 64,
+            "text": "x" * 1500,
+        }
+        first = ToolReturnPart(
+            "document_search", {"hits": [{**source, "relevance": 0.95}]}, "left"
+        )
+        repeat = ToolReturnPart(
+            "document_search",
+            {"hits": [{**source, "relevance": 0.87}]},
+            "right",
+        )
+        grouped = project_evidence([ModelRequest(parts=[first, repeat])])
+        self.assertIn("0.87", str(grouped))
+        self.assertEqual(str(grouped).count("x" * 1500), 1)
+        self.assertIn("identical_hit_of", str(grouped))
+
+    def test_extra_output_is_drawn_only_from_remaining_synthesis_budget(
+        self,
+    ) -> None:
+        for left in (1000, 4000, 8192, 12500, 20000, 75000):
+            for calls in (1, 2, 12):
+                plan = Forecast.plan(
+                    limit=250000,
+                    spent=250000 - 50000 - left,
+                    incoming=50000,
+                    maximum=8192,
+                    calls=calls,
+                    window=TokenWindow(context=400000, output=16384),
+                )
+                self.assertLessEqual(plan.output + plan.reserved, left)
+                self.assertEqual(
+                    plan.output,
+                    min(left, 16384)
+                    if plan.final
+                    else min(16384, left - plan.reserved),
+                )
+                if not plan.final:
+                    self.assertGreaterEqual(plan.reserved, 50000 + 16384)
+        self.assertEqual(
+            Forecast.plan(
+                limit=250000, spent=0, incoming=50000, maximum=8192, calls=1
+            ).output,
+            8192,
+        )
+
+    def test_conclusion_signal_receives_the_writing_reserve(self) -> None:
+        for calls in (1, 2, 3, 4, 5):
+            plan = Forecast.plan(
+                limit=300000,
+                spent=168499,
+                incoming=26499,
+                maximum=8192,
+                calls=calls,
+                window=TokenWindow(context=400000, output=16384),
+            )
+            self.assertEqual(plan.final, calls <= 3)
+            self.assertEqual(plan.review, calls == 4)
+            self.assertEqual(
+                plan.output, min(16384, 300000 - 168499 - 26499 - plan.reserved)
+            )
+
+    def test_shared_pool_caps_only_at_remaining_total_and_provider_limits(
+        self,
+    ) -> None:
+        window = TokenWindow(context=400000, output=128000)
+        for calls in (1, 4, 9):
+            for incoming, spent in (
+                (20000, 0),
+                (90000, 345000),
+                (390000, 1000),
+            ):
+                plan = Forecast.plan(
+                    limit=500000,
+                    spent=spent,
+                    incoming=incoming,
+                    maximum=8192,
+                    calls=calls,
+                    window=window,
+                )
+                self.assertEqual(
+                    plan.output,
+                    min(
+                        128000,
+                        400000 - incoming,
+                        500000 - spent - incoming - plan.reserved,
+                    ),
+                )
+                self.assertGreater(plan.output, 8192)
+        with self.assertRaises(UsageLimitExceeded):
+            Forecast.plan(
+                limit=500000,
+                spent=0,
+                incoming=400000,
+                maximum=8192,
+                calls=1,
+                window=window,
+            )
+
+    def test_partial_overlap_preserves_new_sources(self) -> None:
+        hit = {
+            "text": "x" * 1500,
+            "sourceId": "s",
+            "unitId": "u",
+            "sourceChecksum": "a" * 64,
+        }
+        other = {**hit, "sourceId": "other"}
+        first = ToolReturnPart("document_search", {"hits": [hit]}, "left")
+        second = ToolReturnPart(
+            "document_search", {"hits": [hit, other]}, "right"
+        )
+        grouped = project_evidence([ModelRequest(parts=[first, second])])
+        payload = str(grouped[0].parts[1])
+        self.assertEqual(payload.count("x" * 1500), 1)
+        self.assertIn("left", payload)
+        self.assertIn("other", payload)
+        self.assertEqual(str(second).count("x" * 1500), 2)
+
+    def test_project_format_rejects_unbounded_or_executable_schemas(
+        self,
+    ) -> None:
+        from galadril_scribe.project_output import project_output
+
+        self.assertIsNone(project_output("Markdown and JSON"))
+        for raw in (
+            "{}",
+            '{"bad":"$ref"}',
+            '{"$ref":"string"}',
+            '{"key":["string","string"]}',
+            '{"key":42}',
+            '{"a":[[[[["string"]]]]]}',
+        ):
+            with self.assertRaises(ValueError):
+                project_output("application/json\n" + raw)
+
+    def test_native_shape_limits_and_choices(self) -> None:
+        from galadril_scribe.project_output import project_output
+
+        result = project_output(
+            'application/json\n{"type":"enum:one|two","items":["date",1,5]}'
+        )
+        assert result is not None
+        codes = project_output('application/json\n{"evidence":"code:MD"}')
+        assert codes is not None
+        self.assertIn("^[MD][0-9]{2,3}$", str(codes.json_schema))
+        with self.assertRaises(ValueError):
+            project_output('application/json\n{"evidence":"code:.*"}')
+        self.assertIn("minItems", str(result.json_schema))
+        self.assertIn("maxItems", str(result.json_schema))
+        self.assertIn("enum", str(result.json_schema))
+        for bad in (
+            '["string",3,2]',
+            '["string",0,10000]',
+            '"enum:a|a"',
+            '"enum:one|!"',
+        ):
+            with self.assertRaises(ValueError):
+                project_output('application/json\n{"type":' + bad + "}")
+
+    def test_exact_repetition_only(self) -> None:
+        self.assertEqual(
+            unique_blocks(("safety", "skill", "safety", "Skill")),
+            ("safety", "skill", "Skill"),
+        )
+        part = ToolReturnPart(
+            "document_search",
+            {"hits": [{"text": "a" * 1500, "sourceId": "s"}]},
+            "first",
+        )
+        other = ToolReturnPart("document_search", part.content, "next")
+        third = ToolReturnPart(
+            "document_search",
+            {"hits": [{"text": "a" * 1500, "sourceId": "different"}]},
+            "different",
+        )
+        messages = [
+            ModelRequest(parts=[part]),
+            ModelRequest(parts=[other, third]),
+        ]
+        projection = project_evidence(messages)
+        self.assertEqual(projection[0], messages[0])
+        self.assertLess(len(str(projection[1].parts[0])), 500)
+        self.assertIn("first", str(projection[1].parts[0]))
+        self.assertEqual(projection[1].parts[1], third)
+        self.assertEqual(other.content, part.content)
+        self.assertEqual(project_evidence([messages[1]]), [messages[1]])
+
+
+if __name__ == "__main__":
+    unittest.main()

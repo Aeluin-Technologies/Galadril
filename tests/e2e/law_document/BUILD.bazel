@@ -1,6 +1,6 @@
 # gazelle:ignore
 
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 
 rust_binary(
@@ -19,23 +19,42 @@ rust_binary(
     ],
 )
 
+_ASSETS = [
+    ":compile_letter",
+    "//build/document_compiler:marker",
+    "//build/document_compiler:runtime_files",
+    "//services/document-compiler:isolated_worker",
+    "//services/document-compiler:worker_logic_bundle",
+]
+
+genrule(
+    name = "native_paths",
+    testonly = True,
+    srcs = _ASSETS,
+    outs = ["compiler_paths.txt"],
+    cmd = "echo $(rootpath :compile_letter) $(rootpath //services/document-compiler:isolated_worker) $(rootpath //services/document-compiler:worker_logic_bundle) $(rootpath //build/document_compiler:marker) > $@",
+)
+
+py_library(
+    name = "native_pleading",
+    testonly = True,
+    srcs = ["pdf_test.py", "render_exchange.py"],
+    data = _ASSETS + [":native_paths"],
+    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+    visibility = ["//tests/e2e:__pkg__"],
+)
+
 py_test(
     name = "pdf_test",
     size = "large",
-    srcs = ["pdf_test.py"],
+    srcs = ["pdf_test.py", "render_exchange.py"],
     args = [
         "$(rootpath :compile_letter)",
         "$(rootpath //services/document-compiler:isolated_worker)",
         "$(rootpath //services/document-compiler:worker_logic_bundle)",
         "$(rootpath //build/document_compiler:marker)",
     ],
-    data = [
-        ":compile_letter",
-        "//build/document_compiler:marker",
-        "//build/document_compiler:runtime_files",
-        "//services/document-compiler:isolated_worker",
-        "//services/document-compiler:worker_logic_bundle",
-    ],
+    data = _ASSETS + [":native_paths"],
     exec_properties = {
         "test.EstimatedCPU": "2",
         "test.EstimatedMemory": "3GB",
@@ -43,5 +62,30 @@ py_test(
         "test.workload-isolation-type": "firecracker",
     },
     legacy_create_init = False,
-    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2"],
+    deps = ["//plugins:galadril_plugins", "@pip//pypdfium2", "@pip//pillow", "@pip//pydantic"],
+)
+
+py_test(
+    name = "dedicated_render_test",
+    size = "large",
+    srcs = ["dedicated_render_test.py"],
+    data = glob(["render-input.json"], allow_empty = True),
+    env = {"GALADRIL_TEST_SIGNER": "valdorne"},
+    exec_properties = {
+        "test.EstimatedCPU": "2",
+        "test.EstimatedMemory": "3GB",
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    legacy_create_init = False,
+    tags = ["manual", "no-cache"],
+    deps = [":native_pleading"],
+)
+
+py_test(
+    name = "render_exchange_test",
+    size = "small",
+    srcs = ["render_exchange_test.py", "render_exchange.py"],
+    legacy_create_init = False,
+    deps = ["@pip//pydantic"],
 )

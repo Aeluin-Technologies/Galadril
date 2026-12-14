@@ -145,8 +145,10 @@
       "purposes": null
     },
     "communication.mail": {
-      "classification": "Internal",
-      "compartments": [],
+      "classification": "Confidential",
+      "compartments": [
+        "Mailbox"
+      ],
       "destinations": null,
       "purposes": null
     },

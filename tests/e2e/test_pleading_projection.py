@@ -1,0 +1,399 @@
+"""Exercise GOL to native PDF with disposable data and no model or scoring inputs."""
+
+import asyncio
+import hashlib
+import json
+import os
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from time import perf_counter
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from assertions import eventually, require_json_object, require_mapping
+from authentication import login_user
+from business_library import Library, require_rejection
+from business_persistence import OpenCase, Saved, Writer, open_case, persist
+from business_submission import Owner, close_trial, model_output
+from clients import UPLOADER_ID, GraphQLOperationError, gateway_tls_context
+from evidence_budget import EvidenceBudget
+from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+    Inquiry,
+)
+from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+    WorkingRecord,
+    record_inquiry,
+)
+from galadril_plugins.recours_contentieux_administratif.pleadings import (
+    prepare_pleading,
+)
+from gateway_scenario import GatewayScenario, gateway_scenario
+from gateway_scenario import require_nonempty_string_field as string
+from official_applications import ApplicationSession, install, official_catalog
+from pengolo import GenerationFailure, completed_pengolo_generation
+from pengolo_library import execute_pengolo_object_mutation, upload_pengolo_file
+
+from tests.e2e.law_document.pdf_test import compile_pleading
+
+
+async def _sources(session: GatewayScenario) -> Library:
+    """Create distinct authorized originals for the two citation namespaces."""
+    project = await execute_pengolo_object_mutation(
+        session.gateway,
+        "savePengoloProject",
+        {
+            "name": "Projet témoin",
+            "icon": "folder",
+            "color": "#d97706",
+            "shared": False,
+            "roles": [],
+            "contextMode": "project",
+        },
+    )
+    scope = string(project, "id")
+
+    async def put(name: str, content: bytes) -> str:
+        record = await upload_pengolo_file(
+            session.gateway,
+            content=content,
+            name=name,
+            mime="text/plain",
+            project=scope,
+        )
+        assert record.get("projectId") == scope
+        return string(record, "id")
+
+    decision = b"Decision de test du 4 mars 2026"
+    digest = hashlib.sha256(decision).hexdigest()
+    exhibit = await put("acte.txt", decision)
+    message = await put("temoin.txt", b"Reception du refus le 5 mars 2026")
+    budget = EvidenceBudget()
+    (key,) = budget.admit((hashlib.sha256(b"<fixture@case.test>").hexdigest(),))
+    return Library(
+        scope,
+        {digest: exhibit},
+        {message: key},
+        budget,
+        {},
+        (exhibit,),
+        (digest,),
+        0,
+    )
+
+
+async def _instruct(
+    app: ApplicationSession, library: Library, opened: OpenCase
+) -> WorkingRecord:
+    """Bind the independent control to a synthetic dated source and opposing records."""
+    inquiry = Inquiry.model_validate(
+        {
+            "issues": [
+                {
+                    "topic": topic,
+                    "rule": "Règle de contrôle fictive",
+                    "conditions": "Date et contenu de la notification",
+                    "on": date(2026, 3, 5),
+                    "support": ["M01"],
+                    "against": ["D01"],
+                    "objection": "Motivation du refus",
+                    "gap": "Pièce complémentaire à rechercher"
+                    if topic == "power"
+                    else "",
+                    "authorities": ["LEGIARTI000000000123"],
+                }
+                for topic in (
+                    "venue",
+                    "admissibility",
+                    "power",
+                    "procedure",
+                    "merits",
+                    "relief",
+                )
+            ],
+            "versions": [
+                {
+                    "identifier": "LEGIARTI000000000123",
+                    "label": "Article 1 du règlement fictif",
+                    "start": date(2026, 1, 1),
+                    "end": None,
+                }
+            ],
+        }
+    )
+    prepared = await record_inquiry(
+        Writer(app, []),
+        case=opened.case,
+        proceeding=opened.proceeding,
+        claimant=opened.claimant,
+        aliases=library.aliases(),
+        inquiry=inquiry,
+        observed={"D01", "M01"},
+        consulted={inquiry.versions[0].fingerprint(): "b" * 64},
+        day=date(2026, 3, 6),
+    )
+    await prepared.recheck(app.store)
+    return prepared
+
+
+async def _recall(app: ApplicationSession, saved: Saved) -> None:
+    """Exercise Gateway field consent and revocation without a live provider."""
+    session = app.scenario
+    root = saved.case
+    view = await app.store.context(root.instance_id)
+    grants = tuple(app.grant(row, "readers") for row in view.instances)
+    consent = {
+        "selectedFields": ["title"],
+        "expectedRevision": root.revision,
+        "expectedDigest": root.definition.sha256,
+        "consent": True,
+    }
+    binding = {
+        "capabilityId": app.app.capability,
+        "version": app.app.version,
+        "revision": app.installation,
+        "workspaceId": app.selector,
+        "instanceId": root.instance_id,
+        "facts": consent,
+    }
+
+    async def send() -> dict[str, object]:
+        return await execute_pengolo_object_mutation(
+            session.gateway,
+            "sendPengolo",
+            {
+                "prompt": json.dumps(
+                    dict(
+                        entity_id="unused",
+                        causal_entity_id="unused",
+                        question="Relire le champ autorisé",
+                        fact_receipt=True,
+                    )
+                ),
+                "modelAlias": "fixture",
+                "temporary": True,
+                "pluginContext": binding,
+                "idempotencyKey": str(uuid4()),
+            },
+        )
+
+    await session.spicedb.touch(*grants)
+    try:
+        started = perf_counter()
+        await app.store.model_context(root.instance_id)
+        print(
+            f"E2E stage: authorized model projection nodes={len(view.instances)} ms={round((perf_counter() - started) * 1000)}",
+            flush=True,
+        )
+        sent = await send()
+        identifier = string(
+            require_mapping(sent.get("generation"), "generation"), "id"
+        )
+
+        # Every temporary read rebuilds the authorized neighborhood. Avoid
+        # competing with Scribe for the same checks during field delivery.
+        delay = 2
+
+        async def response() -> dict[str, object]:
+            nonlocal delay
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 12)
+            return await completed_pengolo_generation(
+                session.gateway, identifier, temporary=True
+            )
+
+        page = await eventually(
+            response,
+            timeout_seconds=210,
+            description="Temporary field projection",
+            abort_on=(GenerationFailure, GraphQLOperationError),
+        )
+        message = require_mapping(page.get("message"), "assistant")
+        payload = string(message, "text")
+        expected = json.dumps(
+            {
+                "revision": root.revision,
+                "sha256": root.definition.sha256,
+                "fields": {"title": root.body.fields["title"]},
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        assert require_json_object(payload, "field receipt") == {
+            "facts": hashlib.sha256(expected.encode()).hexdigest()
+        }
+        print(
+            f"E2E stage: selected field delivered ms={round((perf_counter() - started) * 1000)}",
+            flush=True,
+        )
+    finally:
+        for grant in grants:
+            await session.spicedb.delete(grant)
+    with pytest.raises(GraphQLOperationError) as revoked:
+        await send()
+    require_rejection(revoked.value, "sendPengolo")
+    assert await app.store.get(root.instance_id) == root
+    print("E2E stage: model transfer revoked", flush=True)
+
+
+async def _exercise() -> None:
+    async with (
+        gateway_scenario(
+            models=True,
+            synthetic_legal=True,
+            scribe_plugins=(
+                "utils",
+                "law",
+                "recours_contentieux_administratif",
+            ),
+            approved_catalog=official_catalog(),
+        ) as session,
+        httpx.AsyncClient(
+            verify=gateway_tls_context(), timeout=60, trust_env=False
+        ) as http,
+    ):
+        workspace = str(uuid4())
+        base = await install(
+            "law", "law.algorithm.open_case", session, http, workspace
+        )
+        specialist = await install(
+            "recours_contentieux_administratif",
+            "recours_contentieux_administratif.algorithm.propose_evidence",
+            session,
+            http,
+            workspace,
+            foundation=base,
+        )
+        library = await _sources(session)
+        scope = str(UUID(library.project))
+        app = replace(
+            specialist,
+            project=True,
+            workspace=scope,
+            store=specialist.app.client(
+                http,
+                session.uploader_token,
+                specialist.installation,
+                scope,
+                workspace_kind="project",
+            ),
+        )
+        print("E2E stage: authorized sources ready", flush=True)
+        owner_data = Owner(
+            claimant="Association témoin",
+            respondent="Commune fictive",
+            court="Tribunal administratif de test",
+            court_address="1 rue du Test",
+            seat="2 rue du Test",
+            claimant_representative="sa présidente",
+            respondent_representative="son maire",
+        )
+        opened = await open_case(
+            app,
+            owner_data,
+            "Recours en annulation",
+            claimant_kind="legal_person",
+            respondent_kind="legal_person",
+        )
+        prepared = await _instruct(app, library, opened)
+        print("E2E stage: independent propositions persisted", flush=True)
+        proposal = json.dumps(
+            {
+                "captions": [
+                    {"source": "D01", "title": "Refus du 4 mars 2026"}
+                ],
+                "contested": "du refus fictif du 4 mars 2026",
+                "decision_date": "2026-03-04",
+                "events": [
+                    {
+                        "date": "2026-03-05",
+                        "statement": "L’association reçoit le refus.",
+                        "sources": ["D01", "M01"],
+                    }
+                ],
+                "admissibility": "La réception du refus est documentée [[LEGIARTI000000000123]].",
+                "external": [],
+                "ancillary": "",
+                "grounds": [
+                    {
+                        "status": "weak",
+                        "argument": "Motivation à vérifier.",
+                        "objection": "Dossier fictif incomplet.",
+                        "sources": ["M01"],
+                    }
+                ],
+                "internal": [
+                    {
+                        "heading": "Sur le motif retenu",
+                        "body": "Document de contrôle interne. La pièce produite sert uniquement à contrôler la chaîne de génération [[LEGIARTI000000000123]].",
+                    }
+                ],
+                "relief": [
+                    "d’annuler le refus fictif",
+                    "de rejeter le surplus",
+                ],
+            }
+        )
+        draft = model_output(
+            proposal,
+            tuple(library.mail.values()),
+            library.selected_documents,
+            owner=owner_data,
+            labels=prepared.labels,
+            titles={library.selected_documents[0]: "scan_09"},
+        )
+        close_trial(library.budget, draft, documents=library.selected_documents)
+        saved = await persist(
+            app,
+            draft,
+            library,
+            date(2026, 3, 6),
+            opened=opened,
+            research=prepared,
+        )
+        print("E2E stage: persisted independent control", flush=True)
+        owner = await login_user(UPLOADER_ID)
+        async with httpx.AsyncClient(
+            verify=gateway_tls_context(), timeout=60, trust_env=False
+        ) as fresh:
+            reopened = app.app.client(
+                fresh, owner, app.installation, scope, workspace_kind="project"
+            )
+            projection = await prepare_pleading(reopened, saved.selection)
+            assert "son maire" in projection.variables["opponents"]
+            assert "sa présidente" in projection.variables["quality"]
+            assert projection.variables["facts"].startswith(
+                "1|Le 5 mars 2026, l’association"
+            )
+            assert projection.variables["body"] == draft.discussion
+            assert draft.exhibits[0].title == "Refus du 4 mars 2026"
+            assert draft.exhibits[0].title in projection.variables["exhibits"]
+            assert (
+                projection.variables["address_intro"]
+                == "dont le siège est situé"
+            )
+            assert "scan_09" not in projection.variables["exhibits"]
+            assert projection.variables["relief"] == draft.relief
+        await _recall(app, saved)
+        output = Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "control"
+        output.mkdir(mode=0o700)
+        await asyncio.to_thread(
+            compile_pleading, dict(projection.variables), output
+        )
+        assert (output / "requete.pdf").is_file()
+        assert len(list(output.glob("page-*.png"))) >= 2
+        assert not (output / "journey.json").exists()
+
+
+def test_independent_project_projection() -> None:
+    """A fixed test proposal checks persistence and rendering, never live authorship."""
+    asyncio.run(_exercise())
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        pytest.main(
+            [__file__, "--import-mode=importlib", "--capture=no", "--tb=short"]
+        )
+    )

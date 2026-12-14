@@ -91,6 +91,7 @@ impl std::fmt::Display for ProfileChange {
 }
 
 pub struct DocumentRetrieval {
+    lexical_only: bool,
     /// Index owned by this service and borrowed for scheduling and retrieval.
     pub index: Box<dyn DocumentIndex>,
     pub(super) agent: Arc<dyn ConversationAgent>,
@@ -131,9 +132,9 @@ struct PreparedEvidence {
     mode: EvidenceMode,
 }
 
-/// Private projections are lexical evidence and cannot carry raw image inputs.
+/// Private projections and lexical-only deployments never enrich raw inputs.
 enum EvidenceMode {
-    Private,
+    Lexical,
     Standard { image: Option<String> },
 }
 
@@ -653,7 +654,21 @@ impl DocumentRetrieval {
             objects,
             authorization,
             profiles,
+            lexical_only: false,
         }
+    }
+
+    /// Restrict this deployment to lexical parsing and retrieval. A planned
+    /// absence of enrichment must never trigger background retry jobs.
+    #[must_use]
+    pub fn with_lexical_only(mut self, enabled: bool) -> Self {
+        self.lexical_only = enabled;
+        self
+    }
+
+    /// Whether a field transfer must avoid constructing a graph ranker.
+    pub(crate) fn lexical_only(&self) -> bool {
+        self.lexical_only
     }
 
     /// Retrieves and ranks evidence within the caller's validated document
@@ -675,6 +690,14 @@ impl DocumentRetrieval {
         input: &SearchInput,
         context: &QueryContext,
     ) -> Result<SearchPage> {
+        let mut lexical;
+        let input = if self.lexical_only {
+            lexical = input.clone();
+            lexical.restrict_to_lexical();
+            &lexical
+        } else {
+            input
+        };
         let parameters = input.parameters();
         let mut warnings = Vec::new();
         let embedding = if parameters.mode == SearchMode::Lexical {
@@ -1032,7 +1055,8 @@ impl DocumentRetrieval {
             None => false,
             Some(_) => anyhow::bail!("Invalid source privacy flag"),
         };
-        let needs_image = !private && mime.starts_with("image/");
+        let needs_image =
+            !self.lexical_only && !private && mime.starts_with("image/");
 
         // The adapter stamps private legacy files before the claim. Private
         // evidence is regenerated from the projection even on a retry.
@@ -1046,7 +1070,11 @@ impl DocumentRetrieval {
             return Ok(PreparedEvidence {
                 units,
                 warnings: Vec::new(),
-                mode: EvidenceMode::Standard { image },
+                mode: if self.lexical_only {
+                    EvidenceMode::Lexical
+                } else {
+                    EvidenceMode::Standard { image }
+                },
             });
         }
 
@@ -1056,8 +1084,8 @@ impl DocumentRetrieval {
         let (content, digest) = self.source_content(job).await?;
         let encoded =
             base64::engine::general_purpose::STANDARD.encode(content);
-        let mode = if private {
-            EvidenceMode::Private
+        let mode = if private || self.lexical_only {
+            EvidenceMode::Lexical
         } else {
             EvidenceMode::Standard {
                 image: needs_image.then(|| encoded.clone()),
@@ -1157,6 +1185,11 @@ impl DocumentRetrieval {
         resumed: Option<Vec<Unit>>,
     ) -> Result<()> {
         self.authorize_index(tenant, job).await?;
+        if self.lexical_only &&
+            (!job.profiles.is_empty() || !job.completed.is_empty())
+        {
+            return Err(anyhow::Error::msg(ProfileChange));
+        }
         let PreparedEvidence {
             units: mut indexed_units,
             mut warnings,
@@ -1299,23 +1332,29 @@ impl DocumentRetrieval {
 
     /// Polls each tenant's eligible sources in bounded slots and renews the
     /// active leases. A failed operation is recorded against its own lease.
+    /// Returns true if any slot succeeded so the host can immediately poll
+    /// another fair round. Empty or entirely failed rounds require backoff.
     ///
     /// # Errors
     ///
     /// Returns an error if tenant discovery, claiming a source, or persisting
     /// its failure fails. Claimed work handles its own outcome before the
     /// sibling slots' errors are returned.
-    pub async fn tick(&self) -> Result<()> {
+    pub async fn tick(&self) -> Result<bool> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         use crate::application::usecases::document_scheduling::{
             BATCH_SIZE, run,
         };
 
+        let progressed = AtomicBool::new(false);
         let mut first_failure = None;
         for tenant in self.index.tenants_with_work().await? {
             let tenant = tenant.as_str();
 
             // Claim within each bounded slot so a failed claim cannot strand
             // a lease already acquired by another slot.
+            let progressed = &progressed;
             let operations = (0..BATCH_SIZE).map(|_| async move {
                 let Some(mut job) = self.index.claim(tenant).await? else {
                     return Ok(());
@@ -1330,7 +1369,9 @@ impl DocumentRetrieval {
                     indexing,
                 )
                 .await;
-                if !matches!(result, Ok(Ok(()))) {
+                if matches!(result, Ok(Ok(()))) {
+                    progressed.store(true, Ordering::Relaxed);
+                } else {
                     tracing::warn!(
                         event.name = "document.index.interrupted",
                         timeout = result.is_err()
@@ -1353,7 +1394,7 @@ impl DocumentRetrieval {
         }
         match first_failure {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Ok(progressed.into_inner()),
         }
     }
 }

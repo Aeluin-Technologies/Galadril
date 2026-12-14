@@ -6,7 +6,7 @@ the modules in dependency order.
 
 | Module | Version | Scope |
 | --- | --- | --- |
-| [law.socle](socle.gol) | 0.6.0 | Legal orders, matters, proceedings, parties, decisions, legal sources and operational records |
+| [law.socle](socle.gol) | 0.7.0 | Legal orders, matters, proceedings, parties, decisions, legal sources and operational records |
 | [law.ecritures](ecritures.gol) | 0.6.0 | Filings, revisions, claims and authors |
 | [law.moyens](moyens.gol) | 0.5.0 | Arguments and their supporting authorities |
 | [law.preuves](preuves.gol) | 0.5.0 | Allegations, assessments, documentary exhibits and judicial findings |
@@ -33,6 +33,19 @@ imports only the shared foundations. Its holding references the decision,
 citation and legal order and separates the ratio from optional dicta.
 A civil-law consumer can instead cite a versioned provision in its analysis.
 Neither consumer needs a particular national procedure or the mail plugin.
+
+## Party identity and participation
+
+Version 0.7.0 adds the optional restricted field `Party.party_kind`. Use
+`natural_person` for an individual and `legal_person` for an organization
+with legal personality. Use `other` for another known category. Leave
+unclassified parties unset when migrating a 0.6.0 graph. Never derive the
+kind from a name, an address or the presence of a representative. Republish
+the dependent imports and migrate linked records together under fresh pins.
+
+Representation belongs to each appearance. An explicit `self_represented`
+participation has no representative. A missing mode makes no assertion.
+Keep private residential addresses in the signer's vault.
 
 ## Versions and migration
 

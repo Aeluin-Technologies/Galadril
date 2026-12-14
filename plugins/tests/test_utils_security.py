@@ -28,6 +28,45 @@ def _entries_at(
 
 
 class ConnectionSecurity(unittest.TestCase):
+    def test_search_includes_recipients_and_filenames_within_grant(
+        self,
+    ) -> None:
+        from email.message import EmailMessage
+
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        envelope = EmailMessage()
+        envelope["From"] = "sender@example.org"
+        envelope["To"] = "operations@example.org"
+        envelope["Cc"] = "supervision@example.org"
+        envelope.set_content("See file")
+        envelope.add_attachment(
+            b"confidential-byte-string",
+            maintype="application",
+            subtype="octet-stream",
+            filename="stocktake.csv",
+        )
+        self.store.record_message(
+            self.owner,
+            self.account_id,
+            "Sent",
+            1,
+            1,
+            parse_message(envelope.as_bytes()),
+        )
+        for word in ("operations", "supervision", "stocktake"):
+            matches = self.store.messages(
+                self.owner, self.account_id, query=word
+            )
+            self.assertEqual(len(matches), 1)
+            with self.assertRaises(MailError):
+                self.store.messages(self.editor, self.account_id, query=word)
+        self.assertFalse(
+            self.store.messages(
+                self.owner, self.account_id, query="confidential"
+            )
+        )
+
     def test_malformed_persisted_grants_fail_closed(self) -> None:
         identifier = self.account_id
         self.store.grant(self.owner, identifier, self.editor.user, ("edit",))

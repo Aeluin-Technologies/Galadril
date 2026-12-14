@@ -1,5 +1,6 @@
 """Read bounded, authorized evidence from the public GOL SDK."""
 
+from collections.abc import Awaitable
 from typing import Protocol
 
 from galadril_plugin_sdk.instances import (
@@ -15,9 +16,11 @@ from galadril_plugins.recours_contentieux_administratif.litigation.correspondenc
 class PleadingRecords(Protocol):
     """The owner session supplies exact entity lookups and authorized relations."""
 
-    async def get(self, instance_id: str) -> Instance: ...
+    def get(self, instance_id: str) -> Awaitable[Instance]: ...
 
-    async def search(self, query: InstanceSearch) -> tuple[Instance, ...]: ...
+    def search(
+        self, query: InstanceSearch
+    ) -> Awaitable[tuple[Instance, ...]]: ...
 
 
 def one[T](items: tuple[T, ...]) -> T:
@@ -43,7 +46,7 @@ def text(row: Instance, key: str, *, optional: bool = False) -> str:
         or len(value.encode()) > 32768
     ):
         raise ValueError("Invalid pleading field")
-    clean = value.replace("\n", "") if key == "body" else value
+    clean = value.replace("\n", "") if key in {"body", "relief"} else value
     if not clean.replace("\u00a0", " ").replace("\u202f", " ").isprintable():
         raise ValueError("Invalid control in pleading")
     return value
@@ -67,7 +70,7 @@ class Evidence:
         if (
             row.state != "active"
             or pin.ontology_id != "law.socle"
-            or pin.module_version != "0.6.0"
+            or pin.module_version != "0.7.0"
             or pin.symbol != symbol
             or pin.kind != ("relation" if relation else "entity")
             or self._selected.setdefault(row.instance_id, row) != row

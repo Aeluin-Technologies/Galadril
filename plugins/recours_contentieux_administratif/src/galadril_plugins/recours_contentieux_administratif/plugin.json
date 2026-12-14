@@ -810,7 +810,7 @@
           "kind": "page",
           "title": "Parties",
           "route": "/extensions/recours_contentieux_administratif/parties",
-          "description": "Utilisez des pseudonymes. Réservez les coordonnées privées au coffre.",
+          "description": "Précisez la nature de la partie, personne physique ou morale. Utilisez des pseudonymes et conservez les coordonnées privées dans le coffre.",
           "icon": "document"
         },
         {
@@ -818,7 +818,7 @@
           "kind": "page",
           "title": "Qualités et représentation",
           "route": "/extensions/recours_contentieux_administratif/comparutions",
-          "description": "Associez la partie et sa qualité à une instance précise.",
+          "description": "Précisez qui agit dans cette instance. Reliez l’avocat, le mandataire ou le représentant légal à la partie. Ne présumez pas une comparution sans avocat.",
           "icon": "document"
         },
         {
@@ -1017,7 +1017,7 @@
   "ontology_dependencies": {
     "law.socle": {
       "plugin_id": "law",
-      "version": "0.6.0"
+      "version": "0.7.0"
     }
   }
 }

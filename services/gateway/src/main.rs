@@ -701,7 +701,8 @@ async fn build_services(
             Arc::clone(&s3) as _,
             Arc::clone(&authorization),
             Arc::clone(&profiles),
-        ),
+        )
+        .with_lexical_only(config.scribe.lexical_only),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
     let pengolo = crate::application::usecases::pengolo::PengoloService::new(
@@ -835,18 +836,18 @@ impl Maintenance {
         };
         let indexing = async {
             if let Some(indexing) = indexing {
-                let mut interval =
-                    tokio::time::interval(Duration::from_secs(5));
-                interval.set_missed_tick_behavior(
-                    tokio::time::MissedTickBehavior::Skip,
-                );
                 loop {
-                    interval.tick().await;
-                    if indexing.tick().await.is_err() {
-                        tracing::warn!(
+                    match indexing.tick().await {
+                        Ok(true) => {
+                            tokio::task::yield_now().await;
+                            continue;
+                        },
+                        Ok(false) => {},
+                        Err(_) => tracing::warn!(
                             event.name = "document.index.worker_deferred"
-                        );
+                        ),
                     }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
             }
         };
@@ -901,6 +902,7 @@ mod startup_tests {
             },
             s3: None,
             scribe: ScribeRuntimeConfig {
+                lexical_only: false,
                 enabled: false,
                 endpoint: String::new(),
             },

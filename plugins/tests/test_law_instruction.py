@@ -28,6 +28,163 @@ from pydantic import JsonValue, ValidationError
 
 
 class InstructionTest(unittest.TestCase):
+    def test_invalid_analysis_reports_only_controlled_paths(self) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "issues.topic:literal_error"
+        ) as raised:
+            Inquiry.parse_response(
+                '{"issues":[{"topic":"private-secret"}],"versions":[]}'
+            )
+        self.assertNotIn("private-secret", str(raised.exception))
+
+    def test_inquiry_requires_delivery_contradictions_and_dated_authorities(
+        self,
+    ) -> None:
+        import json
+
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+
+        authority = {
+            "identifier": "LEGIARTI000000000123",
+            "label": "Article 12",
+            "start": "2022-01-01",
+            "end": "2028-01-01",
+        }
+        from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+            OfficialVersion,
+        )
+
+        exact = OfficialVersion.model_validate(authority)
+        for subject in ("retrait de bourse", "mutation individuelle"):
+            issue = {
+                "topic": "admissibility",
+                "rule": subject,
+                "conditions": "Portée de la demande",
+                "on": "2024-01-01",
+                "support": ["D01"],
+                "against": ["M01"],
+                "objection": "Contestation sérieuse",
+                "gap": "Date de réception",
+                "authorities": [authority["identifier"]],
+            }
+            data = {
+                "issues": [
+                    issue,
+                    {**issue, "topic": "venue"},
+                    {**issue, "topic": "power"},
+                    {**issue, "topic": "merits"},
+                ],
+                "versions": [authority],
+            }
+            plan = Inquiry.model_validate_json(json.dumps(data))
+            draft = plan.model_copy(update={"versions": []})
+            self.assertEqual(draft.bind_consultations([exact]), plan)
+            missing = draft.bind_consultations([])
+            self.assertFalse(missing.versions)
+            self.assertFalse(missing.issues[0].authorities)
+            self.assertTrue(missing.issues[0].gap)
+            hashes = {plan.versions[0].fingerprint(): "a" * 64}
+            plan.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            mixed = draft.issues[0].model_copy(
+                update={"support": ["D01", "D01", "M01"]}
+            )
+            canonical = draft.model_copy(
+                update={"issues": [mixed, *draft.issues[1:]]}
+            ).bind_consultations([exact])
+            canonical.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            partial = canonical.defer_unseen({"D01"})
+            self.assertEqual(partial.evidence(), {"D01"})
+            self.assertIn("M01", partial.issues[0].gap)
+            partial.validate_record({"D01"}, hashes, date(2024, 2, 1))
+            self.assertEqual(canonical.issues[0].both, ["M01"])
+            self.assertEqual(canonical.issues[0].support, ["D01"])
+            self.assertFalse(canonical.issues[0].against)
+            with self.assertRaisesRegex(ValueError, "evidence_not_delivered"):
+                canonical.validate_record({"D01"}, hashes, date(2024, 2, 1))
+            invalid_cases: tuple[tuple[dict[str, JsonValue], str], ...] = (
+                ({"support": ["D02"]}, "evidence_not_delivered"),
+                ({"on": "2026-03-01"}, "future_assessment"),
+                ({"support": ["M01"]}, "duplicate_evidence"),
+                ({"authorities": ["private-secret"]}, "unknown_version"),
+                ({"gap": "", "authorities": []}, "unmarked_gap"),
+                ({"on": "2020-03-01"}, "inapplicable_version"),
+            )
+            for invalid, reason in invalid_cases:
+                changed = Inquiry.model_validate_json(
+                    json.dumps(
+                        {
+                            **data,
+                            "issues": [
+                                {**issue, **invalid},
+                                {**issue, "topic": "venue"},
+                                {**issue, "topic": "power"},
+                                {**issue, "topic": "merits"},
+                            ],
+                        }
+                    )
+                )
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    changed.validate_record(
+                        {"D01", "M01"}, hashes, date(2024, 2, 1)
+                    )
+            for delivered, consulted, day in (
+                ({"D01"}, hashes, date(2024, 2, 1)),
+                ({"D01", "M01"}, {}, date(2024, 2, 1)),
+                ({"D01", "M01"}, hashes, date(2023, 1, 1)),
+            ):
+                with self.assertRaises(ValueError):
+                    plan.validate_record(delivered, consulted, day)
+            with self.assertRaises(ValueError):
+                Inquiry.model_validate_json(
+                    json.dumps({**data, "issues": [issue]})
+                ).validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+
+    def test_official_version_receipt_excludes_search_results_and_wrong_ids(
+        self,
+    ) -> None:
+        import hashlib
+        import json
+
+        from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+            official_version,
+        )
+
+        key = "LEGIARTI000000000123"
+        article: dict[str, JsonValue] = {
+            "id": key,
+            "num": "R101",
+            "dateDebut": "2021-01-01",
+            "dateFin": "2023-01-01",
+            "texte": "Règle applicable aux aides.",
+        }
+        data: dict[str, JsonValue] = {"article": article}
+        raw: dict[str, JsonValue] = {
+            "provider": "legifrance",
+            "operation": "consult",
+            "id": key,
+            "data": data,
+            "sha256": hashlib.sha256(
+                json.dumps(data, sort_keys=True, ensure_ascii=False).encode()
+            ).hexdigest(),
+        }
+        receipt = official_version(raw)
+        self.assertIsNotNone(receipt)
+        if receipt is not None:
+            self.assertTrue(receipt.applies(date(2022, 1, 1)))
+            self.assertFalse(receipt.applies(date(2023, 1, 1)))
+        for patch in (
+            {"operation": "search"},
+            {"id": "LEGIARTI000000000456"},
+            {"sha256": "0" * 64},
+        ):
+            self.assertIsNone(official_version({**raw, **patch}))
+
     def test_decomposition_preserves_original_passages_and_valid_dependencies(
         self,
     ) -> None:
@@ -208,6 +365,29 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(r"\DeclarerPiece", brief)
         with self.assertRaisesRegex(ValueError, "Unknown litigation filing"):
             render_filing(dossier, "filing-in-another-dossier")
+
+    def test_party_kind_controls_the_public_address(self) -> None:
+        for kind, prefix in (
+            ("natural_person", "demeurant"),
+            ("legal_person", "dont le siège est situé"),
+        ):
+            dossier = Dossier.model_validate(
+                _dossier(
+                    parties=[
+                        {
+                            "id": "administration",
+                            "name": "Exemple",
+                            "party_kind": kind,
+                            "public_postal_address": "1 rue du Test",
+                        },
+                        {"id": "claimant", "name": "PRIVATE_CLAIMANT"},
+                    ]
+                )
+            )
+            self.assertIn(
+                f"{prefix} 1 rue du Test", render_filing(dossier, "petition")
+            )
+            self.assertEqual(Dossier.model_validate(dossier.wire()), dossier)
 
     def test_rep_and_duplique_select_the_correct_procedure_and_signature(
         self,

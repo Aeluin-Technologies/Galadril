@@ -216,7 +216,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
     ).toEqual([]);
     const denied = await graphqlEnvelope(
       memberContext,
-      'mutation{installGolOntologyPackage(ontologyId:"law.socle",pluginId:"law",pluginVersion:"0.4.0",packageVersion:"0.6.0"){ontologyId}}',
+      'mutation{installGolOntologyPackage(ontologyId:"law.socle",pluginId:"law",pluginVersion:"0.4.0",packageVersion:"0.7.0"){ontologyId}}',
     );
     expect(denied.errors).toBeDefined();
   } finally {

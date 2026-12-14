@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import signal
 import tarfile
@@ -162,6 +164,57 @@ class PipelineFailureEvent(TypedDict):
     phase: NotRequired[VisionPhase]
     attempt: NotRequired[int]
     retry_scheduled: NotRequired[bool]
+
+
+def context_samples(logs: str) -> Iterator[str]:
+    """Expose only bounded numeric counters from the isolated Scribe fixture."""
+    fields = {
+        "scribe.context.facts": ("milliseconds", "outcome"),
+        "scribe.context.provider": ("consult", "throttled", "failed"),
+        "scribe.context.reasoning": ("tokens",),
+        "scribe.context.reservation": ("reduced",),
+        "scribe.context.budget": (
+            "instructions",
+            "skills",
+            "tools",
+            "history",
+            "evidence",
+            "media",
+            "estimate",
+            "cache_read",
+            "reserved",
+            "output",
+            "closing",
+        ),
+        "scribe.context.totals": (
+            "input",
+            "output",
+            "cache_read",
+            "milliseconds",
+        ),
+    }
+    for line in logs.splitlines()[-350:]:
+        if len(line) > 2048 or "scribe.context." not in line:
+            continue
+        try:
+            row = _JSON.validate_json(line)
+        except ValidationError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        event = row.get("event")
+        if event == "scribe.context.instruction":
+            receipt = row.get("receipt")
+            if isinstance(receipt, str) and re.fullmatch(
+                "[a-f0-9]{64}", receipt
+            ):
+                yield "instruction " + receipt
+            continue
+        if not isinstance(event, str) or event not in fields:
+            continue
+        counts = [row.get(k) for k in fields[event]]
+        if all(type(v) is int and 0 <= v <= 10**9 for v in counts):
+            yield event.rsplit(".", 1)[-1] + " " + " ".join(map(str, counts))
 
 
 def _collector_log_records(line: str) -> Iterator[dict[str, object]]:
@@ -339,9 +392,44 @@ def _add_archive_file(
     archive.addfile(metadata, io.BytesIO(content))
 
 
+def _qualification_authority(source: bytes) -> bytes:
+    """Bind the synthetic legal test to a dedicated host revision.
+
+    Clearance is necessary but insufficient. The instance's complete transfer
+    checks, manifest allowlist and explicit per-revision consent still apply.
+    Mailbox is deliberately absent. No deployed or replay configuration changes.
+    """
+    host = require_mapping(_JSON.validate_json(source), "authority")
+    sinks = require_mapping(host["sinks"], "sinks")
+    local = {
+        "kind": "External",
+        "clearance": "Restricted",
+        "compartments": ["Legal"],
+        "purposes": ["extraction"],
+    }
+    revision = hashlib.sha256(
+        source + json.dumps(local, sort_keys=True).encode()
+    ).digest()
+    return json.dumps(
+        {
+            **host,
+            "sinks": {**sinks, "llm": local},
+            "revision": {
+                "version": {
+                    "name": "galadril.gol.e2e_external",
+                    "version": "1.0.0",
+                },
+                "sha256": list(revision),
+            },
+        }
+    ).encode()
+
+
 def configuration_archive(
     *,
     streaming: bool = True,
+    qualification: bool = False,
+    synthetic_legal: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
 ) -> bytes:
@@ -383,11 +471,16 @@ def configuration_archive(
                 )
                 + relative_path,
             )
-        _add_archive_file(
-            archive,
-            runfile("tests/e2e/fixtures/gol-authorities.json"),
-            "application/gol-authorities.json",
-        )
+        authority = runfile("tests/e2e/fixtures/gol-authorities.json")
+        if qualification or synthetic_legal:
+            profile = _qualification_authority(authority.read_bytes())
+            metadata = tarfile.TarInfo("application/gol-authorities.json")
+            metadata.size = len(profile)
+            archive.addfile(metadata, io.BytesIO(profile))
+        else:
+            _add_archive_file(
+                archive, authority, "application/gol-authorities.json"
+            )
         if approved_catalog is None:
             approved_catalog = runfile(
                 "tests/e2e/fixtures/executable-capabilities.json"
@@ -398,7 +491,9 @@ def configuration_archive(
         profiles = json.dumps(
             {
                 "version": 1,
-                "tenants": [
+                "tenants": []
+                if qualification
+                else [
                     {
                         "tenant_id": "debug_tenant",
                         "profiles": [
@@ -618,6 +713,20 @@ async def _run(
     return output
 
 
+def credential_path(secret: Path) -> str:
+    """Validate a private runner-owned file without reading its contents."""
+    if not secret.is_absolute() or secret.is_symlink() or not secret.is_file():
+        raise ValueError("Missing isolated credential")
+    info = secret.stat()
+    if (
+        not 1 <= info.st_size <= 4096
+        or info.st_mode & 0o077
+        or info.st_nlink != 1
+    ):
+        raise ValueError("Invalid credential size, permissions or link count")
+    return str(secret.resolve(strict=True))
+
+
 class ComposeEnvironment:
     """Loads current-source images and owns an isolated Compose project."""
 
@@ -628,6 +737,8 @@ class ComposeEnvironment:
         "_environment",
         "_images",
         "_scribe_plugins",
+        "_qualification_key",
+        "_synthetic_legal",
     )
 
     def __init__(
@@ -635,7 +746,13 @@ class ComposeEnvironment:
         *,
         scribe_plugins: tuple[str, ...] = (),
         approved_catalog: bytes | None = None,
+        qualification_key: Path | Literal["lexical"] | None = None,
+        synthetic_legal: bool = False,
     ) -> None:
+        self._qualification_key: Path | Literal["lexical"] | None = (
+            qualification_key
+        )
+        self._synthetic_legal = synthetic_legal
         self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
@@ -684,9 +801,109 @@ class ComposeEnvironment:
             "KRATOS_CIPHER_SECRET": "01234567890123456789012345678901",
         }
 
+    def _mount_drafting(self, secret: Path) -> None:
+        """Bind only the runner secret file to Scribe and verify the privacy model."""
+        if "scribe" not in self._images:
+            raise ValueError("Missing isolated Scribe credential")
+        architecture = os.environ.get(
+            "GALADRIL_RESEARCH_ARCHITECTURE", "single"
+        )
+        if architecture not in ("adaptive", "single"):
+            raise ValueError("Invalid delegation policy")
+        self._environment["E2E_WORKFLOW_DELEGATION"] = (
+            "true" if architecture == "adaptive" else "false"
+        )
+        model = os.environ["GALADRIL_DRAFT_MODEL"]
+        if not re.fullmatch(r"gpt-[a-z0-9.-]{1,60}", model):
+            raise ValueError("Invalid OpenAI model")
+        self._environment["E2E_OPENAI_KEY_FILE"] = credential_path(secret)
+        self._environment["E2E_DRAFT_MODELS"] = json.dumps(
+            {
+                "openai": {
+                    "provider": "openai",
+                    "model": model,
+                    "reasoning_efforts": ["medium", "low"],
+                    "reserve_structured_output": True,
+                    "structured_window": {"context": 400000, "output": 128000}
+                    if model == "gpt-5.4-mini"
+                    else None,
+                    "default_reasoning_effort": "medium",
+                }
+            }
+        )
+
+    def _mount_models(self, secret: Path | Literal["lexical"]) -> None:
+        """Both modes run real local privacy preprocessing."""
+        privacy = Path(os.environ["GALADRIL_LOCAL_REDACTION"])
+        if (
+            not privacy.is_absolute()
+            or privacy.is_symlink()
+            or not privacy.is_dir()
+        ):
+            raise ValueError("Invalid local redaction directory")
+        expected = {
+            "config.json": "bcffcd343dc5efa5ef2d5a58d2b405eed108f01cc45b48d0a907b333ec41801f",
+            "gliner_config.json": "e348cb99a3fc0990a329723d46b5595e5cc9702e19cb9771bc6bab5442bd2db9",
+            "model.safetensors": "2100142f31627531497850659dcb3821c99d5e71c08a8e01a98e4b11ef32a199",
+            "spm.model": "13c8d666d62a7bc4ac8f040aab68e942c861f93303156cc28f5c7e885d86d6e3",
+            "tokenizer_config.json": "3f3978e0c036f2c2588cac34a6047cbb0af0b0dc1814254e291028529805496d",
+        }
+        if {path.name for path in privacy.iterdir()} != set(expected):
+            raise ValueError("Unexpected redaction file")
+        for name, fingerprint in expected.items():
+            path = privacy / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Invalid redaction file")
+            with path.open("rb") as source:
+                if (
+                    hashlib.file_digest(source, "sha256").hexdigest()
+                    != fingerprint
+                ):
+                    raise ValueError("Unverified redaction model")
+        self._environment["E2E_LOCAL_REDACTION"] = str(
+            privacy.resolve(strict=True)
+        )
+        self._command = (
+            *self._command,
+            "--file",
+            str(runfile("tests/e2e/environment/qualification.yaml")),
+        )
+
+        if isinstance(secret, Path):
+            self._mount_drafting(secret)
+            self._command = (
+                *self._command,
+                "--file",
+                str(runfile("tests/e2e/environment/drafting.yaml")),
+            )
+            libre = os.environ.get("GALADRIL_LIBREJUSTICE_FILE")
+            piste = os.environ.get("GALADRIL_PISTE_FILE")
+            if libre is not None or piste is not None:
+                if not libre or not piste:
+                    raise ValueError("Incomplete legal research configuration")
+                paths = (
+                    credential_path(Path(libre)),
+                    credential_path(Path(piste)),
+                )
+                if len({*paths, self._environment["E2E_OPENAI_KEY_FILE"]}) != 3:
+                    raise ValueError("Provider credentials must be distinct")
+                (
+                    self._environment["E2E_LIBREJUSTICE_FILE"],
+                    self._environment["E2E_PISTE_FILE"],
+                ) = paths
+                self._command = (
+                    *self._command,
+                    "--file",
+                    str(runfile("tests/e2e/environment/research.yaml")),
+                )
+
     async def load_images(self) -> None:
         """Loads the application images and bounded inference protocol fixture."""
+        if self._qualification_key is not None:
+            await asyncio.to_thread(self._mount_models, self._qualification_key)
         for service in self._images:
+            if service == "chat_model" and self._qualification_key is not None:
+                continue
             target = f"tests/e2e/load_{service}.sh"
             timeout_seconds = 1200.0 if service.startswith("vision") else 600.0
             started = monotonic()
@@ -737,6 +954,8 @@ class ComposeEnvironment:
                     for service in ("vision_postgres_admin", "intake")
                 ),
                 scribe_plugins=self._scribe_plugins,
+                qualification=self._qualification_key is not None,
+                synthetic_legal=self._synthetic_legal,
                 approved_catalog=self._approved_catalog,
             ),
         )
@@ -943,6 +1162,97 @@ class ComposeEnvironment:
             timeout_seconds=60,
         )
 
+    async def public_versions(self) -> list[str]:
+        """Read only the public catalog of the isolated, single-trial Scribe service."""
+        if not isinstance(self._qualification_key, Path):
+            raise ValueError("A live private stack is required")
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "versions.jsonl"
+            await _run(
+                (
+                    *self._command,
+                    "cp",
+                    "scribe:/tmp/qualification-versions.jsonl",
+                    str(target),
+                ),
+                environment=self._environment,
+                timeout_seconds=15,
+            )
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or target.stat().st_size > 256 * 1024
+            ):
+                raise ValueError("Invalid consultation catalog")
+            return (
+                await asyncio.to_thread(target.read_text, encoding="utf-8")
+            ).splitlines()
+
+    async def research_receipts(self) -> tuple[set[str], dict[str, str]]:
+        """Read only anonymous passage receipts and digest pairs from this disposable stack."""
+        if not isinstance(self._qualification_key, Path):
+            raise ValueError("A live private stack is required")
+        (container,) = await self.cpu_vision_container_ids(("scribe",))
+        logs = await _run(
+            ("docker", "logs", "--tail", "2000", container),
+            check=True,
+            timeout_seconds=5,
+        )
+        delivered: set[str] = set()
+        sources: dict[str, str] = {}
+        for line in logs.splitlines():
+            if len(line) > 2048 or "scribe.context." not in line:
+                continue
+            try:
+                row = _JSON.validate_json(line)
+            except ValidationError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            receipt = row.get("receipt")
+            if not isinstance(receipt, str) or not re.fullmatch(
+                "[a-f0-9]{64}", receipt
+            ):
+                continue
+            if row.get("event") == "scribe.context.delivery":
+                delivered.add(receipt)
+            elif row.get("event") == "scribe.context.authority":
+                source = row.get("source")
+                if isinstance(source, str) and re.fullmatch(
+                    "[a-f0-9]{64}", source
+                ):
+                    sources[receipt] = source
+        return delivered, sources
+
+    async def inference_resources(self) -> dict[str, dict[str, str]]:
+        """Report per-service Docker samples at the measurement boundary, without identifiers."""
+        if self._qualification_key is None:
+            raise ValueError("A fixture cannot report local resources")
+        services = ("scribe", "gateway", "registry")
+        containers = await self.cpu_vision_container_ids(services)
+        results: dict[str, dict[str, str]] = {}
+        for service, container in zip(services, containers, strict=True):
+            raw = await _run(
+                (
+                    "docker",
+                    "stats",
+                    "--no-stream",
+                    "--format",
+                    "{{.CPUPerc}}|{{.MemUsage}}|{{.PIDs}}",
+                    container,
+                ),
+                timeout_seconds=15,
+            )
+            cpu, memory, tasks = raw.strip().split("|")
+            if (
+                not cpu.endswith("%")
+                or "/" not in memory
+                or not tasks.isdecimal()
+            ):
+                raise ValueError("Missing runtime resource counters")
+            results[service] = {"cpu": cpu, "memory": memory, "tasks": tasks}
+        return results
+
     async def identity_request(
         self, url: str, body: Mapping[str, object] | None, method: str
     ) -> Mapping[str, object]:
@@ -978,6 +1288,7 @@ class ComposeEnvironment:
         script = """
 import http.client
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -1658,10 +1969,15 @@ async def pipeline_environment(
     *,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
+    qualification_key: Path | Literal["lexical"] | None = None,
+    synthetic_legal: bool = False,
 ) -> AsyncGenerator[ComposeEnvironment, None]:
     """Yields one environment and emits diagnostics before teardown."""
     environment = ComposeEnvironment(
-        scribe_plugins=scribe_plugins, approved_catalog=approved_catalog
+        scribe_plugins=scribe_plugins,
+        approved_catalog=approved_catalog,
+        qualification_key=qualification_key,
+        synthetic_legal=synthetic_legal,
     )
     output = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR")
     primary_error: BaseException | None = None
@@ -1683,6 +1999,18 @@ async def pipeline_environment(
             yield environment
         finally:
             phases["scenario"] = monotonic() - phase_started
+            if isinstance(qualification_key, Path):
+                with suppress(Exception):
+                    (container,) = await environment.cpu_vision_container_ids(
+                        ("scribe",)
+                    )
+                    logs = await _run(
+                        ("docker", "logs", "--tail", "350", container),
+                        check=False,
+                        timeout_seconds=5,
+                    )
+                    for sample in context_samples(logs):
+                        print(f"E2E stage: ctx {sample}", flush=True)
     except BaseException as error:
         primary_error = error
         if output:

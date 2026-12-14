@@ -14,7 +14,7 @@ jurisdiction, forum, tradition or procedural role is assigned by default.
    The command writes a candidate catalog to standard output. Review it
    before installation. Changing a pinned image requires a new release.
 2. Approve and activate `law.algorithm.open_case` for the intended tenant.
-   Publish `law.socle` 0.6.0 with its platform time dependency. Bind the
+   Publish `law.socle` 0.7.0 with its platform time dependency. Bind the
    workflow to that publication and provision the required resource access.
    Access to the Studio pages does not grant instance or Library access.
 3. The application works on its own. Publish optional ontology packages

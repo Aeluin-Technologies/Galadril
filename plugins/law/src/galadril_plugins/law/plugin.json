@@ -70,7 +70,7 @@
     {
       "id": "law.socle",
       "name": "Legal case foundations",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "files": [
         "ontologies/socle.gol"
       ],

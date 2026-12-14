@@ -1,30 +1,8 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { record as object, stringField } from "./wire.ts";
+import { cookies, record as object, stringField } from "./wire.ts";
 
 test.use({ actionTimeout: 15_000, navigationTimeout: 30_000 });
-
-function cookies(input: unknown): Parameters<BrowserContext["addCookies"]>[0] {
-  if (!Array.isArray(input)) throw new Error("Expected fixture cookies");
-  return input.map((item: unknown) => {
-    const cookie = object(item);
-    const { secure, httpOnly, sameSite } = cookie;
-    if (
-      typeof secure !== "boolean" ||
-      typeof httpOnly !== "boolean" ||
-      sameSite !== "Lax"
-    )
-      throw new Error("Invalid browser fixture cookie");
-    return {
-      name: stringField(cookie.name),
-      value: stringField(cookie.value),
-      url: stringField(cookie.url),
-      secure,
-      httpOnly,
-      sameSite,
-    };
-  });
-}
 
 const fixture = object(JSON.parse(readFileSync("live-fixture.json", "utf8")));
 

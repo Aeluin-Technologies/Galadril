@@ -190,6 +190,13 @@ def test_pengolo_reads_past_a_full_page_to_the_terminal_state(
         {"sequence": sequence} for sequence in range(1, 131)
     ]
     assert gateway.cursors == [0, 64, 128]
+    tail = asyncio.run(
+        pengolo.read_pengolo_events(
+            gateway, "generation", actor="member", after=127
+        )
+    )
+    assert tail["events"] == [{"sequence": i} for i in range(128, 131)]
+    assert gateway.cursors[-1] == 127
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
@@ -495,7 +502,8 @@ def test_pengolo_mutation_preserves_boolean_acknowledgements(
             assert variables == {"input": value}
             return {field: response}
 
-    def authenticated_token(actor: str) -> str:
+    def authenticated_token(actor: str, *, tenant_id: str) -> str:
+        assert tenant_id == "isolated_e2e_tenant"
         assert actor == "fixture-uploader"
         return "fixture-token"
 
@@ -508,6 +516,7 @@ def test_pengolo_mutation_preserves_boolean_acknowledgements(
             field,
             value,
             actor="fixture-uploader",
+            tenant="isolated_e2e_tenant",
         )
     )
     assert result is expected
@@ -533,7 +542,8 @@ def test_pengolo_object_mutations_reject_scalar_responses(
         ) -> dict[str, object]:
             return {"finishPengoloUpload": response}
 
-    def authenticated_token(actor: str) -> str:
+    def authenticated_token(actor: str, *, tenant_id: str) -> str:
+        assert tenant_id == "debug_tenant"
         return "fixture-token"
 
     monkeypatch.setattr(

@@ -1,4 +1,7 @@
-"""Only model computation is replayed; production parsing and graph ranking remain live."""
+"""Choose recorded or explicit OpenAI inference for the same Scribe service."""
+
+import os
+from pathlib import Path
 
 import httpx
 import uvloop
@@ -65,10 +68,35 @@ class FixtureDocuments(DocumentRuntime):
 def factory(
     settings: Settings, client: httpx.AsyncClient, sandbox: Sandbox
 ) -> Runtime:
+    mode = os.environ.get("GALADRIL_E2E_QUALIFICATION")
+    if mode == "draft":
+        os.environ.pop("SCRIBE_OPENAI_API_KEY", None)
     runtime = Runtime(settings, client, sandbox=sandbox)
-    runtime.documents = FixtureDocuments()
+    if mode is None:
+        runtime.documents = FixtureDocuments()
+        return runtime
+    if (
+        settings.document_model_cache
+        or settings.document_remote_relations
+        or settings.document_extraction_model is not None
+        or settings.chatgpt_enabled
+    ):
+        raise ValueError("Invalid qualification configuration")
+    if mode == "lexical":
+        if runtime.models or settings.openai_api_key:
+            raise ValueError("Model-free retrieval required")
+    elif (
+        mode != "draft"
+        or settings.default_model != "openai"
+        or set(settings.models) != {"openai"}
+        or settings.models["openai"].provider != "openai"
+    ):
+        raise ValueError("Invalid qualification provider")
     return runtime
 
 
 if __name__ == "__main__":
+    if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+        secret = Path("/run/secrets/qualification-openai")
+        os.environ["SCRIBE_OPENAI_API_KEY"] = secret.read_text().strip()
     uvloop.run(serve(runtime_factory=factory))

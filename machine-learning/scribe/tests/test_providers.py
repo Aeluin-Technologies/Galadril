@@ -654,7 +654,116 @@ async def test_signed_private_pdf_preserves_the_s3_authority(
     assert "Signature" not in str(documents[0])
 
 
-def inference_response(provider: str, final: bool) -> httpx.Response:
+@pytest.mark.anyio
+async def test_project_output_preserves_tools_until_synthesis() -> None:
+    """Verify wire settings, final-only delivery and per-run cache ownership."""
+    bodies: list[dict[str, JsonValue]] = []
+
+    def transport(incoming: httpx.Request) -> httpx.Response:
+        if incoming.url.host == "gateway":
+            return httpx.Response(200, json={"id": "authorized"})
+        bodies.append(_JSON_OBJECT.validate_json(incoming.content))
+        return inference_response(
+            "openai", final=len(bodies) % 2 == 0, structured=True
+        )
+
+    configured = Settings.model_validate(
+        configuration("cloud").model_dump()
+        | {
+            "research_model_requests": 4,
+            "models": {
+                "cloud": {
+                    **configuration("cloud").models["cloud"].model_dump(),
+                    "structured_window": {"context": 400000, "output": 128000},
+                    "reserve_structured_output": True,
+                }
+            },
+        }
+    )
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(transport)) as outbound,
+        Sandbox() as sandbox,
+    ):
+        runtime = Runtime(configured, outbound, sandbox=sandbox)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(runtime)),
+            base_url="http://scribe",
+        ) as client:
+            for _ in range(2):
+                response = await client.post(
+                    "/runs",
+                    json={
+                        "prompt": "Calculate",
+                        "project_instructions": 'application/json\n{"answer":"string"}',
+                        "capability": "a" * 64,
+                        "model_alias": "cloud",
+                        "execution_mode": "research",
+                    },
+                )
+                chunks = [
+                    Chunk.model_validate_json(line)
+                    for line in response.text.splitlines()
+                ]
+                assert chunks[-1].kind == "completed"
+                assert (
+                    "".join(c.content for c in chunks if c.kind == "content")
+                    == '{"answer":"42"}'
+                )
+
+    assert len(bodies) == 4
+    first, last, other, _ = bodies
+    assert first["tools"]
+    assert (
+        _JSON_OBJECT.validate_python(first["reasoning"])["effort"] == "medium"
+    )
+    assert _JSON_OBJECT.validate_python(last["reasoning"])["effort"] == "low"
+    assert first["max_output_tokens"] == 128000
+    assert last["max_output_tokens"] == 128000
+    assert not last.get("tools")
+    history = _JSON_OBJECTS.validate_python(last["input"])
+    assert not any(row.get("type") == "reasoning" for row in history)
+    assert all(
+        "id" not in row for row in history if row.get("type") == "function_call"
+    )
+    assert (
+        sum(row.get("type") == "function_call_output" for row in history) == 4
+    )
+    assert any(row.get("output") == "42" for row in history)
+    assert (
+        first["prompt_cache_key"]
+        == last["prompt_cache_key"]
+        != other["prompt_cache_key"]
+    )
+    for body in bodies:
+        assert body["store"] is False
+        config = _JSON_OBJECT.validate_python(body["text"])
+        spec = _JSON_OBJECT.validate_python(config["format"])
+        assert spec["type"] == "json_schema" and spec["strict"] is True
+        assert _JSON_OBJECT.validate_python(spec["schema"])["required"] == [
+            "answer"
+        ]
+
+
+def test_output_reservation_requires_explicit_effort_support() -> None:
+    with pytest.raises(ValidationError):
+        Settings.model_validate(
+            configuration("cloud").model_dump()
+            | {
+                "models": {
+                    "cloud": {
+                        "provider": "openai",
+                        "model": "small",
+                        "reasoning_efforts": ["medium"],
+                        "reserve_structured_output": True,
+                    }
+                }
+            }
+        )
+
+
+def inference_response(
+    provider: str, final: bool, *, structured: bool = False
+) -> httpx.Response:
     calls = [
         ("search", {"question": "evidence", "limit": 1}),
         ("graph", {"entity_id": "authorized", "depth": 1}),
@@ -716,7 +825,7 @@ def inference_response(provider: str, final: bool) -> httpx.Response:
                 "item_id": "msg_final",
                 "output_index": 0,
                 "content_index": 0,
-                "delta": "answer: 42",
+                "delta": '{"answer":"42"}' if structured else "answer: 42",
             }
         )
     else:

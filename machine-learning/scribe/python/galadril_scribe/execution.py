@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import UsageLimits
 
-from galadril_scribe.workflows import Consumption
+from galadril_scribe.workflows import Consumption, TaskId
 
 if TYPE_CHECKING:
     from galadril_scribe.builtin import SecretPolicy
@@ -46,6 +46,7 @@ class ExecutionState(BaseModel):
     safe: bool
     cost_usd: Decimal | None = Field(default=None, ge=0)
     mission: str = Field(max_length=32768)
+    question_ids: tuple[TaskId, ...] = Field(default=(), max_length=65536)
     task_consumption: Consumption = Field(default_factory=Consumption)
 
 
@@ -66,7 +67,9 @@ class ExecutionBudget:
                     if research
                     else settings.max_model_requests
                 ),
-                tool_calls_limit=None,
+                tool_calls_limit=settings.research_tool_limit
+                if research
+                else settings.chat_tool_limit,
                 cost_limit=settings.research_cost_limit_usd
                 if research
                 else settings.chat_cost_limit_usd,

@@ -46,7 +46,7 @@ def record(
         state="active",
         definition=DefinitionPin(
             ontology_id="law.socle",
-            module_version="0.6.0",
+            module_version="0.7.0",
             source_revision="commit",
             generation="a" * 32,
             sha256="b" * 64,
@@ -208,6 +208,370 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_preparatory_findings_expire_with_their_case(self) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+        from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+            record_inquiry,
+        )
+
+        class Writer:
+            def __init__(self) -> None:
+                self.saved: list[Instance] = []
+
+            async def entity(
+                self,
+                symbol: str,
+                *,
+                documents: tuple[str, ...] = (),
+                **fields: JsonValue,
+            ) -> Instance:
+                row = record(100 + len(self.saved), symbol)
+                row = row.model_copy(
+                    update={
+                        "body": InstanceBody(fields=fields, documents=documents)
+                    }
+                )
+                self.saved.append(row)
+                return row
+
+            async def link(
+                self, symbol: str, **roles: Instance | tuple[Instance, ...]
+            ) -> None:
+                self.saved.append(
+                    record(
+                        100 + len(self.saved),
+                        symbol,
+                        {
+                            key: tuple(
+                                item.instance_id
+                                for item in (
+                                    value
+                                    if isinstance(value, tuple)
+                                    else (value,)
+                                )
+                            )
+                            for key, value in roles.items()
+                        },
+                    )
+                )
+
+        inquiry = Inquiry.model_validate(
+            {
+                "issues": [
+                    dict(
+                        topic=topic,
+                        rule="Condition de renouvellement",
+                        conditions="Durée du stage",
+                        on=date(2025, 1, 1),
+                        support=["D01"],
+                        against=["D02"],
+                        objection="Interruption",
+                        gap="Une attestation manque",
+                        authorities=[],
+                    )
+                    for topic in ("venue", "admissibility", "power", "merits")
+                ],
+                "versions": [],
+            }
+        )
+        case = await self.store.get(uid(1))
+        graph = await record_inquiry(
+            Writer(),
+            case=case,
+            proceeding=await self.store.get(uid(2)),
+            claimant=await self.store.get(uid(5)),
+            aliases={"D01": "a" * 32, "D02": "b" * 32},
+            inquiry=inquiry,
+            observed=inquiry.evidence(),
+            consulted={},
+            day=date(2025, 1, 2),
+        )
+        self.store.rows.update({row.instance_id: row for row in graph.records})
+        self.assertFalse(graph.labels)
+        assessments = [
+            row
+            for row in graph.records
+            if row.definition.symbol == "FactAssessment"
+        ]
+        self.assertEqual(len(assessments), 12)
+        self.assertEqual(assessments[1].body.documents, ("b" * 32,))
+        await graph.recheck(self.store)
+        self.assertEqual(len(graph.questions), 4)
+        self.assertNotIn("Une attestation manque", repr(graph.questions))
+        note = await graph.recall(self.store, "q1")
+        self.assertEqual(note["support"], ["D01"])
+        self.assertEqual(note["against"], ["D02"])
+        self.assertEqual(note["gap"], "Une attestation manque")
+        self.assertNotIn("a" * 32, json.dumps(note))
+        self.assertNotIn("Secret title", json.dumps(note))
+        self.assertNotIn("merits", json.dumps(note))
+        with self.assertRaises(ValueError):
+            await graph.recall(self.store, "absent")
+        self.store.revoked.add("b" * 32)
+        with self.assertRaises(PermissionError):
+            await graph.recall(self.store, "q1")
+        self.store.revoked.clear()
+        self.store.rows[uid(1)] = case.model_copy(update={"revision": 2})
+        with self.assertRaises(ValueError):
+            await graph.recheck(self.store)
+
+    async def test_knowledge_graph_rechecks_every_evidence_endpoint(
+        self,
+    ) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.research_graph import (
+            WorkingRecord,
+        )
+
+        exhibit = await self.store.get(uid(11))
+        authority = await self.store.get(uid(14))
+        graph = WorkingRecord(
+            (authority, exhibit),
+            {},
+            {},
+            {},
+            (
+                await self.store.get(uid(1)),
+                await self.store.get(uid(2)),
+                await self.store.get(uid(5)),
+            ),
+        )
+        await graph.recheck(self.store)
+        self.store.revoked.update(exhibit.body.documents)
+        with self.assertRaises(PermissionError):
+            await graph.recheck(self.store)
+        self.store.revoked.clear()
+        self.store.rows[uid(14)] = authority.model_copy(update={"revision": 2})
+        with self.assertRaises(ValueError):
+            await graph.recheck(self.store)
+
+    async def test_signing_city_is_explicit_and_optional(self) -> None:
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(draft.variables["signature_city"], "")
+        fields = self.selection.model_dump()
+        fields["signature_city"] = "La Roche-sur-Yon"
+        selected = Selection.model_validate(fields)
+        located = await prepare_pleading(self.store, selected)
+        self.assertEqual(
+            located.variables["signature_city"], "La Roche-sur-Yon"
+        )
+        self.assertEqual(located.sources, draft.sources)
+        for invalid in ("  ", "Nantes\nBrest", "x" * 129, r"\input{file}"):
+            with self.assertRaises(ValueError):
+                Selection.model_validate({**fields, "signature_city": invalid})
+
+    async def test_chronology_is_scoped_to_the_selected_filing(self) -> None:
+        entry = record(
+            40,
+            "TimelineEntry",
+            occurred_on="2026-01-03",
+            description="L’administration notifie l’acte.",
+        )
+        self.store.rows[uid(40)] = entry.model_copy(
+            update={
+                "body": InstanceBody(
+                    fields=entry.body.fields, documents=(f"{11:032x}",)
+                )
+            }
+        )
+        self.store.rows[uid(41)] = edge(
+            41, "CaseTimeline", source=1, proceeding=2, filing=3, target=40
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["facts"],
+            "2|Le 3 janvier 2026, l’administration notifie l’acte.",
+        )
+        self.store.rows[uid(41)] = edge(
+            41, "CaseTimeline", source=1, proceeding=2, filing=39, target=40
+        )
+        fresh = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(fresh.variables["facts"], "")
+
+    async def test_filing_rejects_working_aliases_before_compilation(
+        self,
+    ) -> None:
+        for index, field, value in (
+            (3, "body", "Les courriels M01, M02, M03 montrent une difficulté."),
+            (3, "body", "Voir [d04]."),
+            (3, "body", "Pièces à vérifier : D02."),
+            (3, "title", "Annulation du refus M12"),
+            (
+                13,
+                "relief",
+                "de mettre à sa charge une somme au titre des frais",
+            ),
+            (11, "title", "scan_2024_10_17.pdf"),
+        ):
+            with self.subTest(field=field, value=value):
+                store = Records()
+                source = store.rows[uid(index)]
+                body = source.body.model_copy(
+                    update={"fields": {**source.body.fields, field: value}}
+                )
+                store.rows[uid(index)] = source.model_copy(
+                    update={"body": body}
+                )
+                with self.assertRaises(ValueError):
+                    await prepare_pleading(store, self.selection)
+
+    async def test_party_kind_and_appearance_are_independent(self) -> None:
+        for kind, prefix in (
+            ("natural_person", "demeurant"),
+            ("legal_person", "dont le siège est situé"),
+            ("other", ""),
+        ):
+            self.store.rows[uid(5)] = record(
+                5,
+                "Party",
+                name="Private",
+                party_kind=kind,
+                public_postal_address="Not the vault",
+            )
+            draft = await prepare_pleading(self.store, self.selection)
+            self.assertEqual(draft.variables["address_intro"], prefix)
+            self.assertNotIn("Not the vault", str(draft.variables))
+            self.assertNotIn("sans avocat", draft.variables["quality"])
+        self.store.rows[uid(5)] = record(
+            5, "Party", name="Private", party_kind="natural_person"
+        )
+        self.store.rows[uid(7)] = record(
+            7,
+            "Participation",
+            quality="requérant",
+            representation="self_represented",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["quality"],
+            "requérant, agissant en son nom propre, sans avocat",
+        )
+        self.store.rows[uid(40)] = record(40, "Party", name="Me Exemple")
+        self.store.rows[uid(25)] = edge(
+            25,
+            "Appearance",
+            proceeding=2,
+            participant=5,
+            capacity=7,
+            representative=40,
+        )
+        with self.assertRaises(ValueError):
+            await prepare_pleading(self.store, self.selection)
+        for mode, word in (
+            ("counsel", "avocat"),
+            ("agent", "mandataire"),
+            ("statutory_representative", "représentant légal"),
+        ):
+            self.store.rows[uid(7)] = record(
+                7, "Participation", quality="requérant", representation=mode
+            )
+            draft = await prepare_pleading(self.store, self.selection)
+            self.assertEqual(
+                draft.variables["quality"],
+                f"requérant, ayant pour {word} Me Exemple",
+            )
+            self.assertNotIn("siège", draft.variables["address_intro"])
+        self.store.rows[uid(25)] = edge(
+            25, "Appearance", proceeding=2, participant=5, capacity=7
+        )
+        with self.assertRaises(ValueError):
+            await prepare_pleading(self.store, self.selection)
+
+    async def test_party_addresses_do_not_depend_on_counsel(self) -> None:
+        self.store.rows[uid(6)] = record(
+            6,
+            "Party",
+            name="Commune",
+            party_kind="legal_person",
+            public_postal_address="1 rue du Test",
+        )
+        self.store.rows[uid(15)] = record(
+            15,
+            "Party",
+            name="Coauteur",
+            party_kind="natural_person",
+            public_postal_address="2 rue du Test",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["opponents"],
+            "Commune, dont le siège est situé 1 rue du Test",
+        )
+        self.assertIn("demeurant 2 rue du Test", draft.variables["coparties"])
+        self.assertEqual(draft.variables["address_intro"], "")
+
+    async def test_statutory_representation_and_dated_subject(self) -> None:
+        self.store.rows[uid(6)] = record(
+            6,
+            "Party",
+            name="Commune fictive",
+            party_kind="legal_person",
+            public_postal_address="1 rue du Test",
+        )
+        self.store.rows[uid(8)] = record(
+            8,
+            "Participation",
+            quality="défenderesse",
+            representation="statutory_representative",
+        )
+        self.store.rows[uid(40)] = record(
+            40, "Party", name="son maire en exercice"
+        )
+        self.store.rows[uid(26)] = edge(
+            26,
+            "Appearance",
+            proceeding=2,
+            participant=6,
+            capacity=8,
+            representative=40,
+        )
+        self.store.rows[uid(9)] = record(
+            9,
+            "ContestedAct",
+            title="Refus du 3 janvier 2026 de délivrer le titre",
+            date="2026-01-03",
+        )
+        self.store.rows[uid(3)] = record(
+            3,
+            "Filing",
+            title="Annulation du refus du 3 janvier 2026 de délivrer le titre",
+            kind="requete",
+            revision_number="1",
+            body="Argument",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(
+            draft.variables["subject"],
+            "Annulation du refus du 3 janvier 2026 de délivrer le titre",
+        )
+        self.assertEqual(
+            draft.variables["opponents"],
+            "Commune fictive, dont le siège est situé 1 rue du Test, représentée par son maire en exercice",
+        )
+
+    async def test_subject_never_repeats_a_linked_act_to_add_its_date(
+        self,
+    ) -> None:
+        self.store.rows[uid(9)] = record(
+            9,
+            "ContestedAct",
+            title="du refus d’autorisation notifié le 5 janvier 2026",
+            date="2026-01-03",
+        )
+        self.store.rows[uid(3)] = record(
+            3,
+            "Filing",
+            title="Annulation du refus d’autorisation notifié le 5 janvier 2026",
+            kind="requete",
+            revision_number="1",
+            body="Argument",
+        )
+        draft = await prepare_pleading(self.store, self.selection)
+        self.assertEqual(draft.variables["subject"].count("refus"), 1)
+        self.assertIn("3 janvier 2026", draft.variables["subject"])
+        self.assertIn("5 janvier 2026", draft.variables["subject"])
+
     async def test_numbered_inventory_is_order_independent(self) -> None:
         for order in permutations((10, 11, 12)):
             self.store.rows[uid(28)] = edge(
@@ -229,6 +593,11 @@ class PleadingsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Association fictive", draft.variables["coparties"])
             self.assertIn("Commune fictive", draft.variables["opponents"])
             self.assertIn("Arrêté fictif", draft.variables["contested"])
+            self.assertNotIn("défenderesse", draft.variables["opponents"])
+            self.assertEqual(
+                draft.variables["subject"],
+                "Annulation — Arrêté fictif du 03/01/2026",
+            )
             self.assertIn("Règle fictive", draft.variables["references"])
             self.assertEqual(draft.variables["relief"], "Annuler l’arrêté.")
             self.assertNotIn("Tribunal", repr(draft))

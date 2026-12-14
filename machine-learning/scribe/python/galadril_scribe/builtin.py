@@ -51,6 +51,7 @@ from galadril_scribe.activity import (
     QuestionResolved,
     ToolActivity,
 )
+from galadril_scribe.context_budget import conclusion_due
 from galadril_scribe.dependencies import Dependencies
 
 ActivitySink = Callable[[str], Awaitable[None]]
@@ -83,7 +84,7 @@ def _budget_instructions(ctx: RunContext[Dependencies]) -> str:
     warning = (
         "Conclude now using verified evidence already available, or explain what "
         "is missing. Do not start another research or planning cycle."
-        if any(value is not None and value <= 3 for value in (tools, requests))
+        if conclusion_due(tools) or conclusion_due(requests)
         else "Keep plans concise, reuse results and do not repeat unchanged searches."
     )
     return (

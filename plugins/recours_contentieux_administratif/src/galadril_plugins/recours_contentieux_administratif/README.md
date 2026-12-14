@@ -11,7 +11,7 @@ administratif français. Les contextes judiciaire et pénal relèvent du plugin
    et activer `law.algorithm.open_case` 0.4.0 pour le tenant. Le module
    facultatif `law.correspondence` requiert aussi Utils 1.1.0.
 2. Installer le présent paquet 0.4.0. Son manifeste référence la définition
-   publique `law.socle` 0.6.0, fournie par Law. Publier `law.administratif`
+   publique `law.socle` 0.7.0, fournie par Law. Publier `law.administratif`
    0.6.0 après ses dépendances et vérifier les empreintes des artefacts
    approuvés. La dépendance Marketplace porte sur la version exacte du
    service d’ouverture de dossier.
@@ -109,7 +109,7 @@ si l'administration du tenant a activé les modèles du plugin `recours_contenti
 
 Déclarer les pièces avec `\DeclarerPiece{numéro}{intitulé}` ou
 `\AjouterPiece{intitulé}`. Les citations autonomes, les renvois courts et
-le bordereau utilisent respectivement `\CitationPiece`, `\RefPiece` et
+le bordereau utilisent respectivement `\CitePiece` (ou `\CitationPiece`), `\RefPiece` et
 `\BordereauPieces`.
 
 Déclarer les décisions vérifiées avec

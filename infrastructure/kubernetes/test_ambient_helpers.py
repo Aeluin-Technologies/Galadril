@@ -72,6 +72,24 @@ class KubectlCommandTest(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(AssertionError):
                 test_ambient.probe_status(output)
 
+    def test_probe_keeps_curl_diagnostics_out_of_the_status_stream(
+        self,
+    ) -> None:
+        """A transport failure can write stderr after curl's status line."""
+        with patch.object(
+            test_ambient.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [],
+                28,
+                stdout="GALADRIL_HTTP_STATUS=000\n",
+                stderr="curl: (28) timeout\ncommand terminated with exit code 28\n",
+            ),
+        ) as run:
+            output = test_ambient.kubectl("exec", "caller-plain", check=False)
+        self.assertEqual(run.call_args.kwargs["stderr"], subprocess.PIPE)
+        self.assertEqual(test_ambient.probe_status(output), 0)
+
     def test_failed_command_preserves_the_primary_diagnostic(self) -> None:
         """Keeps cluster failures actionable after restricting the executable."""
         with patch.object(

@@ -1,0 +1,68 @@
+"""A synthetic rendering exchange cannot admit secrets or replay another job."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.e2e.law_document.render_exchange import (
+    Receipt,
+    exchange,
+    public_fields,
+)
+
+
+class ExchangeTests(unittest.TestCase):
+    def test_refuse_nonpublic_fields(self) -> None:
+        for extra in ("tenant_id", "actorId", "vault_name", "credential"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                public_fields(
+                    json.dumps(
+                        {"exhibits": "1. Exemple", extra: "invalid"}
+                    ).encode()
+                )
+
+    def test_validate_receipt_and_require_fresh_spool(self) -> None:
+        for changed in ("request", "document", "none"):
+            with (
+                self.subTest(changed=changed),
+                tempfile.TemporaryDirectory() as work,
+            ):
+                spool = Path(work)
+                fields = {"exhibits": "1. Exemple"}
+                content = b"%PDF-control"
+
+                def publish(
+                    _: float,
+                    spool: Path = spool,
+                    changed: str = changed,
+                    content: bytes = content,
+                ) -> None:
+                    request = (spool / "request.json").read_bytes()
+                    receipt = Receipt.measure(
+                        b"other" if changed == "request" else request, content
+                    )
+                    (spool / "render.json").write_text(
+                        receipt.model_dump_json()
+                    )
+                    (spool / "requete.pdf").write_bytes(
+                        b"%PDF-other" if changed == "document" else content
+                    )
+                    (spool / "done").touch()
+
+                with patch(
+                    "tests.e2e.law_document.render_exchange.time.sleep",
+                    side_effect=publish,
+                ):
+                    if changed == "none":
+                        self.assertEqual(exchange(spool, fields), content)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Mismatched"):
+                            exchange(spool, fields)
+                with self.assertRaisesRegex(ValueError, "fresh"):
+                    exchange(spool, fields)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1366,6 +1366,12 @@ def test_sealed_review_uses_registered_metadata_for_any_plugin() -> None:
     team = TeamDefinition(
         id="user.team.fixture", name="Review", agents=(member,)
     )
+    assert (
+        registry.writing_instructions(
+            team, CapabilityCatalog(capabilities=(capability,)), "fixture.case"
+        )
+        == ()
+    )
     registry.validate(
         None,
         (),
@@ -1428,6 +1434,13 @@ def test_orchestration_instructions_belong_only_to_selected_plugins() -> None:
         "selected:orchestrator",
     )
     assert registry.orchestrator_instructions(team(), catalog, None) == ()
+    assert registry.writing_instructions(selected, catalog, None) == (
+        "selected:specialist",
+    )
+    with pytest.raises(ValueError):
+        registry.writing_instructions(
+            selected, CapabilityCatalog(capabilities=()), None
+        )
 
 
 @pytest.mark.anyio

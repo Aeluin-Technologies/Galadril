@@ -1,0 +1,20 @@
+services:
+  scribe:
+    volumes:
+      - type: bind
+        source: ${E2E_OPENAI_KEY_FILE:?}
+        target: /run/secrets/qualification-openai
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      SCRIBE_MODELS: "${E2E_DRAFT_MODELS:?}"
+      SCRIBE_DEFAULT_MODEL: "openai"
+      SCRIBE_WORKFLOW_DELEGATION: "${E2E_WORKFLOW_DELEGATION:?}"
+      # Two separately authorized generations share a hard ceiling of 500,000.
+      SCRIBE_RESEARCH_TOKEN_LIMIT: "250000"
+      SCRIBE_CHAT_TOOL_LIMIT: "64"
+      SCRIBE_RESEARCH_TOOL_LIMIT: "64"
+      SCRIBE_RESEARCH_COST_LIMIT_USD: "1.00"
+      SCRIBE_CHAT_COST_LIMIT_USD: "1.00"
+      GALADRIL_E2E_QUALIFICATION: "draft"

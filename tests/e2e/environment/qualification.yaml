@@ -1,0 +1,48 @@
+# Only the explicit, uncached qualification can select the external provider.
+services:
+  gateway:
+    environment:
+      SCRIBE__LEXICAL_ONLY: "true"
+  mcp:
+    volumes:
+      - type: volume
+        source: e2e-scribe-plugins
+        target: /site-packages/galadril_plugins
+        read_only: true
+    environment:
+      GALADRIL_PLUGIN_ALLOWLIST: law,recours_contentieux_administratif
+      MCP_NAMESPACES: '[{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt"],"request_body_limit":1048576},{"provider":"workspace","capability_id":"core.mcp.workspace","path":"/workspace/mcp","scopes":["workspace:use"],"clients":["galadril-mcp-chatgpt-workspace"],"request_body_limit":1048576},{"provider":"recours_contentieux_administratif.mcp.research@0.4.0","capability_id":"recours_contentieux_administratif.mcp.research","path":"/law/mcp","scopes":["legal:read"],"clients":["galadril-mcp-chatgpt-law"]}]'
+  scribe:
+    mem_limit: 6g
+    memswap_limit: 6g
+    volumes:
+      - type: bind
+        source: ${E2E_LOCAL_REDACTION:?}
+        target: /run/galadril-private-model
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on: !override
+      mcp:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    environment:
+      LAW_MCP_URL: http://127.0.0.1:8097/law/mcp
+      SCRIBE_PRIVATE_MODEL_DIR: /run/galadril-private-model
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      SCRIBE_MODELS: "{}"
+      SCRIBE_OPENAI_API_KEY: !reset null
+      SCRIBE_CHATGPT_ENABLED: "false"
+      SCRIBE_DEFAULT_MODEL: ""
+      SCRIBE_DOCUMENT_MODEL_CACHE: ""
+      SCRIBE_DOCUMENT_EXTRACTION_MODEL: ""
+      SCRIBE_DOCUMENT_REMOTE_RELATIONS: "false"
+      SCRIBE_RESEARCH_MODEL_REQUESTS: "12"
+      SCRIBE_RESEARCH_TIMEOUT_SECONDS: "240"
+      SCRIBE_RESEARCH_TOKEN_LIMIT: "90000"
+      SCRIBE_RUN_TIMEOUT_SECONDS: "240"
+      SCRIBE_MAX_MODEL_REQUESTS: "12"
+      SCRIBE_CHAT_TOKEN_LIMIT: "90000"
+      GALADRIL_E2E_QUALIFICATION: "lexical"

@@ -72,5 +72,7 @@ class Dependencies:
     web_requires_approval: bool = False
     web_external: bool = False
     tasks: TaskGraph | None = None
+    provider_delay: int | None = None
+    structured_answer: bool = False
     workspace_mcp_url: str | None = None
     workspace_mcp_resource: str = "https://mcp.gravitalia.com/workspace/mcp"

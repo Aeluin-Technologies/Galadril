@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Result, ensure};
@@ -21,6 +21,10 @@ use crate::application::usecases::pengolo::{
 
 pub(super) struct Inventory {
     rows: Vec<Instance>,
+    reading: AtomicUsize,
+    pub(super) concurrent_reads: AtomicUsize,
+    pub(super) change_on_reload: OnceLock<String>,
+    observed: AtomicBool,
     pub(super) revoked: AtomicBool,
     pub(super) revoked_read: OnceLock<String>,
     pub(super) expire_at_commit: AtomicBool,
@@ -34,7 +38,22 @@ impl InstanceStore for Inventory {
         _: &InstanceScope,
         id: &str,
     ) -> Result<Option<Instance>> {
-        Ok(self.rows.iter().find(|row| row.instance_id == id).cloned())
+        let n = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.concurrent_reads.fetch_max(n, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        let mut item =
+            self.rows.iter().find(|row| row.instance_id == id).cloned();
+        if self
+            .change_on_reload
+            .get()
+            .is_some_and(|target| target == id) &&
+            self.observed.swap(true, Ordering::SeqCst) &&
+            let Some(row) = &mut item
+        {
+            row.revision += 1;
+        }
+        Ok(item)
     }
 
     async fn search(
@@ -257,6 +276,10 @@ pub(super) fn service(
 ) -> (InstanceService, Arc<Inventory>) {
     let store = Arc::new(Inventory {
         rows,
+        reading: AtomicUsize::new(0),
+        concurrent_reads: AtomicUsize::new(0),
+        change_on_reload: OnceLock::new(),
+        observed: AtomicBool::new(false),
         revoked: AtomicBool::new(false),
         revoked_read: OnceLock::new(),
         expire_at_commit: AtomicBool::new(false),

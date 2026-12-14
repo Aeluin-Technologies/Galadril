@@ -40,8 +40,8 @@ administratif. Confie l’en-tête et la numérotation à la classe.
 TRIBUNAL ADMINISTRATIF DE [VILLE]
 REQUÊTE INTRODUCTIVE D’INSTANCE
 POUR : [requérants, qualités, représentations]
-CONTRE : [défendeur et décision attaquée]
-OBJET : Recours en annulation
+CONTRE : [nom du défendeur et représentation utile]
+OBJET : Annulation de [acte, auteur, date, référence, portée]
 
 I. RAPPEL DES FAITS ET DE LA PROCÉDURE
 II. DISCUSSION

@@ -6,14 +6,18 @@
 \NatureActe{<<galadril:nature>>}
 \ifblank{<<galadril:brief>>}{}{\TypeMemoire{<<galadril:brief>>}}
 \PositionAuteur{<<galadril:position>>}
-\AjouterPartie{pour}{<<galadril:vault_party_name>>}{<<galadril:quality>>}{<<galadril:vault_party_address>>}{}
+\ifblank{<<galadril:vault_party_address>>}
+  {\AjouterPartie{pour}{<<galadril:vault_party_name>>}{<<galadril:quality>>}{}{}}
+  {\AjouterPartie{pour}{<<galadril:vault_party_name>>}{\ifblank{<<galadril:address_intro>>}{}{<<galadril:address_intro>>\space}<<galadril:vault_party_address>>}{<<galadril:quality>>}{}}
 \ifblank{<<galadril:coparties>>}{}{\AjouterParties{pour}{<<galadril:coparties>>}}
 \AjouterParties{contre}{<<galadril:opponents>>}
 \ifblank{<<galadril:contested>>}{}{\DecisionAttaquee{<<galadril:contested>>}}
 \ObjetActe{<<galadril:subject>>}
 \DateDepot{<<galadril:document_date>>}
+\VilleSignature{<<galadril:signature_city>>}
 \Signataire{<<galadril:vault_party_name>>}
 \begin{document}
+\input{pieces}
 \EnteteDocument
 \input{draft}
 \end{document}

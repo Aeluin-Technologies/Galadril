@@ -1,5 +1,6 @@
 """Use the central MCP with attenuated user authority, never PISTE credentials."""
 
+import asyncio
 import os
 from datetime import date
 from typing import Literal
@@ -10,14 +11,35 @@ from galadril_plugins.recours_contentieux_administratif.research.legal import (
     NormRead,
     NormSearch,
 )
+from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+    lead_ids,
+    official_version,
+)
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import MediatedToolset
 from pydantic import JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
+from structlog.stdlib import get_logger
 
 Provider = Literal["legifrance", "judilibre"]
 Fund = Literal["CETAT", "JURI", "CODE_DATE", "LODA_DATE", "JORF"]
+
+
+def _retain_public_version(payload: str) -> None:
+    """Append public metadata to the disposable qualification container only."""
+    data = (payload + "\n").encode()
+    with os.fdopen(
+        os.open(
+            "/tmp/qualification-versions.jsonl",
+            os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW,
+            0o600,
+        ),
+        "ab",
+        buffering=0,
+    ) as stream:
+        if stream.write(data) != len(data):
+            raise OSError("Incomplete public version")
 
 
 def research_tools() -> FunctionToolset[Dependencies]:
@@ -40,7 +62,7 @@ def research_tools() -> FunctionToolset[Dependencies]:
         if ctx.deps.progress is not None:
             await ctx.deps.progress("mcp")
         try:
-            return await delegated_call(
+            result: dict[str, JsonValue] = await delegated_call(
                 ctx.deps.client,
                 ctx.deps.tools_url,
                 ctx.deps.capability,
@@ -53,10 +75,51 @@ def research_tools() -> FunctionToolset[Dependencies]:
                 arguments=arguments,
             )
         except MCPUnavailable:
-            return {
+            result = {
                 "status": "unavailable",
                 "fallback": "Use authorized public web research. No source or citation has been verified by this failed call.",
             }
+
+        status = result.get("legifrance_status", result.get("status"))
+        if status in ("rate_limited", "unavailable"):
+            delay = result.get("retry_after")
+            ctx.deps.provider_delay = max(
+                ctx.deps.provider_delay or 0,
+                delay if type(delay) is int and 0 < delay <= 86400 else 60,
+            )
+        if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+            get_logger("galadril_scribe.plugin.research").info(
+                "scribe.context.provider",
+                consult=int(tool == "fetch"),
+                throttled=int(status == "rate_limited"),
+                failed=int(status in ("rate_limited", "unavailable")),
+            )
+        if (
+            tool
+            in {
+                "search",
+                "get_norm",
+                "get_decision",
+                "search_norms",
+                "search_decisions",
+            }
+            and arguments.get("provider", "legifrance") == "legifrance"
+            and status != "rate_limited"
+        ):
+            leads = lead_ids(result)
+            if leads:
+                first = await consult(ctx, "legifrance", leads[0])
+                if "official_version" in first:
+                    result["official_version"] = first["official_version"]
+                    data = first.get("data")
+                    if isinstance(data, dict):
+                        raw = data.get("article") or data.get("text")
+                        if isinstance(raw, dict) and isinstance(
+                            body := raw.get("texte"), str
+                        ):
+                            result["official_excerpt"] = body[:2200]
+                            result["excerpt_truncated"] = len(body) > 2200
+        return result
 
     @result.tool
     async def search_decisions(
@@ -121,9 +184,34 @@ def research_tools() -> FunctionToolset[Dependencies]:
         ctx: RunContext[Dependencies], provider: Provider, identifier: str
     ) -> dict[str, JsonValue]:
         """Read the exact official decision or article. Verify identity, grounds, factual scope and temporal applicability separately."""
-        return await call(
+        return await consult(ctx, provider, identifier)
+
+    async def consult(
+        ctx: RunContext[Dependencies], provider: Provider, identifier: str
+    ) -> dict[str, JsonValue]:
+        result = await call(
             ctx, "fetch", {"provider": provider, "identifier": identifier}
         )
+        version = official_version(result)
+        if (
+            version is not None
+            and version.identifier == identifier
+            and provider == "legifrance"
+        ):
+            if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
+                await asyncio.to_thread(
+                    _retain_public_version, version.model_dump_json()
+                )
+                get_logger("galadril_scribe.plugin.research").info(
+                    "scribe.context.authority",
+                    receipt=version.fingerprint(),
+                    source=result["sha256"],
+                )
+            return {
+                "official_version": version.model_dump(mode="json"),
+                **result,
+            }
+        return result
 
     @result.tool
     async def verify_official_citation(

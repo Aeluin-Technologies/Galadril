@@ -355,6 +355,20 @@ class DocumentPage(BaseModel):
     engine: str | None = Field(default=None, max_length=64)
 
 
+class TokenWindow(BaseModel):
+    """Provider limits for combined context and generated tokens per response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    context: int = Field(ge=1024, le=2**31 - 1)
+    output: int = Field(ge=512, le=2**31 - 1)
+
+    @model_validator(mode="after")
+    def consistent(self) -> "TokenWindow":
+        if self.output >= self.context:
+            raise ValueError("Output must leave space for input")
+        return self
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     provider: Literal["openai", "vllm"] = "vllm"
@@ -363,6 +377,8 @@ class ModelConfig(BaseModel):
     api_key: SecretStr | None = Field(default=None, min_length=1)
     reasoning_efforts: tuple[ReasoningEffort, ...] = ()
     default_reasoning_effort: ReasoningEffort | None = None
+    reserve_structured_output: bool = Field(default=False, strict=True)
+    structured_window: TokenWindow | None = None
 
     @model_validator(mode="after")
     def provider_configuration(self) -> "ModelConfig":
@@ -387,6 +403,13 @@ class ModelConfig(BaseModel):
                 or url.fragment
             ):
                 raise ValueError("Invalid vLLM endpoint")
+        if self.reserve_structured_output and (
+            self.provider != "openai"
+            or not {"medium", "low"}.issubset(self.reasoning_efforts)
+        ):
+            raise ValueError(
+                "Structured output reservation requires medium and low reasoning"
+            )
         if len(set(self.reasoning_efforts)) != len(self.reasoning_efforts):
             raise ValueError("Reasoning efforts must be unique")
         if (
@@ -468,10 +491,13 @@ class Settings(BaseSettings):
     workspace_mcp_url: str | None = None
     workspace_mcp_resource: str = "https://mcp.gravitalia.com/workspace/mcp"
     max_concurrent_runs: int = Field(default=1, ge=1, le=32)
+    workflow_delegation: bool = True
     max_concurrent_tasks: int = Field(default=4, ge=1, le=32)
     max_workflow_nodes: int = Field(default=4096, ge=1, le=65536)
     max_output_tokens: int = Field(default=4096, ge=1, le=8192)
     max_tool_calls: int = Field(default=32, ge=1, le=32)
+    chat_tool_limit: int = Field(default=96, ge=1, le=65536)
+    research_tool_limit: int = Field(default=512, ge=1, le=65536)
     max_model_requests: int = Field(default=40, ge=1, le=64)
     run_timeout_seconds: int = Field(default=600, ge=1, le=86400)
     research_model_requests: int = Field(default=4096, ge=1, le=65536)

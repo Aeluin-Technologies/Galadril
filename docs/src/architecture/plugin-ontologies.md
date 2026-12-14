@@ -116,7 +116,7 @@ event records the underlying document, the observed instant when known and
 the recording instant. Notifications carry separate dispatch and receipt
 evidence. Deadline assessments keep their assumptions and the verified
 versions of normative sources. The administrative plugin uses
-[law.socle 0.6.0](../../../plugins/law/src/galadril_plugins/law/ontologies/README.md)
+[law.socle 0.7.0](../../../plugins/law/src/galadril_plugins/law/ontologies/README.md)
 as its Studio workspace. Invariants check positive filing revisions and
 nonempty evidence spans on positive page numbers. Representation belongs to
 a participation in a particular proceeding.

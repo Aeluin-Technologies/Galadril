@@ -1,5 +1,7 @@
 """Verify source identity and literal support without inferring legal relevance."""
 
+import hashlib
+import json
 import re
 import unicodedata
 from datetime import UTC, date, datetime
@@ -8,7 +10,7 @@ from html import unescape
 from galadril_plugins.recours_contentieux_administratif.research.piste_api import (
     Provider,
 )
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 
 class Citation(BaseModel):
@@ -113,3 +115,128 @@ def verify_reference(
         "applicability_verified": False,
         "review_required": "Temporal/material scope, authoritative grounds versus summaries, and application to verified facts require separate legal review.",
     }
+
+
+class OfficialVersion(BaseModel):
+    """Public version identity. A receipt proves consultation, never material relevance."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True
+    )
+    identifier: str = Field(pattern=r"^(?:LEGIARTI|CETATEXT|JURITEXT)\d{12}$")
+    label: str = Field(min_length=2, max_length=200)
+    start: date
+    end: date | None
+
+    @field_validator("end", mode="before")
+    @classmethod
+    def open_ended(cls, value: object) -> object:
+        """Map the structured transport's empty string to an open interval."""
+        return None if value == "" else value
+
+    def applies(self, day: date) -> bool:
+        """Use a half-open validity interval for legislation and exclude future decisions."""
+        return self.start <= day and (self.end is None or day < self.end)
+
+    def fingerprint(self) -> str:
+        """Bind the printable identity to the version actually consulted."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
+
+
+def lead_ids(result: dict[str, JsonValue]) -> tuple[str, ...]:
+    """Collect canonical public IDs from structured hits, never from free text."""
+    found: dict[str, None] = {}
+
+    def visit(value: JsonValue, depth: int) -> None:
+        if depth > 7 or len(found) >= 5:
+            return
+        if isinstance(value, list):
+            for item in value[:10]:
+                visit(item, depth + 1)
+        elif isinstance(value, dict):
+            for key in (
+                "legifrance_id",
+                "id",
+                "official_url",
+                "source",
+                "text_id",
+            ):
+                raw = value.get(key)
+                if isinstance(raw, str) and (
+                    match := re.fullmatch(
+                        r"(?:https://(?:www[.])?legifrance[.]gouv[.]fr/[^?#]*)?((?:LEGIARTI|CETATEXT|JURITEXT)[0-9]{12})/?(?:[?#].*)?",
+                        raw,
+                    )
+                ):
+                    found[match.group(1)] = None
+            for key in (
+                "data",
+                "results",
+                "sections",
+                "extracts",
+                "titles",
+                "hits",
+                "items",
+                "librejustice",
+                "article",
+                "norm",
+                "decision",
+            ):
+                if key in value:
+                    visit(value[key], depth + 1)
+
+    visit(result, 0)
+    return tuple(found)
+
+
+def official_version(record: dict[str, JsonValue]) -> OfficialVersion | None:
+    """Derive a citation only from a full, digest-matched official consultation."""
+    data = record.get("data")
+    key = record.get("id")
+    if (
+        record.get("provider") != "legifrance"
+        or record.get("operation") != "consult"
+        or not isinstance(data, dict)
+        or not isinstance(key, str)
+        or hashlib.sha256(
+            json.dumps(data, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+        != record.get("sha256")
+    ):
+        return None
+    statute = key.startswith("LEGIARTI")
+    raw = data.get("article" if statute else "text")
+    if not isinstance(raw, dict) or raw.get("id") != key:
+        return None
+    number, body = raw.get("num"), raw.get("texte")
+    if (
+        not isinstance(number, str)
+        or not number.strip()
+        or not isinstance(body, str)
+        or not _normalize(body)
+    ):
+        return None
+    start = _decision_date(raw.get("dateDebut" if statute else "dateTexte"))
+    if start is None:
+        return None
+    end = _decision_date(raw.get("dateFin")) if statute else None
+    if statute:
+        if raw.get("dateFin") is not None and (end is None or end <= start):
+            return None
+        if end is None and raw.get("etat") != "VIGUEUR":
+            return None
+        code = raw.get("titreTexte")
+        label = f"Article {number}" + (
+            f" du {code}" if isinstance(code, str) and code else ""
+        )
+    else:
+        court = raw.get("juridiction")
+        if not isinstance(court, str) or not court.strip():
+            return None
+        label = f"{court}, {start:%d/%m/%Y}, n° {number}"
+    try:
+        return OfficialVersion(
+            identifier=key, label=" ".join(label.split()), start=start, end=end
+        )
+    except ValueError:
+        return None

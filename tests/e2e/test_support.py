@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4, uuid5
 
 import authentication as e2e_authentication
@@ -216,6 +216,7 @@ def test_s3_probe_distinguishes_absence_from_denial(
             assert (Bucket, Key) == ("lake", key)
             calls.append("head")
             if status != 200:
+                headers: dict[str, str] = {}
                 raise e2e_clients.ClientError(
                     {
                         "Error": {"Code": str(status), "Message": "fixture"},
@@ -223,7 +224,7 @@ def test_s3_probe_distinguishes_absence_from_denial(
                             "HTTPStatusCode": status,
                             "RequestId": "fixture",
                             "HostId": "fixture",
-                            "HTTPHeaders": {},
+                            "HTTPHeaders": headers,
                             "RetryAttempts": 0,
                         },
                     },
@@ -2906,6 +2907,116 @@ def test_embedding_profiles_are_approved_only_for_the_fixture_tenant() -> None:
     )
 
 
+def test_qualification_requires_official_scribe_and_a_scoped_secret() -> None:
+    overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
+    assert "chat-model" not in overlay and "base_url" not in overlay
+    drafting = E2E_COMPOSE.with_name("drafting.yaml").read_text()
+    assert 'SCRIBE_RESEARCH_TOKEN_LIMIT: "250000"' in drafting
+    ceiling = re.search(r'SCRIBE_RESEARCH_TOKEN_LIMIT: "(\d+)"', drafting)
+    assert ceiling is not None and 2 * int(ceiling.group(1)) == 500000
+    assert "SCRIBE_WORKFLOW_DELEGATION" in drafting
+    assert "SCRIBE_RESEARCH_MODEL_REQUESTS" not in drafting
+    assert "SCRIBE_RESEARCH_TIMEOUT_SECONDS" not in drafting
+    assert "SCRIBE_CHAT_TOKEN_LIMIT" not in drafting
+    assert (
+        "E2E_OPENAI_KEY_FILE" not in overlay
+        and "E2E_OPENAI_KEY_FILE" in drafting
+    )
+    assert (
+        'SCRIBE_MODELS: "{}"' in overlay
+        and 'SCRIBE_DEFAULT_MODEL: ""' in overlay
+    )
+    assert 'SCRIBE_DEFAULT_MODEL: "openai"' in drafting
+    assert "SCRIBE_OPENAI_API_KEY: !reset null" in overlay
+
+
+def test_research_secrets_are_private_and_bound_only_to_mcp(
+    tmp_path: Path,
+) -> None:
+    research = E2E_COMPOSE.with_name("research.yaml").read_text()
+    assert "  mcp:" in research and "scribe:" not in research
+    assert "OPENAI" not in research
+    assert research.count("read_only: true") == 2
+    for name in ("LIBREJUSTICE_API_KEY_FILE", "LAW_PISTE_CREDENTIALS_FILE"):
+        assert name in research
+        for other in ("qualification.yaml", "drafting.yaml"):
+            assert name not in E2E_COMPOSE.with_name(other).read_text()
+    secret = tmp_path / "test-secret"
+    secret.write_text("test-only")
+    secret.chmod(0o600)
+    assert e2e_environment.credential_path(secret) == str(secret.resolve())
+    link = tmp_path / "link"
+    link.symlink_to(secret)
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(link)
+    secret.chmod(0o644)
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(secret)
+    secret.chmod(0o600)
+    secret.write_bytes(b"")
+    with pytest.raises(ValueError):
+        e2e_environment.credential_path(secret)
+
+
+def test_lexical_qualification_disables_model_enrichment() -> None:
+    overlay = E2E_COMPOSE.with_name("qualification.yaml").read_text()
+    assert 'SCRIBE_DOCUMENT_EXTRACTION_MODEL: ""' in overlay
+    assert 'SCRIBE_DOCUMENT_REMOTE_RELATIONS: "false"' in overlay
+    assert 'SCRIBE__LEXICAL_ONLY: "true"' in overlay
+    for setting in (
+        'SCRIBE_RESEARCH_MODEL_REQUESTS: "12"',
+        'SCRIBE_RESEARCH_TIMEOUT_SECONDS: "240"',
+        'SCRIBE_RESEARCH_TOKEN_LIMIT: "90000"',
+    ):
+        assert setting in overlay
+    assert "E2E_LOCAL_ENCODER" not in overlay
+    assert "Qwen" not in overlay and "qwen" not in overlay
+
+
+def test_external_legal_sink_is_distinct_and_never_approved_for_mail() -> None:
+    """Only the disposable qualification profile can accept the synthetic Legal compartment."""
+    revisions: list[object] = []
+    for local, fixture in (
+        (False, False),
+        (True, False),
+        (False, False),
+        (False, True),
+    ):
+        with tarfile.open(
+            fileobj=io.BytesIO(
+                configuration_archive(
+                    qualification=local, synthetic_legal=fixture
+                )
+            )
+        ) as archive:
+            embeddings = archive.extractfile(
+                "application/embedding-profiles.json"
+            )
+            assert embeddings is not None
+            profile_rows = _json_object(embeddings.read(), "profile catalog")[
+                "tenants"
+            ]
+            assert [
+                require_mapping(row, "tenant")["tenant_id"]
+                for row in require_sequence(profile_rows, "tenants")
+            ] == ([] if local else ["debug_tenant"])
+            source = archive.extractfile("application/gol-authorities.json")
+            assert source is not None
+            profile = _json_object(source.read(), "host")
+            sink = require_mapping(
+                require_mapping(profile["sinks"], "sinks")["llm"], "sink"
+            )
+            assert sink["compartments"] == (
+                ["Legal"] if local or fixture else []
+            )
+            assert sink["kind"] == "External"
+            assert sink["clearance"] == (
+                "Restricted" if local or fixture else "Internal"
+            )
+            revisions.append(profile["revision"])
+    assert revisions[0] == revisions[2] != revisions[1] == revisions[3]
+
+
 def test_configuration_catalog_is_scoped_to_one_scenario() -> None:
     """A distinct approval must not affect a subsequent test's default catalog."""
     custom = b'{"capabilities":[]}'
@@ -2940,6 +3051,10 @@ def test_gol_package_profiles_match_their_deployed_authority(
     )
     for field in ("module_owners", "module_floors", "target_floors"):
         assert host[field] == authority[field], field
+    floors = require_mapping(host["module_floors"], "floors")
+    mailbox = require_mapping(floors["communication.mail"], "mail aggregate")
+    assert mailbox["classification"] == "Confidential"
+    assert mailbox["compartments"] == ["Mailbox"]
 
 
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
@@ -3086,7 +3201,11 @@ def test_environment_tears_down_after_startup_failure(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
+        qualification_key: Path | Literal["lexical"] | None,
+        synthetic_legal: bool,
     ) -> None:
+        assert not synthetic_legal
+        assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 
@@ -3135,7 +3254,11 @@ def test_environment_preserves_failure_when_teardown_fails(
         *,
         scribe_plugins: tuple[str, ...],
         approved_catalog: bytes | None,
+        qualification_key: Path | Literal["lexical"] | None,
+        synthetic_legal: bool,
     ) -> None:
+        assert not synthetic_legal
+        assert qualification_key is None
         assert scribe_plugins == ()
         assert approved_catalog is None
 
@@ -3459,3 +3582,52 @@ def test_gol_readiness_checks_registry_and_creation_grants(
             return await gateway.gol_authoring_ready("fixture-token")
 
     assert asyncio.run(exercise()) is ready
+
+
+def test_budget_samples_export_counts_only() -> None:
+    row = {
+        "event": "scribe.context.totals",
+        "input": 123,
+        "output": 52,
+        "cache_read": 11,
+        "milliseconds": 1250,
+        "secret": "omit",
+    }
+    logs = "\n".join(
+        (
+            "broken",
+            json.dumps(row),
+            json.dumps({**row, "output": "secret"}),
+            json.dumps({**row, "input": True}),
+            json.dumps({**row, "event": "other"}),
+            json.dumps(
+                {
+                    "event": "scribe.context.facts",
+                    "milliseconds": 19,
+                    "outcome": 2,
+                    "private": "omit",
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "scribe.context.facts",
+                    "milliseconds": 19,
+                    "outcome": "secret",
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "scribe.context.provider",
+                    "consult": 1,
+                    "throttled": 1,
+                    "failed": 1,
+                    "url": "omit",
+                }
+            ),
+        )
+    )
+    assert list(e2e_environment.context_samples(logs)) == [
+        "totals 123 52 11 1250",
+        "facts 19 2",
+        "provider 1 1 1",
+    ]

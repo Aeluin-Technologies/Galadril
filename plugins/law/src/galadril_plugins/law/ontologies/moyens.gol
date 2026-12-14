@@ -2,7 +2,7 @@
 
 ontology law.moyens version "0.5.0" {
     import law.ecritures version "0.6.0" as LawEcritures;
-    import law.socle version "0.6.0" as LawSocle;
+    import law.socle version "0.7.0" as LawSocle;
     security label LegalData {
         classification: Restricted;
         compartments: [Legal];

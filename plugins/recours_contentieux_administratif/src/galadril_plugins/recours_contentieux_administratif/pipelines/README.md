@@ -17,7 +17,7 @@ network destination or storage location.
    the reviewed `sha256:` digest. Use `--existing-catalog` with the current
    catalog on standard input to preserve other approvals. The generator
    refuses changes to a pinned version. Inspect the output before installation.
-   Activate `law.algorithm.open_case` 0.4.0 and publish `law.socle` 0.6.0
+   Activate `law.algorithm.open_case` 0.4.0 and publish `law.socle` 0.7.0
    before activating both algorithms for the tenant.
    Only the proposal capability carries the Studio application descriptor.
 2. Supply a dedicated, authorized JSON source for pseudonymized pages. Mount

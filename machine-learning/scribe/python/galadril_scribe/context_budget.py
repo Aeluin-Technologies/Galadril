@@ -1,0 +1,602 @@
+"""Bound the next turn using the actual request and the provider's cumulative usage."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Protocol
+from uuid import uuid4
+
+from pydantic import JsonValue, TypeAdapter
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.messages import (
+    InstructionPart,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    NativeToolCallPart,
+    NativeToolReturnPart,
+    SystemPromptPart,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models.openai import (
+    OpenAIResponsesModel,
+    OpenAIResponsesModelSettings,
+)
+from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_ai.toolsets.wrapper import WrapperToolset
+from pydantic_ai.usage import UsageLimits
+from structlog.stdlib import get_logger
+
+from galadril_scribe.contracts import TokenWindow
+from galadril_scribe.dependencies import Dependencies
+
+logger = get_logger(__name__)
+
+
+def conclusion_due(remaining: int | None) -> bool:
+    """Share the closing threshold between the prompt and the request planner."""
+    return remaining is not None and remaining <= 3
+
+
+def unique_blocks(blocks: tuple[str, ...]) -> tuple[str, ...]:
+    """Preserve precedence. Only byte-identical coordination blocks are redundant."""
+    return tuple(dict.fromkeys(blocks))
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    """Reserve generation space before sending a request, including the closing turn."""
+
+    final: bool
+    output: int
+    reserved: int
+    review: bool
+
+    @classmethod
+    def plan(
+        cls,
+        *,
+        limit: int,
+        spent: int,
+        incoming: int,
+        maximum: int,
+        calls: int,
+        window: TokenWindow | None = None,
+    ) -> Forecast:
+        available = limit - spent - incoming
+        if calls < 1 or available < min(maximum, 512):
+            raise UsageLimitExceeded("Insufficient budget for the next answer")
+        # Reserve a working allowance, without locking the provider's full
+        # window into a future request. Unused capacity stays in the pool.
+        ceiling = (
+            maximum
+            if window is None
+            else min(window.output, window.context - incoming)
+        )
+        if ceiling < min(maximum, 512):
+            raise UsageLimitExceeded("Model context window exhausted")
+        writing = maximum if window is None else min(ceiling, 2 * maximum)
+        closing = incoming + writing + max(512, incoming // 5)
+        verification = incoming + min(maximum, 1536)
+        final = (
+            calls == 1
+            or available < closing + min(1024, maximum)
+            or (window is not None and conclusion_due(calls))
+        )
+        reserve = 0 if final else closing
+        if (
+            not final
+            and calls > 2
+            and not (window is not None and conclusion_due(calls - 1))
+            and available >= closing + verification + maximum
+        ):
+            reserve += verification
+        return cls(
+            final,
+            min(ceiling, available - reserve),
+            reserve,
+            not final and reserve == closing,
+        )
+
+
+class _WithMetadata(Protocol):
+    @property
+    def metadata(self) -> object: ...
+
+
+def _has_metadata(part: _WithMetadata) -> bool:
+    return part.metadata is not None
+
+
+def instruction_receipts(
+    skills: tuple[str, ...], parts: tuple[str, ...]
+) -> set[str]:
+    """Fingerprint only full registered blocks included in provider instructions."""
+    return {
+        hashlib.sha256(block.encode()).hexdigest()
+        for block in skills
+        if block and any(block in part for part in parts)
+    }
+
+
+def delivery_receipts(messages: Sequence[ModelMessage]) -> set[str]:
+    """Hash anonymous per-passage canaries from returned hits, never prompts or replies."""
+    result: set[str] = set()
+    for message in messages:
+        for part in message.parts:
+            if (
+                not isinstance(part, ToolReturnPart)
+                or part.tool_name != "document_search"
+            ):
+                continue
+            try:
+                page = TypeAdapter(dict[str, JsonValue]).validate_json(
+                    part.model_response_str()
+                )
+            except ValueError:
+                continue
+            hits = page.get("hits")
+            if not isinstance(hits, list):
+                continue
+            for hit in hits[:20]:
+                text = hit.get("text") if isinstance(hit, dict) else None
+                if isinstance(text, str):
+                    for index, match in enumerate(
+                        re.finditer(r"trace[a-f0-9]{32}\b", text)
+                    ):
+                        if index == 128:
+                            break
+                        result.add(
+                            hashlib.sha256(match.group().encode()).hexdigest()
+                        )
+    return result
+
+
+def project_evidence(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """Use references for exact repeated results in this request, never across runs.
+
+    The first complete result keeps all citations, checksums and excerpts.
+    The persisted history and the evidence archive retain every original.
+    """
+    seen: dict[tuple[str, bytes], str] = {}
+
+    passages: dict[bytes, tuple[str, int]] = {}
+
+    def projected_page(part: ToolReturnPart, raw: bytes) -> ToolReturnPart:
+        # Never combine identical wording from different sources or revisions.
+        try:
+            page = TypeAdapter(dict[str, JsonValue]).validate_json(raw)
+        except ValueError:
+            return part
+        rows = page.get("hits")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 20:
+            return part
+        compacted: list[JsonValue] = []
+        changed = False
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str) and row[k]
+                for k in ("sourceId", "unitId", "sourceChecksum", "text")
+            ):
+                compacted.append(row)
+                continue
+            scores = {
+                key: row[key]
+                for key in ("similarity", "relevance", "graphScore")
+                if key in row
+            }
+            encoded = json.dumps(
+                {k: v for k, v in row.items() if k not in scores},
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+            key = hashlib.sha256(encoded).digest()
+            if key not in passages or len(encoded) < 512:
+                passages[key] = (part.tool_call_id, index)
+                compacted.append(row)
+                continue
+            origin, position = passages[key]
+            compacted.append(
+                {
+                    **scores,
+                    "identical_hit_of": origin,
+                    "index": position,
+                    "sha256": key.hex(),
+                }
+            )
+            changed = True
+        if changed:
+            page["hits"] = compacted
+            return replace(part, content=page)
+        return part
+
+    def compact(part: ToolReturnPart) -> ToolReturnPart:
+        if part.tool_name not in {
+            "document_search",
+            "current_references",
+            "current_facts",
+        } or _has_metadata(part):
+            return part
+        raw = part.model_response_str().encode()
+        if len(raw) < 256:
+            return part
+        digest = hashlib.sha256(raw).digest()
+        key = (part.tool_name, digest)
+        if key not in seen:
+            seen[key] = part.tool_call_id
+            return (
+                projected_page(part, raw)
+                if part.tool_name == "document_search"
+                else part
+            )
+        return replace(
+            part,
+            content={"identical_result_of": seen[key], "sha256": digest.hex()},
+        )
+
+    return [
+        replace(
+            message,
+            parts=[
+                compact(part) if isinstance(part, ToolReturnPart) else part
+                for part in message.parts
+            ],
+        )
+        if isinstance(message, ModelRequest)
+        else message
+        for message in messages
+    ]
+
+
+def _size(text: str) -> int:
+    # Byte-based preflight only. The next turn calibrates against reported usage.
+    return (len(text.encode()) + 2) // 3
+
+
+class DeferredSchemas(WrapperToolset[Dependencies]):
+    """Let native tool search discover large schemas after normal policy resolution."""
+
+    async def get_tools(
+        self, ctx: RunContext[Dependencies]
+    ) -> dict[str, ToolsetTool[Dependencies]]:
+        tools = await self.wrapped.get_tools(ctx)
+        if not isinstance(ctx.model, OpenAIResponsesModel):
+            return tools
+        result: dict[str, ToolsetTool[Dependencies]] = {}
+        for name, tool in tools.items():
+            definition = tool.tool_def
+            if (
+                not definition.defer_loading
+                and not definition.sequential
+                and len(json.dumps(definition.parameters_json_schema)) >= 2500
+            ):
+                tool = replace(
+                    tool, tool_def=replace(definition, defer_loading=True)
+                )
+            result[name] = tool
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Components:
+    """Attribution estimates exclude provider framing and hidden reasoning."""
+
+    instructions: int
+    skills: int
+    tools: int
+    history: int
+    evidence: int
+    media: int
+
+    @property
+    def total(self) -> int:
+        return (
+            self.instructions
+            + self.skills
+            + self.tools
+            + self.history
+            + self.evidence
+            + self.media
+        )
+
+    @classmethod
+    def measure(
+        cls, context: ModelRequestContext, skills: tuple[str, ...]
+    ) -> Components:
+        params = context.model_request_parameters
+        instructions = sum(
+            _size(part.content) for part in params.instruction_parts or ()
+        )
+        skill_size = sum(
+            _size(block)
+            for block in skills
+            if any(
+                block in part.content for part in params.instruction_parts or ()
+            )
+        )
+        skill_size = min(skill_size, instructions)
+        tools = sum(
+            _size(tool.name)
+            + _size(tool.description or "")
+            + _size(
+                json.dumps(
+                    tool.parameters_json_schema,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+            for tool in (*params.function_tools, *params.output_tools)
+            if not tool.defer_loading or tool.name in params.revealed_tool_names
+        )
+        if params.output_object is not None:
+            instructions += _size(
+                json.dumps(
+                    params.output_object.json_schema, separators=(",", ":")
+                )
+            )
+        history = evidence = media = 0
+        for message in context.messages:
+            history += 6
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    evidence += _size(part.model_response_str())
+                elif isinstance(part, UserPromptPart):
+                    if isinstance(part.content, str):
+                        history += _size(part.content)
+                    else:
+                        for item in part.content:
+                            if isinstance(item, str):
+                                history += _size(item)
+                            else:
+                                media += 2048
+                elif isinstance(part, (SystemPromptPart, TextPart)):
+                    history += _size(part.content)
+                elif isinstance(part, ToolCallPart):
+                    history += _size(part.args_as_json_str()) + _size(
+                        part.tool_name
+                    )
+                else:
+                    history += 16
+        return cls(
+            instructions - skill_size,
+            skill_size,
+            tools,
+            history,
+            evidence,
+            media,
+        )
+
+
+def _synthesis(
+    context: ModelRequestContext, maximum: int
+) -> ModelRequestContext:
+    """Close structured research without replaying private reasoning or changing evidence roles."""
+    # Hosted results may exist only by provider item ID. In that case the
+    # original response sequence, including paired reasoning, must be replayed.
+    hosted = any(
+        isinstance(part, (NativeToolCallPart, NativeToolReturnPart))
+        for message in context.messages
+        for part in message.parts
+    )
+    settings: ModelSettings = {**(context.model_settings or {})}
+    if not hosted and isinstance(context.model, OpenAIResponsesModel):
+        settings.update(
+            OpenAIResponsesModelSettings(openai_send_reasoning_ids=False)
+        )
+    messages: list[ModelMessage] = []
+    for message in context.messages:
+        if not hosted and isinstance(message, ModelResponse):
+            kept = [
+                part
+                for part in message.parts
+                if not isinstance(part, ThinkingPart)
+            ]
+            if kept:
+                messages.append(replace(message, parts=kept))
+        else:
+            messages.append(message)
+    parameters = context.model_request_parameters
+    return replace(
+        context,
+        messages=messages,
+        model_settings=settings,
+        model_request_parameters=replace(
+            parameters,
+            native_tools=[],
+            function_tools=[],
+            instruction_parts=[
+                *(parameters.instruction_parts or ()),
+                InstructionPart(
+                    f"Research has ended. The only task now is to fill the final JSON object. The hard limit is {maximum} tokens for reasoning and answer combined. "
+                    "Proceed directly to writing. Preserve all supported claims, contrary evidence, dates and source references. Express gaps briefly inside the relevant fields. "
+                    "Omit process commentary, transcripts, planning and tool simulations. Use concise prose and avoid repeating details across fields. Complete every field."
+                ),
+            ],
+        ),
+    )
+
+
+@dataclass
+class ContextBudget(AbstractCapability[Dependencies]):
+    """Run-owned prediction. Cached inputs still count against the token ceiling."""
+
+    limits: UsageLimits
+    skills: tuple[str, ...] = ()
+    recheck: Callable[[Dependencies], Awaitable[None]] | None = None
+    output: OutputObjectDefinition | None = None
+    reserve_structured_output: bool = False
+    window: TokenWindow | None = None
+    cache_key: str = field(
+        default_factory=lambda: uuid4().hex, init=False, repr=False
+    )
+    previous: int = field(default=0, init=False)
+
+    delivered: set[str] = field(default_factory=set, init=False, repr=False)
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        """Emit only digests of disposable measurement markers after billed inference."""
+        if (
+            os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft"
+            and response.usage.input_tokens
+        ):
+            instructions = (
+                request_context.model_request_parameters.instruction_parts or ()
+            )
+            for digest in sorted(
+                instruction_receipts(
+                    self.skills, tuple(part.content for part in instructions)
+                )
+            ):
+                logger.info("scribe.context.instruction", receipt=digest)
+            for digest in sorted(
+                delivery_receipts(request_context.messages) - self.delivered
+            ):
+                if len(self.delivered) >= 256:
+                    break
+                self.delivered.add(digest)
+                logger.info("scribe.context.delivery", receipt=digest)
+        return response
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Dependencies],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if self.recheck is not None:
+            await self.recheck(ctx.deps)
+        limits = self.limits
+        projected = project_evidence(request_context.messages)
+        context = replace(request_context, messages=projected)
+        parameters = context.model_request_parameters
+        if (
+            self.output is not None
+            and parameters.output_mode == "text"
+            and isinstance(ctx.model, OpenAIResponsesModel)
+            and ctx.model.profile.get("supports_json_schema_output", False)
+        ):
+            parameters = replace(
+                parameters, output_mode="native", output_object=self.output
+            )
+            context = replace(context, model_request_parameters=parameters)
+        components = Components.measure(context, self.skills)
+        last = next(
+            (
+                m.usage.input_tokens
+                for m in reversed(projected)
+                if isinstance(m, ModelResponse) and m.usage.input_tokens
+            ),
+            0,
+        )
+        estimate = components.total
+        if self.previous and last:
+            estimate = max(last, last + components.total - self.previous)
+        self.previous = components.total
+        estimate += max(128, estimate // 10)
+        settings: ModelSettings = {**(context.model_settings or {})}
+        if isinstance(ctx.model, OpenAIResponsesModel):
+            settings.update(
+                OpenAIResponsesModelSettings(
+                    openai_prompt_cache_key=self.cache_key
+                )
+            )
+        maximum = settings.get("max_tokens", 4096)
+        usage = ctx.usage
+        structured = self.output is not None and parameters.allow_text_output
+        plan = Forecast.plan(
+            window=self.window
+            if structured and limits.total_tokens_limit is not None
+            else None,
+            limit=limits.total_tokens_limit
+            if limits.total_tokens_limit is not None
+            else 2**53,
+            spent=usage.total_tokens,
+            incoming=estimate,
+            maximum=maximum,
+            calls=(
+                limits.request_limit
+                if limits.request_limit is not None
+                else 2**31
+            )
+            - usage.requests,
+        )
+        if plan.final and structured:
+            context = _synthesis(
+                replace(context, model_settings=settings), plan.output
+            )
+            settings = {**(context.model_settings or {})}
+            if (
+                self.reserve_structured_output
+                and isinstance(ctx.model, OpenAIResponsesModel)
+                and usage.requests > 0
+                and settings.get("openai_reasoning_effort") == "medium"
+            ):
+                settings.update(
+                    OpenAIResponsesModelSettings(openai_reasoning_effort="low")
+                )
+                logger.info("scribe.context.reservation", reduced=1)
+            parameters = context.model_request_parameters
+            components = Components.measure(context, self.skills)
+        logger.info(
+            "scribe.context.budget",
+            instructions=components.instructions,
+            skills=components.skills,
+            tools=components.tools,
+            history=components.history,
+            evidence=components.evidence,
+            media=components.media,
+            estimate=estimate,
+            cache_read=usage.cache_read_tokens,
+            reserved=plan.reserved,
+            output=plan.output,
+            closing=int(plan.final),
+        )
+        if plan.output != maximum:
+            settings["max_tokens"] = plan.output
+        if plan.review:
+            parameters = replace(
+                parameters,
+                instruction_parts=[
+                    *(parameters.instruction_parts or ()),
+                    InstructionPart(
+                        "Last research turn. Check conflicting evidence and outstanding citations together. Reserve the next turn for writing the complete requested output."
+                    ),
+                ],
+            )
+        if plan.final and parameters.allow_text_output and not structured:
+            settings["tool_choice"] = "none"
+            parameters = replace(
+                parameters,
+                native_tools=[],
+                instruction_parts=[
+                    *(parameters.instruction_parts or ()),
+                    InstructionPart(
+                        "Research is closed. Do not output simulated tools, plans or internal actions. Answer the original request now. Verify dates, contradictions, sources and requested output against available evidence. Respect the exact requested format. State unresolved gaps within that format and finish without new tools."
+                    ),
+                ],
+            )
+        return replace(
+            context,
+            model_settings=settings,
+            model_request_parameters=parameters,
+        )

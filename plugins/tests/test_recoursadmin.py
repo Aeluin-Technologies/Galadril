@@ -3,6 +3,7 @@
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -32,8 +33,7 @@ _EXAMPLES = {
     "requete": r"""
 \NatureActe{requete}
 \AjouterPartie{pour}{Collectif Exemple}{co-requérant}{Nantes}{représenté par son président}
-\DecisionAttaquee{Refus du 4 juin 2026 d'autoriser l'occupation de la place}
-\ObjetActe{Recours en annulation}
+\ObjetActe{Annulation du refus du 4 juin 2026 d'autoriser l'occupation de la place}
 \begin{document}
 \EnteteDocument
 \TitrePartie{Rappel des faits et de la procédure}
@@ -162,6 +162,7 @@ _REJECTIONS = (
     (r"\DeclarerPiece{3}{Plan}", "Nonconsecutive exhibit"),
     (r"\RefPiece{9}", "Unknown exhibit"),
     (r"\CitationPiece{9}", "Unknown exhibit"),
+    (r"\CitePiece{9}", "Unknown exhibit"),
     (r"\Norme{inconnue}", "Unknown norm"),
     (r"\DeclarerNorme{k}{L.~1}{code}[oops]", "Invalid identifier"),
     (r"\DeclarerArret{k}{CE}{date}{n}[url=file:local]", "Invalid identifier"),
@@ -189,7 +190,44 @@ def _compile(
 @unittest.skipUnless(shutil.which("tectonic"), "Requires offline Tectonic")
 class RecoursAdminTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("pdftotext"), "Requires Poppler")
-    def test_inventory_has_its_own_unnumbered_pages(self) -> None:
+    def test_header_before_registration_and_with_custom_qualification(
+        self,
+    ) -> None:
+        for number in ("", "TEST"):
+            with (
+                self.subTest(number=number),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                source = (
+                    rf"\DeclarerDossier{{nouveau}}{{{number}}}{{rep}}\ChoisirDossier{{nouveau}}"
+                    + (
+                        r"\QualificationEntete{Qualification personnalisée}"
+                        if number
+                        else ""
+                    )
+                    + r"\NatureActe{requete}\begin{document}\EnteteDocument{}"
+                )
+                result = _compile(root, "header", source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = subprocess.check_output(
+                    ["pdftotext", "-layout", root / "header.pdf", "-"],
+                    text=True,
+                    timeout=30,
+                )
+                if number:
+                    self.assertRegex(
+                        unicodedata.normalize("NFKC", text),
+                        r"Dossier\s+n\S*\s*TEST\s+\(Fond\)\s+Qualification personnalisée",
+                    )
+                else:
+                    self.assertIn("Recours pour excès de pouvoir", text)
+                    self.assertNotIn("Dossier", text)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "Requires Poppler")
+    def test_inventory_starts_on_a_new_page_with_continuous_pagination(
+        self,
+    ) -> None:
         for mode in ("annex", "standalone", "generated", "explicit"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 standalone = mode == "standalone"
@@ -220,11 +258,12 @@ class RecoursAdminTest(unittest.TestCase):
                     timeout=30,
                 )
                 pages = output.rstrip("\f").split("\f")
+                for number, page in enumerate(pages, 1):
+                    self.assertRegex(page, rf"\b{number}/{len(pages)}\b")
                 if not standalone:
                     body = pages.pop(0)
                     self.assertIn("Fin de la demande", body)
                     self.assertNotIn("BORDEREAU", body)
-                    self.assertRegex(body, r"\b1/1\b")
                 self.assertIn("BORDEREAU DES PIÈCES", pages[0])
                 if mode != "generated":
                     self.assertGreater(len(pages), 1)
@@ -232,7 +271,40 @@ class RecoursAdminTest(unittest.TestCase):
                 for page in pages:
                     self.assertIn("TA Nantes", page)
                     self.assertIn("TEST", page)
-                    self.assertNotRegex(page, r"\d+/\d+")
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "Requires Poppler")
+    def test_inline_parties_single_object_and_exhibit_attribution(self) -> None:
+        source = r"""
+\NatureActe{requete}
+\DecisionAttaquee{Refus du 4 juin}
+\ObjetActe{Annulation du refus du 4 juin}
+\begin{document}
+\EnteteDocument
+La demande a été rejetée.
+\CitePiece{1}
+\begin{citationjuridique}[{\CitePiece[p.~2]{2}}]
+Le site sera accessible.
+\end{citationjuridique}
+\BordereauPieces"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = _compile(root, "inline", source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pages = subprocess.check_output(
+                ["pdftotext", "-layout", root / "inline.pdf", "-"],
+                text=True,
+                timeout=30,
+            ).split("\f")
+            body = pages[0]
+            self.assertRegex(body, r"POUR[ ]*:[ ]+Association Exemple")
+            self.assertRegex(body, r"CONTRE[ ]*:[ ]+Commune Exemple")
+            self.assertNotIn("partie défenderesse", body)
+            self.assertNotIn("Décision attaquée", body)
+            self.assertEqual(body.lower().count("refus du 4 juin"), 1)
+            self.assertIn("Le site sera accessible.", body)
+            self.assertIn("plan du site (p. 2)", body)
+            self.assertIn("Refus d", body)
+            self.assertNotIn("??", body)
 
     def test_refuses_bad_settings_and_undeclared_references(self) -> None:
         for declaration, expected in _REJECTIONS:
@@ -270,6 +342,19 @@ class RecoursAdminTest(unittest.TestCase):
                 )
                 self.assertNotIn("Association Exemple", metadata)
                 self.assertNotIn("??", content)
+                if name in {
+                    "requete",
+                    "replique",
+                    "defense",
+                    "plein-contentieux",
+                    "refere",
+                    "bordereau",
+                }:
+                    regime = "Référé" if name == "refere" else "Fond"
+                    self.assertRegex(
+                        content, rf"Dossier\s+n\S*\s*TEST\s+\({regime}\)"
+                    )
+                    self.assertNotIn("Recours au fond", content)
                 if name == "bordereau":
                     self.assertIn("BORDEREAU DES PIÈCES", content)
                     self.assertNotIn('"/Sig"', objects)
