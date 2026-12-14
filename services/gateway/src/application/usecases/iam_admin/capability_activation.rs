@@ -45,6 +45,7 @@ impl IamAdminService {
             "desired_state": desired_state,
             "expected_release_sha256": request.expected_release_sha256(),
             "installation_submitted": request.installation_json().is_some(),
+            "resume_installation": request.resume_installation(),
             "replacement": request.replacement().map(|previous| json!({
                 "version": previous.version,
                 "revision": previous.revision.to_string(),

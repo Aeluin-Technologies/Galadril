@@ -506,9 +506,11 @@ py_test(
         "BUILD.bazel",
         "pipeline_test.bzl",
         "//build:testing.bzl",
+        "//infrastructure/gol:configuration",
         "//infrastructure/observability:collector_configuration",
         "//schemas:avro_schema",
         "//tests/e2e/fixtures:e2e_inference_model.py",
+        "//tests/e2e/fixtures:fixtures",
         "//tests/e2e/fixtures:vision_sitecustomize.py",
     ],
     main = "test_support.py",
@@ -935,6 +937,7 @@ pipeline_e2e_test(
 
 _PENGOLO_BROWSER_DATA = [
     "//plugins:law",
+    "//plugins:recours_contentieux_administratif",
     "dashboard/live.spec.ts",
     "dashboard/wire.ts",
     "dashboard/package-lock.json",
@@ -1017,6 +1020,7 @@ pipeline_e2e_test(
         "dashboard/package-lock.json",
         "dashboard/package.json",
         "//plugins:law",
+        "//plugins:recours_contentieux_administratif",
         "//plugins:utils",
     ],
     deps = [":e2e_assertions", ":e2e_authentication", ":e2e_browser", ":e2e_clients"],
@@ -1039,10 +1043,76 @@ pipeline_e2e_test(
     ],
 )
 
+py_library(
+    name = "plugin_application",
+    testonly = True,
+    srcs = ["plugin_application.py"],
+    imports = ["."],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "official_applications",
+    testonly = True,
+    srcs = ["official_applications.py", "official_letter.py"],
+    imports = ["."],
+    data = [
+        "credential_probe.cjs",
+        "//plugins/tests:administrative_approval_fixture",
+        "//plugins/tests:law_approval_fixture",
+        "//plugins/tests:utils_approval_fixture",
+    ],
+    deps = [
+        ":e2e_clients",
+        ":e2e_environment",
+        ":gateway_scenario",
+        ":gol_authoring",
+        ":plugin_application",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//plugins:law",
+        "//plugins:recours_contentieux_administratif",
+        "//plugins:utils",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "official_plugin_instances_test",
+    src = "test_official_plugin_instances.py",
+    scribe = True,
+    deps = [
+        ":e2e_assertions",
+        ":e2e_authentication",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":official_applications",
+        ":pengolo_library",
+        "//platform/plugin_runtime",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_sdk",
+        "//plugins:proposal_worker_lib",
+        "//plugins:utils",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
 pipeline_e2e_test(
     name = "plugin_instances_test",
     src = "test_plugin_instances.py",
+    scribe = True,
     deps = [
+        ":plugin_application",
         ":e2e_assertions",
         ":e2e_clients",
         ":gateway_scenario",
@@ -1082,6 +1152,7 @@ test_suite(
         ":embedding_spaces_test",
         ":gol_lifecycle_test",
         ":pengolo_execution_test",
+        ":official_plugin_instances_test",
         ":plugin_instances_test",
         ":pipeline_assistant_test",
         ":pipeline_authorization_test",

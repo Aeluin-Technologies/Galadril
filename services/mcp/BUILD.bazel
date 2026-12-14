@@ -8,7 +8,7 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push", "oc
 py_library(
     name = "lib",
     srcs = glob(["src/**/*.py"]),
-    data = glob(["src/galadril_mcp_service/galadril-latex/**/*"]) + [
+    data = [
         "src/galadril_mcp_service/providers/document_job.html",
     ],
     imports = ["src"],

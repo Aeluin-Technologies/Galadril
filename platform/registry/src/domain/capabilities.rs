@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::frontend::FrontendDescriptor;
 use crate::domain::marketplace::{InstallationSchema, MarketplaceDescriptor};
 use crate::domain::mcp_capability::McpToolBinding;
+use crate::domain::ontology_binding::OntologyBinding;
 use crate::domain::plugin_archive::PluginArchiveReceipt;
 use crate::domain::resource_capability::{
     ResourceResolverBinding, ResourceResolverSelection,
@@ -60,6 +61,7 @@ struct Approval {
     resource_resolver_binding: Option<ResourceResolverBinding>,
     frontend: Option<FrontendDescriptor>,
     marketplace: Option<MarketplaceDescriptor>,
+    ontology_binding: Option<OntologyBinding>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,6 +110,8 @@ pub(crate) struct ApprovedRelease {
     pub(crate) frontend_json: Option<String>,
     pub(crate) marketplace_json: Option<String>,
     pub(crate) installation: Option<InstallationSchema>,
+    pub(crate) ontology_binding: Option<OntologyBinding>,
+    pub(crate) context_ontology: Option<String>,
 }
 
 impl ApprovedRelease {
@@ -123,7 +127,11 @@ impl ApprovedRelease {
                 record.receipt.sha256 == *digest &&
                     record.receipt.plugin_id == namespace &&
                     record.receipt.version == version &&
-                    record.receipt.capabilities.contains(id)
+                    record.receipt.capabilities.contains(id) &&
+                    record.receipt.external_contexts.get(id) ==
+                        self.ontology_binding
+                            .as_ref()
+                            .filter(|pin| !pin.owns(id))
             }) && state.plugin_archives.values().all(|record| {
                 record.receipt.plugin_id != namespace ||
                     record.receipt.version != version ||
@@ -139,6 +147,7 @@ impl ApprovedRelease {
         archive: Option<&TenantArchive>,
         frontend: Option<FrontendDescriptor>,
         marketplace: Option<MarketplaceDescriptor>,
+        ontology_binding: Option<OntologyBinding>,
     ) -> Result<Self> {
         let mut digest = Sha256::new();
         digest.update(b"galadril.executable.release.v1\0");
@@ -164,6 +173,15 @@ impl ApprovedRelease {
                 "A non-official listing requires a tenant archive"
             );
         }
+        if let Some(pin) = &ontology_binding {
+            pin.validate(id, version, frontend.as_ref())?;
+            digest.update(b"\0galadril.ontology.binding.v1\0");
+            digest.update(serde_json::to_vec(pin)?);
+        }
+        let context_ontology = frontend
+            .as_ref()
+            .and_then(FrontendDescriptor::business_context)
+            .map(|context| context.ontology_id.clone());
         let frontend_json =
             frontend.map(FrontendDescriptor::into_json).transpose()?;
         if let Some(frontend) = &frontend_json {
@@ -197,6 +215,8 @@ impl ApprovedRelease {
             digest_hex,
             frontend_json,
             marketplace_json,
+            ontology_binding,
+            context_ontology,
             installation,
         })
     }
@@ -305,7 +325,7 @@ pub(crate) fn valid_capability_version(version: &str) -> bool {
         })
 }
 
-fn capability_namespace(id: &str) -> &str {
+pub(crate) fn capability_namespace(id: &str) -> &str {
     id.split_once('.').map_or(id, |(namespace, _)| namespace)
 }
 
@@ -377,6 +397,7 @@ impl ExecutableCapabilityCatalog {
                 entry.tenant_archive.as_ref(),
                 entry.frontend,
                 entry.marketplace,
+                entry.ontology_binding,
             )?;
             let scope = match entry.tenant_archive {
                 Some(archive) => {
@@ -423,6 +444,7 @@ impl ExecutableCapabilityCatalog {
                 "Repeated legacy capability approval"
             );
         }
+        catalog.global.validate_ontology_bindings()?;
         for local in catalog.tenants.values_mut() {
             let mut archive_pins = BTreeMap::new();
             for (id, versions) in &local.approvals {
@@ -445,6 +467,7 @@ impl ExecutableCapabilityCatalog {
             }
             local.approvals.extend(catalog.global.approvals.clone());
             local.legacy.clone_from(&catalog.global.legacy);
+            local.validate_ontology_bindings()?;
         }
         Ok(catalog)
     }

@@ -1,0 +1,1023 @@
+{
+  "schema_version": 1,
+  "id": "recours_contentieux_administratif",
+  "version": "0.4.0",
+  "capabilities": [
+    {
+      "id": "recours_contentieux_administratif.skill.coordination",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Coordination du dossier",
+      "description": "Cadre la demande, les priorités et les missions des spécialistes du contentieux administratif.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard",
+        "role": "orchestrator"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.raisonnement",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Raisonnement et vocabulaire juridiques",
+      "description": "Socle obligatoire de qualification, de preuve et de vocabulaire pour tous les agents.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard",
+        "role": "orchestrator"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.faits",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Faits et pièces",
+      "description": "Établit la chronologie du dossier et rattache les faits aux pièces et aux pages.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.recevabilite",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Recevabilité et procédure",
+      "description": "Vérifie la voie de droit, la compétence et les conditions de recevabilité à partir de sources et de faits établis.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.jurisprudence",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Recherche de jurisprudence",
+      "description": "Recherche et vérifie la jurisprudence administrative favorable et contraire dans les sources officielles accessibles.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.veille",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Veille juridique",
+      "description": "Recherche les évolutions jurisprudentielles et normatives sur la période demandée.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.partie-adverse",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Revue indépendante de la défense",
+      "description": "Voici la requête que nous venons de recevoir. Représente la partie défenderesse et trouve les meilleurs angles d’attaque à partir de la requête et des pièces communiquées.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "sealed"
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.redaction",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Rédaction contentieuse",
+      "description": "Charge le skill de rédaction et applique ses exemples de démonstration à un projet de requête, de mémoire ou de courrier au greffe.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.citations",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Vérification des citations",
+      "description": "Vérifie les décisions, textes, renvois et pièces cités dans un projet.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.skill.relecture",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Relecture avant validation",
+      "description": "Contrôle la cohérence d'un projet d'acte, du bordereau et du rendu final.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "compatibility": {
+        "requires": [
+          "recours_contentieux_administratif.algorithm.dossier",
+          "recours_contentieux_administratif.mcp.research"
+        ]
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.algorithm.normalize_dossier",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Normalize a litigation dossier",
+      "description": "Normalize one approved dossier and its validated relationships.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.algorithm.dossier",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline",
+        "scribe"
+      ],
+      "step_type": "algorithm",
+      "name": "Validate administrative litigation dossier",
+      "description": "Validate extracted litigation structure, filings and their evidence references before drafting or downstream use.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif",
+        "isolation": "standard"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.mcp.research",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "mcp",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Official French legal research",
+      "description": "Read Légifrance, Judilibre and LibreJustice through the authenticated Galadril MCP hub.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "x-galadril-mcp": {
+          "available_by_default": false,
+          "resource": "https://mcp.gravitalia.com/law/mcp",
+          "scopes": [
+            "legal:read"
+          ]
+        }
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "recours_contentieux_administratif.administratif",
+            "name": "Contentieux administratif",
+            "aliases": [
+              "administratif",
+              "law.administratif"
+            ],
+            "instructions": "Identify the document, author, procedural position and missing exhibits first. Handle each ground in turn: allegation, source, applicable rule and its version, counterargument, then conditional consequence. Distinguish claimed, disputed and corroborated facts. Use date_interval for arithmetic; identify separately any unverified starting date, extension or legal rule. State whose risk you assess and why it remains provisional. Never assign odds.",
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "recours_contentieux_administratif.administratif"
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.algorithm.propose_evidence",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Proposer un élément probatoire",
+      "description": "Vérifie le passage et sa provenance avant revue humaine.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "recours_contentieux_administratif.algorithm.review_evidence",
+      "plugin_id": "recours_contentieux_administratif",
+      "plugin_version": "0.4.0",
+      "kind": "algorithm",
+      "targets": [
+        "pipeline"
+      ],
+      "step_type": "algorithm",
+      "name": "Comparer les extraits",
+      "description": "Organise les passages datés et signale les divergences et les éléments manquants.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    }
+  ],
+  "bindings": {
+    "recours_contentieux_administratif.skill.coordination": {
+      "skill": "skills/administratif/coordination.md"
+    },
+    "recours_contentieux_administratif.skill.faits": {
+      "skill": "skills/administratif/faits.md"
+    },
+    "recours_contentieux_administratif.skill.recevabilite": {
+      "skill": "skills/administratif/recevabilite.md",
+      "skill_references": [
+        "skills/administratif/references/procedure.md"
+      ]
+    },
+    "recours_contentieux_administratif.skill.jurisprudence": {
+      "skill": "skills/administratif/jurisprudence.md",
+      "skill_references": [
+        "skills/librejustice/recherche-jurisprudence/SKILL.md",
+        "skills/librejustice/recherche-jurisprudence/references/install-mcp.md",
+        "skills/librejustice/recherche-jurisprudence/references/procedures.md"
+      ]
+    },
+    "recours_contentieux_administratif.skill.veille": {
+      "skill": "skills/administratif/veille.md",
+      "skill_references": [
+        "skills/librejustice/recherche-normes/SKILL.md",
+        "skills/librejustice/recherche-normes/references/install-mcp.md",
+        "skills/librejustice/recherche-normes/references/corpus.md",
+        "skills/librejustice/recherche-normes/references/traps.md",
+        "skills/librejustice/recherche-normes/references/foreign-law.md",
+        "skills/librejustice/recherche-normes/references/external-sources.md"
+      ]
+    },
+    "recours_contentieux_administratif.skill.partie-adverse": {
+      "skill": "skills/administratif/partie-adverse.md"
+    },
+    "recours_contentieux_administratif.skill.redaction": {
+      "skill": "skills/administratif/redaction.md",
+      "skill_references": [
+        "skills/administratif/recoursadmin.md",
+        "skills/administratif/methode.md",
+        "skills/administratif/references/procedure.md"
+      ]
+    },
+    "recours_contentieux_administratif.skill.citations": {
+      "skill": "skills/administratif/citations.md"
+    },
+    "recours_contentieux_administratif.skill.relecture": {
+      "skill": "skills/administratif/relecture.md"
+    },
+    "recours_contentieux_administratif.algorithm.normalize_dossier": {
+      "proposal": "galadril_plugins.recours_contentieux_administratif.litigation.dossier.propose_dossier",
+      "proposal_schema": {
+        "type": "object",
+        "properties": {
+          "law_dossier": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "law_dossier"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "recours_contentieux_administratif.algorithm.dossier": {
+      "pipeline": "galadril_plugins.recours_contentieux_administratif.pipelines.dossier.dossier_block",
+      "scribe": "galadril_plugins.recours_contentieux_administratif.litigation.tools.tools"
+    },
+    "recours_contentieux_administratif.skill.raisonnement": {
+      "skill": "skills/administratif/raisonnement.md"
+    },
+    "recours_contentieux_administratif.mcp.research": {
+      "scribe": "galadril_plugins.recours_contentieux_administratif.research.piste_tools.research_tools",
+      "mcp_provider": "galadril_plugins.recours_contentieux_administratif.mcp_provider.provider"
+    },
+    "recours_contentieux_administratif.algorithm.propose_evidence": {
+      "proposal": "galadril_plugins.recours_contentieux_administratif.pipelines.evidence.propose_evidence",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "symbol": {
+            "const": "EvidenceCandidate"
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "fields",
+              "documents",
+              "assertions"
+            ],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "fingerprint",
+                  "source_digest",
+                  "page",
+                  "start_offset",
+                  "end_offset",
+                  "kind",
+                  "passage"
+                ],
+                "properties": {
+                  "fingerprint": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "source_digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "page": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,9}$"
+                  },
+                  "start_offset": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,4})$"
+                  },
+                  "end_offset": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]{0,4})$"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "passage": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "observed_date": {
+                    "type": "string",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                  },
+                  "topic": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "stance": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  }
+                }
+              },
+              "roles": {
+                "type": "object",
+                "maxProperties": 0
+              },
+              "documents": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{32}$"
+                }
+              },
+              "assertions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "field",
+                    "document"
+                  ],
+                  "properties": {
+                    "field": {
+                      "const": "passage"
+                    },
+                    "document": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{32}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "symbol",
+          "body"
+        ]
+      }
+    },
+    "recours_contentieux_administratif.algorithm.review_evidence": {
+      "proposal": "galadril_plugins.recours_contentieux_administratif.pipelines.evidence.review_evidence",
+      "proposal_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "maxItems": 64
+          },
+          "chronology": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 64
+          },
+          "undated": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 64
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "maxItems": 32
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 12
+          }
+        },
+        "required": [
+          "candidates",
+          "chronology",
+          "undated",
+          "conflicts",
+          "missing"
+        ]
+      }
+    }
+  },
+  "document_templates": [
+    "recoursadmin.json",
+    "dossier.json",
+    "pleadings.json"
+  ],
+  "ontologies": [
+    {
+      "id": "law.administratif",
+      "name": "Administrative litigation",
+      "version": "0.6.0",
+      "files": [
+        "ontologies/administratif.gol"
+      ],
+      "contracts": {
+        "recours_contentieux_administratif.algorithm.dossier": {
+          "mode": "required",
+          "targets": [
+            "law.socle::Case",
+            "law.socle::Proceeding",
+            "law.socle::Court",
+            "law.socle::Party",
+            "law.socle::CaseProceedings",
+            "law.socle::ProceedingCourt",
+            "law.socle::ProceedingClaimants",
+            "law.socle::ProceedingDefendants",
+            "law.socle::ProceedingAppeals",
+            "law.socle::ProceedingRelated",
+            "law.ecritures::Filing",
+            "law.preuves::Exhibit",
+            "law.ecritures::FilingProceeding",
+            "law.ecritures::ProceedingFilings",
+            "law.preuves::FilingExhibits",
+            "law.moyens::Plea",
+            "law.moyens::PleaProvisions",
+            "law.moyens::PleaJurisprudence"
+          ]
+        },
+        "recours_contentieux_administratif.algorithm.review_evidence": {
+          "mode": "required",
+          "targets": [
+            "law.socle::EvidenceCandidate"
+          ]
+        },
+        "recours_contentieux_administratif.algorithm.propose_evidence": {
+          "mode": "required",
+          "targets": [
+            "law.socle::EvidenceCandidate"
+          ]
+        }
+      },
+      "bindings": {}
+    }
+  ],
+  "frontend": {
+    "recours_contentieux_administratif.algorithm.propose_evidence": {
+      "version": 1,
+      "permission": "view",
+      "actions": [],
+      "entries": [
+        {
+          "id": "case",
+          "kind": "page",
+          "title": "Affaires",
+          "route": "/extensions/recours_contentieux_administratif/affaires",
+          "description": "Ouvrez une affaire et reliez ses instances avec CaseProceedings.",
+          "icon": "document"
+        },
+        {
+          "id": "proceeding",
+          "kind": "page",
+          "title": "Instances",
+          "route": "/extensions/recours_contentieux_administratif/instances",
+          "description": "Précisez le numéro de rôle, la procédure et le degré de juridiction.",
+          "icon": "document"
+        },
+        {
+          "id": "party",
+          "kind": "page",
+          "title": "Parties",
+          "route": "/extensions/recours_contentieux_administratif/parties",
+          "description": "Utilisez des pseudonymes. Réservez les coordonnées privées au coffre.",
+          "icon": "document"
+        },
+        {
+          "id": "appearance",
+          "kind": "page",
+          "title": "Qualités et représentation",
+          "route": "/extensions/recours_contentieux_administratif/comparutions",
+          "description": "Associez la partie et sa qualité à une instance précise.",
+          "icon": "document"
+        },
+        {
+          "id": "exhibit",
+          "kind": "page",
+          "title": "Inventaire des pièces",
+          "route": "/extensions/recours_contentieux_administratif/pieces",
+          "description": "Rattachez le document de la bibliothèque et indiquez sa numérotation dans cette instance.",
+          "icon": "document"
+        },
+        {
+          "id": "timelineentry",
+          "kind": "page",
+          "title": "Chronologie procédurale",
+          "route": "/extensions/recours_contentieux_administratif/chronologie",
+          "description": "Distinguez la date de notification de la date de réception.",
+          "icon": "document"
+        },
+        {
+          "id": "deadlinereview",
+          "kind": "page",
+          "title": "Échéances à vérifier",
+          "route": "/extensions/recours_contentieux_administratif/echeances",
+          "description": "Consignez la règle applicable, sa version, le point de départ et les hypothèses.",
+          "icon": "document"
+        },
+        {
+          "id": "position",
+          "kind": "page",
+          "title": "Prétentions et moyens",
+          "route": "/extensions/recours_contentieux_administratif/moyens",
+          "description": "Précisez la demande, ses fondements et les arguments en réponse.",
+          "icon": "document"
+        },
+        {
+          "id": "factassessment",
+          "kind": "page",
+          "title": "Faits et preuves",
+          "route": "/extensions/recours_contentieux_administratif/faits",
+          "description": "Conservez les versions contradictoires séparément avec leurs pièces.",
+          "icon": "document"
+        },
+        {
+          "id": "evidencecandidate",
+          "kind": "page",
+          "title": "Extraits à examiner",
+          "route": "/extensions/recours_contentieux_administratif/extraits",
+          "description": "Vérifiez la page, le passage et son empreinte avant de qualifier le fait.",
+          "icon": "document"
+        },
+        {
+          "id": "researchnote",
+          "kind": "page",
+          "title": "Recherche juridique",
+          "route": "/extensions/recours_contentieux_administratif/recherche",
+          "description": "Distinguez la date d’application de la source et la date de vérification.",
+          "icon": "document"
+        },
+        {
+          "id": "filing",
+          "kind": "page",
+          "title": "Actes et écritures",
+          "route": "/extensions/recours_contentieux_administratif/redaction",
+          "description": "Conservez le texte pseudonymisé et le numéro de version de cette écriture.",
+          "icon": "document"
+        }
+      ],
+      "business_context": {
+        "version": 1,
+        "ontology_id": "law.socle",
+        "roots": [
+          "Case",
+          "Proceeding",
+          "Court",
+          "Party",
+          "JudicialDecision",
+          "Provision",
+          "Participation",
+          "Filing",
+          "Exhibit",
+          "EvidenceCandidate",
+          "Position",
+          "FactAssessment",
+          "TimelineEntry",
+          "DeadlineReview",
+          "ResearchNote",
+          "LegalOrder",
+          "AuthorityCitation",
+          "ContestedAct"
+        ],
+        "relations": [
+          "CaseProceedings",
+          "ProceedingCourt",
+          "ProceedingClaimants",
+          "ProceedingDefendants",
+          "ProceedingObservers",
+          "CourtParent",
+          "ProceedingDecisions",
+          "JudicialDecisionCourt",
+          "ProceedingAppeals",
+          "ProceedingRelated",
+          "Appearance",
+          "CaseFilings",
+          "CaseExhibits",
+          "CaseEvidence",
+          "CasePositions",
+          "CaseFacts",
+          "CaseTimeline",
+          "CaseDeadlines",
+          "CaseResearch",
+          "GoverningLaw",
+          "AuthorityTreatment",
+          "ProceedingContestedActs"
+        ],
+        "documents": true,
+        "max_nodes": 64,
+        "vault": [
+          {
+            "slot": "party_name",
+            "kind": "private",
+            "purposes": [
+              "create",
+              "update",
+              "rotate",
+              "document_inject",
+              "revoke",
+              "delete"
+            ],
+            "retention_days": 365
+          },
+          {
+            "slot": "party_address",
+            "kind": "private",
+            "purposes": [
+              "create",
+              "update",
+              "rotate",
+              "document_inject",
+              "revoke",
+              "delete"
+            ],
+            "retention_days": 365
+          }
+        ],
+        "model_fields": {
+          "Case": [
+            "title",
+            "reference"
+          ],
+          "Proceeding": [
+            "procedure",
+            "degree",
+            "status"
+          ],
+          "FactAssessment": [
+            "statement",
+            "status"
+          ],
+          "TimelineEntry": [
+            "kind",
+            "occurred_on",
+            "receipt_on"
+          ],
+          "JudicialDecision": [
+            "date",
+            "kind",
+            "procedure"
+          ],
+          "DeadlineReview": [
+            "trigger_date",
+            "rule_version",
+            "candidate_date"
+          ]
+        },
+        "document_imports": [
+          {
+            "capability_id": "utils.input.email",
+            "version": "1.1.0",
+            "symbol": "Message",
+            "target": "Exhibit"
+          },
+          {
+            "capability_id": "utils.input.email",
+            "version": "1.1.0",
+            "symbol": "Attachment",
+            "source_digest_field": "sha256",
+            "target": "Exhibit"
+          }
+        ]
+      }
+    }
+  },
+  "requires": {
+    "law": "0.4.0"
+  },
+  "ontology_dependencies": {
+    "law.socle": {
+      "plugin_id": "law",
+      "version": "0.6.0"
+    }
+  }
+}

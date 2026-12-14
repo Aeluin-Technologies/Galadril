@@ -1542,6 +1542,9 @@ async fn installation_parameters_and_version_replacement_are_fenced()
         Some(r#"{"batch":12,"mode":"Hourly"}"#)
     );
     assert_ne!(installed.activation_revision, edited.activation_revision);
+    assert_eq!(installed.installation_id, installed.activation_revision);
+    assert_eq!(installed.installation_id, edited.installation_id);
+    assert_eq!(edited.installation_version.as_deref(), Some("1.0.0"));
 
     let newer = service
         .resolve_executable_capability(select(APP, "2.0.0")?)
@@ -1576,12 +1579,30 @@ async fn installation_parameters_and_version_replacement_are_fenced()
         .await?
         .into_inner();
     assert_eq!(upgraded.state, State::Active as i32);
+    assert_eq!(upgraded.installation_id, installed.installation_id);
+    assert_eq!(
+        upgraded.installation_version,
+        installed.installation_version
+    );
     let replaced = service
         .resolve_executable_capability(select(APP, "1.0.0")?)
         .await?
         .into_inner();
     assert_eq!(replaced.state, State::Revoked as i32);
     assert_eq!(replaced.installation_json, edited.installation_json);
+    assert!(replaced.installation_id.is_none());
+    let fork = proto::SetExecutableCapabilityActivationRequest {
+        expected_activation_revision: replaced.activation_revision,
+        expected_release_sha256: replaced.release_sha256,
+        desired_state: State::Resume.into(),
+        ..command(APP, "1.0.0")
+    };
+    assert!(
+        service
+            .set_executable_capability_activation(gateway_request(fork)?)
+            .await
+            .is_err()
+    );
 
     let revoke = proto::SetExecutableCapabilityActivationRequest {
         desired_state: State::Revoked.into(),
@@ -1600,19 +1621,32 @@ async fn installation_parameters_and_version_replacement_are_fenced()
     assert!(interrupted.release.is_none());
     let resume_dependency = proto::SetExecutableCapabilityActivationRequest {
         expected_activation_revision: revoked.activation_revision,
+        desired_state: State::Resume.into(),
         ..command(DEP, "1.0.0")
     };
-    service
+    let resumed = service
         .set_executable_capability_activation(gateway_request(
-            resume_dependency,
+            resume_dependency.clone(),
         )?)
-        .await?;
+        .await?
+        .into_inner();
+    assert_eq!(resumed.installation_id, dependency.installation_id);
+    assert_ne!(resumed.activation_revision, resumed.installation_id);
+    assert!(
+        service
+            .set_executable_capability_activation(gateway_request(
+                resume_dependency
+            )?)
+            .await
+            .is_err()
+    );
     let stale_dependency = service
         .resolve_executable_capability(select(APP, "2.0.0")?)
         .await?
         .into_inner();
     assert_eq!(stale_dependency.state, State::Revoked as i32);
     let repair = proto::SetExecutableCapabilityActivationRequest {
+        desired_state: State::Resume.into(),
         expected_release_sha256: upgraded.release_sha256,
         expected_activation_revision: upgraded.activation_revision.clone(),
         ..command(APP, "2.0.0")
@@ -1624,6 +1658,7 @@ async fn installation_parameters_and_version_replacement_are_fenced()
     assert_eq!(restored.state, State::Active as i32);
     assert_eq!(restored.installation_json, upgraded.installation_json);
     assert_ne!(upgraded.activation_revision, restored.activation_revision);
+    assert_eq!(upgraded.installation_id, restored.installation_id);
     let intermediate = service
         .resolve_executable_capability(select(INTERMEDIATE, "1.0.0")?)
         .await?

@@ -265,6 +265,9 @@ Gateway uses `administration.setExecutableCapabilityActivation` with
 `expectedReleaseSha256` for the reviewed release, `expectedActivationRevision`
 for an existing installation, and `installationJson` for the full input
 object. A replacement adds `replacesVersion` and `replacesRevision`.
+Use `resumeInstallation: true` to restore a retained installation after
+deactivation. See [installation identity](plugin-installation.md) for
+recovery, upgrades and fresh installation isolation.
 Registry validates values against the approved schema and pins dependency
 revisions. Losing a dependency invalidates dependent operations. An operator
 must review the updated dependencies before reactivation. Only managers

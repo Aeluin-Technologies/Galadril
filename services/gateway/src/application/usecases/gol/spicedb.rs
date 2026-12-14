@@ -36,6 +36,12 @@ pub(super) struct SpiceDb {
     permissions: BTreeSet<Name>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InitialGrant {
+    IngestionOwner,
+    Author,
+}
+
 impl SpiceDb {
     /// Uses the same deployed schema as Gateway's other authorization routes.
     pub async fn connect(
@@ -71,7 +77,6 @@ impl SpiceDb {
         original_owner: &str,
         ontology: &str,
     ) -> Result<()> {
-        use loth::spicedb::pb::authzed::api::v1 as pb;
         let prefix = format!("gol:{:x}:", Sha256::digest(source.as_bytes()));
         let Some(suffix) = instance.id.strip_prefix(&prefix) else {
             // Existing shared identities require their own grants; ingestion
@@ -83,6 +88,45 @@ impl SpiceDb {
                 suffix.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "GOL instance was not source scoped"
         );
+        self.create_resource(
+            instance,
+            source,
+            original_owner,
+            ontology,
+            InitialGrant::IngestionOwner,
+        )
+        .await
+    }
+
+    /// The caller has authorized one fresh identity. Never adopt an
+    /// existing object or repair a missing relationship on retry.
+    pub(super) async fn reserve_writer(
+        &self,
+        instance: &galadril_ontology::authorization::Instance,
+        source: &str,
+        writer: &str,
+        ontology: &str,
+    ) -> Result<()> {
+        ensure!(instance.id.starts_with("instance:"), "Invalid reservation");
+        self.create_resource(
+            instance,
+            source,
+            writer,
+            ontology,
+            InitialGrant::Author,
+        )
+        .await
+    }
+
+    async fn create_resource(
+        &self,
+        instance: &galadril_ontology::authorization::Instance,
+        source: &str,
+        user: &str,
+        ontology: &str,
+        grant: InitialGrant,
+    ) -> Result<()> {
+        use loth::spicedb::pb::authzed::api::v1 as pb;
         let raw = source
             .strip_prefix("raw:")
             .context("GOL source unavailable")?;
@@ -97,14 +141,17 @@ impl SpiceDb {
         .into_owned();
         let raw =
             galadril_registry::gol::authorization_object_id(raw).into_owned();
-        let owner =
-            galadril_registry::gol::authorization_object_id(original_owner)
-                .into_owned();
+        let relation = match grant {
+            InitialGrant::IngestionOwner => "owner",
+            InitialGrant::Author => "writers",
+        };
+        let principal =
+            galadril_registry::gol::authorization_object_id(user).into_owned();
         let updates = [
             ("scope", "tenant", instance.tenant.as_ref()),
             ("ontology", "ontology", ontology.as_str()),
             ("source", "raw", raw.as_str()),
-            ("owner", "user", owner.as_str()),
+            (relation, "user", principal.as_str()),
         ]
         .into_iter()
         .map(|(relation, kind, subject)| pb::RelationshipUpdate {
@@ -145,11 +192,12 @@ impl SpiceDb {
         match self.client.clone().write_relationships(request).await {
             Ok(_) => Ok(()),
             Err(status)
-                if matches!(
-                    status.code(),
-                    tonic::Code::FailedPrecondition |
-                        tonic::Code::AlreadyExists
-                ) =>
+                if grant == InitialGrant::IngestionOwner &&
+                    matches!(
+                        status.code(),
+                        tonic::Code::FailedPrecondition |
+                            tonic::Code::AlreadyExists
+                    ) =>
             {
                 Ok(())
             },

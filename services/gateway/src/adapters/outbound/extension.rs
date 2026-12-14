@@ -65,6 +65,7 @@ pub struct ExtensionClient {
     client: reqwest::Client,
     endpoint: String,
     key: SecretString,
+    workload_key: Option<SecretString>,
     binding: ServiceBinding,
 }
 
@@ -98,6 +99,7 @@ impl ExtensionClient {
                 .build()?,
             endpoint: format!("{}/operation", endpoint.trim_end_matches('/')),
             key,
+            workload_key: None,
             binding: binding.validate()?,
         })
     }
@@ -131,6 +133,7 @@ impl ExtensionClient {
         let document = read_bounded_file(path, MAX_CONFIG_BYTES)?;
         let config = DeploymentServices::parse(&document)?;
         let mut clients: Vec<Arc<dyn ExtensionService>> = Vec::new();
+        let mut fingerprints = std::collections::HashSet::new();
         for service in config.services {
             let origin = std::env::var(format!(
                 "EXTENSION_SERVICE_ORIGIN_{}",
@@ -144,15 +147,34 @@ impl ExtensionClient {
             )?;
             let key = read_bounded_file(&path, MAX_KEY_BYTES)?;
             let key = key.trim();
+            use sha2::Digest as _;
             ensure!(
-                !clients.iter().any(|client| client.authenticates(key)),
+                fingerprints.insert(sha2::Sha256::digest(key.as_bytes())),
                 "Duplicate private extension service credential"
             );
-            clients.push(Arc::new(Self::new(
+            let mut client = Self::new(
                 &service.url,
                 SecretString::from(key.to_owned()),
                 service.binding,
-            )?));
+            )?;
+            if client.binding.uses_credentials() {
+                let mount = Path::new("/run/galadril-credential-keys")
+                    .join(service.key_slot.to_string())
+                    .join("credential-key");
+                let material = read_bounded_file(&mount, MAX_KEY_BYTES)?;
+                let secret = material.trim();
+                ensure!(
+                    (32..=MAX_KEY_BYTES).contains(&secret.len()) &&
+                        secret.bytes().all(|byte| byte.is_ascii_graphic()) &&
+                        fingerprints.insert(sha2::Sha256::digest(
+                            secret.as_bytes()
+                        )),
+                    "Invalid or duplicate connector workload key"
+                );
+                client.workload_key =
+                    Some(SecretString::from(secret.to_owned()));
+            }
+            clients.push(Arc::new(client));
         }
         ExtensionServices::new(clients)
     }
@@ -244,6 +266,25 @@ impl ExtensionService for ExtensionClient {
                     difference | (left ^ right)
                 }) ==
                 0
+    }
+
+    fn credential_reply_key(
+        &self,
+        body: &[u8],
+        proof: &[u8],
+    ) -> Option<secrecy::SecretBox<[u8; 32]>> {
+        use ring::hmac;
+        let material = self.workload_key.as_ref()?.expose_secret().as_bytes();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, material);
+        let signed = [b"galadril.use.v1\0".as_slice(), body].concat();
+        hmac::verify(&key, &signed, proof).ok()?;
+        let mut response = hmac::Context::with_key(&key);
+        response.update(b"galadril.reply.v1\0");
+        response.update(body);
+        let tag = response.sign();
+        Some(secrecy::SecretBox::new(Box::new(
+            tag.as_ref().try_into().ok()?,
+        )))
     }
 
     #[tracing::instrument(skip_all, name = "extension.bridge")]
@@ -344,6 +385,44 @@ impl ExtensionService for ExtensionClient {
 #[cfg(test)]
 mod deployment_tests {
     use super::{DeploymentServices, MAX_CONFIG_BYTES};
+
+    #[test]
+    fn connector_proof_and_response_use_distinct_per_request_keys()
+    -> anyhow::Result<()> {
+        use secrecy::ExposeSecret as _;
+
+        use super::{ExtensionClient, ExtensionService, SecretString};
+        let mut service = ExtensionClient::fixture_for(
+            "https://connector.example",
+            SecretString::from("a".repeat(32)),
+            r#"{"tenant":"tenant-a","user":"operator"}"#,
+        )?;
+        let body = b"fixture";
+        let signature = [
+            158, 98, 195, 238, 123, 98, 23, 67, 45, 53, 140, 37, 147, 166, 74,
+            193, 49, 136, 185, 228, 140, 228, 46, 113, 10, 230, 248, 97, 97,
+            152, 201, 155,
+        ];
+        let expected = [
+            131, 190, 88, 251, 16, 115, 146, 151, 108, 244, 233, 123, 152,
+            184, 163, 193, 165, 152, 109, 130, 136, 153, 105, 118, 82, 150,
+            171, 183, 243, 154, 229, 24,
+        ];
+        assert!(service.credential_reply_key(body, &signature).is_none());
+        service.workload_key = Some(SecretString::from("w".repeat(32)));
+        assert!(
+            service
+                .credential_reply_key(b"changed", &signature)
+                .is_none()
+        );
+        assert!(service.credential_reply_key(body, &expected).is_none());
+        assert!(
+            service
+                .credential_reply_key(body, &signature)
+                .is_some_and(|key| key.expose_secret() == &expected)
+        );
+        Ok(())
+    }
 
     #[test]
     fn rejects_ambiguous_or_unbounded_deployment_documents() {

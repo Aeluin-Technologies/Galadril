@@ -35,7 +35,7 @@ def test_discovery_and_isolated_proposal(
     descriptor = release["frontend"]
     assert isinstance(descriptor, dict)
     assert descriptor["business_context"] == business_context().model_dump(
-        mode="json"
+        mode="json", exclude_defaults=True
     )
     document = "b" * 32
     result = propose(

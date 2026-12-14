@@ -1,0 +1,32 @@
+{
+  "name": "Law",
+  "description": "Organize legal matters across legal systems. Keep each case separate from its proceedings and record how each authority applies.",
+  "publisher": "Aeluin Technologies",
+  "origin": "official",
+  "icon": "document",
+  "category": "Legal",
+  "compatibility": "Law 0.4.0 with law.socle 0.6.0",
+  "features": [
+    "Case opening proposals for human review",
+    "Proceedings, participation and representation",
+    "Evidence, filings, timelines and legal research",
+    "Governing law and the treatment of authorities"
+  ],
+  "requirements": [
+    "Published law.socle package and authorized workspace",
+    "Independent Library access for linked documents"
+  ],
+  "permissions": [
+    "Read and edit individually authorized case records and relationships",
+    "Associate accessible Library documents with case records"
+  ],
+  "dataCategories": ["Case references and pseudonymous parties", "Legal research, procedural events and evidence"],
+  "destinations": ["Authorized case workspace"],
+  "configurationRequired": false,
+  "installation": {
+    "version": 1,
+    "inputs": [],
+    "dependencies": [],
+    "outputs": ["Case opening proposals", "Case records and relationships after approval"]
+  }
+}

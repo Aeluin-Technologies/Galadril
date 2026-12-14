@@ -28,6 +28,59 @@ Production expiration and authentication limits are unchanged.
 | `pengolo.py` | Draft/idempotency boundaries, project hierarchy and role changes, immutable upload/download and revocation, optional private-graph warning without model evidence, temporary storage/expiry and cancellation. Role revocation precedes browser isolation checks. |
 | `dashboard/live.spec.ts` | Real authenticated cookies and catalog response, compatible default selected in the DOM, upload and graph selection, detached inference across reload, terminal completion, mobile layout, shared project/file access, live role grant/revoke and closing a now-forbidden preview. |
 
+## Plugin applications
+
+Run `//tests/e2e:plugin_instances_test` and
+`//tests/e2e:official_plugin_instances_test` on a Linux BuildBuddy runner
+with Docker isolation and the CI, release and CI test configurations.
+[Prism](fixtures/prism/README.md) covers the generic contract independently
+of the official packages. Both targets start Scribe because Gateway only
+starts its document indexing worker when Scribe is enabled. Lexical search
+checks use the live index and do not qualify a model.
+
+The official scenario combines three operator approval tools' output.
+The digests are synthetic and the test loads the installed Python packages
+in its test host. Activation of the administrative application requires Law.
+The scenario checks the initial denial and then installs the foundation,
+records an independent case and activates the administrative application.
+Both use the same published ontology but their records remain separate.
+It creates the procedural case before Utils activation. The host publishes
+the exact packaged GOL files through Gateway,
+reserves identities and creates records under live SpiceDB and Cedar
+controls. The fixture operator separately grants mailbox authority and
+transfer on both the attachment and its linked message. The test expects
+the transfer to fail before both grants exist and on replay after revocation.
+Replaying the committed request without its source must yield a conflict.
+Two different exhibit numbers reference one Library document. A lexical
+search scoped to the case must find only that document even when another
+authorized attachment contains the same search term.
+
+The scenario records an account with synthetic connector credentials and
+disabled synchronization. It checks rotation, stale handle refusal,
+mailbox revocation and idempotent occurrence writes. The Utils MIME parser
+and synchronization projections supply the fields and exact attachment
+bytes. The host reserves identities for this interactive scenario. The
+scheduled connector uses separately provisioned identities. Before linking the
+file the host checks its digest, rejecting unrelated content. The test runs the
+packaged administrative proposal worker with a known passage, submits an
+independently reviewed replacement, then starts a new session after restarting
+Gateway and Registry. A disposable process uses a dedicated test key to
+request one synthetic login via the private listener. It verifies the sealed
+response and expects denials for submission, stale revisions and replay.
+The process returns no keys or login data to the test host. The owner
+then revokes and resumes Law. The administrative application remains
+inaccessible until its dependency is explicitly refreshed. Reopening its
+original case must return the identical projection, and Utils stays available.
+Each `official_plugins` log line reports one stage's wall time in milliseconds,
+including network and fixture setup for that stage.
+No threshold or percentile is inferred from a single run.
+
+The Law letter test prepares an owner-reviewed request from live GOL sources.
+It expects an unknown template to fail closed. This stack does not exercise a
+successful PDF compilation, a deployed Vision worker, model inference, an
+external mailbox or a browser interaction. It never sends mail. The separate
+`//tests/e2e/law_document:pdf_test` target covers the native PDF worker.
+
 ## Browser interaction contracts
 
 `test_dashboard.py` uses the same compiled Nuxt runtime and real Ory authentication.

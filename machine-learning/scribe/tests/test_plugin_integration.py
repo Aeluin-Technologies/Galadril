@@ -416,16 +416,26 @@ _LAW_TEAM = {
         {
             "id": "facts",
             "mission": "Review the exhibits.",
-            "skill_ids": ["law.skill.faits"],
+            "skill_ids": ["recours_contentieux_administratif.skill.faits"],
         }
     ],
 }
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("context", [None, "law.administratif"])
-async def test_pengolo_exposes_public_legal_research_without_mail_tools_or_a_team(
+@pytest.mark.parametrize(
+    ("context", "selected"),
+    [
+        (None, False),
+        ("contentieux_judiciaire.judiciaire", False),
+        ("contentieux_judiciaire.penal", False),
+        ("recours_contentieux_administratif.administratif", False),
+        ("recours_contentieux_administratif.administratif", True),
+    ],
+)
+async def test_only_the_administrative_context_can_select_french_legal_research(
     context: str | None,
+    selected: bool,
 ) -> None:
     from collections.abc import AsyncIterator
 
@@ -442,17 +452,40 @@ async def test_pengolo_exposes_public_legal_research_without_mail_tools_or_a_tea
         yield "Ready."
 
     async with httpx.AsyncClient() as client:
+        research = "recours_contentieux_administratif.mcp.research"
+        configured = settings().model_copy(
+            update={"legacy_chat_mcp": {research: "0.4.0"}}
+        )
         runtime = Runtime(
-            settings(), client, model=FunctionModel(stream_function=respond)
+            configured, client, model=FunctionModel(stream_function=respond)
         )
         request = RunRequest(
             prompt="Find the relevant public law.",
             capability=SecretStr("a" * 64),
             execution_context=context,
+            tool_ids=(research,) if selected else (),
         )
+        if context != "recours_contentieux_administratif.administratif":
+            with pytest.raises(ValueError, match="execution context"):
+                runtime.select_model(
+                    request.model_copy(update={"tool_ids": (research,)})
+                )
+        assert (research in runtime.chat_tool_ids(request)) is selected
         chunks = [chunk async for chunk in runtime.stream(request)]
     assert chunks[-1].kind == "completed"
-    assert "law_mcp_research_search_official_law" in offered
+    legal_tools = {
+        "recours_contentieux_7f577edfeb94_search_decisions",
+        "recours_contentieux_7f577edfeb94_get_decision",
+        "recours_contentieux_7f577edfeb94_search_norms",
+        "recours_contentieux_7f577edfeb94_get_norm",
+        "recours_contentieux_7f577edfeb94_search_official_law",
+        "recours_contentieux_7f577edfeb94_consult_official_law",
+        "recours_contentieux_7f577edfeb94_verify_official_citation",
+    }
+    assert all(len(name) <= 64 for name in legal_tools)
+    assert {
+        name for name in offered if name.startswith("recours_contentieux_")
+    } == (legal_tools if selected else set())
     assert {
         "search_contacts",
         "search_emails",
@@ -460,7 +493,7 @@ async def test_pengolo_exposes_public_legal_research_without_mail_tools_or_a_tea
         "propose_email",
         "utils_mcp_email_email",
     }.isdisjoint(offered)
-    assert "law_algorithm_dossier_validate_dossier" not in offered
+    assert "recours_contentieux_c966e1489825_validate_dossier" not in offered
 
 
 @pytest.mark.anyio
@@ -502,9 +535,12 @@ async def test_private_law_context_refuses_originals_before_model_or_pdf_fetch(
             {
                 "prompt": "PRIVATE_IDENTITY",
                 "capability": "a" * 64,
-                "execution_context": "law.administratif",
+                "execution_context": "recours_contentieux_administratif.administratif",
                 "team": _LAW_TEAM,
-                "tool_ids": ["law.algorithm.dossier", "law.mcp.research"],
+                "tool_ids": [
+                    "recours_contentieux_administratif.algorithm.dossier",
+                    "recours_contentieux_administratif.mcp.research",
+                ],
                 "attachments": [attachment],
                 "history": [{"role": "user", "content": "PRIVATE_HISTORY"}],
             }
@@ -582,9 +618,12 @@ async def test_private_chat_projects_provider_context_before_generation(
         request = RunRequest.model_validate(
             {
                 "capability": "a" * 64,
-                "execution_context": "law.administratif",
+                "execution_context": "recours_contentieux_administratif.administratif",
                 "team": _LAW_TEAM,
-                "tool_ids": ["law.algorithm.dossier", "law.mcp.research"],
+                "tool_ids": [
+                    "recours_contentieux_administratif.algorithm.dossier",
+                    "recours_contentieux_administratif.mcp.research",
+                ],
                 "prompt": "User prompt remains intact.",
                 "library_enabled": True,
                 "project_instructions": "Use the project instructions.",

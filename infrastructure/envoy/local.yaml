@@ -83,7 +83,7 @@ static_resources:
                   path: /plugin-vault/v1
                   headers: [{name: ':method', string_match: {exact: POST}}]
                 request_headers_to_remove: [cookie]
-                route: {cluster: application, timeout: 15s}
+                route: {cluster: application, timeout: 60s}
               - match: {prefix: /pengolo/files/}
                 request_headers_to_remove: [cookie]
                 route: {cluster: application, timeout: 60s}
@@ -960,6 +960,10 @@ static_resources:
                 route:
                   cluster: gateway_tools
                   timeout: 60s
+              - match:
+                  path: /internal/extensions/v1/credential
+                  headers: [{name: ':method', string_match: {exact: POST}}]
+                route: {cluster: gateway_tools, timeout: 10s}
               - match:
                   path: /internal/extensions/v1/authorize
                 route:

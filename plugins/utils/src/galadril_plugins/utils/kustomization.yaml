@@ -7,5 +7,5 @@ configMapGenerator:
   - name: utils-descriptor
     files:
       - plugin.json
-      - mail.gol
-      - delivery.gol
+      - ontologies/mail.gol
+      - ontologies/delivery.gol

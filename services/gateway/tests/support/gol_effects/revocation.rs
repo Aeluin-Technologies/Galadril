@@ -261,6 +261,22 @@ async fn check_instance_revocation(
     engine
         .revoke_relation("gol_resource", &id, "writers", "user", USER)
         .await?;
+    // A create-only writer reservation must never repair a revoked
+    // individual grant on an already provisioned resource.
+    let denied = resource(&record, &owner)?;
+    ensure!(
+        backend
+            .provider
+            .reserve_writer(
+                &denied,
+                &format!("raw:{TENANT}/instance-source"),
+                USER,
+                SAMPLE_PACKAGE,
+            )
+            .await
+            .is_err(),
+        "Revoked resource was provisioned again"
+    );
     for op in [
         InstanceOperation::Read,
         InstanceOperation::Write,

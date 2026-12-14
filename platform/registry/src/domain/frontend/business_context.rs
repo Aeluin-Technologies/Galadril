@@ -1,13 +1,35 @@
 //! Approved context bounds. The installed generation owns GOL semantics.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use galadril_ontology::{Name, OntologyId};
 use serde::{Deserialize, Serialize};
 
 use super::vocabulary::unique_identifiers;
-use crate::domain::capabilities::valid_capability_id;
+use crate::domain::capabilities::{
+    valid_capability_id, valid_capability_version,
+};
+
+/// Reviewed compatibility between two declarations, never data authority.
+#[derive(
+    Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentImportRule {
+    /// Source capability and exact approved release.
+    pub capability_id: String,
+    /// Source capability version.
+    pub version: String,
+    /// Source entity with a Library attachment.
+    pub symbol: String,
+    /// Destination entity in this declaration.
+    pub target: String,
+    /// Optional source field whose asserted SHA-256 must match the Library
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest_field: Option<String>,
+}
 
 /// A release may request a bounded subset of a published ontology.
 /// The host still resolves each symbol and authorizes each operation.
@@ -25,6 +47,13 @@ pub struct BusinessContext {
     pub relations: Vec<String>,
     /// Whether authorized document links may participate.
     pub documents: bool,
+    /// Optional, version-pinned incoming document qualifications.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_imports: Vec<DocumentImportRule>,
+    /// Reviewed non-secret scalar fields eligible for a single explicit user
+    /// selection.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_fields: BTreeMap<String, Vec<String>>,
     /// Maximum number of nodes in one projection, including the root.
     pub max_nodes: u8,
     /// Only logical slots and intended uses may appear in the descriptor.
@@ -33,6 +62,36 @@ pub struct BusinessContext {
 }
 
 impl BusinessContext {
+    fn eligible_field(&self, field: &str) -> bool {
+        let name = field.replace('_', "").to_ascii_lowercase();
+        !self
+            .vault
+            .iter()
+            .any(|entry| entry.slot.eq_ignore_ascii_case(field)) &&
+            ![
+                "actor",
+                "tenant",
+                "owner",
+                "workspace",
+                "installation",
+                "principal",
+                "credential",
+                "token",
+                "password",
+                "passphrase",
+                "secret",
+                "vault",
+                "apikey",
+                "privatekey",
+            ]
+            .iter()
+            .any(|part| name.contains(*part)) &&
+            !matches!(
+                name.as_str(),
+                "id" | "userid" | "documentid" | "fileid"
+            )
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 &&
@@ -42,6 +101,45 @@ impl BusinessContext {
                 (1..=64).contains(&self.roots.len()) &&
                 self.relations.len() <= 64,
             "Invalid business context identity or bounds"
+        );
+        for (root, fields) in &self.model_fields {
+            let mut seen = BTreeSet::new();
+            ensure!(
+                self.roots.contains(root) &&
+                    (1..=16).contains(&fields.len()) &&
+                    fields.iter().all(|field| {
+                        field.len() <= 128 &&
+                            field.parse::<Name>().is_ok() &&
+                            seen.insert(field) &&
+                            self.eligible_field(field)
+                    }),
+                "Invalid model field declaration"
+            );
+        }
+        let mut imports = BTreeSet::new();
+        ensure!(
+            self.document_imports.len() <= 16 &&
+                self.document_imports.iter().all(|rule| {
+                    self.documents &&
+                        valid_capability_id(&rule.capability_id) &&
+                        valid_capability_version(&rule.version) &&
+                        rule.symbol.len() <= 128 &&
+                        rule.symbol.parse::<Name>().is_ok() &&
+                        self.roots.contains(&rule.target) &&
+                        rule.source_digest_field.as_ref().is_none_or(
+                            |field| {
+                                field.len() <= 128 &&
+                                    field.parse::<Name>().is_ok()
+                            },
+                        ) &&
+                        imports.insert((
+                            &rule.capability_id,
+                            &rule.version,
+                            &rule.symbol,
+                            &rule.target,
+                        ))
+                }),
+            "Invalid document imports"
         );
         let mut symbols = BTreeSet::new();
         for symbol in self.roots.iter().chain(&self.relations) {

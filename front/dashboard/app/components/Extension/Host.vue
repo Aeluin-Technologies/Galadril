@@ -34,6 +34,7 @@ const refreshed = ref(0);
     <ExtensionInstances
       v-if="entry.kind === 'page' && release.frontend.businessContext"
       :context="release.frontend.businessContext"
+      :entry-id="entry.id"
       :release="release"
     />
   </div>

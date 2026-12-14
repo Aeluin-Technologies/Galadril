@@ -9,18 +9,24 @@ import ssl
 import tempfile
 import threading
 import unittest
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast, override
 from unittest.mock import patch
+from uuid import UUID, uuid4
 
 import httpx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from galadril_plugin_runtime.credentials import CredentialClient, CredentialUse
+from galadril_plugin_sdk.instances import VaultReference
+from galadril_plugins.utils.accounts.mailbox import Mailbox
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.transport import MailTransport
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
@@ -29,7 +35,6 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, Operation
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import MailTransport
 from pydantic import SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -63,6 +68,31 @@ class TLSMailServer(socketserver.ThreadingTCPServer):
     def endpoint(self) -> tuple[str, int]:
         """Return the localhost IPv4 endpoint selected by the kernel."""
         return _IPV4_ADDRESS.validate_python(self.server_address, strict=True)
+
+
+class FixtureCredentials(CredentialClient):
+    """Record the request on real TLS sockets without invoking a live vault."""
+
+    def __init__(self) -> None:
+        super().__init__("https://gateway.invalid", SecretStr("k" * 32))
+        self.uses: list[CredentialUse] = []
+
+    @override
+    def authenticate(
+        self,
+        use: CredentialUse,
+        connection: ssl.SSLSocket,
+        login: Callable[[SecretStr], None],
+    ) -> None:
+        if (
+            not connection.getpeercert()
+            or connection.server_hostname != "localhost"
+        ):
+            raise AssertionError(
+                "Login attempted without an authenticated peer"
+            )
+        self.uses.append(use)
+        login(SecretStr('{"username":"fixture","password":"fixture-password"}'))
 
 
 class FixtureMailService(MailService):
@@ -120,7 +150,7 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 )
             elif command == b"AUTH":
                 self.wfile.write(b"235 authenticated\r\n")
-            elif command in {b"MAIL", b"RCPT", b"RSET"}:
+            elif command in {b"MAIL", b"RCPT", b"RSET", b"NOOP"}:
                 self.wfile.write(b"250 accepted\r\n")
             elif command == b"DATA":
                 self.wfile.write(b"354 send data\r\n")
@@ -229,6 +259,36 @@ class MailEndToEnd(unittest.TestCase):
                     ),
                 )["id"]
                 assert isinstance(identifier, str)
+                credentials = FixtureCredentials()
+                mailbox = Mailbox(
+                    UUID(identifier),
+                    config,
+                    VaultReference(reference=str(uuid4()), revision=4),
+                )
+                login = VaultLogin(
+                    credentials, actor, uuid4(), uuid4(), mailbox, 7
+                )
+                await asyncio.to_thread(
+                    MailTransport(("127.0.0.0/8", "::1/128")).test,
+                    config,
+                    login,
+                )
+                self.assertEqual(
+                    [
+                        (
+                            item.operation,
+                            item.destination,
+                            item.revision,
+                            item.resource_revision,
+                        )
+                        for item in credentials.uses
+                    ],
+                    [
+                        ("submit", "localhost:465", 4, 7),
+                        ("synchronize", "localhost:993", 4, 7),
+                    ],
+                )
+                self.assertEqual(DELIVERIES, [])
                 store.save_profile(
                     actor,
                     identifier,
@@ -344,7 +404,7 @@ class MailEndToEnd(unittest.TestCase):
                 with (
                     patch("socket.create_connection", side_effect=connect),
                     patch(
-                        "galadril_plugins.utils.transport.ssl.create_default_context",
+                        "galadril_plugins.utils.connectors.transport.ssl.create_default_context",
                         side_effect=lambda: original_context(cafile=ca),
                     ),
                 ):

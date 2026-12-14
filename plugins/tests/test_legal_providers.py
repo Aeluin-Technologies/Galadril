@@ -7,14 +7,16 @@ from datetime import date
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.law.legal import NormRead
-from galadril_plugins.law.librejustice import (
+from galadril_plugins.recours_contentieux_administratif.research.legal import (
+    NormRead,
+)
+from galadril_plugins.recours_contentieux_administratif.research.librejustice import (
     read_norm,
     read_public,
     search_librejustice,
     shortlist,
 )
-from galadril_plugins.law.piste_references import (
+from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
     Citation,
     verify_reference,
 )

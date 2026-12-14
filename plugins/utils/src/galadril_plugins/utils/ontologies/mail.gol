@@ -1,0 +1,758 @@
+// Authored GOL contract; security identities remain external.
+
+ontology communication.people version "1.0.0" {
+    security label InternalData {
+        classification: Internal;
+    }
+    entity Person {
+        field name: Option<String> @label(InternalData);
+    }
+    entity Address {
+        field value: Option<String> @label(InternalData);
+    }
+    relation AddressPerson {
+        role source: Address [1..1];
+        role target: Person [0..*];
+    }
+    access Person {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access Address {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access AddressPerson {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}
+
+ontology communication.content version "1.0.0" {
+    security label InternalData {
+        classification: Internal;
+    }
+    entity Content {
+        field text: Option<String> @label(InternalData);
+        field html: Option<String> @label(InternalData);
+    }
+    entity Signature {
+        field text: Option<String> @label(InternalData);
+    }
+    access Content {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access Signature {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}
+
+ontology documents.attachments version "1.0.0" {
+    security label InternalData {
+        classification: Internal;
+    }
+    entity Attachment {
+        field name: Option<String> @label(InternalData);
+        field mime: Option<String> @label(InternalData);
+        field source: Option<String> @label(InternalData);
+    }
+    entity Content {
+    }
+    relation AttachmentContent {
+        role source: Attachment [1..1];
+        role target: Content [0..*];
+    }
+    access Attachment {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access Content {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access AttachmentContent {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}
+
+ontology communication.threads version "1.0.0" {
+    security label InternalData {
+        classification: Internal;
+    }
+    entity Thread {
+        field reference: Option<String> @label(InternalData);
+    }
+    access Thread {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}
+
+ontology communication.mail version "1.0.0" {
+    import communication.content version "1.0.0" as CommunicationContent;
+    import communication.people version "1.0.0" as CommunicationPeople;
+    import communication.threads version "1.0.0" as CommunicationThreads;
+    import documents.attachments version "1.0.0" as DocumentsAttachments;
+    import type gal.time::Instant version "1.0.0";
+    security label InternalData {
+        classification: Internal;
+    }
+    security label MailboxData {
+        classification: Confidential;
+        compartments: [Mailbox];
+    }
+
+    entity MailboxAccount {
+        key account_id: String @label(MailboxData);
+        field name: String @label(MailboxData);
+        field sender_name: String @label(MailboxData);
+        field address: String @label(MailboxData);
+        field imap_host: String @label(MailboxData);
+        field imap_port: u16 @label(MailboxData);
+        field smtp_host: String @label(MailboxData);
+        field smtp_port: u16 @label(MailboxData);
+        field folders: List<String> @label(MailboxData);
+        field enabled: bool @label(MailboxData);
+        field poll_seconds: u32 @label(MailboxData);
+        field ingest: bool @label(MailboxData);
+        field initial_sync: String @label(MailboxData);
+        field auth: String @label(MailboxData);
+        field credential_reference: String @label(MailboxData);
+        field credential_revision: u64 @label(MailboxData);
+    }
+    invariant ValidMailboxConnection on MailboxAccount {
+        imap_port == 993 && poll_seconds >= 60 && poll_seconds <= 86400 &&
+        credential_revision > 0 && (initial_sync == "new" || initial_sync == "all") &&
+        (!ingest || imap_host != "")
+    }
+    invariant ValidSubmissionPort on MailboxAccount {
+        smtp_port == 25 || smtp_port == 80 || smtp_port == 443 ||
+        smtp_port == 465 || smtp_port == 587 || smtp_port == 2525 ||
+        smtp_port == 8025 || smtp_port == 8465
+    }
+
+    entity Message {
+        field occurrence_id: Option<String> @label(MailboxData);
+        field source_date: Option<String> @label(MailboxData);
+        field subject: Option<String> @label(MailboxData);
+        field id: Option<String> @label(MailboxData);
+        field date: Option<gal.time.Instant> @label(MailboxData);
+    }
+    entity MessageOccurrence {
+        key occurrence_id: String @label(MailboxData);
+        field account: Ref<MailboxAccount> @label(MailboxData);
+        field message: Ref<Message> @label(MailboxData);
+        field mailbox: String @label(MailboxData);
+        field uid_validity: u32 @label(MailboxData);
+        field uid: u32 @label(MailboxData);
+    }
+    invariant ValidOccurrenceUid on MessageOccurrence { uid_validity > 0 && uid > 0 }
+
+    entity Attachment {
+        key attachment_id: String @label(MailboxData);
+        field message: Ref<Message> @label(MailboxData);
+        field name: String @label(MailboxData);
+        field mime: String @label(MailboxData);
+        field sha256: String @label(MailboxData);
+    }
+    entity Conversation {
+        key reference: String @label(MailboxData);
+    }
+    relation ConversationMessage {
+        role conversation: Conversation [1..1];
+        role message: Message [1..1];
+    }
+    entity Correspondent {
+        key correspondent_id: String @label(MailboxData);
+        field address: String @label(MailboxData);
+        field name: Option<String> @label(MailboxData);
+    }
+    enum Participation { sender, recipient, copy, blind_copy }
+    relation MessageParticipant {
+        role message: Message [1..1];
+        role correspondent: Correspondent [1..1];
+        field participation: Participation @label(MailboxData);
+    }
+    entity MessageObservation {
+        key observation_id: String @label(MailboxData);
+        field message: Ref<Message> @label(MailboxData);
+        field kind: String @label(MailboxData);
+        field value: String @label(MailboxData);
+    }
+    enum DeliveryOutcome { submitted, accepted, rejected, bounced, uncertain }
+    entity DeliveryEvent {
+        key event_id: String @label(MailboxData);
+        field message: Ref<Message> @label(MailboxData);
+        field account: Ref<MailboxAccount> @label(MailboxData);
+        field outcome: DeliveryOutcome @label(MailboxData);
+        field occurred_at_ms: u64 @label(MailboxData);
+    }
+    invariant DatedDelivery on DeliveryEvent { occurred_at_ms > 0 }
+
+    relation MessageSender {
+        role source: Message [1..1];
+        role target: communication.people.Person [0..*];
+    }
+    relation MessageTo {
+        role source: Message [1..1];
+        role target: communication.people.Person [0..*];
+    }
+    relation MessageCc {
+        role source: Message [1..1];
+        role target: communication.people.Person [0..*];
+    }
+    relation MessageBcc {
+        role source: Message [1..1];
+        role target: communication.people.Person [0..*];
+    }
+    relation MessageAddresses {
+        role source: Message [1..1];
+        role target: communication.people.Address [0..*];
+    }
+    relation MessageThread {
+        role source: Message [1..1];
+        role target: communication.threads.Thread [0..*];
+    }
+    relation MessageContent {
+        role source: Message [1..1];
+        role target: communication.content.Content [0..*];
+    }
+    relation MessageSignature {
+        role source: Message [1..1];
+        role target: communication.content.Signature [0..*];
+    }
+    relation MessageAttachments {
+        role source: Message [1..1];
+        role target: documents.attachments.Attachment [0..*];
+    }
+    relation MessageInReplyTo {
+        role source: Message [1..1];
+        role target: Message [0..*];
+    }
+    access MailboxAccount {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access MessageOccurrence {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access Attachment {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access Conversation {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access ConversationMessage {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access Correspondent {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access Participation {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access MessageParticipant {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access MessageObservation {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access DeliveryOutcome {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access DeliveryEvent {
+        resource: "gol_resource";
+        permission read_access { relation: "mailbox_owner"; cedar: "Gol::Action::\"read\""; }
+        permission read_access_guard { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    access Message {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageSender {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageTo {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageCc {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageBcc {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "mailbox_owner";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "mailbox_owner";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "mailbox_owner_transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageAddresses {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageThread {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageContent {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageSignature {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageAttachments {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+    access MessageInReplyTo {
+        resource: "gol_resource";
+        permission read_access {
+            relation: "read";
+            cedar: "Gol::Action::\"read\"";
+        }
+        permission write_access {
+            relation: "write";
+            cedar: "Gol::Action::\"write\"";
+        }
+        permission describe {
+            relation: "describe";
+            cedar: "Gol::Action::\"describe\"";
+        }
+        permission transfer {
+            relation: "transfer";
+            cedar: "Gol::Action::\"transfer\"";
+        }
+        permission execute {
+            relation: "execute";
+            cedar: "Gol::Action::\"execute\"";
+        }
+    }
+}

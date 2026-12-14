@@ -428,3 +428,41 @@ fn submission_checks_text_supporting_files_after_the_entrypoint() {
         }
     }
 }
+
+#[test]
+fn vault_text_is_reserved_and_escaped_in_the_installed_template()
+-> anyhow::Result<()> {
+    let mut template = template();
+    template.scope = Scope::Plugin;
+    template.plugin = Some("fixture".into());
+    let field = template
+        .variables
+        .remove("name")
+        .ok_or_else(|| anyhow::anyhow!("Missing text variable"))?;
+    template.variables.insert("vault_annotation".into(), field);
+    template.assets = vec![
+        Asset {
+            path: "main.tex".into(),
+            data: br"<<galadril:vault_annotation>>\input{draft}".to_vec(),
+        },
+        Asset {
+            path: "draft.tex".into(),
+            data: b"Review".to_vec(),
+        },
+    ];
+    let mut draft = Document {
+        variables: BTreeMap::new(),
+        source: None,
+    };
+    template.validate_submission(&draft)?;
+    assert!(template.render(&draft).is_err());
+    let fields = BTreeMap::from([(
+        "vault_annotation".into(),
+        serde_json::json!("A & B"),
+    )]);
+    let rendered = template.render_with_bindings(&draft, &fields)?;
+    assert_eq!(rendered.entrypoint, br"A \& B\input{draft}");
+    draft.variables = fields;
+    assert!(template.validate_submission(&draft).is_err());
+    Ok(())
+}

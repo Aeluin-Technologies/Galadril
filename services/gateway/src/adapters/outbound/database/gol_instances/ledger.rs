@@ -20,8 +20,8 @@ pub(super) async fn append(
     let insert = sqlx::query(
         "INSERT INTO gol_instance_revisions
             (tenant_id,owner_id,workspace_id,capability_id,installation_id,instance_id,
-             revision,request_id,migrate_from,payload)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING",
+             revision,request_id,migrate_from,payload,writer_id,document_import)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING",
     )
     .bind(&scope.tenant_id)
     .bind(&scope.owner_id)
@@ -33,6 +33,8 @@ pub(super) async fn append(
     .bind(&command.request_id)
     .bind(previous)
     .bind(Json(next))
+    .bind(&command.writer_id)
+    .bind(command.document_import.as_ref().map(Json))
     .execute(&mut **tx)
     .await?;
 
@@ -41,11 +43,14 @@ pub(super) async fn append(
     }
     let identical: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM gol_instance_revisions WHERE request_id=$1
-            AND migrate_from IS NOT DISTINCT FROM $2 AND payload=$3)",
+            AND migrate_from IS NOT DISTINCT FROM $2 AND payload=$3
+            AND COALESCE(writer_id,owner_id)=$4 AND document_import IS NOT DISTINCT FROM $5)",
     )
     .bind(&command.request_id)
     .bind(previous)
     .bind(Json(next))
+    .bind(&command.writer_id)
+    .bind(command.document_import.as_ref().map(Json))
     .fetch_one(&mut **tx)
     .await?;
     ensure!(identical, Conflict);

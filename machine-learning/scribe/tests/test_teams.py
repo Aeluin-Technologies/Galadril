@@ -118,7 +118,7 @@ def skill() -> WorkflowSkill:
 async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() -> (
     None
 ):
-    defense = "law.skill.partie-adverse"
+    defense = "recours_contentieux_administratif.skill.partie-adverse"
     civil = "law.judiciaire.skill.research"
     configured = TeamDefinition(
         id="user.team.case",
@@ -233,7 +233,9 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
     )
     async with httpx.AsyncClient() as client:
         manifest = _JSON_OBJECT.validate_json(
-            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+            files("galadril_plugins.recours_contentieux_administratif")
+            .joinpath("plugin.json")
+            .read_bytes()
         )
         for item in _json_array(manifest["capabilities"]):
             capability = _json_mapping(item)
@@ -243,7 +245,10 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
             for item in _json_array(profile.get("contexts", [])):
                 context = _json_mapping(item)
                 context["privacy"] = "standard"
-        registry = PluginRegistry.from_manifests([manifest])
+        foundation = _JSON_OBJECT.validate_json(
+            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+        )
+        registry = PluginRegistry.from_manifests([foundation, manifest])
         runtime = Runtime(
             settings(),
             client,
@@ -255,7 +260,7 @@ async def test_legal_workers_are_scoped_and_defense_sees_only_shared_exhibits() 
             {
                 "prompt": "PRIVATE_PROMPT",
                 "capability": "a" * 64,
-                "execution_context": "law.administratif",
+                "execution_context": "recours_contentieux_administratif.administratif",
                 "team": configured,
                 "project_instructions": "PRIVATE_PROJECT",
                 "user_instructions": "FOREIGN_PERSONAL_CONTEXT",

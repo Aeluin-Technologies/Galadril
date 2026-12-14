@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from galadril_plugins.utils.mime import compose_reply, parse_message
+from galadril_plugins.utils.connectors.mime import compose_reply, parse_message
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,

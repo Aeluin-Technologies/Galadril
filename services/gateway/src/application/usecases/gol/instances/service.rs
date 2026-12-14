@@ -14,6 +14,8 @@ use super::super::{Backend, GolService, QueryContext, owner};
 use super::policy::{Data, InstanceOperation};
 use super::resource;
 use super::schema::InstanceSymbol;
+use crate::application::usecases::authorization::Permission;
+use crate::domain::instance_workspace::Workspace;
 
 pub(super) struct Admission<'a> {
     pub(super) backend: &'a Backend,
@@ -73,6 +75,69 @@ impl GolService {
         Ok((pin, description.try_into()?))
     }
 
+    /// A shared workspace needs both live project membership and
+    /// independent authorization of every individual GOL object.
+    async fn check_instance_project(
+        &self,
+        tenant: &str,
+        user: &str,
+        facts: &QueryContext,
+        id: uuid::Uuid,
+        permission: Permission,
+    ) -> Result<()> {
+        ensure!(
+            self.auth
+                .is_authorized(
+                    user,
+                    tenant,
+                    permission,
+                    "project",
+                    &id.simple().to_string(),
+                    Some(facts)
+                )
+                .await?,
+            "Project unavailable"
+        );
+        Ok(())
+    }
+
+    async fn check_instance_namespace(
+        &self,
+        tenant: &str,
+        user: &str,
+        facts: &QueryContext,
+        record: &Record,
+        operation: InstanceOperation,
+    ) -> Result<()> {
+        ensure!(
+            record.tenant_id == tenant &&
+                !user.starts_with("project:") &&
+                record.revision > 0,
+            "GOL instance scope unavailable"
+        );
+        if record.actor_id != user {
+            let Workspace::Project(id) = Workspace::parse(&record.actor_id)?
+            else {
+                anyhow::bail!("Invalid workspace")
+            };
+            ensure!(
+                id.to_string() == record.workspace_id,
+                "Invalid workspace"
+            );
+            let permission = match operation {
+                InstanceOperation::Write | InstanceOperation::MigrateFrom => {
+                    Permission::Edit
+                },
+                InstanceOperation::Read |
+                InstanceOperation::Model |
+                InstanceOperation::DocumentImport => Permission::View,
+            };
+            self.check_instance_project(tenant, user, facts, id, permission)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Validate the complete replacement or persisted value before use.
     /// Each participant and attached resource still needs separate admission.
     pub(crate) async fn admit_instance(
@@ -83,12 +148,8 @@ impl GolService {
         record: &Record,
         operation: InstanceOperation,
     ) -> Result<Validated> {
-        ensure!(
-            record.tenant_id == tenant &&
-                record.actor_id == user &&
-                record.revision > 0,
-            "GOL instance scope unavailable"
-        );
+        self.check_instance_namespace(tenant, user, facts, record, operation)
+            .await?;
         let expected = &record.definition;
         expected.target()?;
         let admission = self
@@ -118,16 +179,22 @@ impl GolService {
             admission: &admission,
             object,
             revision: &revision,
+            operation,
         };
         data.check(&description, operation).await?;
-        if operation == InstanceOperation::Model {
+        if matches!(
+            operation,
+            InstanceOperation::Model | InstanceOperation::DocumentImport
+        ) {
             let mut metadata = admission.backend.metadata_access(
                 &admission.actor.tenant,
                 description.target.clone(),
             )?;
             metadata.route.operation = Operation::DescribeTransfer;
-            metadata.destination = "llm".parse()?;
-            metadata.purpose = "extraction".parse()?;
+            let sink =
+                data.access(description.target.clone(), Operation::Transfer)?;
+            metadata.destination = sink.destination;
+            metadata.purpose = sink.purpose;
             admission.project(metadata, true).await?;
         }
         if operation == InstanceOperation::MigrateFrom {

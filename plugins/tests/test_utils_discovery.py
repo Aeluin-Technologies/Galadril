@@ -5,11 +5,12 @@ import socketserver
 import threading
 import unittest
 
+import dns.asyncresolver
 import dns.message
 import dns.rcode
 import dns.rdatatype
 import dns.rrset
-from galadril_plugins.utils.discovery import (
+from galadril_plugins.utils.accounts.discovery import (
     Discovery,
     DiscoveryError,
     DNSResolver,
@@ -80,9 +81,10 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            resolver = DNSResolver()
-            resolver._resolver.nameservers = ["127.0.0.1"]
-            resolver._resolver.port = server.server_address[1]
+            backend = dns.asyncresolver.Resolver(configure=False)
+            backend.nameservers = ["127.0.0.1"]
+            backend.port = server.server_address[1]
+            resolver = DNSResolver(backend)
             discovery = Discovery(resolver)
             result = await discovery.discover("user@example.org")
             self.assertEqual(result.imap[0].host, "imap.provider.org")
@@ -95,12 +97,12 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
                 1,
             )
             self.assertFalse(
-                any(kind == dns.rdatatype.MX for name, kind in server.queries)
+                any(kind == dns.rdatatype.MX for _, kind in server.queries)
             )
             self.assertTrue(
                 all(
                     name.endswith(".") and "user" not in name
-                    for name, kind in server.queries
+                    for name, _ in server.queries
                 )
             )
             with self.assertRaises(DiscoveryError):
@@ -113,7 +115,7 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
     async def test_https_configuration_completes_absent_srv_without_sending_mailbox(
         self,
     ) -> None:
-        from galadril_plugins.utils.autoconfig import PublishedConfig
+        from galadril_plugins.utils.accounts.autoconfig import PublishedConfig
 
         calls: list[str] = []
 
@@ -139,7 +141,7 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
     async def test_three_label_university_domain_uses_verified_parent_configuration(
         self,
     ) -> None:
-        from galadril_plugins.utils.autoconfig import AutoConfiguration
+        from galadril_plugins.utils.accounts.autoconfig import AutoConfiguration
 
         calls: list[tuple[str, str]] = []
         document = b"""<clientConfig><emailProvider><domain>etu.univ-lorraine.fr</domain>
@@ -183,7 +185,7 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
     async def test_published_configuration_cannot_bypass_private_network_checks(
         self,
     ) -> None:
-        from galadril_plugins.utils.autoconfig import PublishedConfig
+        from galadril_plugins.utils.accounts.autoconfig import PublishedConfig
 
         class Directory:
             async def lookup(self, domain: str) -> PublishedConfig | None:
@@ -202,7 +204,9 @@ class MailDiscovery(unittest.IsolatedAsyncioTestCase):
     def test_autoconfig_xml_requires_matching_domain_and_secure_protocols(
         self,
     ) -> None:
-        from galadril_plugins.utils.autoconfig import parse_configuration
+        from galadril_plugins.utils.accounts.autoconfig import (
+            parse_configuration,
+        )
 
         document = b"""<clientConfig><emailProvider><domain>gmail.com</domain>
         <incomingServer type="imap"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL</socketType><username>%EMAILADDRESS%</username><authentication>OAuth2</authentication></incomingServer>

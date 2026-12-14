@@ -1,6 +1,8 @@
 //! Dedicated authenticated HTTP boundary. GraphQL, MCP and plugin tool inputs
 //! never receive the private value, even on deserialization failure.
 
+mod document;
+
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -184,7 +186,30 @@ async fn execute(
         slot: &request.slot,
     };
     let command = request.command.0;
+    let resolve = || {
+        exact_release(
+            context,
+            scope.capability,
+            scope.version,
+            &request.installation_id,
+        )
+    };
+    let authorized = resolve().await.ok().filter(|release| {
+        release.capability_id == scope.capability &&
+            release.version == scope.version &&
+            release.revision == scope.installation
+    });
     if command.erases() {
+        // An owner after deactivation can still erase using the original
+        // namespace.
+        let scope = match &authorized {
+            Some(release) => Scope {
+                version: &release.installation_version,
+                installation: release.installation_id,
+                ..scope
+            },
+            None => scope,
+        };
         context
             .identity
             .verify_user(scope.tenant, scope.owner)
@@ -205,23 +230,12 @@ async fn execute(
         );
         return services.vault.execute(&scope, None, command).await;
     }
-    let resolve = || {
-        exact_release(
-            context,
-            scope.capability,
-            scope.version,
-            &request.installation_id,
-        )
+    let release = authorized.context("Inactive release")?;
+    let scope = Scope {
+        version: &release.installation_version,
+        installation: release.installation_id,
+        ..scope
     };
-    let release = resolve()
-        .await
-        .map_err(|_| anyhow::anyhow!("Inactive release"))?;
-    ensure!(
-        release.capability_id == scope.capability &&
-            release.version == scope.version &&
-            release.revision == scope.installation,
-        "Wrong release"
-    );
     let requirement =
         release.frontend.business_context().and_then(|business| {
             business.vault.iter().find(|r| r.slot == scope.slot)
@@ -334,6 +348,13 @@ pub(super) async fn owner(
     }
     if !is_json {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if bytes.trim_ascii().starts_with(b"{") &&
+        let Ok(request) =
+            serde_json::from_slice::<document::Envelope>(&bytes)
+    {
+        drop(bytes);
+        return document::download(&services, &claims, request).await;
     }
     let Some(request) = decode_request(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();

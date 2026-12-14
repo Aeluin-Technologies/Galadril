@@ -22,7 +22,15 @@ class PluginSelection(RequestModel):
     capability_id: str = Field(min_length=1, max_length=128)
     version: str = Field(min_length=1, max_length=64)
     revision: UUID
-    workspace_id: UUID
+    workspace_id: (
+        UUID
+        | Annotated[
+            str,
+            Field(
+                pattern=r"^project:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            ),
+        ]
+    )
     instance_id: UUID
 
 

@@ -1,1 +1,1 @@
-"""Packaged Law extension resources and entry points."""
+"""Jurisdiction-neutral case records, authorities and legal research."""

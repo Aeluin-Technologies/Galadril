@@ -14,7 +14,21 @@ from pydantic import (
     model_validator,
 )
 
-type PluginVersionPin = Annotated[str, Field(min_length=1, max_length=64)]
+type PluginVersionPin = Annotated[
+    str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9.+_-]+$")
+]
+type OntologyId = Annotated[
+    str,
+    Field(max_length=128, pattern=r"^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$"),
+]
+
+
+class OntologyDependency(BaseModel):
+    """The owner is a required plugin. The version pins its GOL package."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    plugin_id: PluginId
+    version: PluginVersionPin
 
 
 class OntologyContract(BaseModel):
@@ -51,9 +65,9 @@ class GolPackageManifest(BaseModel):
     """Version and capability metadata do not duplicate the GOL semantic model."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    id: str = Field(pattern=r"^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$")
+    id: OntologyId
     name: str = Field(min_length=1, max_length=256)
-    version: str = Field(min_length=1, max_length=64)
+    version: PluginVersionPin
     files: tuple[str, ...] = Field(min_length=1, max_length=32)
     requires_plugins: dict[PluginId, PluginVersionPin] = Field(
         default_factory=dict, max_length=32

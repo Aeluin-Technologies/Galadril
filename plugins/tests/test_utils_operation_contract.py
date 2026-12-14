@@ -9,23 +9,24 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from galadril_plugins.utils.discovery import (
+from galadril_plugins.utils.accounts.discovery import (
     Discovery,
     DiscoveryError,
     DiscoveryResult,
 )
-from galadril_plugins.utils.mime import parse_message
+from galadril_plugins.utils.accounts.oauth import OAuthClient
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import parse_message
+from galadril_plugins.utils.connectors.transport import (
+    MailTransport,
+)
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
     Principal,
 )
-from galadril_plugins.utils.oauth import OAuthClient
 from galadril_plugins.utils.service import MailService, Operation, create_app
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import (
-    MailTransport,
-)
 from pydantic import JsonValue, SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -60,7 +61,7 @@ class _ConnectionTransport(MailTransport):
         self.deliveries: list[tuple[str, ...]] = []
 
     def test_receiving(
-        self, config: ConnectionInput, credentials: Credentials
+        self, config: ConnectionInput, credentials: Credentials | VaultLogin
     ) -> None:
         self.connection_tests += 1
         if self.fail_authentication:
@@ -72,7 +73,7 @@ class _ConnectionTransport(MailTransport):
     def send(
         self,
         config: ConnectionInput,
-        credentials: Credentials,
+        credentials: Credentials | VaultLogin,
         recipients: tuple[str, ...],
         raw: bytes,
     ) -> None:

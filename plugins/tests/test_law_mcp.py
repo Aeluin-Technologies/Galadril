@@ -19,8 +19,10 @@ from galadril_mcp_core.client import (
     MCPUnavailable,
     delegated_call,
 )
+from galadril_mcp_core.provider import Provider
 from galadril_mcp_service.server import create_server, serve
 from mcp.server.auth.provider import AccessToken
+from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 from pydantic import JsonValue, SecretStr, TypeAdapter
 from starlette.applications import Starlette
@@ -69,6 +71,41 @@ class _Verifier:
 
 
 class LawMCPTest(unittest.IsolatedAsyncioTestCase):
+    def test_provider_owns_the_adapted_research_procedures_and_license(
+        self,
+    ) -> None:
+        from galadril_plugins.recours_contentieux_administratif.mcp_provider import (
+            legal_root,
+            research_skills,
+        )
+
+        skills = {
+            skill.name: dict(skill.resources) for skill in research_skills()
+        }
+        merged = skills["galadril-legal-research"]
+        self.assertEqual(
+            merged["references/librejustice/LICENSE.md"].read_bytes(),
+            legal_root().joinpath("LICENSE.md").read_bytes(),
+        )
+        for name, reference in (
+            ("recherche-jurisprudence", "procedures.md"),
+            ("recherche-normes", "traps.md"),
+        ):
+            procedure = f"references/{name}/procedure.md"
+            self.assertIn(
+                procedure, merged["SKILL.md"].read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                merged[procedure].read_bytes(),
+                skills[name]["SKILL.md"].read_bytes(),
+            )
+            self.assertEqual(
+                merged[
+                    f"references/{name}/references/{reference}"
+                ].read_bytes(),
+                skills[name][f"references/{reference}"].read_bytes(),
+            )
+
     async def test_librejustice_keeps_both_sides_and_the_full_research_evidence(
         self,
     ) -> None:
@@ -174,9 +211,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     "MCP_DOWNLOAD_ORIGIN": "https://galadril.example",
                 },
             ),
-            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_plugins.law.piste.PisteClient.decision",
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteCredentials.load"
+            ),
+            patch(
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteClient.decision",
                 return_value=source,
             ),
         ):
@@ -191,7 +230,10 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("workspace:use",),
                     ),
                     outgoing,
-                    provider="workspace+law.mcp.research@0.3.0",
+                    provider=(
+                        "workspace",
+                        "recours_contentieux_administratif.mcp.research@0.4.0",
+                    ),
                     verifier=_Verifier(unified=True),
                 )
                 app = server.namespace_app()
@@ -458,9 +500,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     "MCP_CREDENTIALS_DIR": secrets,
                 },
             ),
-            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_plugins.law.piste.PisteClient.search",
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteCredentials.load"
+            ),
+            patch(
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteClient.search",
                 side_effect=piste,
             ),
         ):
@@ -478,7 +522,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("legal:read",),
                     ),
                     outgoing,
-                    provider="law.mcp.research@0.3.0",
+                    provider="recours_contentieux_administratif.mcp.research@0.4.0",
                     verifier=_Verifier(),
                 )
                 app = server.namespace_app()
@@ -557,9 +601,11 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             },
         }
         with (
-            patch("galadril_plugins.law.piste.PisteCredentials.load"),
             patch(
-                "galadril_plugins.law.piste.PisteClient.decision",
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteCredentials.load"
+            ),
+            patch(
+                "galadril_plugins.recours_contentieux_administratif.research.piste.PisteClient.decision",
                 return_value=record,
             ) as decision,
         ):
@@ -572,7 +618,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                         scopes=("legal:read",),
                     ),
                     outgoing,
-                    provider="law.mcp.research@0.3.0",
+                    provider="recours_contentieux_administratif.mcp.research@0.4.0",
                     verifier=_Verifier(),
                 )
                 app = server.namespace_app()
@@ -616,7 +662,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_legal_provider_is_a_normal_result_and_can_be_enabled_later(
         self,
     ) -> None:
-        from galadril_plugins.law.piste_api import (
+        from galadril_plugins.recours_contentieux_administratif.research.piste_api import (
             PisteCredentials,
             PisteUnavailable,
         )
@@ -637,7 +683,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     scopes=("legal:read",),
                 ),
                 outgoing,
-                provider="law.mcp.research@0.3.0",
+                provider="recours_contentieux_administratif.mcp.research@0.4.0",
                 verifier=_Verifier(),
             )
             app = server.namespace_app()
@@ -651,7 +697,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                     },
                 ) as http:
                     with patch(
-                        "galadril_plugins.law.piste.PisteCredentials.load",
+                        "galadril_plugins.recours_contentieux_administratif.research.piste.PisteCredentials.load",
                         side_effect=PisteUnavailable(
                             "PRIVATE_CONFIGURATION_DETAIL"
                         ),
@@ -697,14 +743,14 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
                             )
                     with (
                         patch(
-                            "galadril_plugins.law.piste.PisteCredentials.load",
+                            "galadril_plugins.recours_contentieux_administratif.research.piste.PisteCredentials.load",
                             return_value=PisteCredentials(
                                 client_id=SecretStr("fixture"),
                                 client_secret=SecretStr("fixture-secret"),
                             ),
                         ),
                         patch(
-                            "galadril_plugins.law.piste.PisteClient.search",
+                            "galadril_plugins.recours_contentieux_administratif.research.piste.PisteClient.search",
                             new_callable=AsyncMock,
                             return_value={"items": []},
                         ) as search,
@@ -829,15 +875,22 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             server = create_server(
                 settings,
                 http,
-                provider="law.mcp.research@0.3.0",
+                provider="recours_contentieux_administratif.mcp.research@0.4.0",
                 verifier=_Verifier(child),
             )
             reply = CallToolResult(content=[text('{"value": "public"}')])
 
-            @server.tool()
-            def fixture_read() -> CallToolResult:
-                """Return the response for the current transport test case."""
-                return reply
+            def register(
+                namespace: MCPServer[None], client: httpx.AsyncClient
+            ) -> None:
+                @namespace.tool()
+                def fixture_read() -> CallToolResult:
+                    """Return the response for the current transport test case."""
+                    return reply
+
+            server.install(
+                Provider(register, "Read", (), ("legal:read",)), http
+            )
 
             app = server.namespace_app()
             mcp_client = httpx2.AsyncClient
@@ -1002,7 +1055,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
 
         namespaces = [
             {
-                "provider": "law.mcp.research@0.3.0",
+                "provider": "recours_contentieux_administratif.mcp.research@0.4.0",
                 "capability_id": "fixture." + name,
                 "path": "/" + name + "/mcp",
                 "scopes": ["legal:read"],
@@ -1011,7 +1064,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
         ]
         namespaces.append(
             {
-                "provider": "workspace+law.mcp.research@0.3.0",
+                "provider": "workspace+recours_contentieux_administratif.mcp.research@0.4.0",
                 "capability_id": "fixture.workspace",
                 "path": "/",
                 "scopes": ["workspace:use"],
@@ -1059,14 +1112,21 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             server = create_server(
                 settings,
                 http,
-                provider="law.mcp.research@0.3.0",
+                provider="recours_contentieux_administratif.mcp.research@0.4.0",
                 verifier=verifier,
             )
 
-            @server.tool()
-            def fixture_read() -> dict[str, str]:
-                """Return public fixture data without contacting PISTE."""
-                return {"value": "verified"}
+            def register(
+                namespace: MCPServer[None], client: httpx.AsyncClient
+            ) -> None:
+                @namespace.tool()
+                def fixture_read() -> dict[str, str]:
+                    """Return public fixture data without contacting PISTE."""
+                    return {"value": "verified"}
+
+            server.install(
+                Provider(register, "Read", (), ("legal:read",)), http
+            )
 
             app = server.namespace_app()
 
@@ -1126,7 +1186,7 @@ class LawMCPTest(unittest.IsolatedAsyncioTestCase):
             server = create_server(
                 settings,
                 outgoing,
-                provider="law.mcp.research@0.3.0",
+                provider="recours_contentieux_administratif.mcp.research@0.4.0",
                 verifier=_Verifier(),
             )
             app = server.namespace_app()

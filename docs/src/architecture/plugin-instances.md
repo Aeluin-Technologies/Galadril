@@ -1,8 +1,8 @@
 # Plugin application data
 
 An operator approves a versioned plugin release. Registry activates that
-release for one tenant and publishes its GOL package. An authenticated owner
-then works in a private workspace with a bounded set of root entities,
+release for one tenant and publishes its GOL package. An authorized user
+then works in a personal or project workspace with a bounded set of root entities,
 relations, documents and vault slots. The [release descriptor](galadril_plugin_api.md)
 contains the choices. GOL defines the fields, types, keys, participants and
 invariants. Gateway does not dispatch on business names.
@@ -16,12 +16,13 @@ provenance, revocation and reindexing.
    [Prism package](../../../tests/e2e/fixtures/prism/README.md) and
    [SDK contracts](../../../platform/plugin_sdk/README.md).
 2. Approve the artifact and its presentation contract. Activate the exact
-   release, publish the ontology and obtain the activation revision from
-   Registry. Keep the workspace UUID stable across requests. A fresh
-   activation isolates all prior records, including after reinstallation.
-3. Provision the [existing instance grants](gol-instance-authorization.md)
-   for each UUID and its trusted source. Provisioning is an operator
-   responsibility. Selecting a UUID has no effect on access control.
+   release, publish the ontology and obtain the current activation revision
+   and [durable installation ID](plugin-installation.md). Keep the workspace
+   UUID stable across requests. Explicit recovery and compatible upgrades
+   preserve the data namespace. A fresh installation isolates prior records.
+3. Prepare the [authoring project and source](gol-instance-authorization.md)
+   for Studio reservations, or provision each UUID independently.
+   Selecting a UUID has no effect on access control.
 4. Use the authorized schema to build the editor or validate a reviewed
    pipeline proposal. Configure the [vault](plugin-vault.md) separately.
    A secret must never enter a GOL body, a prompt or a diagnostic.
@@ -31,7 +32,8 @@ provenance, revocation and reindexing.
 Both operations use GraphQL variables. The JSON scalar takes and returns a
 JSON string. The authenticated request provides tenant, principal and
 policy context. The caller supplies four selectors and one bounded request.
-Only the opaque activation revision identifies the installation.
+Send the current activation revision. Gateway resolves the durable installation
+ID from the approved release and checks it against every returned record.
 
 ```graphql
 query Read($capability: String!, $version: String!, $revision: String!,
@@ -53,7 +55,7 @@ mutation Save($capability: String!, $version: String!, $revision: String!,
 | `describe` | `symbol` | The current definition pin and authorized field and role metadata |
 | `get` | `instance_id` | A revision with its pin, lifecycle, body and scope |
 | `entity_reference` | `instance_id` | The existing ESKG `GolReference` for an active GOL entity |
-| `search` | `symbol`, optional `fields`, `document_id`, `related_to`, `after`, `limit` | Active revisions in ID order, with exact conjunctive equality including full arrays |
+| `search` | `symbol`, optional `instance_id`, `fields`, `document_id`, `related_to`, `after`, `limit` | Active revisions in ID order, with exact conjunctive equality including full arrays |
 | `context` | `instance_id` | Version 1 with the root and a bounded neighborhood |
 | `model_context` | `instance_id` | Independently transfer-authorized neighborhood with only roles in each body |
 
@@ -81,14 +83,51 @@ replacement after publication changes. The previous pin must equal the
 locked head. The new pin must be current. Migrate targets before their
 sources where the module version is unchanged. Reads across generations
 fail closed. Incoming links prevent migration to a different module version
-and prevent retirement. This interface performs one aggregate transaction
-at a time. It does not migrate cyclic groups as a single transaction.
+and prevent retirement. For linked upgrades and cycles,
+[submit an atomic migration group](plugin-migrations.md) using
+`migratePluginInstances`. The group shares one destination publication.
 
 Retry an ambiguous result with the same request ID and identical input.
 Gateway rechecks permissions even for an accepted replay. A stale revision
 or reused ID with different input produces `INSTANCE_CONFLICT`. A malformed
 request produces `INSTANCE_INVALID`. Other failures use a generic denial.
 The caller must discard protected state on loss of access.
+
+## Associating an authorized document from another application
+
+A destination may declare `document_imports` in its business context. Each
+entry fixes the source capability, version, entity symbol and allowed
+destination entity. This optional declaration does not install a connector
+or authorize a lookup. It is separate from sharing an ontology.
+
+After reviewing the intended transfer, submit an ordinary create with one
+document and an SDK `DocumentImport`. The selection pins the source activation
+revision, definition, instance ID and positive record revision. Both sessions
+use the caller's tenant and workspace. Gateway resolves the durable source
+installation, checks read and transfer access and verifies the selected
+document is attached. Destination admission independently checks the Library
+file and proposed body. Source fields, credentials and grants stay behind.
+Workers cannot select an import through a proposal.
+
+An import rule can also name a local field in `source_digest_field`. For
+example, the Attachment rule uses `sha256`. Gateway requires the source
+revision to assert that exact field against the selected document. Its
+lowercase hexadecimal SHA-256 must match the checksum verified by the
+Library during upload. A missing assertion, missing checksum or mismatch
+blocks the import, including a replay. This checks the selected source
+revision. It cannot prove the original connector supplied the digest if
+a source writer can replace both the digest and its assertion. Only one
+rule may bind a given source capability, version, symbol and destination
+entity.
+
+PostgreSQL locks the active source head in the destination transaction
+while keeping tenant, workspace and owner fixed. An immutable receipt
+binds the source selection and installation to the accepted request.
+Changing the source on replay conflicts, and retrying an unchanged request
+still requires current access. There is no distributed transaction with
+external authorization services. Revoking source access prevents a new
+transfer. Already admitted references retain independent file and
+destination checks.
 
 ## Ownership and evidence
 

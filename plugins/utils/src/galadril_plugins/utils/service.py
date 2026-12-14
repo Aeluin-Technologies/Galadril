@@ -20,46 +20,21 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from galadril_plugin_runtime.ingestion import IngestionClient, IngestionSettings
-from galadril_plugin_sdk.resources import ResourceLinks, SecondaryResource
-from galadril_plugins.utils.autoconfig import AutoConfiguration
-from galadril_plugins.utils.contacts import (
-    Contact,
-    ContactPage,
-    ZimbraDirectory,
-)
-from galadril_plugins.utils.discovery import (
+from galadril_plugins.utils.accounts.autoconfig import AutoConfiguration
+from galadril_plugins.utils.accounts.deployment import MailboxDeployment
+from galadril_plugins.utils.accounts.discovery import (
     Discovery,
     DiscoveryError,
     DNSResolver,
     normalize_domain,
 )
-from galadril_plugins.utils.mime import compose_reply
-from galadril_plugins.utils.models import (
-    DEFAULT_SIGNATURE,
-    Attachment,
-    ConnectionInput,
-    Contract,
-    Credentials,
-    DeployedMailPipeline,
-    DraftInput,
-    EmailContextOptions,
-    MailIngestionSource,
-    MailMessage,
-    PasswordReplacement,
-    PipelineBinding,
-    PipelineMailPolicy,
-    Principal,
-    ReplyComposition,
-    ReplyDecisionOptions,
-    ReplySource,
-    ResponseProfile,
-    Right,
-    SmtpPort,
-    contains_contact_address,
-    validate_address,
+from galadril_plugins.utils.accounts.managed import ManagedMailbox
+from galadril_plugins.utils.accounts.oauth import OAuthBroker, OAuthClient
+from galadril_plugins.utils.accounts.projection import (
+    ConnectorStore,
+    managed_projection,
 )
-from galadril_plugins.utils.oauth import OAuthBroker, OAuthClient
-from galadril_plugins.utils.settings import (
+from galadril_plugins.utils.accounts.settings import (
     SETTINGS_OPERATION,
     ServerFields,
     SettingsAccountOperation,
@@ -77,12 +52,46 @@ from galadril_plugins.utils.settings import (
     account_view,
     discovery_view,
 )
-from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.tracking import OpenTracking
-from galadril_plugins.utils.transport import (
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import compose_reply
+from galadril_plugins.utils.connectors.transport import (
     MailTransport,
     SmtpAuthenticationError,
 )
+from galadril_plugins.utils.directory.contacts import (
+    Contact,
+    ContactPage,
+    ZimbraDirectory,
+)
+from galadril_plugins.utils.models import (
+    DEFAULT_SIGNATURE,
+    Attachment,
+    ConnectionInput,
+    Contract,
+    Credentials,
+    DeployedMailPipeline,
+    DraftInput,
+    EmailContextOptions,
+    MailMessage,
+    PasswordReplacement,
+    PipelineBinding,
+    PipelineMailPolicy,
+    Principal,
+    ReplyComposition,
+    ReplyDecisionOptions,
+    ReplySource,
+    ResponseProfile,
+    Right,
+    SmtpPort,
+    contains_contact_address,
+    validate_address,
+)
+from galadril_plugins.utils.outgoing.tracking import OpenTracking
+from galadril_plugins.utils.store import MailError, MailStore
+from galadril_plugins.utils.sync.checkpoints import destination
+from galadril_plugins.utils.sync.collection import collect
+from galadril_plugins.utils.sync.ingestion import MailIngestion
+from galadril_plugins.utils.sync.publication import publish_pending
 from opentelemetry import metrics, trace
 from pydantic import (
     BaseModel,
@@ -444,6 +453,7 @@ def _context_selection(
 class MailService:
     __slots__ = (
         "store",
+        "managed",
         "transport",
         "key",
         "scribe",
@@ -476,6 +486,7 @@ class MailService:
     ) -> None:
         if len(key) < 32:
             raise MailError("Email service requires a private service key")
+        self.managed: ManagedMailbox | None = None
         self.store, self.transport, self.key = store, transport, key
         self.scribe, self.ingestion = scribe.rstrip("/"), ingestion
         self.ingestion_origins = ingestion_origins
@@ -601,9 +612,26 @@ class MailService:
         async with asyncio.timeout(seconds), self._semaphore:
             yield
 
+    async def account(
+        self, actor: Principal, identifier: str, right: Right
+    ) -> tuple[ConnectionInput, Credentials | VaultLogin]:
+        """Resolve the configured authority without fallback on vault denial."""
+        if self.managed is None:
+            return await self.credentials(actor, identifier, right)
+        async with self.http() as http:
+            login = await self.managed.resolve(http, actor, identifier)
+        await asyncio.to_thread(
+            self.store.require_account_right, actor, identifier, right
+        )
+        if not login.account.config.enabled:
+            raise MailError("FORBIDDEN")
+        return login.account.config, login
+
     async def credentials(
         self, actor: Principal, identifier: str, right: Right
     ) -> tuple[ConnectionInput, Credentials]:
+        if self.managed is not None:
+            raise MailError("FORBIDDEN")
         config, old = await asyncio.to_thread(
             self.store.connection, actor, identifier, right
         )
@@ -733,6 +761,11 @@ class MailService:
     async def pipeline_context(
         self, request: PipelineMail
     ) -> tuple[Principal, PipelineMailPolicy | None]:
+        if self.managed is not None:
+            owner = self.managed.deployment.actor
+            if request.tenant != owner.tenant:
+                raise MailError("FORBIDDEN")
+            await self.account(owner, request.account_id, "use")
         actor = await asyncio.to_thread(
             self.store.pipeline_actor,
             request.tenant,
@@ -751,7 +784,7 @@ class MailService:
         if policies:
             policy = policies[0].policy
             if policy is not None:
-                await self.credentials(actor, policy.sender_account_id, "use")
+                await self.account(actor, policy.sender_account_id, "use")
             return actor, policy
         await asyncio.to_thread(
             self.store.pipeline_actor,
@@ -1211,7 +1244,7 @@ class MailService:
         self, actor: Principal, identifier: str, draft_id: str, revision: int
     ) -> None:
         await self.authorize(actor)
-        config, credentials = await self.credentials(actor, identifier, "send")
+        config, credentials = await self.account(actor, identifier, "send")
         draft = await asyncio.to_thread(
             self.store.draft, actor, identifier, draft_id, "send"
         )
@@ -1282,40 +1315,27 @@ class MailService:
         )
 
     async def sync(self, actor: Principal, identifier: str) -> int:
-        config, credentials = await self.credentials(actor, identifier, "use")
-        if not config.enabled:
-            raise MailError("Connection is disabled")
-        if not config.imap_host:
-            raise MailError("Receiving is not configured for this connection")
-
-        def consume(
-            folder: str, validity: int, uid: int, message: MailMessage
-        ) -> None:
-            self.store.record_message(
-                actor, identifier, folder, validity, uid, message
-            )
-
-        def collect() -> int:
-            return self.transport.sync(
-                config,
-                credentials,
-                lambda folder: self.store.cursor(actor, identifier, folder),
-                consume,
-                lambda folder, validity, uid: self.store.advance(
-                    actor, identifier, folder, validity, uid
-                ),
-                history_boundary=lambda folder, validity, next_uid: (
-                    self.store.history_boundary(
-                        actor, identifier, folder, validity, next_uid
-                    )
-                ),
-            )
-
-        count = await asyncio.to_thread(collect)
+        config, credentials = await self.account(actor, identifier, "use")
+        count = await collect(
+            self.store,
+            self.transport,
+            actor,
+            identifier,
+            config,
+            credentials,
+        )
         policies = await self.pipeline_policies(actor, identifier)
         await self.ingest(
             actor, identifier, config, pipeline_active=bool(policies)
         )
+        if (
+            self.managed is not None
+            and self.managed.deployment.publish_messages
+        ):
+            async with self.http() as http:
+                await publish_pending(
+                    self.managed.store, self.managed.deployment, http, config
+                )
         await asyncio.to_thread(self.store.sync_status, actor, identifier, "ok")
         return count
 
@@ -1350,118 +1370,27 @@ class MailService:
             raise MailError("Tenant ingestion configuration mismatch")
 
         async def token() -> str:
+            if self.managed is not None:
+                fresh, _ = await self.account(actor, identifier, "use")
+                if fresh != config:
+                    raise MailError("Mailbox configuration changed")
+            else:
+                await asyncio.to_thread(
+                    self.store.require_account_right, actor, identifier, "use"
+                )
             if token_file is None:
                 return self.key
             return (await asyncio.to_thread(token_file.read_text)).strip()
 
         async with self.http() as http:
-            client = IngestionClient(deployment, http, token)
-            for item in await asyncio.to_thread(
-                self.store.messages,
+            batch = MailIngestion(
+                self.store,
                 actor,
                 identifier,
-                pending=True,
-                include_history=config.ingest,
-            ):
-                key = item["id"]
-                if not isinstance(key, str):
-                    raise MailError("Invalid mail identity")
-                message = await asyncio.to_thread(
-                    self.store.message, actor, identifier, key, "use"
-                )
-                attachments: list[dict[str, str]] = []
-                for index, attachment in enumerate(message.attachments):
-                    content = base64.b64decode(
-                        attachment.content, validate=True
-                    )
-                    name = f"email-{identifier}-{key}-attachment-{index}"
-                    uploaded = await client.upload(
-                        content, name=name, content_type=attachment.content_type
-                    )
-                    attachments.append(
-                        {
-                            "name": attachment.name,
-                            "content_type": attachment.content_type,
-                            "source_name": name,
-                            "source_key": uploaded.key,
-                            "source_sha256": hashlib.sha256(
-                                content
-                            ).hexdigest(),
-                        }
-                    )
-
-                links = ResourceLinks(
-                    primary_name=f"email-{identifier}-{key}.json",
-                    secondary=tuple(
-                        SecondaryResource(
-                            name=item["source_name"],
-                            key=item["source_key"],
-                            sha256=item["source_sha256"],
-                            media_type=item["content_type"],
-                        )
-                        for item in attachments
-                    ),
-                )
-                envelope = {
-                    "resource_links": links.model_dump(mode="json"),
-                    "content": message.body,
-                    "metadata": {
-                        "source_kind": "email",
-                        "evidence_v1": {
-                            "originator": message.sender,
-                            "participants": list(message.recipients),
-                            "title": message.subject,
-                            "correlation_id": message.thread_id,
-                            "occurred_at": message.date,
-                        },
-                        "condition_fields_v1": {
-                            "sender": [message.sender],
-                            "recipient": list(message.recipients),
-                            "subject": [message.subject],
-                            "account": [identifier],
-                        },
-                        "historical": message.historical,
-                        "reference": message.thread_reference
-                        or message.reference,
-                        "message_reference": message.reference,
-                        "thread_number": message.thread_number,
-                        "account_id": identifier,
-                        "email_id": key,
-                        "resource_reference": {
-                            "version": 1,
-                            "collection_id": identifier,
-                            "resource_id": key,
-                        },
-                        "message_id": message.message_id,
-                        "thread_id": message.thread_id,
-                        "sender": message.sender,
-                        "recipients": message.recipients,
-                        "subject": message.subject,
-                        "date": message.date,
-                        "references": message.references,
-                        "in_reply_to": message.in_reply_to,
-                        "attachments": attachments,
-                    },
-                }
-                serialized = json.dumps(envelope, ensure_ascii=False).encode()
-                receipt = await client.upload(
-                    serialized,
-                    name=links.primary_name,
-                    content_type="application/json",
-                )
-                await asyncio.to_thread(
-                    self.store.mark_ingested,
-                    actor,
-                    identifier,
-                    key,
-                    finalized_source=MailIngestionSource(
-                        tenant_id=deployment.tenant_id,
-                        account_id=identifier,
-                        occurrence_id=key,
-                        key=receipt.key,
-                        sha256=hashlib.sha256(serialized).hexdigest(),
-                    ),
-                )
+                destination(deployment),
+                IngestionClient(deployment, http, token),
+            )
+            await batch.deliver(include_history=config.ingest)
 
     async def context_snapshot(
         self,
@@ -1667,6 +1596,21 @@ class MailService:
         Raises:
             MailError: The operation is invalid or the actor lacks authority.
         """
+        if self.managed is not None:
+            if value.operation in {
+                "create",
+                "update",
+                "delete",
+                "reveal",
+                "grant",
+                "contacts",
+                "consent_begin",
+                "consent_complete",
+                "consent_providers",
+            }:
+                raise MailError("FORBIDDEN")
+            async with self.http() as http:
+                await self.managed.resolve(http, actor, value.account)
         access = _OPERATION_ACCESS[value.operation]
         if delegated and (
             not access.delegated
@@ -1784,6 +1728,19 @@ class MailService:
         self, actor: Principal, request: SettingsOperation
     ) -> JsonValue:
         """Adapt validated presentation fields to existing mailbox operations."""
+        if self.managed is not None:
+            if not isinstance(
+                request,
+                (
+                    SettingsAccounts,
+                    SettingsDiscover,
+                    SettingsValidate,
+                    SettingsAccountOperation,
+                ),
+            ):
+                raise MailError("FORBIDDEN")
+            async with self.http() as http:
+                await self.managed.resolve(http, actor)
         match request:
             case SettingsAccounts():
                 accounts = await asyncio.to_thread(self.store.accounts, actor)
@@ -2140,7 +2097,7 @@ class MailService:
         self, actor: Principal, identifier: str
     ) -> None:
         """Test inbound credentials without connecting to a delivery server."""
-        config, credentials = await self.credentials(actor, identifier, "use")
+        config, credentials = await self.account(actor, identifier, "use")
         await asyncio.to_thread(
             self.transport.test_receiving, config, credentials
         )
@@ -2185,6 +2142,19 @@ class MailService:
 
     async def poll(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
+            if self.managed is not None:
+                try:
+                    async with self.http() as http:
+                        await self.managed.resolve(
+                            http, self.managed.deployment.actor
+                        )
+                except Exception:
+                    logger.warning("utils.email.authority_unavailable")
+                    try:
+                        await asyncio.wait_for(stop.wait(), 30)
+                    except TimeoutError:
+                        continue
+                    break
             await asyncio.to_thread(self.tracking.prune)
             for actor, identifier, config in await asyncio.to_thread(
                 self.store.workers
@@ -2428,7 +2398,21 @@ class Worker:
                     "Another mail service owns this database"
                 ) from None
 
-            store = MailStore(path, keys, keyring.active)
+            binding = environment.get("UTILS_MAILBOX_FILE")
+            store: MailStore
+            managed = None
+            if binding:
+                deployment = _read_private_config(
+                    binding,
+                    TypeAdapter(MailboxDeployment),
+                    "Invalid mailbox deployment",
+                )
+                store = ConnectorStore(path, keys, keyring.active)
+                managed = ManagedMailbox.from_deployment(deployment, store)
+            else:
+                store = MailStore(path, keys, keyring.active)
+                if managed_projection(store):
+                    raise MailError("A managed mailbox requires its deployment")
             service = MailService(
                 store,
                 transport,
@@ -2442,6 +2426,7 @@ class Worker:
             lock.close()
             raise
 
+        service.managed = managed
         service.gateway = gateway
         self.service, self.host, self.port, self._lock = (
             service,

@@ -60,6 +60,40 @@ impl GraphContext {
     }
 }
 
+/// One explicit consent for the displayed revision and definition of a root.
+/// The caller can select field names, never substitute field values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FieldConsent {
+    pub selected_fields: Vec<String>,
+    pub expected_revision: u64,
+    pub expected_digest: String,
+    pub consent: bool,
+}
+
+impl FieldConsent {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let mut names = std::collections::BTreeSet::new();
+        ensure!(
+            self.consent &&
+                (1..=9_007_199_254_740_991)
+                    .contains(&self.expected_revision) &&
+                self.expected_digest.len() == 64 &&
+                self.expected_digest.bytes().all(
+                    |c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')
+                ) &&
+                (1..=16).contains(&self.selected_fields.len()) &&
+                self.selected_fields.iter().all(|field| {
+                    field.len() <= 128 &&
+                        field.parse::<galadril_ontology::Name>().is_ok() &&
+                        names.insert(field)
+                }),
+            "Invalid field consent"
+        );
+        Ok(())
+    }
+}
+
 /// A user-selected root. All coordinates remain subject to live authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +103,8 @@ pub struct PluginSelection {
     pub revision: String,
     pub workspace_id: String,
     pub instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<FieldConsent>,
 }
 
 impl PluginSelection {
@@ -89,7 +125,13 @@ impl PluginSelection {
                 ),
             "Invalid plugin release"
         );
-        for value in [&self.revision, &self.workspace_id, &self.instance_id] {
+        if let Some(consent) = &self.facts {
+            consent.validate()?;
+        }
+        crate::domain::instance_workspace::Workspace::parse(
+            &self.workspace_id,
+        )?;
+        for value in [&self.revision, &self.instance_id] {
             let id = uuid::Uuid::parse_str(value)?;
             ensure!(
                 !id.is_nil() && id.to_string() == *value,
@@ -186,6 +228,7 @@ impl SendInput {
                     !input.web_search &&
                     !input.with_library &&
                     input.agent_ids.is_empty() &&
+                    !input.share_with_isolated_reviewers &&
                     input.file_ids.is_empty() &&
                     input.resume_source.is_none() &&
                     input
@@ -682,8 +725,25 @@ mod tests {
         });
         let input = SendInput::parse(value.clone())?;
         assert!(input.plugin_context.is_some());
+        let mut shared = value.clone();
+        let fields = shared
+            .get_mut("pluginContext")
+            .and_then(Value::as_object_mut)
+            .context("Missing selector")?;
+        fields.insert(
+            "workspace_id".into(),
+            serde_json::json!(format!("project:{id}")),
+        );
+        assert!(SendInput::parse(shared.clone())?.plugin_context.is_some());
+        shared
+            .get_mut("pluginContext")
+            .and_then(Value::as_object_mut)
+            .context("Missing selector")?
+            .insert("include_facts".into(), serde_json::json!(true));
+        assert!(SendInput::parse(shared).is_err());
         for (field, invalid) in [
             ("temporary", serde_json::json!(false)),
+            ("shareWithIsolatedReviewers", serde_json::json!(true)),
             ("webSearch", serde_json::json!(true)),
             ("chatId", serde_json::json!("a".repeat(32))),
             ("withLibrary", serde_json::json!(true)),

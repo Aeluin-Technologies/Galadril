@@ -11,8 +11,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from galadril_plugins.utils.accounts.oauth import OAuthBroker, OAuthClient
 from galadril_plugins.utils.models import Credentials, Principal
-from galadril_plugins.utils.oauth import OAuthBroker, OAuthClient
 from galadril_plugins.utils.store import MailError, MailStore
 from pydantic import SecretStr
 
@@ -163,7 +163,7 @@ class ConsentSecurity(unittest.IsolatedAsyncioTestCase):
 
     def test_expired_consent_releases_the_per_owner_pending_slots(self) -> None:
         clock = _Clock()
-        with patch("galadril_plugins.utils.oauth.time", clock):
+        with patch("galadril_plugins.utils.accounts.oauth.time", clock):
             first = self._query(self.owner)["state"][0]
             for _ in range(7):
                 self._query(self.owner)
@@ -237,7 +237,7 @@ class ConsentSecurity(unittest.IsolatedAsyncioTestCase):
             refresh_token=SecretStr("fixture-refresh"),
             expires_at=clock.now,
         )
-        with patch("galadril_plugins.utils.oauth.time", clock):
+        with patch("galadril_plugins.utils.accounts.oauth.time", clock):
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(exchange)
             ) as http:

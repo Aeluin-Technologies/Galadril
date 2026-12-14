@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { BusinessContext, ExtensionRelease } from "~/utils/extension-ui";
+import { referenceSymbol } from "~/utils/plugin-instances";
 import { usePluginInstances } from "~/composables/usePluginInstances";
 
 const props = defineProps<{
   release: ExtensionRelease;
   context: BusinessContext;
+  entryId: string;
 }>();
 const { t } = useI18n();
 const {
@@ -20,13 +22,26 @@ const {
   pending,
   status,
   edit,
+  denied,
   execute,
 } = usePluginInstances(props);
+const uploading = ref(false);
+watch(draft, () => {
+  uploading.value = false;
+});
 const symbols = computed(() =>
   [...props.context.roots, ...props.context.relations].map((name) => ({
     label: name,
     value: name,
   })),
+);
+const tool = ref<"vault" | "question" | "search" | "rank">();
+watch(
+  linked,
+  () => {
+    tool.value = undefined;
+  },
+  { flush: "sync" },
 );
 const fields = computed(() => [
   { label: t("instances.all"), value: "" },
@@ -37,9 +52,15 @@ const booleanOptions = computed(() => [
   { label: t("extensionUi.yes"), value: "true" },
   { label: t("extensionUi.no"), value: "false" },
 ]);
-const generate = () => {
-  workspaceId.value = crypto.randomUUID();
-};
+const enrolling = ref(false);
+const vaultPending = ref(false);
+watch(
+  () => draft.value?.id,
+  () => {
+    enrolling.value = false;
+  },
+  { flush: "sync" },
+);
 const cancel = () => {
   draft.value = undefined;
   status.value = "idle";
@@ -54,20 +75,11 @@ const cancel = () => {
         autocomplete="off"
         @submit.prevent="execute('load')"
       >
-        <UiInput
+        <ExtensionWorkspacePicker
           v-model="workspaceId"
-          class="min-w-0"
-          :label="$t('instances.workspace')"
           :disabled="pending || !!draft"
-          required
-          pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+          :personal="release.installationId"
         />
-        <UiButton
-          variant="ghost"
-          :disabled="pending || !!draft"
-          @click="generate"
-          >{{ $t("instances.generate") }}</UiButton
-        >
         <UiSelect
           v-model="symbol"
           :label="$t('instances.type')"
@@ -102,11 +114,38 @@ const cancel = () => {
         >{{ $t("instances." + status) }}</UiAlert
       >
       <template v-if="schema">
+        <template
+          v-if="
+            draft &&
+            context.vault.length &&
+            !workspaceId.startsWith('project:') &&
+            /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(draft.id)
+          "
+        >
+          <UiButton
+            variant="secondary"
+            :disabled="pending || vaultPending"
+            @click="enrolling = !enrolling"
+            >{{ $t("instances.vault") }}</UiButton
+          >
+          <template v-if="enrolling">
+            <p class="studio-extension-description">
+              {{ $t("instances.beforeSave") }}
+            </p>
+            <ExtensionVault
+              v-model:pending="vaultPending"
+              :resource-id="draft.id"
+              :workspace-id="workspaceId"
+              :release="release"
+              :slots="context.vault"
+            />
+          </template>
+        </template>
         <form
           v-if="draft"
           class="studio-extension-stack"
           autocomplete="off"
-          @submit.prevent="execute('save')"
+          @submit.prevent="!uploading && !vaultPending && execute('save')"
         >
           <h3 class="ui-heading-section">
             {{
@@ -122,8 +161,15 @@ const cancel = () => {
             :help="$t('instances.provisioned')"
             required
             pattern="[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-            :disabled="pending"
+            :disabled="pending || vaultPending"
           />
+          <UiButton
+            v-if="draft.revision === 0 && !draft.id"
+            variant="secondary"
+            :disabled="pending"
+            @click="execute('reserve')"
+            >{{ $t("instances.reserve") }}</UiButton
+          >
           <div class="studio-extension-stack studio-extension-columns">
             <template v-for="field in draft.fields" :key="field.name">
               <UiSelect
@@ -134,6 +180,17 @@ const cancel = () => {
                 :label="field.name"
                 required
               />
+              <UiTextarea
+                v-else-if="
+                  field.type === 'String' || field.type === 'Option<String>'
+                "
+                v-model="field.value"
+                :label="field.name"
+                :help="field.type"
+                :disabled="pending"
+                rows="2"
+                autosize
+              />
               <UiInput
                 v-else
                 v-model="field.value"
@@ -141,37 +198,73 @@ const cancel = () => {
                 :help="field.type"
                 :disabled="pending"
               />
+              <ExtensionReferencePicker
+                v-if="referenceSymbol(field.type, context)"
+                v-model="field.value"
+                :release="release"
+                :workspace-id="workspaceId"
+                :symbol="referenceSymbol(field.type, context) ?? ''"
+                :label="field.name"
+                :disabled="pending"
+                @denied="denied"
+              />
             </template>
-            <UiInput
+            <div
               v-for="role in draft.roles"
               :key="role.name"
-              v-model="role.value"
-              :required="role.minimum > 0"
-              :label="role.name"
-              :help="
-                $t('instances.participants', {
-                  target: role.target,
-                  min: role.minimum,
-                  max: role.maximum ?? '∞',
-                })
-              "
-              :disabled="pending"
-            />
-            <UiInput
+              class="studio-extension-group"
+            >
+              <UiInput
+                v-model="role.value"
+                :required="role.minimum > 0"
+                :label="role.name"
+                :help="
+                  $t('instances.participants', {
+                    target: role.target,
+                    min: role.minimum,
+                    max: role.maximum ?? '∞',
+                  })
+                "
+                :disabled="pending"
+              />
+              <ExtensionReferencePicker
+                v-model="role.value"
+                :release="release"
+                :workspace-id="workspaceId"
+                :symbol="role.target.split('::').at(-1) ?? ''"
+                :label="role.name"
+                :multiple="role.maximum !== 1"
+                :disabled="pending"
+                @denied="denied"
+              />
+            </div>
+            <ExtensionAttachments
               v-if="context.documents"
-              v-model="draft.documents"
-              :label="$t('instances.documents')"
-              :help="$t('instances.ids')"
-              :disabled="pending"
+              v-model:documents="draft.documents"
+              v-model:transfer="draft.transfer"
+              v-model:uploading="uploading"
+              :context="context"
+              :release="release"
+              :symbol="symbol"
+              :workspace-id="workspaceId"
+              :pending="pending"
+              :creating="draft.revision === 0"
+              @denied="denied"
             />
           </div>
           <div class="flex flex-wrap gap-2">
-            <UiButton type="submit" :loading="pending">{{
-              $t("instances.save")
-            }}</UiButton>
-            <UiButton variant="ghost" :disabled="pending" @click="cancel">{{
-              $t("actions.cancel")
-            }}</UiButton>
+            <UiButton
+              type="submit"
+              :loading="pending"
+              :disabled="uploading || vaultPending"
+              >{{ $t("instances.save") }}</UiButton
+            >
+            <UiButton
+              variant="ghost"
+              :disabled="pending || uploading || vaultPending"
+              @click="cancel"
+              >{{ $t("actions.cancel") }}</UiButton
+            >
           </div>
         </form>
         <template v-else>
@@ -197,6 +290,58 @@ const cancel = () => {
             @edit="edit"
             @context="execute('context', $event)"
           />
+          <template v-if="linked[0]">
+            <div class="studio-extension-actions">
+              <UiButton
+                variant="secondary"
+                @click="tool = tool === 'question' ? undefined : 'question'"
+                >{{ $t("instances.ask") }}</UiButton
+              >
+              <UiButton
+                v-if="linked.some((row) => row.documents.length)"
+                variant="secondary"
+                @click="tool = tool === 'search' ? undefined : 'search'"
+                >{{ $t("instances.search") }}</UiButton
+              >
+              <UiButton
+                variant="secondary"
+                @click="tool = tool === 'rank' ? undefined : 'rank'"
+                >{{ $t("instances.associations") }}</UiButton
+              >
+              <UiButton
+                v-if="
+                  context.vault.length && !workspaceId.startsWith('project:')
+                "
+                variant="secondary"
+                @click="tool = tool === 'vault' ? undefined : 'vault'"
+                >{{ $t("instances.vault") }}</UiButton
+              >
+            </div>
+            <ExtensionQuestion
+              v-if="tool === 'question'"
+              :root="linked[0]"
+              :context="context"
+              :workspace-id="workspaceId"
+              :release="release"
+              @denied="denied"
+            />
+            <ExtensionContextSearch
+              v-if="tool === 'search' || tool === 'rank'"
+              :key="tool"
+              :documents="tool === 'search'"
+              :linked="linked"
+              :release="release"
+              :workspace-id="workspaceId"
+              @denied="denied"
+            />
+            <ExtensionVault
+              v-if="tool === 'vault'"
+              :resource-id="linked[0].id"
+              :workspace-id="workspaceId"
+              :release="release"
+              :slots="context.vault"
+            />
+          </template>
           <UiButton
             v-if="cursor"
             variant="secondary"

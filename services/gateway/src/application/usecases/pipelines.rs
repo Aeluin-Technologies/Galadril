@@ -701,13 +701,14 @@ impl PipelineService {
     }
 
     /// Requires an exact, currently active Registry source before accepting
-    /// a bridge callback. Unmanaged sources have no callback authority.
+    /// a bridge callback and returns its current activation revision.
+    /// Unmanaged sources have no callback authority.
     pub(crate) async fn require_active_callback_source(
         &self,
         tenant: &str,
         capability: &str,
         version: &str,
-    ) -> Result<(), DiscoveryError> {
+    ) -> Result<uuid::Uuid, DiscoveryError> {
         let authority = self
             .executable_catalog
             .as_ref()
@@ -717,7 +718,10 @@ impl PipelineService {
             version: Some(version),
         };
         match authority.classify(tenant, reference).await {
-            Ok(ExecutableClass::ApprovedSource { .. }) => Ok(()),
+            Ok(ExecutableClass::ApprovedSource {
+                activation_revision,
+                ..
+            }) => Ok(activation_revision),
             _ => Err(DiscoveryError::Forbidden),
         }
     }
@@ -1801,6 +1805,12 @@ mod tests {
                         .context("Missing release version")?
                         .to_owned(),
                     revision,
+                    installation_id: revision,
+                    ontology_generation: None,
+                    installation_version: reference
+                        .version
+                        .context("Missing release version")?
+                        .to_owned(),
                     installation: None,
                     frontend: FrontendDescriptor::parse(
                         r#"{"version":1,"permission":"manage","entries":[{"id":"settings","kind":"settings","title":"Settings"}],"actions":["rotate_token"]}"#,

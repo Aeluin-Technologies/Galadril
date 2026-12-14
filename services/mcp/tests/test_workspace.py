@@ -101,7 +101,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "MCP_PUBLIC_ORIGIN": "https://mcp.example:8443/",
                     "MCP_NAMESPACES": (
-                        '[{"provider":"workspace+law.mcp.research@0.3.0","path":"/",'
+                        '[{"provider":"workspace+recours_contentieux_administratif.mcp.research@0.4.0","path":"/",'
                         '"capability_id":"fixture.workspace","scopes":["workspace:use"]},'
                         '{"provider":"workspace","path":"/workspace/mcp",'
                         '"capability_id":"fixture.workspace","scopes":["workspace:use"]}]'
@@ -314,6 +314,8 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 "skill://galadril/galadril-latex/SKILL.md",
                 "skill://galadril/galadril-latex/references/compilation.md",
                 "skill://galadril/galadril-legal-research/references/corpus.md",
+                "skill://galadril/galadril-legal-research/references/librejustice/LICENSE.md",
+                "skill://galadril/galadril-legal-research/references/librejustice/README.md",
             }
             <= uris,
         )
@@ -327,10 +329,13 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             result = await self.request(
                 "resources/read", {"uri": uri}, verifier=verifier
             )
-            expected = "description:" if uri.endswith("/SKILL.md") else "# "
-            self.assertIn(
-                expected, _json_text_at(result, "result", "contents", 0, "text")
-            )
+            content = _json_text_at(result, "result", "contents", 0, "text")
+            if uri.endswith("/references/librejustice/LICENSE.md"):
+                self.assertIn("Apache License", content)
+                self.assertIn("Version 2.0, January 2004", content)
+            else:
+                expected = "description:" if uri.endswith("/SKILL.md") else "# "
+                self.assertIn(expected, content)
         self.assertEqual(self.calls, [])
 
     async def test_template_read_exposes_the_discovered_source_target(
@@ -545,10 +550,20 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
+        selector["workspace_id"] = "project:" + selector["workspace_id"]
+        shared = await self.request("tools/call", request, verifier=verifier)
+        self.assertEqual(
+            _json_at(shared, "result", "structuredContent"), self.response
+        )
+        self.assertEqual(len(self.calls), 2)
+        selector["include_facts"] = "true"
+        denied = await self.request("tools/call", request, verifier=verifier)
+        self.assertTrue(_json_at(denied, "result", "isError"))
+        del selector["include_facts"]
         selector["tenant_id"] = "other"
         forged = await self.request("tools/call", request, verifier=verifier)
         self.assertTrue(_json_at(forged, "result", "isError"))
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 2)
 
     async def test_signature_request_returns_only_a_review_link(self) -> None:
         file_id = "a" * 32
@@ -770,7 +785,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
                     scopes=("workspace:use",),
                 ),
                 http,
-                provider="workspace+law.mcp.research@0.3.0"
+                provider="workspace+recours_contentieux_administratif.mcp.research@0.4.0"
                 if root
                 else "workspace",
                 verifier=verifier,

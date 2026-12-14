@@ -223,6 +223,18 @@ def test_scope_and_revision_changes_never_return_partial_results(
         assert not vectors.inputs
 
 
+def test_a_peer_cannot_replace_the_host_selected_root() -> None:
+    vectors = LocalVectors()
+    runtime = DocumentRuntime(embedder=vectors)
+
+    async def load() -> ProfiledModelContext:
+        return approved(_context())
+
+    with pytest.raises(ValueError, match="Instance ranking unavailable"):
+        asyncio.run(runtime.rank_instances("destination", _PEER, load))
+    assert not vectors.inputs
+
+
 def test_changed_profile_prevents_release_even_for_the_same_context() -> None:
     runtime = DocumentRuntime(embedder=LocalVectors())
     reads = 0

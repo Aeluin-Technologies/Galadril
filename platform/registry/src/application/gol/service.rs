@@ -29,6 +29,7 @@ use crate::domain::gol::{
     validate_files, validate_gol_identity,
 };
 use crate::domain::identity::{valid_revision, valid_tenant};
+use crate::domain::ontology_binding::OntologyBinding;
 use crate::domain::state::{GolSourceRecord, TenantState};
 
 const MAX_GOL_DEPENDENCIES: usize = 31;
@@ -294,6 +295,35 @@ impl<S: RevisionStore> Registry<S> {
             }
         }
         Ok(summary)
+    }
+
+    pub(crate) async fn approved_generation(
+        &self,
+        tenant: &str,
+        owner: &OntologyBinding,
+    ) -> Result<Option<String>> {
+        let Some(config) = self.gol.as_ref() else {
+            return Ok(None);
+        };
+        let package =
+            config.artifacts.package(tenant, &owner.ontology_id).await?;
+        let Some(generation) = package.active().await? else {
+            return Ok(None);
+        };
+        let archive = package.open_generation(generation).await?;
+        let Some(provenance) = archive.provenance() else {
+            return Ok(None);
+        };
+        let snapshot = self
+            .store
+            .load(tenant, Some(provenance.source_revision.as_ref()))
+            .await?;
+        Ok(snapshot
+            .state
+            .ontologies
+            .get(&owner.ontology_id)
+            .filter(|record| owner.admits(record))
+            .map(|_| generation.to_string()))
     }
 
     async fn source_record(

@@ -78,6 +78,8 @@ export interface MarketplaceRelease {
   capabilityId: string;
   version: string;
   revision?: string;
+  installationId?: string;
+  installationVersion?: string;
   state: State;
   canManage: boolean;
   releaseSha256?: string;
@@ -482,6 +484,8 @@ const parseRelease = async (
       "capabilityId",
       "version",
       "revision",
+      "installationId",
+      "installationVersion",
       "state",
       "canManage",
       "marketplace",
@@ -490,8 +494,16 @@ const parseRelease = async (
     ])
   )
     return undefined;
-  const { capabilityId, version, revision, state, canManage, releaseSha256 } =
-    value;
+  const {
+    capabilityId,
+    version,
+    revision,
+    state,
+    canManage,
+    releaseSha256,
+    installationId,
+    installationVersion,
+  } = value;
   if (
     !capabilityIdentifier(capabilityId) ||
     !capabilityVersion(version) ||
@@ -506,6 +518,12 @@ const parseRelease = async (
       state !== "disabled" &&
       state !== "unapproved") ||
     (state === "active" && !revision) ||
+    ((installationId !== undefined || installationVersion !== undefined) &&
+      ((state !== "active" && state !== "disabled") ||
+        !revision ||
+        typeof installationId !== "string" ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(installationId) ||
+        !capabilityVersion(installationVersion))) ||
     typeof canManage !== "boolean"
   )
     return undefined;
@@ -525,6 +543,8 @@ const parseRelease = async (
     capabilityId,
     version,
     revision: revision?.toLowerCase(),
+    installationId,
+    installationVersion,
     state,
     canManage,
     marketplace,

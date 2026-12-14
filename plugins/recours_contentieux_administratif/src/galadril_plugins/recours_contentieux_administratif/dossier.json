@@ -1,0 +1,49 @@
+{
+  "name": "Courrier au greffe — dossier",
+  "description": "Courrier associé à une instance. Le coffre fournit le nom et l’adresse du signataire.",
+  "entrypoint": "main.tex",
+  "assets": [
+    {
+      "path": "draft.tex",
+      "data": "\\textbf{Objet}\\enspace <<galadril:subject>>\n\nMadame, Monsieur,\n\n<<galadril:body>>\n\nJe vous prie de recevoir, Madame, Monsieur, mes salutations distinguées.\n"
+    },
+    {
+      "path": "main.tex",
+      "data": "\\documentclass[10pt,a4paper]{article}\n\\setlength{\\oddsidemargin}{\\dimexpr 26mm-1in\\relax}\n\\setlength{\\topmargin}{\\dimexpr 26mm-1in-\\headheight-\\headsep\\relax}\n\\setlength{\\textwidth}{\\dimexpr \\paperwidth-52mm\\relax}\n\\setlength{\\textheight}{\\dimexpr \\paperheight-52mm\\relax}\n\\setlength{\\parindent}{0pt}\n\\setlength{\\parskip}{8pt}\n\\begin{document}\n\\textbf{<<galadril:vault_party_name>>}\\\\\n<<galadril:vault_party_address>>\n\\begin{flushright}\nÀ l'attention du greffe\\\\\n\\textbf{<<galadril:court>>}\\\\\n<<galadril:registry_address>>\n\nLe <<galadril:document_date>>\n\\end{flushright}\n\\textbf{Instance nº <<galadril:number>>}\n\n\\input{draft}\n\\end{document}\n"
+    }
+  ],
+  "variables": {
+    "vault_party_name": {
+      "kind": "text",
+      "required": true
+    },
+    "vault_party_address": {
+      "kind": "text",
+      "required": true
+    },
+    "court": {
+      "kind": "text",
+      "required": true
+    },
+    "registry_address": {
+      "kind": "text",
+      "required": true
+    },
+    "number": {
+      "kind": "text",
+      "required": true
+    },
+    "subject": {
+      "kind": "text",
+      "required": true
+    },
+    "body": {
+      "kind": "text",
+      "required": true
+    },
+    "document_date": {
+      "kind": "text",
+      "required": true
+    }
+  }
+}

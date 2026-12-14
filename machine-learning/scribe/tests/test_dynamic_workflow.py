@@ -8,7 +8,11 @@ from collections.abc import AsyncIterator
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.law.instruction import Decomposition, Ground, instruct
+from galadril_plugins.recours_contentieux_administratif.litigation.instruction import (
+    Decomposition,
+    Ground,
+    instruct,
+)
 from galadril_scribe.builtin import PolicyFailure, Progress, SecretPolicy
 from galadril_scribe.contracts import (
     HistoryMessage,
@@ -331,7 +335,7 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                     parts=[TextPart(json.dumps({"analysis": "PRIVATE_REPORT"}))]
                 )
             self.assertIn("PRIVATE_HISTORY", context)
-            tool = "law_algorithm_dossier_instruct_litigation"
+            tool = "recours_contentieux_c966e1489825_instruct_litigation"
             self.assertIn(tool, tools)
             if "human_validation_required" in context:
                 return ModelResponse(
@@ -387,17 +391,29 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 model=FunctionModel(model, stream_function=stream),
             )
             replayable = runtime.extensions.replayable(
-                ("law.algorithm.dossier", "law.mcp.research")
+                (
+                    "recours_contentieux_administratif.algorithm.dossier",
+                    "recours_contentieux_administratif.mcp.research",
+                )
             )
-            self.assertIn("law_mcp_research_search_official_law", replayable)
             self.assertIn(
-                "law_algorithm_dossier_instruct_litigation", replayable
+                "recours_contentieux_7f577edfeb94_search_official_law",
+                replayable,
             )
-            self.assertNotIn("law_mcp_research_delete_document", replayable)
+            self.assertIn(
+                "recours_contentieux_c966e1489825_instruct_litigation",
+                replayable,
+            )
+            self.assertNotIn(
+                "recours_contentieux_7f577edfeb94_delete_document", replayable
+            )
             pending = [
                 ModelResponse(
                     parts=[
-                        ToolCallPart("law_mcp_research_search_official_law", {})
+                        ToolCallPart(
+                            "recours_contentieux_7f577edfeb94_search_official_law",
+                            {},
+                        )
                     ]
                 )
             ]
@@ -409,9 +425,12 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 prompt="Instruis ce mémoire",
                 capability=SecretStr("a" * 64),
                 execution_mode="research",
-                execution_context="law.administratif",
+                execution_context="recours_contentieux_administratif.administratif",
                 web_search=True,
-                tool_ids=("law.algorithm.dossier", "law.mcp.research"),
+                tool_ids=(
+                    "recours_contentieux_administratif.algorithm.dossier",
+                    "recours_contentieux_administratif.mcp.research",
+                ),
                 history=[
                     HistoryMessage(role="user", content="PRIVATE_HISTORY")
                 ],
@@ -422,7 +441,9 @@ class DynamicWorkflowTest(unittest.IsolatedAsyncioTestCase):
                         AgentDefinition(
                             id="selected",
                             mission="PRIVATE_PROJECT",
-                            skill_ids=("law.skill.faits",),
+                            skill_ids=(
+                                "recours_contentieux_administratif.skill.faits",
+                            ),
                         ),
                     ),
                 ),

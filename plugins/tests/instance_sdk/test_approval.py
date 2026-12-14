@@ -141,3 +141,47 @@ def test_timeout_and_cancellation_during_credential_refresh_never_dispatch(
                 await pending
 
     asyncio.run(run())
+
+
+def test_project_projection_rejects_personal_and_cross_tenant_records(
+    sample: Instance,
+    settings: InstanceSettings,
+    credential: Callable[[], Awaitable[str]],
+) -> None:
+    project = InstanceSettings.model_validate(
+        {**settings.model_dump(), "workspace_kind": "project"}
+    )
+    selector = f"project:{settings.workspace_id}"
+    shared = sample.model_copy(update={"actor_id": selector})
+    responses = iter(
+        [
+            shared,
+            sample,
+            shared.model_copy(update={"tenant_id": "unrelated"}),
+            shared.model_copy(update={"workspace_id": sample.instance_id}),
+        ]
+    )
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        data = _JSON.validate_json(request.content)
+        assert "pluginContext" in str(data["query"])
+        variables = data["variables"]
+        assert isinstance(variables, dict)
+        assert variables["workspaceId"] == selector
+        assert variables["revision"] == settings.current_revision
+        return httpx.Response(
+            200,
+            json={"data": {"pluginContext": next(responses).model_dump_json()}},
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport)
+        ) as http:
+            client = GatewayInstances(project, http, credential)
+            assert await client.get(sample.instance_id) == shared
+            for _ in range(3):
+                with pytest.raises(InstanceRejected):
+                    await client.get(sample.instance_id)
+
+    asyncio.run(run())

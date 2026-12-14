@@ -11,8 +11,8 @@ use crate::domain::mcp_workspace::{
     WorkspaceRequest, execution_id, required_scope,
 };
 
-#[derive(PartialEq, Eq)]
 pub struct WorkspaceScope {
+    pub(super) document: Option<Arc<plugin_documents::Permit>>,
     pub project_id: Option<String>,
 }
 
@@ -53,8 +53,9 @@ fn reference_selection(
         capability_id: field("capability_id", 128)?,
         version: field("version", 64)?,
         revision: field("revision", 36)?,
-        workspace_id: field("workspace_id", 36)?,
+        workspace_id: field("workspace_id", 44)?,
         instance_id: field("instance_id", 36)?,
+        facts: None,
     };
     selection.validate()?;
     Ok(selection)
@@ -448,7 +449,10 @@ impl ChatTools {
                     identity.lifetime.min(Duration::from_secs(900)),
                 pengolo: false,
                 temporary: false,
-                workspace: Some(WorkspaceScope { project_id }),
+                workspace: Some(WorkspaceScope {
+                    project_id,
+                    document: None,
+                }),
             })?
             .retain_until_expiry();
         match request {
@@ -531,6 +535,16 @@ impl ChatTools {
                 &scope.generation_id,
             )
             .await?;
+        if let Some(permit) = &workspace.document {
+            let admitted = permit.admit(request)?;
+            let mut grant = service
+                .authorize_compiler_execution(&execution, &admitted)
+                .await?;
+            let fields = permit.check(&actor, &service, request).await?;
+            self.capabilities.resolve(token)?;
+            fields.attach(&mut grant);
+            return Ok(Some(grant));
+        }
         Ok(Some(
             service
                 .authorize_compiler_execution(&execution, request)
@@ -568,6 +582,16 @@ mod reference_tests {
         let mut input =
             json!({"operation":"plugin_references","selection":selection});
         assert!(reference_selection(&input).is_ok());
+        let mut scoped = selection;
+        let fields = scoped.as_object_mut().context("Missing selector")?;
+        fields.insert("workspace_id".into(), json!(format!("project:{id}")));
+        let request = |selection: &Value| json!({"operation":"plugin_references","selection":selection});
+        assert!(reference_selection(&request(&scoped)).is_ok());
+        scoped
+            .as_object_mut()
+            .context("Missing selector")?
+            .insert("include_facts".into(), json!(true));
+        assert!(reference_selection(&request(&scoped)).is_err());
         for key in
             ["revision", "instance_id", "workspace_id", "tenant", "owner"]
         {

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "galadril",
+  "version": "0.3.0",
+  "description": "Discover and use the Galadril tools and document templates available in your workspace.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Galadril",
+        "shortDescription": "Use your Galadril workspace",
+        "composerIcon": "./assets/galadril.png",
+        "logo": "./assets/galadril.png",
+        "category": "Productivity",
+        "developerName": "Nawa Ko"
+      }
+    }
+  },
+  "author": {
+    "name": "Nawa Ko"
+  }
+}

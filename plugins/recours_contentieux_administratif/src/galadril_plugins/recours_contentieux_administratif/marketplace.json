@@ -1,0 +1,55 @@
+{
+  "name": "Contentieux administratif français",
+  "description": "Affaires, pièces, recherches et écritures devant les juridictions administratives françaises.",
+  "publisher": "Aeluin Technologies",
+  "origin": "official",
+  "icon": "document",
+  "category": "Droit",
+  "compatibility": "Law 0.4.0 et law.socle 0.6.0",
+  "features": [
+    "Affaires, instances, parties et représentation",
+    "Inventaire des pièces et chronologie",
+    "Propositions d’extraits à vérifier sur les documents sources",
+    "Classification facultative d’un passage pseudonymisé par Scribe",
+    "Recherche et rédaction pseudonymisée"
+  ],
+  "requirements": [
+    "Law 0.4.0 activé, socle juridique 0.6.0 publié et autorisations GOL",
+    "Coffre activé pour les données privées",
+    "Utils 1.1.0 uniquement pour importer les courriels et leurs pièces jointes"
+  ],
+  "permissions": [
+    "Consulter ou modifier les instances autorisées",
+    "Associer les documents accessibles de la bibliothèque",
+    "Transmettre un passage pseudonymisé et sa catégorie au modèle autorisé pour la classification",
+    "Transmettre à Scribe les champs non secrets autorisés du dossier avec consentement pour ce tour",
+    "Injecter les coordonnées approuvées dans le document final"
+  ],
+  "dataCategories": [
+    "Actes, pièces et extraits sourcés",
+    "Parties, prétentions et moyens",
+    "Identités et adresses privées dans le coffre"
+  ],
+  "destinations": [
+    "Espace de travail autorisé",
+    "Document confidentiel final",
+    "Modèle Scribe autorisé pour la classification ou le contexte consenti"
+  ],
+  "installation": {
+    "version": 1,
+    "inputs": [],
+    "dependencies": [
+      {
+        "capabilityId": "law.algorithm.open_case",
+        "version": "0.4.0"
+      }
+    ],
+    "outputs": [
+      "Affaires et instances juridictionnelles",
+      "Pièces liées aux documents de la bibliothèque",
+      "Propositions d’extraits et de qualifications à valider",
+      "Courriers et écritures confidentiels remis au demandeur"
+    ]
+  },
+  "configurationRequired": true
+}

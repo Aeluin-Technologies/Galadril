@@ -7,7 +7,8 @@ use anyhow::Result;
 use galadril_ontology::instance::{DefinitionPin, Instance, Validated};
 use serde_json::Value;
 
-/// Private namespace derived from the principal and the active installation.
+/// Personal or explicitly authorized project namespace derived from the
+/// principal and the active installation.
 #[derive(Clone, Eq, PartialEq)]
 pub struct InstanceScope {
     pub tenant_id: String,
@@ -22,6 +23,7 @@ pub struct InstanceScope {
 #[derive(Default)]
 pub struct InstanceQuery {
     pub symbol: String,
+    pub instance_id: Option<String>,
     pub fields: BTreeMap<String, Value>,
     pub related_to: Option<String>,
     pub document_id: Option<String>,
@@ -29,13 +31,36 @@ pub struct InstanceQuery {
     pub limit: u16,
 }
 
+/// Host selection for a new qualification of one existing document.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentImport {
+    pub capability_id: String,
+    pub version: String,
+    pub revision: String,
+    pub instance_id: String,
+    pub expected_revision: u64,
+    pub definition: DefinitionPin,
+}
+
+/// Only Gateway may resolve the durable installation for the source.
+#[derive(serde::Serialize)]
+pub struct ImportReceipt {
+    pub selection: DocumentImport,
+    pub installation_id: String,
+}
+
 /// A replacement of revision N-1 by N, or creation at revision one.
 /// The validated references and key must come from the pinned GOL validator.
 pub struct InstanceCommit {
+    /// Verified principal, independent of the namespace used for storage.
+    pub writer_id: String,
     pub instance: Instance,
     pub request_id: String,
     pub validated: Validated,
     pub migrate_from: Option<DefinitionPin>,
+    /// Immutable import provenance participates in replay equality.
+    pub document_import: Option<ImportReceipt>,
 }
 
 /// Re-admit at the commit boundary, including retries. Implementations must
@@ -60,6 +85,15 @@ pub trait InstanceStore: Send + Sync {
         scope: &InstanceScope,
         query: &InstanceQuery,
     ) -> Result<Vec<Instance>>;
+
+    /// Advance all linked heads or none. Check every locked predecessor
+    /// under the same authorization guard, including exact replays.
+    async fn migrate(
+        &self,
+        scope: &InstanceScope,
+        commands: &[InstanceCommit],
+        guard: &dyn CommitGuard,
+    ) -> Result<()>;
 
     /// Commit references, business key and archive work atomically. Reusing
     /// a request ID for different input is a conflict.

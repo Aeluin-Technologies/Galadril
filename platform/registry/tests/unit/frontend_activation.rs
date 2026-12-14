@@ -42,6 +42,7 @@ fn legacy_pin_only_remains_valid_without_a_frontend() -> Result<()> {
         anyhow::bail!("Expected an approved algorithm");
     };
     let activation = CapabilityActivation {
+        identity: None,
         revision: Uuid::new_v4(),
         binding: ActivationBinding::LegacyAlgorithm(algorithm.clone()),
         active: true,
@@ -55,6 +56,9 @@ fn legacy_pin_only_remains_valid_without_a_frontend() -> Result<()> {
     let decision = original.resolution(id, Some(version), &current);
     assert_eq!(decision.state, CapabilityState::Active);
     assert!(decision.frontend_json.is_none());
+    let identity = decision.identity.context("Missing legacy installation")?;
+    assert_eq!(Some(identity.id), decision.revision);
+    assert_eq!(identity.version, version);
 
     approval
         .as_object_mut()
@@ -83,6 +87,7 @@ fn business_context() -> serde_json::Value {
     json!({
         "version": 1, "ontology_id": "fixture.assets", "roots": ["Asset"],
         "relations": ["Assignment"], "documents": true, "max_nodes": 12,
+        "model_fields":{"Asset":["category"]},
         "vault": [{"slot":"token","kind":"credential","purposes":["service_use"]}]
     })
 }
@@ -95,23 +100,70 @@ fn with_context(context: &serde_json::Value) -> serde_json::Value {
     })
 }
 
+fn approved_inventory(
+    context: &serde_json::Value,
+) -> Result<ExecutableCapabilityCatalog> {
+    ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
+        "capabilities": [{
+            "capability_id": "fixture.algorithm.render", "capability_version": "1.0.0",
+            "capability_binding": {
+                "artifact_sha256": "a".repeat(64), "projection_version": 1,
+                "input_path": "data", "output_key": "output"
+            },
+            "frontend": with_context(context)
+        }]
+    }))?)
+}
+
+#[test]
+fn upgrade_preserves_slot_classification_and_disclosure_policy() -> Result<()>
+{
+    let source = approved_inventory(&business_context())?;
+    let release = source
+        .for_tenant("tenant_a")
+        .approved_release("fixture.algorithm.render", "1.0.0")
+        .context("Missing approval")?;
+    for (field, value, allowed) in [
+        ("/ontology_id", json!("fixture.foreign"), false),
+        ("/vault", json!([]), false),
+        ("/vault/0/kind", json!("private"), false),
+        (
+            "/vault/0/purposes",
+            json!(["service_use", "human_read"]),
+            false,
+        ),
+        (
+            "/vault",
+            json!([
+                {"slot":"token","kind":"credential","purposes":["service_use"]},
+                {"slot":"profile","kind":"private","purposes":["create"]}
+            ]),
+            true,
+        ),
+    ] {
+        let mut context = business_context();
+        *context
+            .pointer_mut(field)
+            .context("Missing fixture field")? = value;
+        let target = approved_inventory(&context)?;
+        let candidate = target
+            .for_tenant("tenant_a")
+            .approved_release("fixture.algorithm.render", "1.0.0")
+            .context("Missing candidate")?;
+        assert_eq!(
+            candidate.accepts_data_from(release).is_ok(),
+            allowed,
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn business_context_is_bound_to_the_activated_release() -> Result<()> {
     let id = "fixture.algorithm.render";
     let version = "1.0.0";
-    let catalog = |context: serde_json::Value| {
-        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
-            "capabilities": [{
-                "capability_id": id, "capability_version": version,
-                "capability_binding": {
-                    "artifact_sha256": "a".repeat(64), "projection_version": 1,
-                    "input_path": "data", "output_key": "output"
-                },
-                "frontend": with_context(&context)
-            }]
-        }))?)
-    };
-    let approved = catalog(business_context())?;
+    let approved = approved_inventory(&business_context())?;
     let releases = approved.for_tenant("tenant_a");
     let release = releases
         .approvals
@@ -119,6 +171,7 @@ fn business_context_is_bound_to_the_activated_release() -> Result<()> {
         .and_then(|versions| versions.get(version))
         .context("Missing approval")?;
     let activation = CapabilityActivation {
+        identity: None,
         revision: Uuid::new_v4(),
         binding: ActivationBinding::Fingerprint {
             release_sha256: release.digest,
@@ -153,13 +206,48 @@ fn business_context_is_bound_to_the_activated_release() -> Result<()> {
     *changed
         .pointer_mut("/vault/0/purposes")
         .context("Missing purposes")? = json!(["model"]);
-    let changed = catalog(changed)?;
+    let changed = approved_inventory(&changed)?;
     let decision =
         changed
             .for_tenant("tenant_a")
             .resolution(id, Some(version), &current);
     assert_eq!(decision.state, CapabilityState::Unapproved);
     assert!(decision.frontend_json.is_none());
+    Ok(())
+}
+
+#[test]
+fn import_rules_pin_a_single_local_digest_field() -> Result<()> {
+    let source = json!({
+        "capability_id": "fixture.input.collect", "version":"1.0.0",
+        "symbol":"File", "target":"Asset"
+    });
+    let pinned = |field: &str| {
+        json!({
+            "capability_id": "fixture.input.collect", "version":"1.0.0",
+            "symbol":"File", "target":"Asset", "source_digest_field":field
+        })
+    };
+    let parse = |rules| {
+        let mut context = business_context();
+        context
+            .as_object_mut()
+            .context("Missing fixture")?
+            .insert("document_imports".into(), rules);
+        crate::domain::frontend::FrontendDescriptor::parse(
+            &with_context(&context).to_string(),
+        )
+    };
+    let descriptor = parse(json!([pinned("sha256")]))?;
+    let rule = descriptor
+        .business_context()
+        .and_then(|c| c.document_imports.first())
+        .context("Missing document import")?;
+    assert_eq!(rule.source_digest_field.as_deref(), Some("sha256"));
+    assert!(parse(json!([source, pinned("sha256")])).is_err());
+    for name in ["", "nested.field", &"x".repeat(129)] {
+        assert!(parse(json!([pinned(name)])).is_err());
+    }
     Ok(())
 }
 
@@ -171,6 +259,12 @@ fn business_context_rejects_unscoped_or_ambiguous_declarations() -> Result<()>
         ("/ontology_id", json!("bad..module")),
         ("/roots", json!([])),
         ("/roots", json!(["Asset", "Asset"])),
+        ("/model_fields", json!({"Assignment":["category"]})),
+        ("/model_fields", json!({"Asset":["category","category"]})),
+        ("/model_fields", json!({"Asset":["token"]})),
+        ("/model_fields", json!({"Asset":["actorId"]})),
+        ("/model_fields", json!({"Asset":["tenant_id"]})),
+        ("/model_fields", json!({"Asset":[]})),
         ("/relations", json!(["Asset"])),
         ("/relations", json!(["foreign.Assignment"])),
         ("/documents", json!(1)),
@@ -200,5 +294,143 @@ fn business_context_rejects_unscoped_or_ambiguous_declarations() -> Result<()>
             "{path}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn shared_context_requires_one_reviewed_package_and_owner_release()
+-> Result<()> {
+    let entry = |id: &str,
+                 plugin: &str,
+                 version: &str,
+                 digest: Option<String>| {
+        json!({
+            "capability_id":id, "capability_version":"1.0.0",
+            "capability_binding":{"artifact_sha256":"a".repeat(64),"projection_version":1,"input_path":"data","output_key":"output"},
+            "frontend": with_context(&business_context()),
+            "ontology_binding":{"ontology_id":"fixture.assets","origin":{"plugin_id":plugin,"plugin_version":"1.0.0","package_version":version},"source_sha256":digest}
+        })
+    };
+    let owner = entry(
+        "producer.algorithm.count",
+        "producer",
+        "2",
+        Some("a".repeat(64)),
+    );
+    let consumer = |version: &str| -> Result<serde_json::Value> {
+        let mut item =
+            entry("viewer.algorithm.count", "producer", version, None);
+        item.as_object_mut().context("Missing approval")?.insert("marketplace".into(),json!({
+            "name":"Viewer","publisher":"Vendor","origin":"official","description":"Show assets",
+            "installation":{"version":1,"inputs":[],"outputs":[],"dependencies":[{"capabilityId":"producer.algorithm.count","version":"1.0.0"}]}
+        }));
+        Ok(item)
+    };
+    let parse = |releases: serde_json::Value| {
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
+            &json!({"capabilities":releases}),
+        )?)
+    };
+    let valid = consumer("2")?;
+    let catalog = parse(json!([owner, valid]))?;
+    let publisher = catalog
+        .for_tenant("tenant_a")
+        .ontology_owner("viewer.algorithm.count", "1.0.0")?
+        .context("Missing publisher")?;
+    let mut record: crate::domain::state::GolSourceRecord =
+        serde_json::from_value(json!({
+            "ontology_id":"fixture.assets","display_name":"Assets","source_digest":"a".repeat(64),
+            "paths":["files.gol"],"declared_modules":[],"author":"publisher","created_at_ms":0,"updated_at_ms":0
+        }))?;
+    assert!(publisher.admits(&record));
+    let releases = catalog.for_tenant("tenant_a");
+    let id = "producer.algorithm.count";
+    let release = releases
+        .approved_release(id, "1.0.0")
+        .context("Missing publisher")?;
+    let revision = Uuid::new_v4();
+    let activation = CapabilityActivation {
+        identity: None,
+        revision,
+        binding: ActivationBinding::Fingerprint {
+            release_sha256: release.digest,
+        },
+        active: true,
+        installation: None,
+        dependency_pins: BTreeMap::new(),
+    };
+    let current = CapabilityActivations::from([(
+        id.into(),
+        BTreeMap::from([("1.0.0".into(), activation)]),
+    )]);
+    let listed = |source: &crate::domain::state::GolSourceRecord| {
+        let mut row = releases.resolution(id, Some("1.0.0"), &current);
+        row.require_publication(
+            publisher.admits(source).then(|| "a".repeat(32)),
+        );
+        row
+    };
+    assert_eq!(listed(&record).state, CapabilityState::Active);
+    record.source_digest = "b".repeat(64);
+    assert!(!publisher.admits(&record));
+    let stale = listed(&record);
+    assert_eq!(stale.state, CapabilityState::Revoked);
+    assert!(stale.binding.is_none() && stale.frontend_json.is_none());
+    assert_eq!(stale.revision, Some(revision));
+    record.source_digest = "a".repeat(64);
+    assert_eq!(listed(&record).state, CapabilityState::Active);
+    record.origin = Some(crate::domain::gol::GolPackageOrigin {
+        plugin_id: "shadow".into(),
+        plugin_version: "1.0.0".into(),
+        package_version: "2".into(),
+    });
+    assert!(!publisher.admits(&record));
+
+    assert!(parse(json!([valid])).is_err());
+    let mismatch = consumer("3")?;
+    assert!(parse(json!([owner, mismatch])).is_err());
+    let mut unpinned = valid;
+    unpinned
+        .as_object_mut()
+        .context("Missing approval")?
+        .remove("ontology_binding");
+    assert!(parse(json!([owner, unpinned])).is_err());
+    let shadow =
+        entry("other.algorithm.count", "other", "2", Some("b".repeat(64)));
+    assert!(parse(json!([owner, shadow])).is_err());
+    Ok(())
+}
+
+#[test]
+fn inert_archive_retains_exact_external_context_for_review() -> Result<()> {
+    use crate::domain::plugin_manifest::validate_manifest;
+    let id = "viewer.algorithm.count";
+    let manifest = |requires: serde_json::Value| {
+        json!({
+        "id":"viewer","version":"1","requires":requires,
+        "ontology_dependencies":{"fixture.assets":{"plugin_id":"producer","version":"2"}},
+        "capabilities":[{
+            "id":id,"kind":"algorithm","targets":["pipeline"],"name":"Count",
+            "step_type":"algorithm","description":"Show assets","parameters_schema":{"type":"object"}
+        }],
+        "bindings":{(id):{"pipeline":"galadril_plugins.viewer.factories.Count"}},
+        "frontend":{(id):with_context(&business_context())}
+    }).to_string()
+    };
+    let files = BTreeMap::new();
+    assert!(validate_manifest(&manifest(json!({})), &files).is_err());
+    let receipt =
+        validate_manifest(&manifest(json!({"producer":"1.0.0"})), &files)?;
+    let external = receipt
+        .external_contexts
+        .get(id)
+        .context("Missing submission pin")?;
+    assert_eq!(
+        serde_json::to_value(external)?,
+        json!({
+            "ontology_id":"fixture.assets",
+            "origin":{"plugin_id":"producer","plugin_version":"1.0.0","package_version":"2"}
+        })
+    );
     Ok(())
 }

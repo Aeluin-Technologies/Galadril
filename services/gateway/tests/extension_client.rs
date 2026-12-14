@@ -287,3 +287,78 @@ fn credentials_require_an_exact_operator_origin_and_slot() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn connector_grants_are_exact_and_disabled_by_default() -> anyhow::Result<()> {
+    use extension_port::{CredentialGrant, ServiceBinding};
+    use serde_json::json;
+
+    let grant = json!({
+        "installation_id": "bee44112-2646-4bc8-ac87-ebd615cdf540",
+        "workspace_id": "bee44112-2646-4bc8-ac87-ebd615cdf541",
+        "resource_id": "bee44112-2646-4bc8-ac87-ebd615cdf542",
+        "operation": "collect",
+        "destination": "sensor.example:443",
+        "slot": "access",
+    });
+    let config = json!({
+        "protocol": 1, "capability": "fixture.observe", "version": "1",
+        "resource": "resource", "group": "samples", "issuer": "service:fixture",
+        "allowed_actions": [], "read_actions": [],
+        "actor": {"tenant":"tenant-a","user":"operator"},
+    });
+    let parse =
+        |value| serde_json::from_value::<ServiceBinding>(value)?.validate();
+    assert!(!parse(config.clone())?.uses_credentials());
+    let mut missing_region = config.clone();
+    if let Some(fields) = missing_region.as_object_mut() {
+        fields.insert("credential_grants".into(), json!([grant]));
+    }
+    assert!(parse(missing_region).is_err());
+    let with_grants = |grants| {
+        let mut settings = config.clone();
+        if let Some(fields) = settings.as_object_mut() {
+            fields.insert("workload_region".into(), json!("Europe"));
+            fields.insert("credential_grants".into(), grants);
+        }
+        parse(settings)
+    };
+    let pinned = with_grants(json!([grant]))?;
+    assert!(pinned.uses_credentials());
+    assert_eq!(pinned.workload_region(), Some("Europe"));
+    assert!(pinned.permits_credential(&serde_json::from_value::<
+        CredentialGrant,
+    >(grant.clone())?));
+    for (field, replacement) in [
+        ("installation_id", "bee44112-2646-4bc8-ac87-ebd615cdf543"),
+        ("workspace_id", "bee44112-2646-4bc8-ac87-ebd615cdf543"),
+        ("resource_id", "bee44112-2646-4bc8-ac87-ebd615cdf543"),
+        ("slot", "other"),
+        ("operation", "submit"),
+        ("destination", "other.example:443"),
+    ] {
+        let mut changed = grant.clone();
+        if let Some(fields) = changed.as_object_mut() {
+            fields.insert(field.into(), json!(replacement));
+        }
+        assert!(!pinned.permits_credential(&serde_json::from_value(changed)?));
+    }
+    assert!(with_grants(json!([grant, grant])).is_err());
+    for destination in [
+        "localhost:443",
+        "127.0.0.1:443",
+        "*.example:443",
+        "sensor.example",
+        "sensor.example:0",
+        "sensor.example:0443",
+        "sensor.example:443/path",
+        "other@sensor.example:443",
+    ] {
+        let mut invalid = grant.clone();
+        if let Some(fields) = invalid.as_object_mut() {
+            fields.insert("destination".into(), json!(destination));
+        }
+        assert!(with_grants(json!([invalid])).is_err());
+    }
+    Ok(())
+}

@@ -813,6 +813,7 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
         for function in functions:
             name = function["name"]
             assert isinstance(name, str) and name not in tools
+            assert len(name) <= 64
             tools[name] = function
         assert set(tools) == {
             "date_interval",
@@ -824,13 +825,6 @@ async def test_real_provider_protocol_runs_identical_tools_and_isolates_credenti
             "search_evidence",
             "graph",
             "causal",
-            "law_mcp_research_search_decisions",
-            "law_mcp_research_get_decision",
-            "law_mcp_research_search_norms",
-            "law_mcp_research_get_norm",
-            "law_mcp_research_search_official_law",
-            "law_mcp_research_consult_official_law",
-            "law_mcp_research_verify_official_citation",
             "run_python",
             "write_plan",
             "read_plan",

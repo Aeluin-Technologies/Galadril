@@ -10,14 +10,15 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from galadril_plugins.utils.errors import MailError as MailError
 from galadril_plugins.utils.models import (
     RIGHTS,
     ConnectionInput,
@@ -32,92 +33,25 @@ from galadril_plugins.utils.models import (
     ThreadSummary,
     contains_contact_address,
 )
+from galadril_plugins.utils.persistence.rows import column as _column
+from galadril_plugins.utils.persistence.rows import (
+    nullable_column as _nullable_column,
+)
+from galadril_plugins.utils.persistence.rows import (
+    query_number as _query_number,
+)
+from galadril_plugins.utils.persistence.rows import query_row as _query_row
+from galadril_plugins.utils.persistence.rows import query_rows as _query_rows
+from galadril_plugins.utils.persistence.rows import (
+    read_stored_value as read_stored_value,
+)
+from galadril_plugins.utils.persistence.rows import (
+    required_row as _required_row,
+)
 from galadril_plugins.utils.search import MailSearch
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 _GRANTED_RIGHTS: TypeAdapter[tuple[Right, ...]] = TypeAdapter(tuple[Right, ...])
-
-
-class MailError(RuntimeError):
-    """Public errors contain neither provider responses nor connection secrets."""
-
-
-class _RowCursor(Protocol):
-    """Exposes a driver result before the configured row factory is checked."""
-
-    def fetchone(self) -> object: ...
-
-
-class _RowColumns(Protocol):
-    """Exposes SQLite values for projection-specific validation."""
-
-    def __getitem__(self, column: str | int, /) -> object: ...
-
-
-def _read_row(row: object) -> sqlite3.Row:
-    if not isinstance(row, sqlite3.Row):
-        raise MailError("Stored mail record unavailable")
-    return row
-
-
-def _fetch_row(cursor: _RowCursor) -> sqlite3.Row | None:
-    row = cursor.fetchone()
-    return None if row is None else _read_row(row)
-
-
-def _query_row(
-    db: sqlite3.Connection, query: str, parameters: tuple[object, ...] = ()
-) -> sqlite3.Row | None:
-    return _fetch_row(db.execute(query, parameters))
-
-
-def _query_rows(
-    db: sqlite3.Connection, query: str, parameters: tuple[object, ...] = ()
-) -> Iterator[sqlite3.Row]:
-    return map(_read_row, db.execute(query, parameters))
-
-
-def _column[Value](
-    row: _RowColumns, column: str | int, expected: type[Value]
-) -> Value:
-    """Checks a column's runtime type before using it as domain data."""
-    value = row[column]
-    if not isinstance(value, expected):
-        raise MailError("Stored mail record unavailable")
-    return value
-
-
-def _nullable_column[Value](
-    row: _RowColumns, column: str, expected: type[Value]
-) -> Value | None:
-    """Preserves SQL NULL while checking the type of non-null values."""
-    value = row[column]
-    if value is not None and not isinstance(value, expected):
-        raise MailError("Stored mail record unavailable")
-    return value
-
-
-def _required_row(row: sqlite3.Row | None) -> sqlite3.Row:
-    if row is None:
-        raise MailError("Stored mail record unavailable")
-    return row
-
-
-def _query_number(
-    db: sqlite3.Connection, query: str, parameters: tuple[object, ...]
-) -> int:
-    return _column(_required_row(_query_row(db, query, parameters)), 0, int)
-
-
-def read_stored_value[Value](
-    db: sqlite3.Connection,
-    query: str,
-    parameters: tuple[object, ...],
-    expected: type[Value],
-) -> Value | None:
-    """Run an internal scalar query and validate the first column's type."""
-    row = _query_row(db, query, parameters)
-    return None if row is None else _column(row, 0, expected)
 
 
 def _message_time(date: str) -> float:
@@ -174,6 +108,11 @@ class MailStore:
                     ingested INTEGER NOT NULL DEFAULT 0,processed INTEGER NOT NULL DEFAULT 0,label TEXT NOT NULL DEFAULT '',
                     created INTEGER NOT NULL,UNIQUE(tenant,account,folder,validity,uid),UNIQUE(tenant,account,id),
                     FOREIGN KEY(tenant,account) REFERENCES accounts(tenant,id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS pending_attachments(
+                    tenant TEXT NOT NULL,account TEXT NOT NULL,message TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31),receipt TEXT NOT NULL,
+                    PRIMARY KEY(tenant,account,message,ordinal),
+                    FOREIGN KEY(tenant,account,message) REFERENCES messages(tenant,account,id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS message_sources(
                     tenant TEXT NOT NULL,account TEXT NOT NULL,message TEXT NOT NULL,
                     evidence TEXT NOT NULL,PRIMARY KEY(tenant,account,message),
@@ -223,6 +162,17 @@ class MailStore:
                 db.execute(
                     "ALTER TABLE messages ADD COLUMN historical INTEGER NOT NULL DEFAULT 0"
                 )
+
+            if "published" not in {
+                _column(row, "name", str)
+                for row in _query_rows(db, "PRAGMA table_info(messages)")
+            }:
+                db.execute(
+                    "ALTER TABLE messages ADD COLUMN published INTEGER NOT NULL DEFAULT 0"
+                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS pending_publication ON messages(tenant,account,published,sequence)"
+            )
 
     @contextmanager
     def database(self) -> Generator[sqlite3.Connection, None, None]:
@@ -335,16 +285,18 @@ class MailStore:
     def _public(
         self, db: sqlite3.Connection, actor: Principal, row: sqlite3.Row
     ) -> dict[str, JsonValue]:
+        rights = self._rights(db, actor, row)
         return {
             "id": _column(row, "id", str),
             "revision": _column(row, "revision", int),
             "config": json.loads(_column(row, "config", str)),
-            "rights": list(self._rights(db, actor, row)),
+            "rights": list(rights),
             "last_sync": _column(row, "last_sync", int),
             "sync_status": _column(row, "sync_status", str),
             "sending_status": _column(row, "sending_status", str),
             "has_credentials": True,
-            "can_manage_access": _column(row, "owner", str) == actor.user,
+            "can_manage_access": _column(row, "owner", str) == actor.user
+            and "share" in rights,
         }
 
     def create(
@@ -775,6 +727,30 @@ class MailStore:
             "thread_id": summary.root,
         }
 
+    @staticmethod
+    def _checkpoint(
+        db: sqlite3.Connection,
+        actor: Principal,
+        identifier: str,
+        folder: str,
+        validity: int,
+        uid: int,
+    ) -> None:
+        """Reject a stale IMAP generation and only advance its high-water mark."""
+        cursor = db.execute(
+            """
+            INSERT INTO cursors VALUES(?,?,?,?,?)
+            ON CONFLICT(tenant,account,folder) DO UPDATE SET
+                validity=excluded.validity,
+                uid=CASE WHEN cursors.validity=excluded.validity
+                         THEN max(cursors.uid,excluded.uid) ELSE excluded.uid END
+            WHERE excluded.validity >= cursors.validity
+            """,
+            (actor.tenant, identifier, folder, validity, uid),
+        )
+        if cursor.rowcount != 1:
+            raise MailError("Obsolete IMAP generation")
+
     def record_message(
         self,
         actor: Principal,
@@ -790,13 +766,14 @@ class MailStore:
         ).hex
         with self.database() as db:
             self._account(db, actor, identifier, "use")
+            self._checkpoint(db, actor, identifier, folder, validity, uid)
             previous_message = _query_row(
                 db,
-                "SELECT * FROM messages WHERE tenant=? AND account=? AND id=?",
+                "SELECT 1 FROM messages WHERE tenant=? AND account=? AND id=?",
                 (actor.tenant, identifier, key),
             )
             if previous_message:
-                message = self._mail(actor, identifier, previous_message)
+                return key
             reference = "GDR-" + key.upper()
             if message.reference:
                 sent = _query_row(
@@ -843,7 +820,7 @@ class MailStore:
                 .encode(),
             )
             db.execute(
-                "INSERT INTO messages(tenant,account,id,folder,validity,uid,content,created,historical,processed) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,account,folder,validity,uid) DO UPDATE SET content=excluded.content",
+                "INSERT INTO messages(tenant,account,id,folder,validity,uid,content,created,historical,processed) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     actor.tenant,
                     identifier,
@@ -857,10 +834,6 @@ class MailStore:
                     int(message.historical),
                 ),
             )
-            db.execute(
-                "INSERT INTO cursors VALUES(?,?,?,?,?) ON CONFLICT(tenant,account,folder) DO UPDATE SET validity=excluded.validity,uid=CASE WHEN cursors.validity=excluded.validity THEN max(cursors.uid,excluded.uid) ELSE excluded.uid END",
-                (actor.tenant, identifier, folder, validity, uid),
-            )
         return key
 
     def advance(
@@ -873,10 +846,7 @@ class MailStore:
     ) -> None:
         with self.database() as db:
             self._account(db, actor, identifier, "use")
-            db.execute(
-                "INSERT INTO cursors VALUES(?,?,?,?,?) ON CONFLICT(tenant,account,folder) DO UPDATE SET validity=excluded.validity,uid=CASE WHEN cursors.validity=excluded.validity THEN max(cursors.uid,excluded.uid) ELSE excluded.uid END",
-                (actor.tenant, identifier, folder, validity, uid),
-            )
+            self._checkpoint(db, actor, identifier, folder, validity, uid)
 
     def _mail(
         self, actor: Principal, identifier: str, row: sqlite3.Row
@@ -1023,6 +993,22 @@ class MailStore:
                 raise MailError("Message unavailable")
             return self._mail(actor, identifier, row)
 
+    def pending_occurrences(
+        self, actor: Principal, identifier: str, *, include_history: bool
+    ) -> tuple[str, ...]:
+        """Select oldest pending IDs without decrypting an entire batch."""
+        with self.account_database(actor, identifier, "use") as db:
+            return tuple(
+                _column(row, "id", str)
+                for row in _query_rows(
+                    db,
+                    """SELECT id FROM messages WHERE tenant=? AND account=?
+                       AND ingested=0 AND (?=1 OR historical=0)
+                       ORDER BY sequence LIMIT 25""",
+                    (actor.tenant, identifier, int(include_history)),
+                )
+            )
+
     def mark_ingested(
         self,
         actor: Principal,
@@ -1045,6 +1031,11 @@ class MailStore:
                 )
             db.execute(
                 "UPDATE messages SET ingested=1 WHERE tenant=? AND account=? AND id=?",
+                (actor.tenant, identifier, message_id),
+            )
+
+            db.execute(
+                "DELETE FROM pending_attachments WHERE tenant=? AND account=? AND message=?",
                 (actor.tenant, identifier, message_id),
             )
 

@@ -42,6 +42,7 @@ pub(super) fn sample_scope() -> InstanceScope {
 pub(super) fn create(scope: &InstanceScope) -> InstanceCommit {
     InstanceCommit {
         request_id: id(),
+        writer_id: scope.owner_id.clone(),
         instance: Instance {
             tenant_id: scope.tenant_id.clone(),
             actor_id: scope.owner_id.clone(),
@@ -65,6 +66,7 @@ pub(super) fn create(scope: &InstanceScope) -> InstanceCommit {
             },
         },
         migrate_from: None,
+        document_import: None,
         validated: Validated {
             business_key: Some("c".repeat(64)),
             references: Vec::new(),
@@ -77,8 +79,10 @@ pub(super) fn update(original: &Instance) -> InstanceCommit {
     next.revision += 1;
     InstanceCommit {
         request_id: id(),
+        writer_id: original.actor_id.clone(),
         instance: next,
         migrate_from: None,
+        document_import: None,
         validated: Validated {
             business_key: Some("c".repeat(64)),
             references: Vec::new(),

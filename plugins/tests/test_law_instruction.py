@@ -13,13 +13,17 @@ from galadril_plugin_runtime.registry import (
     PluginRegistry,
 )
 from galadril_plugin_sdk import PluginManifest, PluginScope
-from galadril_plugins.law.dossier import Dossier
-from galadril_plugins.law.instruction import (
+from galadril_plugins.recours_contentieux_administratif.litigation.dossier import (
+    Dossier,
+)
+from galadril_plugins.recours_contentieux_administratif.litigation.instruction import (
     Decomposition,
     Ground,
     IncidenceCheck,
 )
-from galadril_plugins.law.writings import render_filing
+from galadril_plugins.recours_contentieux_administratif.litigation.writings import (
+    render_filing,
+)
 from pydantic import JsonValue, ValidationError
 
 
@@ -205,6 +209,32 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Unknown litigation filing"):
             render_filing(dossier, "filing-in-another-dossier")
 
+    def test_rep_and_duplique_select_the_correct_procedure_and_signature(
+        self,
+    ) -> None:
+        dossier = Dossier.model_validate(
+            _dossier(
+                proceedings=[
+                    _proceeding("merits", "exces_pouvoir"),
+                    _proceeding("urgent", "refere_suspension"),
+                ],
+                briefs=[
+                    {
+                        "id": "brief",
+                        "proceeding_id": "merits",
+                        "kind": "duplique",
+                        "body": "Réponse.",
+                    }
+                ],
+            )
+        )
+        petition = render_filing(dossier, "petition")
+        brief = render_filing(dossier, "brief")
+        self.assertIn(r"\DeclarerDossier{redaction}{}{rep}", petition)
+        self.assertIn(r"\TypeMemoire{duplique}", brief)
+        self.assertIn(r"\SignatureActe", brief)
+        self.assertNotIn("PRIVATE", petition + brief)
+
     def test_dossier_rejects_duplicate_ids_and_invalid_party_roles(
         self,
     ) -> None:
@@ -354,16 +384,22 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         manifest = PluginManifest.model_validate_json(
-            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+            files("galadril_plugins.recours_contentieux_administratif")
+            .joinpath("plugin.json")
+            .read_bytes()
         )
         step = PipelineStep.model_validate(
             {
                 "step": "validate",
                 "type": "algorithm",
-                "capability_id": "law.algorithm.dossier",
+                "capability_id": "recours_contentieux_administratif.algorithm.dossier",
             }
         )
-        handler = PluginRegistry((manifest,)).handler(
+        foundation = PluginManifest.model_validate_json(
+            files("galadril_plugins.law").joinpath("plugin.json").read_bytes()
+        )
+        registry = PluginRegistry((foundation, manifest))
+        handler = registry.handler(
             PluginScope("tenant-a", "pipeline", "revision", "execution-a"), step
         )
         command = PipelineCommand.model_validate(
@@ -397,13 +433,17 @@ class DossierTest(unittest.IsolatedAsyncioTestCase):
                 command.model_copy(update={"step": "other"}), step
             )
 
-        proposal = PluginRegistry((manifest,)).proposal_contract(
-            "law.algorithm.normalize_dossier", "0.3.0"
+        proposal = registry.proposal_contract(
+            "recours_contentieux_administratif.algorithm.normalize_dossier",
+            "0.4.0",
         )
         self.assertEqual(
-            proposal.path, "galadril_plugins.law.dossier.propose_dossier"
+            proposal.path,
+            "galadril_plugins.recours_contentieux_administratif.litigation.dossier.propose_dossier",
         )
-        from galadril_plugins.law.dossier import propose_dossier
+        from galadril_plugins.recours_contentieux_administratif.litigation.dossier import (
+            propose_dossier,
+        )
 
         output = await handler.execute(command, step)
         self.assertEqual(output["keep"], True)

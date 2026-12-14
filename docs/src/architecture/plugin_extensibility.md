@@ -9,13 +9,13 @@ Gateway authorizes each disclosure and invocation for the current actor.
 
 | Area | Coupling examined | Host boundary and deployment owner |
 | --- | --- | --- |
-| Python distribution and imports | A shared namespace previously bundled discovery, validation, ingestion and both official implementations. | [Plugin SDK](../../../platform/plugin_sdk) owns manifest and validation contracts. [Plugin runtime](../../../platform/plugin_runtime) owns discovery, loading and generic execution support. Law and Utils are independent distributions under [plugins](../../../plugins). |
+| Python distribution and imports | A shared namespace previously bundled discovery, validation, ingestion and both official implementations. | [Plugin SDK](../../../platform/plugin_sdk) owns manifest and validation contracts. [Plugin runtime](../../../platform/plugin_runtime) owns discovery, loading and generic execution support. Law, its two specializations and Utils are independent distributions under [plugins](../../../plugins). |
 | Registry, GOL and Protobuf | Implementation loading, artifact selection, activation, schema publication, cross-package imports and reserved authority. | Registry resolves exact operator-approved releases and tenant activations through the [Registry v1 contract](../../../schemas/registry/v1/registry.proto). GOL source and imports go through the [existing ontology lifecycle](plugin-ontologies.md). Operators own authority maps, classification floors and authorized targets. |
 | Gateway, GraphQL and authorization | Mail-specific routes and payload interpretation, callback principals, resource selection and document delivery. | The private extension bridge rechecks its credential, operator pin, active release and live actor permissions. Gateway verifies secondary resource provenance and controls destination, admission and settlement. Studio discovery and operations use the same release authority. |
 | Intake, Avro and ingestion | Schema packaging, content type, source selectors, upload delegation, retries and routing. | Intake validates the selected source and wire schema. The optional Utils deployment supplies its own Avro schema. The connector owns polling, provider behavior and source checkpoints. |
 | Vision and GOL effects | Evidence projection, condition evaluation, isolated execution, resource resolution, replay and downstream privileges. | The host reads versioned evidence and condition fields and evaluates generic rules. Registry and the runtime pin executable artifacts and approved projections. Gateway and Vision verify effect provenance, permits and settlement. |
 | Scribe and retrieval | Toolsets, model aliases, Skills, team profiles, ingestion extraction and late document binding. | Scribe loads trusted extensions through the generic runtime and uses admitted tools and profiles. The private document parser remains generic. Retrieval and model bindings use capability and version, and Gateway controls delegated access. |
-| MCP and client packaging | Legal search, provider namespaces, client manifests and provider credentials. | Workspace MCP is the base service. Law provides an optional legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials. |
+| MCP and client packaging | Legal search, provider namespaces, client manifests and provider credentials. | Workspace MCP is the base service. The administrative litigation extension supplies a French legal provider and builds its own ChatGPT client archive. The operator chooses provider versions, OAuth namespaces and credentials. |
 | Studio and authorization state | Mail-specific settings, route selection and pipeline authoring. | The single Studio image renders a live, authorized UI catalogue. Plugin-independent pipeline controls read presentation metadata and use the registered resource selector. Utils supplies the declarative mailbox views and service operations. |
 | Bazel, Cargo, Python, OCI and deployment | Direct and transitive dependencies, runfiles, image layers, Compose and Kubernetes defaults. | Closure tests inspect production inputs. OCI tests inspect the built layers and the Studio bundle. Core runs with an empty plugin inventory. The optional deployments supply reviewed artifacts, contracts and secrets. |
 
@@ -97,7 +97,7 @@ third-party workloads remains separate.
 
 The claimant's name, address and other private profile fields must be entered
 through a dedicated private form, not chat messages, `ask_user` answers, prompts
-or generated tool arguments. The existing law template separates
+or generated tool arguments. The administrative litigation template separates
 `information.tex`; this is an injection point, not an encrypted storage facility.
 An encrypted generic vault and its authorization/rendering integration remain
 to be implemented.
@@ -155,7 +155,7 @@ Scribe request/history, question/event replay, search/index payload, queue objec
 tool results or telemetry. Also test two tenants/projects/plugins, a guessed
 reference, changed template/profile revisions, revocation, LaTeX metacharacters,
 compiler failure logs, artifact readback and approved export. These are generic
-host guarantees; law declares the claimant schema and its bindings.
+host guarantees; the administrative litigation plugin declares the claimant schema and its bindings.
 
 ## Scoped pseudonymization before model admission
 

@@ -50,6 +50,44 @@ pub(super) async fn assert_links(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    let mut project = scope.clone();
+    project.workspace_id = id();
+    project.owner_id = format!("project:{}", project.workspace_id);
+    let mut attachment = create(&project);
+    attachment.writer_id.clone_from(&scope.owner_id);
+    attachment.instance.body.documents.push(document.clone());
+    // A personal file cannot be introduced into a shared project by its owner.
+    ensure!(
+        store
+            .commit(&project, &attachment, &Guard(true))
+            .await
+            .is_err()
+    );
+    let mut tx = store.database.tenant(&scope.tenant_id).await?;
+    let shared = "a".repeat(32);
+    sqlx::query(
+        "INSERT INTO pengolo_records
+        (tenant_id,kind,id,owner_id,project_id,expires_at,updated_at,data)
+        VALUES ($1,'file',$2,$3,replace($4,'-',''),4102444800000,1,'{\"status\":\"ready\"}')",
+    )
+    .bind(&scope.tenant_id)
+    .bind(&shared)
+    .bind(&scope.owner_id)
+    .bind(&project.workspace_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    attachment.instance.body.documents = vec![shared];
+    let saved = store.commit(&project, &attachment, &Guard(true)).await?;
+    let mut member = update(&saved);
+    member.writer_id = "bob".into();
+    ensure!(
+        store
+            .commit(&project, &member, &Guard(false))
+            .await
+            .is_err()
+    );
+    store.commit(&project, &member, &Guard(true)).await?;
     relation.instance.definition.generation = "d".repeat(32);
     ensure!(store.commit(scope, &relation, &Guard(true)).await.is_err());
     relation
@@ -63,6 +101,7 @@ pub(super) async fn assert_links(
     let linked = store.commit(scope, &relation, &Guard(true)).await?;
     let mut query = InstanceQuery {
         symbol: "Contains".into(),
+        instance_id: Some(linked.instance_id.clone()),
         related_to: Some(target.instance_id.clone()),
         document_id: Some(document.clone()),
         fields: linked.body.fields.clone(),
@@ -73,6 +112,9 @@ pub(super) async fn assert_links(
         store.search(scope, &query).await?.as_slice() ==
             std::slice::from_ref(&linked)
     );
+    query.instance_id = Some(id());
+    ensure!(store.search(scope, &query).await?.is_empty());
+    query.instance_id = None;
     query.fields.insert("tags".into(), json!(["A"]));
     ensure!(store.search(scope, &query).await?.is_empty());
     let mut retire = update(target);

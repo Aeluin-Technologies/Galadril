@@ -14,7 +14,8 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
 use crate::application::capabilities::{
-    ActivationConflict, Replacement, SetCapabilityActivation,
+    ActivationConflict, ActivationTransition, Replacement,
+    SetCapabilityActivation,
 };
 use crate::application::gol::{
     GolCompileApproval, GolDependency, GolSummary, GolWorkspace,
@@ -614,11 +615,18 @@ where
         request: Request<proto::SetExecutableCapabilityActivationRequest>,
     ) -> Result<Response<proto::ExecutableCapabilityResolution>, Status> {
         let request = self.checked_gateway_request(request)?;
-        let active = match proto::ExecutableCapabilityState::try_from(
+        let transition = match proto::ExecutableCapabilityState::try_from(
             request.desired_state,
         ) {
-            Ok(proto::ExecutableCapabilityState::Active) => true,
-            Ok(proto::ExecutableCapabilityState::Revoked) => false,
+            Ok(proto::ExecutableCapabilityState::Active) => {
+                ActivationTransition::Activate
+            },
+            Ok(proto::ExecutableCapabilityState::Revoked) => {
+                ActivationTransition::Revoke
+            },
+            Ok(proto::ExecutableCapabilityState::Resume) => {
+                ActivationTransition::Resume
+            },
             _ => {
                 return Err(Status::invalid_argument(
                     "Invalid executable capability transition",
@@ -659,7 +667,7 @@ where
                 tenant: &request.tenant_id,
                 capability_id: &request.capability_id,
                 version: &request.capability_version,
-                active,
+                transition,
                 expected_revision,
                 actor: &request.actor_id,
                 installation_json: request.installation_json.as_deref(),
@@ -1202,6 +1210,14 @@ fn capability_message(
             .transpose()
             .map_err(internal_status)?,
         release,
+        installation_id: resolution
+            .identity
+            .as_ref()
+            .map(|identity| identity.id.to_string()),
+        ontology_generation: resolution.ontology_generation,
+        installation_version: resolution
+            .identity
+            .map(|identity| identity.version),
         activation_revision: resolution
             .revision
             .map(|revision| revision.to_string()),

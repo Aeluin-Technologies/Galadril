@@ -862,9 +862,17 @@ impl PengoloService {
         actor: &Principal<'_>,
         value: Value,
     ) -> Result<crate::domain::document_retrieval::SearchPage> {
-        self.verify(actor).await?;
-        let mut input =
+        let input =
             crate::domain::document_retrieval::SearchInput::parse(value)?;
+        self.search_documents(actor, input).await
+    }
+
+    async fn search_documents(
+        &self,
+        actor: &Principal<'_>,
+        mut input: crate::domain::document_retrieval::SearchInput,
+    ) -> Result<crate::domain::document_retrieval::SearchPage> {
+        self.verify(actor).await?;
         let private = match &input.parameters().project_id {
             Some(project) => {
                 self.private_project(&self.project(actor, project).await?)
@@ -1344,32 +1352,6 @@ impl PengoloService {
             );
         }
         Ok(file)
-    }
-
-    /// Confirms an existing owner-scoped Library link without reading bytes.
-    /// A plugin link must never carry a confidential export or a temporary
-    /// file.
-    pub(crate) async fn require_instance_document(
-        &self,
-        actor: &Principal<'_>,
-        workspace: &str,
-        id: &str,
-    ) -> Result<()> {
-        let record = self.file(actor, id, None, true).await?;
-        ensure!(
-            record.owner_id == actor.user &&
-                record
-                    .data
-                    .get("compilerConfidential")
-                    .and_then(Value::as_bool) !=
-                    Some(true),
-            "Document unavailable"
-        );
-        if let Some(project) = &record.project_id {
-            ensure!(project == workspace, "Document outside workspace");
-            self.authorize_raw_project_read(actor, project).await?;
-        }
-        Ok(())
     }
 
     /// Revalidates subscription scopes without retrieving document bodies.
@@ -2211,6 +2193,13 @@ impl PengoloService {
                     json!(selection.instance_id),
                 );
                 payload.insert("library_enabled".into(), Value::Bool(false));
+                payload.remove("user_instructions");
+                if let Some(consent) = &selection.facts {
+                    payload.insert(
+                        "plugin_consent".into(),
+                        serde_json::to_value(consent)?,
+                    );
+                }
             }
             payload.insert("history".into(), Value::Array(history));
             payload.insert("attachments".into(), Value::Array(attachments));
@@ -3703,6 +3692,7 @@ mod tests {
 mod compiler;
 mod document_fields;
 mod history;
+mod instance_documents;
 mod mcp;
 mod plugin_context;
 pub(crate) use mcp::{

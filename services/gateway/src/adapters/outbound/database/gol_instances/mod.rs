@@ -3,6 +3,7 @@
 
 mod ledger;
 mod links;
+mod migration;
 mod store;
 
 pub use store::PgInstanceStore;

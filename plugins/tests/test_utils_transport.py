@@ -10,18 +10,18 @@ from email.message import EmailMessage
 from typing import Literal
 from unittest.mock import MagicMock, Mock, patch
 
+from galadril_plugins.utils.connectors.transport import (
+    MailTransport,
+    SafeIMAP,
+    SafeSMTP,
+    resolve_host,
+)
 from galadril_plugins.utils.models import (
     ConnectionInput,
     Credentials,
     MailMessage,
 )
 from galadril_plugins.utils.store import MailError
-from galadril_plugins.utils.transport import (
-    MailTransport,
-    SafeIMAP,
-    SafeSMTP,
-    resolve_host,
-)
 from pydantic import SecretStr
 
 
@@ -70,14 +70,15 @@ class TransportSecurity(unittest.TestCase):
         incoming = _session(SafeIMAP, noop=Mock(return_value=("OK", [])))
         with (
             patch(
-                "galadril_plugins.utils.transport.SafeSMTP", return_value=smtp
+                "galadril_plugins.utils.connectors.transport.SafeSMTP",
+                return_value=smtp,
             ),
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP",
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
                 return_value=incoming,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
         ):
@@ -114,12 +115,15 @@ class TransportSecurity(unittest.TestCase):
             noop=Mock(return_value=(250, b"OK")),
         )
         with (
-            patch("galadril_plugins.utils.transport.SafeIMAP") as incoming,
             patch(
-                "galadril_plugins.utils.transport.SafeSMTP", return_value=smtp
+                "galadril_plugins.utils.connectors.transport.SafeIMAP"
+            ) as incoming,
+            patch(
+                "galadril_plugins.utils.connectors.transport.SafeSMTP",
+                return_value=smtp,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
         ):
@@ -188,7 +192,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
         signature = "Bien cordialement,\n**Anthony CHENOT--NOGUES**\n\n<small>Ce message peut faire l'objet d'un traitement automatisé.</small>\n\n![Logo](https://static.example.org/logo.png)"
@@ -219,7 +223,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
         value = DraftInput(
@@ -248,7 +252,7 @@ class TransportSecurity(unittest.TestCase):
     def test_signature_images_reject_local_and_credential_bearing_sources(
         self,
     ) -> None:
-        from galadril_plugins.utils.signature import image_source
+        from galadril_plugins.utils.outgoing.signature import image_source
 
         for source in (
             "javascript:alert(1)",
@@ -271,7 +275,7 @@ class TransportSecurity(unittest.TestCase):
     def test_existing_html_breaks_do_not_double_after_markdown_rendering(
         self,
     ) -> None:
-        from galadril_plugins.utils.signature import render_signature
+        from galadril_plugins.utils.outgoing.signature import render_signature
 
         html, plain = render_signature("One<br>\nTwo", {})
         self.assertEqual(html.count("<br>"), 1)
@@ -283,7 +287,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
         message: EmailMessage[str, str] = BytesParser(
@@ -314,7 +318,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
         ref = "GDR-" + "A" * 32
@@ -340,7 +344,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput, ResponseProfile
 
         ref = "GDR-" + "A" * 32
@@ -374,7 +378,7 @@ class TransportSecurity(unittest.TestCase):
         from email import policy
         from email.parser import BytesParser
 
-        from galadril_plugins.utils.mime import compose_reply
+        from galadril_plugins.utils.connectors.mime import compose_reply
         from galadril_plugins.utils.models import DraftInput
 
         draft = DraftInput(
@@ -413,10 +417,11 @@ class TransportSecurity(unittest.TestCase):
         )
         with (
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
+                return_value=client,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
             self.assertRaisesRegex(MailError, "^AUTHENTICATION_FAILED$"),
@@ -438,14 +443,16 @@ class TransportSecurity(unittest.TestCase):
         smtp = _session(SafeSMTP, login=smtp_login, send_message=send_message)
         with (
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP", return_value=imap
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
+                return_value=imap,
             ) as incoming,
             patch(
-                "galadril_plugins.utils.transport.SafeSMTP", return_value=smtp
+                "galadril_plugins.utils.connectors.transport.SafeSMTP",
+                return_value=smtp,
             ) as outgoing,
         ):
             MailTransport().validate_servers(
@@ -482,10 +489,11 @@ class TransportSecurity(unittest.TestCase):
         advance = Mock()
         with (
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
+                return_value=client,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
         ):
@@ -520,10 +528,11 @@ class TransportSecurity(unittest.TestCase):
         advance = Mock()
         with (
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
+                return_value=client,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
         ):
@@ -575,11 +584,11 @@ class TransportSecurity(unittest.TestCase):
                 advance = Mock()
                 with (
                     patch(
-                        "galadril_plugins.utils.transport.SafeIMAP",
+                        "galadril_plugins.utils.connectors.transport.SafeIMAP",
                         return_value=client,
                     ),
                     patch(
-                        "galadril_plugins.utils.transport.resolve_host",
+                        "galadril_plugins.utils.connectors.transport.resolve_host",
                         return_value="8.8.8.8",
                     ),
                     self.assertRaisesRegex(MailError, f"^{expected}$"),
@@ -632,10 +641,11 @@ class TransportSecurity(unittest.TestCase):
         advance = Mock()
         with (
             patch(
-                "galadril_plugins.utils.transport.SafeIMAP", return_value=client
+                "galadril_plugins.utils.connectors.transport.SafeIMAP",
+                return_value=client,
             ),
             patch(
-                "galadril_plugins.utils.transport.resolve_host",
+                "galadril_plugins.utils.connectors.transport.resolve_host",
                 return_value="8.8.8.8",
             ),
         ):

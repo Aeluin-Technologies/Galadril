@@ -175,6 +175,12 @@ pub fn create_router(
             post(crate::adapters::inbound::extension::ingest),
         )
         .route(
+            "/internal/extensions/v1/credential",
+            post(
+                crate::adapters::inbound::extension::credential::authenticate,
+            ),
+        )
+        .route(
             "/internal/extensions/v1/authorize",
             post(crate::adapters::inbound::extension::authorize),
         )

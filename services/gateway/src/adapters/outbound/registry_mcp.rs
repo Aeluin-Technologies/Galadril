@@ -178,6 +178,7 @@ fn decision(
         proto::ExecutableCapabilityState::Inactive |
         proto::ExecutableCapabilityState::Revoked |
         proto::ExecutableCapabilityState::Unapproved |
+        proto::ExecutableCapabilityState::Resume |
         proto::ExecutableCapabilityState::Unspecified => {
             Ok(McpAuthorityDecision::Denied)
         },
@@ -242,6 +243,9 @@ mod tests {
         let response = proto::ExecutableCapabilityResolution {
             release_sha256: None,
             installation_json: None,
+            installation_id: None,
+            installation_version: None,
+            ontology_generation: None,
             marketplace_json: None,
             capability_id: "signalprobe.mcp.find".into(),
             capability_version: Some("7.2.1".into()),
@@ -335,6 +339,7 @@ mod tests {
             proto::ExecutableCapabilityState::Inactive,
             proto::ExecutableCapabilityState::Revoked,
             proto::ExecutableCapabilityState::Unapproved,
+            proto::ExecutableCapabilityState::Resume,
             proto::ExecutableCapabilityState::Unspecified,
         ] {
             assert!(matches!(

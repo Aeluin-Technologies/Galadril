@@ -55,6 +55,39 @@ pub(crate) async fn scoped_transaction(
     Ok(tx)
 }
 
+/// Hold the server-resolved source revision through the destination commit.
+/// Only the two release coordinates change. Tenant, owner and workspace never
+/// change and no payload is selected. Errors roll the whole transaction back.
+async fn lock_source(
+    tx: &mut Transaction<'_, Postgres>,
+    destination: &InstanceScope,
+    source: &crate::application::ports::instances::ImportReceipt,
+) -> Result<()> {
+    let select = "SELECT set_config('app.gol_capability',$1,true),
+                         set_config('app.gol_installation',$2,true)";
+    sqlx::query(select)
+        .bind(&source.selection.capability_id)
+        .bind(&source.installation_id)
+        .execute(&mut **tx)
+        .await?;
+    let head: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM gol_instance_heads WHERE instance_id=$1 AND active FOR SHARE"
+    )
+    .bind(&source.selection.instance_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    ensure!(
+        head == Some(i64::try_from(source.selection.expected_revision)?),
+        Conflict
+    );
+    sqlx::query(select)
+        .bind(&destination.capability_id)
+        .bind(&destination.installation_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl InstanceStore for PgInstanceStore {
     async fn get(
@@ -87,6 +120,7 @@ impl InstanceStore for PgInstanceStore {
             "SELECT payload FROM gol_instance_heads h JOIN gol_instance_revisions
              USING (tenant_id,owner_id,workspace_id,capability_id,installation_id,instance_id,revision)
              WHERE h.active AND h.symbol=$1 AND h.instance_id>$2
+               AND ($7::text IS NULL OR h.instance_id=$7)
                AND NOT EXISTS (SELECT FROM jsonb_each($3) AS filter
                    WHERE payload->'body'->'fields'->filter.key IS DISTINCT FROM filter.value)
                AND ($4::text IS NULL OR EXISTS (SELECT FROM gol_instance_links l
@@ -101,10 +135,28 @@ impl InstanceStore for PgInstanceStore {
         .bind(&query.related_to)
         .bind(&query.document_id)
         .bind(i64::from(query.limit))
+        .bind(&query.instance_id)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(rows.into_iter().map(|Json(value)| value).collect())
+    }
+
+    async fn migrate(
+        &self,
+        scope: &InstanceScope,
+        commands: &[InstanceCommit],
+        guard: &dyn CommitGuard,
+    ) -> Result<()> {
+        let _writer = self.writers.try_acquire()?;
+        let mut tx = scoped_transaction(&self.database, scope).await?;
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            super::migration::apply(&mut tx, scope, commands, guard),
+        )
+        .await??;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn commit(
@@ -124,6 +176,9 @@ impl InstanceStore for PgInstanceStore {
             links::replace(&mut tx, scope, command).await?;
         } else {
             ensure!(prior.is_some(), Conflict);
+        }
+        if let Some(source) = &command.document_import {
+            lock_source(&mut tx, scope, source).await?;
         }
         let previous = prior.as_ref().map(|(Json(instance), _)| instance);
         tokio::time::timeout(Duration::from_secs(5), guard.recheck(previous))

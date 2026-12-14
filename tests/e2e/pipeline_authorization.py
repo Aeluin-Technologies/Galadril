@@ -80,6 +80,8 @@ _MUTATION_FIELDS = frozenset(
         "administration",
         "completeUpload",
         "commitPluginInstance",
+        "reservePluginInstance",
+        "migratePluginInstances",
         "createConversation",
         "createMessage",
         "createPipeline",

@@ -52,7 +52,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_message_and_thread_ids_remain_searchable_without_visible_references(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
 
         root = parse_message(
             b"From: sender@example.org\r\nTo: owner@example.org\r\nMessage-ID: <root-independent@example.org>\r\nSubject: Original\r\n\r\nNo visible reference"
@@ -117,7 +117,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_mail_search_ignores_accents_and_matches_words_in_any_order(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
 
         message = parse_message(
             "From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <search@example.org>\r\nSubject: Changement de contenu de Mathématiques L3\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nProgramme modifié".encode()
@@ -158,7 +158,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_thread_references_follow_message_ids_and_survive_redelivery(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
         from galadril_plugins.utils.models import DraftInput
 
         root = parse_message(
@@ -221,7 +221,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_finalized_source_cannot_cross_mailboxes_or_replace_an_occurrence(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
 
         alternate = json_at(
             self.store.create(
@@ -282,7 +282,7 @@ class ConnectionSecurity(unittest.TestCase):
     def test_legacy_shared_source_is_hidden_once_its_occurrence_is_ambiguous(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
 
         message = parse_message(
             b"From: sender@example.org\r\nTo: owner@example.org\r\n"
@@ -348,7 +348,10 @@ class ConnectionSecurity(unittest.TestCase):
     def test_receiving_our_own_sent_message_keeps_its_verified_reference(
         self,
     ) -> None:
-        from galadril_plugins.utils.mime import compose_reply, parse_message
+        from galadril_plugins.utils.connectors.mime import (
+            compose_reply,
+            parse_message,
+        )
         from galadril_plugins.utils.models import DraftInput
 
         config, _ = self.store.connection(self.owner, self.account_id, "use")
@@ -390,7 +393,7 @@ class ConnectionSecurity(unittest.TestCase):
         )
 
     def test_reference_survives_collection_replay_and_reply_edits(self) -> None:
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
         from galadril_plugins.utils.models import DraftInput
 
         message = parse_message(
@@ -547,7 +550,7 @@ class ConnectionSecurity(unittest.TestCase):
 
     def test_revoked_mail_reader_keeps_account_metadata_only(self) -> None:
         """Check each mail read against the persisted grant after revocation."""
-        from galadril_plugins.utils.mime import parse_message
+        from galadril_plugins.utils.connectors.mime import parse_message
 
         message = parse_message(
             b"From: sender@example.org\r\nTo: support@example.org\r\nMessage-ID: <retained@example.org>\r\n\r\nPrivate fixture"

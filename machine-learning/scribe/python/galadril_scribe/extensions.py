@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
 from time import monotonic
 from typing import Self, TypeIs
 
@@ -87,8 +88,25 @@ def failure_types(error: BaseException) -> tuple[str, ...]:
     return tuple(result)
 
 
+async def _available_result(invocation: Awaitable[object]) -> object:
+    """Convert the adapter's unavailability sentinel into a recoverable failure."""
+    value = await invocation
+    if isinstance(value, UnavailableToolResult):
+        raise ToolFailure("Tool reported unavailability")
+    return value
+
+
 def _prefix(identifier: str) -> str:
-    return identifier.replace(".", "_").replace("-", "_")
+    """Reserve 31 characters for a local name and one separator in a 64-character tool ID.
+
+    Discovery, delegation and replay must agree on one namespace per extension.
+    The registry rejects collisions after shortening and normalization.
+    """
+    prefix = identifier.replace(".", "_").replace("-", "_")
+    if len(prefix) <= 32:
+        return prefix
+    digest = sha256(identifier.encode()).hexdigest()[:12]
+    return f"{prefix[:19]}_{digest}"
 
 
 @dataclass(slots=True)
@@ -217,12 +235,9 @@ class AvailableToolset(WrapperToolset[Dependencies]):
                 async with asyncio.timeout(
                     self.timeout_seconds or _TOOL_TIMEOUT_SECONDS
                 ):
-                    result: object = await self.wrapped.call_tool(
-                        name, tool_args, ctx, tool
+                    return await _available_result(
+                        self.wrapped.call_tool(name, tool_args, ctx, tool)
                     )
-                    if isinstance(result, UnavailableToolResult):
-                        raise ToolFailure("Tool reported unavailability")
-                    return result
             except (
                 AgentRunError,
                 ApprovalRequired,

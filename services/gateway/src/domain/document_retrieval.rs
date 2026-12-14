@@ -38,6 +38,10 @@ pub struct SearchParameters {
     pub project_id: Option<String>,
     #[serde(default)]
     pub file_ids: Vec<String>,
+    /// Use only source-local statistics and exact distances for bound
+    /// searches.
+    #[serde(skip)]
+    pub(crate) isolated: bool,
     #[serde(default)]
     pub mime_types: Vec<String>,
     #[serde(default)]
@@ -90,6 +94,29 @@ impl SearchInput {
     /// Borrows the validated criteria for retrieval planning and SQL binding.
     pub fn parameters(&self) -> &SearchParameters {
         &self.0
+    }
+
+    /// Bind an authorized nonempty source set before planning retrieval.
+    ///
+    /// # Errors
+    ///
+    /// Rejects ambiguous caller filters, empty scopes and malformed
+    /// identifiers.
+    pub(crate) fn linked(
+        mut self,
+        documents: &std::collections::BTreeSet<String>,
+        project: Option<uuid::Uuid>,
+    ) -> Result<Self> {
+        ensure!(
+            !documents.is_empty() &&
+                self.0.file_ids.is_empty() &&
+                self.0.project_id.is_none(),
+            "Invalid linked document scope"
+        );
+        self.0.file_ids.extend(documents.iter().cloned());
+        self.0.project_id = project.map(|id| id.simple().to_string());
+        self.0.isolated = true;
+        Self::try_from(self.0)
     }
 
     /// Limits private projects to lexical retrieval without graph enrichment.
@@ -418,6 +445,22 @@ mod tests {
             hybrid.for_index(false).as_ref(),
             &raw const hybrid
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_ranking_requires_server_bound_nonempty_links() -> Result<()> {
+        let documents = std::collections::BTreeSet::from(["a".repeat(32)]);
+        let input =
+            SearchInput::parse(json!({"query":"x", "mode":"semantic"}))?;
+        assert!(!input.parameters().isolated);
+        assert!(input.clone().linked(&Default::default(), None).is_err());
+        let scoped = input.linked(&documents, None)?;
+        assert!(scoped.for_index(false).parameters().isolated);
+        assert_eq!(scoped.parameters().file_ids, vec!["a".repeat(32)]);
+        assert!(
+            SearchInput::parse(json!({"query":"x","isolated":true})).is_err()
+        );
         Ok(())
     }
 

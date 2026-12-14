@@ -85,13 +85,13 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ../../plugins/utils/src/galadril_plugins/utils/mail.gol
-        target: /site-packages/galadril_plugins/utils/mail.gol
+        source: ../../plugins/utils/src/galadril_plugins/utils/ontologies/mail.gol
+        target: /site-packages/galadril_plugins/utils/ontologies/mail.gol
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: ../../plugins/utils/src/galadril_plugins/utils/delivery.gol
-        target: /site-packages/galadril_plugins/utils/delivery.gol
+        source: ../../plugins/utils/src/galadril_plugins/utils/ontologies/delivery.gol
+        target: /site-packages/galadril_plugins/utils/ontologies/delivery.gol
         read_only: true
         bind: {create_host_path: false}
   intake:

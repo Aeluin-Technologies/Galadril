@@ -4,7 +4,7 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 
 _PluginClosure = provider(fields = ["packages"])
 _CLOSURE_EDGES = ["actual", "compile_data", "data", "deps", "proc_macro_deps", "resolutions", "venv"]
-_PLUGIN_PATHS = ["/galadril_plugins/", "/plugins/law/", "/plugins/utils/"]
+_PLUGIN_PATHS = ["/galadril_plugins/", "/plugins/law/", "/plugins/utils/", "/plugins/recours_contentieux_administratif/", "/plugins/contentieux_judiciaire/"]
 
 def _concrete_plugin(file):
     path = "/" + file.short_path

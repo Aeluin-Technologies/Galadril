@@ -188,12 +188,16 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
       expect.arrayContaining([
         expect.objectContaining({ ontologyId: "law.socle", pluginId: "law" }),
         expect.objectContaining({
+          ontologyId: "law.administratif",
+          pluginId: "recours_contentieux_administratif",
+        }),
+        expect.objectContaining({
           ontologyId: "communication.mail",
           pluginId: "utils",
         }),
         expect.objectContaining({
           ontologyId: "law.correspondence",
-          requiredPlugins: [{ pluginId: "utils", pluginVersion: "1.0.0" }],
+          requiredPlugins: [{ pluginId: "utils", pluginVersion: "1.1.0" }],
         }),
       ]),
     );
@@ -212,7 +216,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
     ).toEqual([]);
     const denied = await graphqlEnvelope(
       memberContext,
-      'mutation{installGolOntologyPackage(ontologyId:"law.socle",pluginId:"law",pluginVersion:"0.3.0",packageVersion:"0.5.0"){ontologyId}}',
+      'mutation{installGolOntologyPackage(ontologyId:"law.socle",pluginId:"law",pluginVersion:"0.4.0",packageVersion:"0.6.0"){ontologyId}}',
     );
     expect(denied.errors).toBeDefined();
   } finally {
@@ -223,7 +227,7 @@ test("provisions deployed GOL packages as authorized, editable drafts", async ({
   let mailGeneration: string | undefined;
   for (const [id, name, plugin] of [
     ["law.socle", "Legal case foundations", "law"],
-    ["law.ecritures", "Écrits and filings", "law"],
+    ["law.ecritures", "Pleadings and filings", "law"],
     ["communication.mail", "Email and documents", "utils"],
   ]) {
     const installed = await mutationResult(

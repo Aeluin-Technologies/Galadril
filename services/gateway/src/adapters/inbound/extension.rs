@@ -1,6 +1,8 @@
 //! Background extension work rechecks the live canonical identity before
 //! effects.
 
+pub(crate) mod credential;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

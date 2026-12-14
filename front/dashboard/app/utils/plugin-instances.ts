@@ -6,11 +6,25 @@ export interface InstanceScope {
   tenant: string;
   subject: string;
   workspaceId: string;
-  revision: string;
+  installationId: string;
   symbol: string;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+/** Pengolo project IDs are compact. The ledger uses a tagged canonical UUID. */
+export const projectWorkspace = (project: string) => {
+  if (!/^[a-f0-9]{32}$/.test(project) || /^0+$/.test(project)) reject();
+  return (
+    "project:" +
+    [
+      project.slice(0, 8),
+      project.slice(8, 12),
+      project.slice(12, 16),
+      project.slice(16, 20),
+      project.slice(20),
+    ].join("-")
+  );
+};
 const documentId = /^[a-f0-9]{32}$/;
 const identifier = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const reject = (): never => {
@@ -115,11 +129,16 @@ const linkedRecord = (
   context: BusinessContext,
   scope: InstanceScope,
 ) => {
+  const shared = scope.workspaceId.startsWith("project:");
+  const workspace = shared
+    ? scope.workspaceId.slice("project:".length)
+    : scope.workspaceId;
   if (
+    !uuid.test(workspace) ||
     item.tenant_id !== scope.tenant ||
-    item.actor_id !== scope.subject ||
-    item.workspace_id !== scope.workspaceId ||
-    item.installation_id !== scope.revision ||
+    item.actor_id !== (shared ? scope.workspaceId : scope.subject) ||
+    item.workspace_id !== workspace ||
+    item.installation_id !== scope.installationId ||
     item.state !== "active" ||
     !count(item.revision)
   )
@@ -133,7 +152,34 @@ const linkedRecord = (
   };
 };
 
-/** Extract only authoritative labels and document IDs. An edge never confers access. */
+/** Render only members of the admitted response. Display values never drive edits. */
+const displayValues = (body: Record<string, unknown>) => {
+  const values = Object.entries(record(body.fields)).map(([name, value]) => ({
+    name: match(name, identifier),
+    value: fieldText(value, ""),
+    scalar:
+      typeof value === "boolean" ||
+      (typeof value === "string" &&
+        value.trim() !== "" &&
+        !/[\p{Cc}\p{Bidi_Control}]/u.test(value) &&
+        new TextEncoder().encode(value).length <= 1024 &&
+        !value
+          .split(/[^a-f0-9-]/i)
+          .some(
+            (part) =>
+              uuid.test(part.toLowerCase()) || /^[a-f0-9]{32}$/i.test(part),
+          )),
+  }));
+  for (const [name, participants] of Object.entries(record(body.roles)))
+    values.push({
+      name: match(name, identifier),
+      value: ids(participants, uuid).join(", "),
+      scalar: false,
+    });
+  return values;
+};
+
+/** A context and its labels must all refer to the same published generation. */
 export const instanceContext = (
   raw: unknown,
   context: BusinessContext,
@@ -150,6 +196,8 @@ export const instanceContext = (
     return {
       ...linkedRecord(row, context, scope),
       symbol,
+      values: displayValues(record(row.body)),
+      sourceRevision: pin.source_revision,
       generation: pin.generation,
       sha256: pin.sha256,
     };
@@ -162,6 +210,7 @@ export const instanceContext = (
     linked.some(
       (item) =>
         item.generation !== primary.generation ||
+        item.sourceRevision !== primary.sourceRevision ||
         item.sha256 !== primary.sha256,
     )
   )
@@ -170,6 +219,151 @@ export const instanceContext = (
   return linked;
 };
 export type LinkedRecord = ReturnType<typeof instanceContext>[number];
+
+/** Ranked references may only reorder unchanged rows of the authorized context. */
+export const rankedContext = (raw: unknown, rows: LinkedRecord[]) => {
+  const hits = list(raw);
+  if (hits.length > rows.length) reject();
+  const result = hits.map((raw, index) => {
+    const hit = record(raw);
+    if (hit.rank !== index + 1 || hit.source !== "gol_association") reject();
+    return (
+      rows.find(
+        (row) => row.id === hit.instance_id && row.revision === hit.revision,
+      ) ?? reject()
+    );
+  });
+  unique(result.map((item) => item.id));
+  return result;
+};
+
+/** Reject any passage that does not resolve to the user's current authorized neighborhood. */
+export const linkedPassages = (raw: unknown, rows: LinkedRecord[]) => {
+  const payload = record(raw);
+  const docs = new Set(rows.flatMap((row) => row.documents));
+  const hits = list(payload.hits);
+  if (!docs.size || hits.length > 8) reject();
+  return {
+    engine: text(payload.engine),
+    profile:
+      payload.embeddingProfile === null ? "" : text(payload.embeddingProfile),
+    warnings: list(payload.warnings).map(text),
+    hits: hits.map((raw) => {
+      const hit = record(raw);
+      const id = match(hit.sourceId, documentId);
+      const start = count(hit.start);
+      const end = count(hit.end);
+      if (!docs.has(id) || record(hit.file).id !== id || end < start) reject();
+      return {
+        id,
+        start,
+        end,
+        checksum: text(hit.sourceChecksum),
+        unit: text(hit.unitId),
+        page: hit.page === null ? null : count(hit.page),
+        text: text(hit.text),
+        events: list(hit.eskgRefs).map((value) => {
+          const ref = record(value);
+          return {
+            id: text(ref.eventId),
+            entity: text(ref.entityId),
+            state: ref.stateType === null ? "" : text(ref.stateType),
+          };
+        }),
+      };
+    }),
+  };
+};
+
+/** Only approved, present scalar fields on the root can be offered for review. */
+export const eligibleFields = (
+  root: LinkedRecord,
+  context: BusinessContext,
+) => {
+  const fields = context.modelFields;
+  if (!fields || !Object.hasOwn(fields, root.symbol)) return [];
+  return root.values.filter(
+    ({ name, scalar }) => scalar && fields[root.symbol]?.includes(name),
+  );
+};
+
+/** Send names and immutable coordinates only. Gateway must re-admit the exact values. */
+export const fieldConsent = (
+  root: LinkedRecord,
+  context: BusinessContext,
+  selected: string[],
+  consent: boolean,
+) => {
+  if (!selected.length) return undefined;
+  const available = eligibleFields(root, context);
+  if (
+    !consent ||
+    selected.length > 16 ||
+    !selected.every((name) => available.some((field) => field.name === name))
+  )
+    reject();
+  return {
+    selectedFields: unique([...selected]),
+    expectedRevision: root.revision,
+    expectedDigest: root.sha256,
+    consent: true,
+  };
+};
+
+/** A plugin question is always temporary, isolated and free of stored chat history. */
+export const pluginQuestion = (
+  {
+    capabilityId,
+    version,
+    revision,
+    workspaceId,
+    instanceId,
+  }: {
+    capabilityId: string;
+    version: string;
+    revision: string;
+    workspaceId: string;
+    instanceId: string;
+  },
+  modelAlias: string,
+  prompt: string,
+  facts?: ReturnType<typeof fieldConsent>,
+) => ({
+  idempotencyKey: crypto.randomUUID(),
+  modelAlias,
+  prompt,
+  temporary: true,
+  pluginContext: {
+    capabilityId,
+    version,
+    revision,
+    workspaceId,
+    instanceId,
+    ...(facts ? { facts } : {}),
+  },
+});
+
+export interface VaultReceipt {
+  reference: string;
+  revision: number;
+}
+
+/** Reject disclosures and stale or substituted handles before showing any receipt. */
+export const parseVaultReceipt = (
+  raw: unknown,
+  previous?: VaultReceipt,
+): VaultReceipt => {
+  const receipt = members(raw, ["reference", "revision"]);
+  const reference = match(receipt.get("reference"), uuid);
+  const revision = count(receipt.get("revision"));
+  if (
+    !revision ||
+    (previous &&
+      (previous.reference !== reference || previous.revision + 1 !== revision))
+  )
+    reject();
+  return { reference, revision };
+};
 
 /** Verify all identities before giving the table any records or links. */
 export const parseInstances = (
@@ -226,8 +420,46 @@ export const parseInstances = (
 };
 export type InstanceRow = ReturnType<typeof parseInstances>[number];
 
+/** Order only the loaded page. Pagination still uses the original ledger order. */
+export const orderPage = <
+  Row extends { fields: { name: string; value: string }[] },
+>(
+  rows: Row[],
+  field: string,
+) => {
+  if (!field) return rows;
+  const order = new Intl.Collator(undefined, { numeric: true });
+  const read = (row: Row) =>
+    row.fields.find(({ name }) => name === field)?.value ?? "";
+  return [...rows].sort((a, b) => order.compare(read(a), read(b)));
+};
+
+/** Pick only single-valued references to an entity in this approved package. */
+export const referenceSymbol = (type: string, context: BusinessContext) => {
+  const inner =
+    type.startsWith("Option<") && type.endsWith(">") ? type.slice(7, -1) : type;
+  return context.roots.find(
+    (name) => inner === "Ref<" + context.ontologyId + "::" + name + ">",
+  );
+};
+
+/** A transfer requires the live source pin as well as a target document reference. */
+export interface DocumentTransfer {
+  capability_id: string;
+  version: string;
+  revision: string;
+  instance_id: string;
+  expected_revision: number;
+  definition: InstanceSchema["definition"];
+}
+
 /** Keep edits local until a complete command can be sent with a revision precondition. */
-export const instanceDraft = (schema: InstanceSchema, row?: InstanceRow) => ({
+export const instanceDraft = (
+  schema: InstanceSchema,
+  row?: InstanceRow,
+  transfer?: DocumentTransfer,
+) => ({
+  transfer,
   id: row?.id ?? "",
   revision: row?.revision ?? 0,
   fields:
@@ -262,6 +494,13 @@ const splitIds = (value: string) =>
 /** Remove claims whose source or asserted value changed in this revision. */
 export const instanceBody = (draft: InstanceDraft) => {
   const documents = ids(splitIds(draft.documents), documentId);
+  if (
+    draft.transfer &&
+    (draft.revision !== 0 ||
+      documents.length !== 1 ||
+      draft.transfer.definition.kind !== "entity")
+  )
+    reject();
   const unchanged = new Set<string>();
   const entries: [string, unknown][] = [];
   for (const field of draft.fields) {

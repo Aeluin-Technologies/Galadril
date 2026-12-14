@@ -405,6 +405,30 @@ impl PengoloService {
         Ok(())
     }
 
+    /// Recover the installed bytes for a single template. Never trust a
+    /// previous publication of the same stable ID after a package update.
+    ///
+    /// # Errors
+    /// Rejects a missing, invalid or foreign plugin revision.
+    pub(crate) async fn installed_document(
+        &self,
+        tenant: &str,
+        plugin: &str,
+        template_id: &str,
+    ) -> Result<galadril_document_compiler::domain::Template> {
+        self.agent
+            .document_templates()
+            .await?
+            .into_iter()
+            .find(|item| {
+                item.plugin_id == plugin &&
+                    plugin_template_id(tenant, plugin, &item.key) ==
+                        template_id
+            })
+            .context("Missing installed document")?
+            .installed(tenant)
+    }
+
     /// Publishes a compiler result for the chat generation named by the
     /// verified delegation.
     pub async fn save_compiled_artifact(
@@ -1131,6 +1155,7 @@ mod tests {
             bindings: Default::default(),
         };
         let mut policy = TemplatePolicy {
+            version: String::new(),
             id: "a".repeat(32),
             scope: Scope::Personal,
             owner: "alice".into(),

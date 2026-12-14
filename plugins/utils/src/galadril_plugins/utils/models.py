@@ -5,16 +5,16 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from galadril_plugins.utils.mail_draft import (
+from galadril_plugins.utils.outgoing.mail_draft import (
     Attachment as Attachment,
 )
-from galadril_plugins.utils.mail_draft import (
+from galadril_plugins.utils.outgoing.mail_draft import (
     DraftInput as DraftInput,
 )
-from galadril_plugins.utils.mail_draft import (
+from galadril_plugins.utils.outgoing.mail_draft import (
     ReplySource as ReplySource,
 )
-from galadril_plugins.utils.mail_draft import (
+from galadril_plugins.utils.outgoing.mail_draft import (
     validate_address as validate_address,
 )
 from pydantic import (
@@ -173,12 +173,20 @@ class MailMessage(Contract):
     thread_id: str = Field(default="", max_length=998)
     sender: str = Field(max_length=320)
     recipients: tuple[str, ...] = Field(max_length=100)
+    copy_count: int = Field(default=0, ge=0, le=100)
     subject: str = Field(max_length=998)
     date: str = Field(max_length=128)
     body: str = Field(max_length=1024 * 1024)
     references: str = Field(max_length=8192)
     reply_allowed: bool
     attachments: tuple[Attachment, ...] = Field(default=(), max_length=32)
+
+    @model_validator(mode="after")
+    def recipient_partition(self) -> MailMessage:
+        """The trailing copy recipients must belong to this visible envelope."""
+        if self.copy_count > len(self.recipients):
+            raise ValueError("Invalid copy count")
+        return self
 
 
 class MailIngestionSource(Contract):

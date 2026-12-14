@@ -15,10 +15,36 @@ filegroup(
 py_library(
     name = "law",
     srcs = glob(["law/src/**/*.py"]),
-    data = glob(["law/src/**/*.json", "law/src/**/*.gol", "law/src/**/*.md", "law/src/**/*.tex", "law/src/**/*.cls", "law/src/**/*.yaml", "law/src/**/*.png"]),
+    data = glob(["law/src/**/*.json", "law/src/**/*.gol"]),
     imports = ["law/src"],
     visibility = ["//visibility:public"],
+    deps = ["//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+pkg_tar(
+    name = "law_layer",
+    srcs = glob(["law/src/**/*.py", "law/src/**/*.json", "law/src/**/*.gol"]),
+    package_dir = "/site-packages",
+    strip_prefix = "law/src",
+)
+
+py_library(
+    name = "contentieux_judiciaire",
+    srcs = glob(["contentieux_judiciaire/src/**/*.py"]),
+    data = glob(["contentieux_judiciaire/src/**/*.json", "contentieux_judiciaire/src/**/*.gol", "contentieux_judiciaire/src/**/*.md"]),
+    imports = ["contentieux_judiciaire/src"],
+    visibility = ["//visibility:public"],
+    deps = [":law", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_library(
+    name = "recours_contentieux_administratif",
+    srcs = glob(["recours_contentieux_administratif/src/**/*.py"]),
+    data = glob(["recours_contentieux_administratif/src/**/*.json", "recours_contentieux_administratif/src/**/*.gol", "recours_contentieux_administratif/src/**/*.avsc", "recours_contentieux_administratif/src/**/*.md", "recours_contentieux_administratif/src/**/*.tex", "recours_contentieux_administratif/src/**/*.cls", "recours_contentieux_administratif/src/**/*.yaml"]),
+    imports = ["recours_contentieux_administratif/src"],
+    visibility = ["//visibility:public"],
     deps = [
+        ":law",
         "//platform/mcp:galadril_mcp_core",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
@@ -33,23 +59,23 @@ py_library(
 
 # Compose a provider deployment on the unchanged core image.
 pkg_tar(
-    name = "law_layer",
-    srcs = glob(["law/src/**/*.py", "law/src/**/*.json", "law/src/**/*.gol", "law/src/**/*.md", "law/src/**/*.tex", "law/src/**/*.cls", "law/src/**/*.yaml", "law/src/**/*.png"]),
+    name = "recours_contentieux_administratif_layer",
+    srcs = glob(["recours_contentieux_administratif/src/**/*.py", "recours_contentieux_administratif/src/**/*.json", "recours_contentieux_administratif/src/**/*.gol", "recours_contentieux_administratif/src/**/*.avsc", "recours_contentieux_administratif/src/**/*.md", "recours_contentieux_administratif/src/**/*.tex", "recours_contentieux_administratif/src/**/*.cls", "recours_contentieux_administratif/src/**/*.yaml"]),
     package_dir = "/site-packages",
-    strip_prefix = "law/src",
+    strip_prefix = "recours_contentieux_administratif/src",
 )
 
 oci_image(
-    name = "law_mcp_linux",
+    name = "recours_contentieux_administratif_mcp_linux",
     visibility = ["//tests/architecture:__pkg__"],
     base = "//services/mcp:service_linux",
     env = {"PYTHONPATH": "/site-packages"},
-    tars = [":law_layer"],
+    tars = [":law_layer", ":recours_contentieux_administratif_layer"],
 )
-platform_transition_filegroup(name = "law_mcp_amd64", srcs = [":law_mcp_linux"], target_platform = "//:linux_amd64")
-platform_transition_filegroup(name = "law_mcp_arm64", srcs = [":law_mcp_linux"], target_platform = "//:linux_arm64")
-oci_image_index(name = "law_mcp_images", images = [":law_mcp_amd64", ":law_mcp_arm64"])
-oci_push(name = "push_law_mcp", image = ":law_mcp_images", remote_tags = "//:stamped_tags", repository = "ghcr.io/aeluin-technologies/galadril-plugin-law-mcp", visibility = ["//visibility:public"])
+platform_transition_filegroup(name = "recours_contentieux_administratif_mcp_amd64", srcs = [":recours_contentieux_administratif_mcp_linux"], target_platform = "//:linux_amd64")
+platform_transition_filegroup(name = "recours_contentieux_administratif_mcp_arm64", srcs = [":recours_contentieux_administratif_mcp_linux"], target_platform = "//:linux_arm64")
+oci_image_index(name = "recours_contentieux_administratif_mcp_images", images = [":recours_contentieux_administratif_mcp_amd64", ":recours_contentieux_administratif_mcp_arm64"])
+oci_push(name = "push_recours_contentieux_administratif_mcp", image = ":recours_contentieux_administratif_mcp_images", remote_tags = "//:stamped_tags", repository = "ghcr.io/aeluin-technologies/galadril-plugin-recours-contentieux-administratif-mcp", visibility = ["//visibility:public"])
 
 py_library(
     name = "utils",
@@ -66,6 +92,8 @@ py_library(
         "@pip//markdown_it_py",
         "@pip//dnspython",
         "//platform/plugin_runtime:ingestion",
+        "//platform/plugin_runtime:instances",
+        "//platform/plugin_runtime:credentials",
         "@pip//cryptography",
         "@pip//fastapi",
         "@pip//uvicorn",
@@ -78,13 +106,13 @@ py_library(
     name = "galadril_plugins",
     testonly = True,
     visibility = ["//visibility:public"],
-    deps = [":law", ":utils", "//platform/plugin_runtime", "//platform/plugin_runtime:telemetry"],
+    deps = [":law", ":recours_contentieux_administratif", ":contentieux_judiciaire", ":utils", "//platform/plugin_runtime", "//platform/plugin_runtime:telemetry"],
 )
 
 py_library(
     name = "proposal_worker_lib",
     srcs = ["proposal_worker.py"],
-    visibility = ["//plugins/tests:__pkg__", "//tests/e2e/fixtures/prism:__pkg__"],
+    visibility = ["//plugins/tests:__pkg__", "//tests/e2e/fixtures/prism:__pkg__", "//tests/e2e:__pkg__"],
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/plugin_runtime",
@@ -107,12 +135,17 @@ py_library(
     name = "proposal_image_lib",
     srcs = [
         "law/src/galadril_plugins/law/__init__.py",
-        "law/src/galadril_plugins/law/dossier.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/__init__.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/litigation/__init__.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/litigation/dossier.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/litigation/evidence.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/pipelines/__init__.py",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/pipelines/evidence.py",
     ],
-    data = ["law/src/galadril_plugins/law/plugin.json"],
-    imports = ["law/src"],
+    data = ["law/src/galadril_plugins/law/plugin.json", "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/plugin.json"],
+    imports = ["law/src", "recours_contentieux_administratif/src"],
     precompile = "disabled",
-    deps = ["//platform/plugin_runtime", "@pip//pydantic"],
+    deps = ["//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
 )
 
 py_binary(
@@ -136,8 +169,93 @@ oci_image(
     env = {"PYTHONPATH": "/site-packages", "PYTHONDONTWRITEBYTECODE": "1"},
     tars = [":proposal_layers"],
     user = "65532:65532",
-    visibility = ["//plugins/tests:__pkg__"],
+    visibility = ["//plugins/tests:__pkg__", "//tests/architecture:__pkg__"],
 )
+
+py_library(
+    name = "law_proposal_image_lib",
+    srcs = [
+        "law/src/galadril_plugins/law/__init__.py",
+        "law/src/galadril_plugins/law/pipelines/__init__.py",
+        "law/src/galadril_plugins/law/pipelines/cases.py",
+    ],
+    data = ["law/src/galadril_plugins/law/plugin.json"],
+    imports = ["law/src"],
+    precompile = "disabled",
+    deps = ["//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_binary(
+    name = "law_proposal_container_worker",
+    srcs = ["proposal_worker.py"],
+    main = "proposal_worker.py",
+    deps = [
+        ":law_proposal_image_lib",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "@pip//pydantic",
+    ],
+)
+
+py_image_layer(name = "law_proposal_layers", binary = ":law_proposal_container_worker")
+
+oci_image(
+    name = "law_proposal_linux",
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages", "PYTHONDONTWRITEBYTECODE": "1"},
+    tars = [":law_proposal_layers"],
+    user = "65532:65532",
+    visibility = ["//plugins/tests:__pkg__", "//tests/architecture:__pkg__"],
+)
+
+py_library(
+    name = "utils_proposal_image_lib",
+    srcs = [
+        "utils/src/galadril_plugins/utils/__init__.py",
+        "utils/src/galadril_plugins/utils/pipelines/__init__.py",
+        "utils/src/galadril_plugins/utils/pipelines/proposals.py",
+    ],
+    data = ["utils/src/galadril_plugins/utils/plugin.json"],
+    imports = ["utils/src"],
+    precompile = "disabled",
+    deps = ["//platform/plugin_runtime", "//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+py_binary(
+    name = "utils_proposal_container_worker",
+    srcs = ["proposal_worker.py"],
+    main = "proposal_worker.py",
+    deps = [
+        ":utils_proposal_image_lib",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        "@pip//pydantic",
+    ],
+)
+
+py_image_layer(name = "utils_proposal_layers", binary = ":utils_proposal_container_worker")
+
+oci_image(
+    name = "utils_proposal_linux",
+    base = "@bristroless_python",
+    entrypoint = ["/app"],
+    env = {"PYTHONPATH": "/site-packages", "PYTHONDONTWRITEBYTECODE": "1"},
+    tars = [":utils_proposal_layers"],
+    user = "65532:65532",
+    visibility = ["//plugins/tests:__pkg__", "//tests/architecture:__pkg__"],
+)
+
+[
+    oci_push(
+        name = "push_" + plugin + "_proposal",
+        image = image,
+        remote_tags = "//:stamped_tags",
+        repository = "ghcr.io/aeluin-technologies/galadril-plugin-" + plugin + "-proposal",
+        visibility = ["//visibility:public"],
+    )
+    for plugin, image in [("law", ":law_proposal_linux"), ("recours-contentieux-administratif", ":proposal_linux"), ("utils", ":utils_proposal_linux")]
+]
 
 oci_load(
     name = "load_proposal_linux",
@@ -153,6 +271,24 @@ py_binary(
     main = "utils/src/galadril_plugins/utils/provision.py",
     visibility = ["//visibility:public"],
     deps = [":utils"],
+)
+
+native_py_binary(
+    name = "law_approval",
+    srcs = ["law/deploy/approval.py"],
+    data = glob(["law/src/**/*.gol"]) + ["law/src/galadril_plugins/law/plugin.json", "law/src/galadril_plugins/law/marketplace.json"],
+    main = "law/deploy/approval.py",
+    visibility = ["//visibility:public"],
+    deps = ["//platform/plugin_sdk", "@pip//pydantic"],
+)
+
+native_py_binary(
+    name = "administrative_approval",
+    srcs = ["recours_contentieux_administratif/deploy/approval.py"],
+    data = glob(["recours_contentieux_administratif/src/**/*.gol"]) + ["recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/plugin.json", "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/marketplace.json"],
+    main = "recours_contentieux_administratif/deploy/approval.py",
+    visibility = ["//visibility:public"],
+    deps = ["//platform/plugin_sdk", "@pip//pydantic"],
 )
 
 native_py_binary(
@@ -177,7 +313,7 @@ py_binary(
     srcs = ["//platform/plugin_runtime:src/galadril_plugin_runtime/deployment.py"],
     main = "//platform/plugin_runtime:src/galadril_plugin_runtime/deployment.py",
     visibility = ["//visibility:public"],
-    deps = [":law", ":utils", "//platform/plugin_runtime"],
+    deps = [":law", ":recours_contentieux_administratif", ":contentieux_judiciaire", ":utils", "//platform/plugin_runtime"],
 )
 
 py_image_layer(name = "service_layers", binary = ":service")
@@ -196,22 +332,24 @@ oci_push(name = "push_utils", image = ":images", remote_tags = "//:stamped_tags"
 
 filegroup(
     name = "ontology_packages",
-    srcs = glob(["utils/src/**/*.gol", "law/src/**/*.gol"]),
+    srcs = glob(["utils/src/**/*.gol", "law/src/**/*.gol", "recours_contentieux_administratif/src/**/*.gol", "contentieux_judiciaire/src/**/*.gol"]),
     visibility = ["//visibility:public"],
 )
 
 filegroup(
     name = "law_latex_sources",
     srcs = glob([
-        "law/src/galadril_plugins/law/latex/*.cls",
-        "law/src/galadril_plugins/law/latex/*.tex",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/*.cls",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/*.tex",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/dossier/*.tex",
+        "recours_contentieux_administratif/src/galadril_plugins/recours_contentieux_administratif/latex/pleadings/*.tex",
     ]),
     visibility = ["//plugins/tests:__pkg__"],
 )
 
 filegroup(
     name = "mail_ontology_source",
-    srcs = ["utils/src/galadril_plugins/utils/mail.gol"],
+    srcs = ["utils/src/galadril_plugins/utils/ontologies/mail.gol"],
     visibility = ["//services/gateway:__pkg__", "//tests/e2e:__pkg__"],
 )
 

@@ -305,6 +305,28 @@ class EngineeringGateTest(unittest.TestCase):
             )
         )
 
+    def test_host_must_not_import_an_installed_distribution(self) -> None:
+        """A new specialization is protected without editing an allowlist."""
+        for path in (
+            "machine-learning/scribe/python/galadril_scribe/workflow.py",
+            "services/example/src/catalog.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    [
+                        issue.rule
+                        for issue in architecture_violations(
+                            path, "from galadril_plugins.example import tool"
+                        )
+                    ],
+                    ["dependency-direction"],
+                )
+                self.assertFalse(
+                    architecture_violations(
+                        path, "from galadril_plugin_sdk import PluginManifest"
+                    )
+                )
+
     def test_domain_importing_adapter_is_rejected(self) -> None:
         path = "platform/example/src/example/domain/entity.py"
         self.assertEqual(

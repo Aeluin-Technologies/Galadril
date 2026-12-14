@@ -16,13 +16,13 @@ from galadril_pipeline.events import PipelineCommand
 from galadril_pipeline.telemetry_contract import VisionResourceClass
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_sdk import PluginScope
-from galadril_plugins.utils.pipeline import (
+from galadril_plugins.utils.pipelines.actions import (
     compose_email_reply,
     decide_email_reply,
     email_context,
-    email_participants,
     email_reply,
 )
+from galadril_plugins.utils.pipelines.participants import email_participants
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from plugins.tests.json_assertions import json_at
@@ -231,7 +231,7 @@ class EmailReplyTransport(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 patch(
-                    "galadril_plugins.utils.pipeline.httpx.AsyncClient",
+                    "galadril_plugins.utils.pipelines.actions.httpx.AsyncClient",
                     new=local_client,
                 ),
             ):
@@ -373,7 +373,9 @@ class EmailPipeline(unittest.TestCase):
     def test_proposed_mail_observations_preserve_domain_facts_before_identity_assignment(
         self,
     ) -> None:
-        from galadril_plugins.utils.observations import propose_mail_observation
+        from galadril_plugins.utils.pipelines.observations import (
+            propose_mail_observation,
+        )
 
         raw: dict[str, JsonValue] = {
             "metadata": {
@@ -456,7 +458,7 @@ class EmailPipeline(unittest.TestCase):
                 for item in registry.catalog.capabilities
             )
         )
-        from galadril_plugins.utils.observations import EmailMetadata
+        from galadril_plugins.utils.pipelines.observations import EmailMetadata
 
         with self.assertRaises(ValidationError):
             EmailMetadata(
@@ -505,6 +507,11 @@ class AuthoredLayout(unittest.TestCase):
                 {"name": "Mail", "sources": [source], "pipeline": []}
             )
         source["capability_version"] = "1.0.0"
+        with self.assertRaisesRegex(ValueError, "version"):
+            registry.validate_pipeline(
+                {"name": "Mail", "sources": [source], "pipeline": []}
+            )
+        source["capability_version"] = "1.1.0"
         registry.validate_pipeline(
             {"name": "Mail", "sources": [source], "pipeline": []}
         )
@@ -542,7 +549,7 @@ class AuthoredLayout(unittest.TestCase):
                         "parser": "json",
                         "source_kind": "email",
                         "capability_id": "utils.input.email",
-                        "capability_version": "1.0.0",
+                        "capability_version": "1.1.0",
                     }
                 ],
                 "pipeline": [],

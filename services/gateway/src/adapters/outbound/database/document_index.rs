@@ -616,6 +616,10 @@ impl DocumentIndex for PgDocumentIndex {
         );
         let mut tx = self.database.tenant(scope.tenant).await?;
         let (bm25,diskann): (bool,bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='pg_textsearch'), EXISTS(SELECT 1 FROM pg_extension WHERE extname='vectorscale')").fetch_one(&mut *tx).await?;
+        // Corpus-wide term statistics and approximate neighbor selection
+        // can depend on unrelated files even with a filtered result set.
+        let bm25 = bm25 && !parameters.isolated;
+        let diskann = diskann && !parameters.isolated;
         let mut hits = Vec::<SearchHit>::new();
         let mut lexical = Vec::new();
         let mut dense = Vec::new();

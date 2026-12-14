@@ -25,6 +25,26 @@
           ]
         }], "default": null},
         {"name": "condition_fields_v1", "type": {"type": "map", "values": {"type": "array", "items": "string"}}, "default": {}},
+        {"name": "message_projection_v1", "type": ["null", {
+          "type": "record", "name": "MessageProjection", "fields": [
+            {"name": "occurrence_id", "type": "string"},
+            {"name": "message_id", "type": "string"},
+            {"name": "subject", "type": "string"},
+            {"name": "source_date", "type": "string"}
+          ]
+        }], "default": null},
+        {"name": "attachment_projection_v1", "type": ["null", {
+          "type": "record", "name": "AttachmentProjection", "fields": [
+            {"name": "occurrence_id", "type": "string"},
+            {"name": "items", "type": {"type": "array", "items": {
+              "type": "record", "name": "AttachmentDescriptor", "fields": [
+                {"name": "name", "type": "string"},
+                {"name": "mime", "type": "string"},
+                {"name": "sha256", "type": "string"}
+              ]
+            }}}
+          ]
+        }], "default": null},
         {"name": "historical", "type": "boolean", "default": false},
         {"name": "reference", "type": "string", "default": ""},
         {"name": "message_reference", "type": "string", "default": ""},

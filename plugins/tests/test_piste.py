@@ -9,13 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
-from galadril_plugins.law.piste_api import (
+from galadril_plugins.recours_contentieux_administratif.research.piste_api import (
     PisteClient,
     PisteCredentials,
     PisteUnavailable,
     read_private_credential,
 )
-from galadril_plugins.law.piste_references import (
+from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
     Citation,
     verify_reference,
 )
@@ -160,6 +160,16 @@ class PisteTest(unittest.IsolatedAsyncioTestCase):
                 "JORFTEXT000048167276",
             ):
                 await client.decision("legifrance", identifier)
+            historical = await client.search(
+                "legifrance",
+                "contrat",
+                fund="CODE_DATE",
+                at_date=date(2023, 1, 1),
+            )
+            self.assertEqual(historical["requested_as_of"], "2023-01-01")
+            self.assertEqual(historical["fund"], "CODE_DATE")
+            self.assertFalse(historical["citation_verified"])
+            self.assertEqual(fields.pop()[0], "search")
         self.assertEqual(
             fields,
             [

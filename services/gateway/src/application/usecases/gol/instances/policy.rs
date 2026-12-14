@@ -17,6 +17,7 @@ pub(crate) enum InstanceOperation {
     Read,
     Write,
     Model,
+    DocumentImport,
     MigrateFrom,
 }
 
@@ -51,27 +52,42 @@ fn require_decision(decision: Decision) -> Result<()> {
 }
 
 /// A distinct bridge namespace from ingestion IDs and schema resources.
-/// The owner and immutable activation are authenticated before binding.
+/// The namespace and durable installation are authenticated before binding.
 pub(in crate::application::usecases::gol) fn resource(
     record: &Record,
     target: &SymbolRef,
 ) -> Result<Instance> {
-    ensure!(
-        !record.actor_id.is_empty() &&
-            !record.tenant_id.is_empty() &&
-            instance::valid_instance_id(&record.installation_id) &&
-            instance::valid_instance_id(&record.workspace_id) &&
-            instance::valid_instance_id(&record.instance_id),
-        "Invalid instance namespace"
-    );
-    let identity = serde_json::to_vec(&[
+    instance_resource(
+        &record.tenant_id,
         &record.actor_id,
         &record.installation_id,
         &record.workspace_id,
         &record.instance_id,
-    ])?;
+        target,
+    )
+}
+
+/// Reservations and persisted records must use identical bridge keys.
+pub(super) fn instance_resource(
+    tenant: &str,
+    namespace: &str,
+    installation: &str,
+    workspace: &str,
+    id: &str,
+    target: &SymbolRef,
+) -> Result<Instance> {
+    ensure!(
+        !namespace.is_empty() &&
+            !tenant.is_empty() &&
+            instance::valid_instance_id(installation) &&
+            instance::valid_instance_id(workspace) &&
+            instance::valid_instance_id(id),
+        "Invalid instance namespace"
+    );
+    let identity =
+        serde_json::to_vec(&[namespace, installation, workspace, id])?;
     Ok(Instance {
-        tenant: record.tenant_id.clone().into(),
+        tenant: tenant.into(),
         owner: target.clone(),
         id: format!("instance:{:x}", Sha256::digest(identity)).into(),
     })
@@ -81,6 +97,7 @@ pub(super) struct Data<'a> {
     pub(super) admission: &'a Admission<'a>,
     pub(super) object: Instance,
     pub(super) revision: &'a str,
+    pub(super) operation: InstanceOperation,
 }
 
 impl Data<'_> {
@@ -92,6 +109,11 @@ impl Data<'_> {
         let (destination, purpose) = match operation {
             Operation::Read => ("browser", "ontology_exploration"),
             Operation::Write => ("registry", "persistence"),
+            Operation::Transfer
+                if self.operation == InstanceOperation::DocumentImport =>
+            {
+                ("registry", "persistence")
+            },
             Operation::Transfer => ("llm", "extraction"),
             _ => anyhow::bail!("Invalid instance destination"),
         };
@@ -146,7 +168,7 @@ impl Data<'_> {
             InstanceOperation::Write | InstanceOperation::MigrateFrom => {
                 &[Operation::Read, Operation::Write]
             },
-            InstanceOperation::Model => {
+            InstanceOperation::Model | InstanceOperation::DocumentImport => {
                 &[Operation::Read, Operation::Transfer]
             },
         };

@@ -18,13 +18,16 @@ members = [
     "amarth",
     "eru",
     "galadril",
+    "galadril-chatgpt",
     "galadril-document-memory",
     "galadril-inference",
     "galadril-mcp-core",
     "galadril-mcp-service",
     "galadril-ontology",
     "galadril-pipeline",
+    "galadril-plugin-contentieux-judiciaire",
     "galadril-plugin-law",
+    "galadril-plugin-recours-contentieux-administratif",
     "galadril-plugin-runtime",
     "galadril-plugin-sdk",
     "galadril-plugin-utils",
@@ -1661,6 +1664,21 @@ engineering = [
 ]
 
 [[package]]
+name = "galadril-chatgpt"
+version = "0.3.0"
+source = { editable = "integrations/chatgpt" }
+dependencies = [
+    { name = "galadril-mcp-core" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-mcp-core", editable = "platform/mcp" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+]
+
+[[package]]
 name = "galadril-document-memory"
 version = "0.1.0"
 source = { editable = "third_party/hipporag" }
@@ -1907,12 +1925,45 @@ requires-dist = [
 ]
 
 [[package]]
+name = "galadril-plugin-contentieux-judiciaire"
+version = "0.4.0"
+source = { editable = "plugins/contentieux_judiciaire" }
+dependencies = [
+    { name = "galadril-plugin-law" },
+    { name = "galadril-plugin-sdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-plugin-law", editable = "plugins/law" },
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+]
+
+[[package]]
 name = "galadril-plugin-law"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "plugins/law" }
+dependencies = [
+    { name = "galadril-plugin-sdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
+    { name = "pydantic", specifier = ">=2.13.4" },
+]
+
+[[package]]
+name = "galadril-plugin-recours-contentieux-administratif"
+version = "0.4.0"
+source = { editable = "plugins/recours_contentieux_administratif" }
 dependencies = [
     { name = "galadril-mcp-core" },
     { name = "galadril-pipeline" },
+    { name = "galadril-plugin-law" },
     { name = "galadril-plugin-sdk" },
     { name = "httpx" },
     { name = "mcp" },
@@ -1922,9 +1973,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-client = [
-    { name = "galadril-mcp-service" },
-]
 scribe = [
     { name = "galadril-scribe" },
 ]
@@ -1932,8 +1980,8 @@ scribe = [
 [package.metadata]
 requires-dist = [
     { name = "galadril-mcp-core", editable = "platform/mcp" },
-    { name = "galadril-mcp-service", marker = "extra == 'client'", editable = "services/mcp" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "galadril-plugin-law", editable = "plugins/law" },
     { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "galadril-scribe", marker = "extra == 'scribe'", editable = "machine-learning/scribe" },
     { name = "httpx", specifier = ">=0.28.1" },
@@ -1942,13 +1990,14 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "pydantic-ai-slim", specifier = "==2.62.0" },
 ]
-provides-extras = ["scribe", "client"]
+provides-extras = ["scribe"]
 
 [[package]]
 name = "galadril-plugin-runtime"
 version = "0.1.0"
 source = { editable = "platform/plugin_runtime" }
 dependencies = [
+    { name = "cryptography" },
     { name = "galadril-pipeline" },
     { name = "galadril-plugin-sdk" },
     { name = "httpx" },
@@ -1961,6 +2010,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=46.0.7" },
     { name = "galadril-pipeline", editable = "platform/pipeline" },
     { name = "galadril-plugin-sdk", editable = "platform/plugin_sdk" },
     { name = "httpx", specifier = ">=0.28.1" },
@@ -1990,7 +2040,7 @@ requires-dist = [
 
 [[package]]
 name = "galadril-plugin-utils"
-version = "1.0.0"
+version = "1.1.0"
 source = { editable = "plugins/utils" }
 dependencies = [
     { name = "cryptography" },

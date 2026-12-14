@@ -1,8 +1,16 @@
 import {
   instanceContext,
+  orderPage,
+  projectWorkspace,
+  pluginQuestion,
+  fieldConsent,
+  parseVaultReceipt,
+  rankedContext,
+  linkedPassages,
   parseInstanceSchema,
   parseInstances,
   instanceDraft,
+  referenceSymbol,
   instanceBody,
   instanceValue,
 } from "../app/utils/plugin-instances.ts";
@@ -490,13 +498,72 @@ test("only bounded, inert and unambiguous business contexts become Studio inputs
     relations: ["Assigned"],
     documents: true,
     maxNodes: 12,
+    vault: [
+      {
+        slot: "token",
+        kind: "credential",
+        purposes: ["create", "service_use"],
+        retentionDays: 7,
+      },
+    ],
   });
+  const source = {
+    capability_id: "source.input.data",
+    version: "1.0",
+    symbol: "Item",
+    target: "Station",
+  };
+  assert.equal(catalog({ document_imports: [source] }).length, 1);
+  const pinned = { ...source, source_digest_field: "sha256" };
+  assert.equal(
+    catalog({ document_imports: [pinned] })[0]?.frontend.businessContext
+      ?.documentImports?.[0]?.sourceDigestField,
+    "sha256",
+  );
+  for (const document_imports of [
+    [source, pinned],
+    [{ ...source, source_digest_field: "field.path" }],
+    [{ ...source, source_digest_field: "" }],
+    [{ ...source, source_digest_field: 42 }],
+  ])
+    assert.deepEqual(catalog({ document_imports }), []);
+  assert.deepEqual(
+    catalog({ model_fields: { Station: ["serial"] } })[0]?.frontend
+      .businessContext?.modelFields,
+    { Station: ["serial"] },
+  );
+  for (const model_fields of [
+    { Unlisted: ["title"] },
+    { Station: [] },
+    { Station: ["serial", "serial"] },
+    { Station: ["api_key"] },
+    { Station: ["ownerId"] },
+    { Station: ["credentialReference"] },
+    { Station: ["document_id"] },
+    { Station: Array.from({ length: 17 }, (_, index) => "field" + index) },
+  ])
+    assert.deepEqual(catalog({ model_fields }), []);
+  assert.deepEqual(
+    catalog({ documents: false, document_imports: [source] }),
+    [],
+  );
+  assert.deepEqual(catalog({ document_imports: [source, source] }), []);
   for (const invalid of [
     { version: 2 },
     { roots: [] },
     { roots: ["Station", "Station"] },
     { relations: ["Station"] },
     { max_nodes: 65 },
+    {
+      document_imports: [
+        {
+          capability_id: "source",
+          version: "1",
+          symbol: "Item",
+          target: "Unlisted",
+        },
+      ],
+    },
     { max_nodes: 1.5 },
     { script: "execute" },
     { vault: [{ ...context.vault[0], value: "not metadata" }] },
@@ -534,7 +601,7 @@ const schemaResponse = {
 };
 const pin = {
   workspaceId: crypto.randomUUID(),
-  revision: neutral.revision,
+  installationId: neutral.revision,
   tenant: "a",
   subject: "user",
   symbol: definition.symbol,
@@ -543,7 +610,7 @@ const documentId = "e".repeat(32);
 const existing = {
   tenant_id: pin.tenant,
   actor_id: pin.subject,
-  installation_id: pin.revision,
+  installation_id: pin.installationId,
   workspace_id: pin.workspaceId,
   instance_id: crypto.randomUUID(),
   revision: 3,
@@ -573,6 +640,28 @@ test("editing preserves decimal precision, role identity and unchanged evidence 
   assert.ok(row);
   const draft = instanceDraft(schema, row);
   assert.deepEqual(instanceBody(draft), existing.body);
+  assert.equal(
+    referenceSymbol("Option<Ref<fixture.lab::Station>>", approved),
+    "Station",
+  );
+  assert.equal(
+    referenceSymbol("Ref<foreign.lab::Station>", approved),
+    undefined,
+  );
+  assert.equal(
+    referenceSymbol("Ref<fixture.lab::Assigned>", approved),
+    undefined,
+  );
+  draft.transfer = {
+    capability_id: neutral.capabilityId,
+    version: neutral.version,
+    revision: neutral.revision,
+    definition: schema.definition,
+    instance_id: existing.instance_id,
+    expected_revision: 3,
+  };
+  assert.throws(() => instanceBody(draft));
+  draft.transfer = undefined;
   const serial = draft.fields.find((field) => field.name === "serial");
   assert.ok(serial);
   serial.value = "42";
@@ -642,6 +731,85 @@ test("linked document labels come from a fresh bounded context containing the ex
     ["Station", "Assigned"],
   );
   assert.deepEqual(linked[1]?.documents, [documentId]);
+  const first = linked[0];
+  assert.ok(first);
+  const scopeFields = { ...approved, modelFields: { Station: ["serial"] } };
+  const consent = fieldConsent(first, scopeFields, ["serial"], true);
+  assert.deepEqual(consent, {
+    consent: true,
+    selectedFields: ["serial"],
+    expectedRevision: first.revision,
+    expectedDigest: first.sha256,
+  });
+  assert.equal(
+    JSON.stringify(consent).includes(existing.body.fields.serial),
+    false,
+  );
+  for (const serial of [
+    root.instance_id,
+    "See " + root.instance_id.replaceAll("-", ""),
+  ]) {
+    const changed = { ...root, body: { ...root.body, fields: { serial } } };
+    const [item] = instanceContext(
+      { version: 1, instances: [changed] },
+      approved,
+      scope,
+      root.instance_id,
+    );
+    assert.ok(item);
+    assert.throws(() => fieldConsent(item, scopeFields, ["serial"], true));
+  }
+  assert.throws(() => fieldConsent(first, scopeFields, ["serial"], false));
+  assert.throws(() => fieldConsent(first, scopeFields, ["enabled"], true));
+  assert.throws(() => fieldConsent(first, scopeFields, ["station"], true));
+  assert.throws(() =>
+    fieldConsent(first, scopeFields, ["serial", "serial"], true),
+  );
+  assert.equal(
+    linked[1]?.values.find((field) => field.name === "serial")?.value,
+    existing.body.fields.serial,
+  );
+  const hit = {
+    source: "gol_association",
+    instance_id: existing.instance_id,
+    revision: existing.revision,
+    rank: 1,
+  };
+  assert.deepEqual(rankedContext([hit], linked), [linked[1]]);
+  const passage = {
+    file: { id: documentId },
+    sourceId: documentId,
+    sourceChecksum: "checksum",
+    unitId: "section",
+    page: 1,
+    start: 1,
+    end: 3,
+    text: "ab",
+    eskgRefs: [],
+  };
+  const page = {
+    hits: [passage],
+    engine: "hipporag2",
+    embeddingProfile: "profile",
+    warnings: [],
+  };
+  assert.equal(linkedPassages(page, linked).hits[0]?.text, "ab");
+  const foreign = "f".repeat(32);
+  for (const change of [
+    { file: { id: foreign }, sourceId: foreign },
+    { sourceId: foreign },
+    { end: 0 },
+  ])
+    assert.throws(() =>
+      linkedPassages({ ...page, hits: [{ ...passage, ...change }] }, linked),
+    );
+  for (const change of [
+    { instance_id: crypto.randomUUID() },
+    { revision: 1 },
+    { source: "other" },
+    { rank: 2 },
+  ])
+    assert.throws(() => rankedContext([{ ...hit, ...change }], linked));
   assert.throws(() =>
     instanceContext(projection, approved, scope, crypto.randomUUID()),
   );
@@ -712,4 +880,121 @@ test("untouched empty strings and omitted optional values retain distinct repres
   assert.ok(row);
   const draft = instanceDraft(schema, row);
   assert.deepEqual(instanceBody(draft), body);
+});
+
+test("users can order the current page by ISO date without changing the cursor", () => {
+  const values = ["2026-03-04", "2026-01-21", "2026-01-09"];
+  const rows = values.map((value) => ({ fields: [{ name: "when", value }] }));
+  const result = orderPage(rows, "when");
+  assert.deepEqual(result, [rows[2], rows[1], rows[0]]);
+  assert.equal(rows[0]?.fields[0]?.value, values[0]);
+  assert.deepEqual(orderPage(rows, ""), rows);
+});
+
+test("a one-shot generation never takes arbitrary context or fields from the caller", () => {
+  const [release] = parseExtensionUi([neutral]);
+  assert.ok(release);
+  const selection = {
+    ...release,
+    workspaceId: pin.workspaceId,
+    instanceId: existing.instance_id,
+    chatId: "not accepted",
+  };
+  const request = pluginQuestion(selection, "my-model", "Compare records");
+  assert.deepEqual(request, {
+    idempotencyKey: request.idempotencyKey,
+    modelAlias: "my-model",
+    prompt: "Compare records",
+    temporary: true,
+    pluginContext: {
+      capabilityId: neutral.capabilityId,
+      version: neutral.version,
+      revision: neutral.revision,
+      workspaceId: pin.workspaceId,
+      instanceId: existing.instance_id,
+    },
+  });
+  assert.equal(Object.hasOwn(request.pluginContext, "includeFacts"), false);
+});
+test("the vault form accepts only a matching, advancing handle without a value", () => {
+  const handle = { reference: crypto.randomUUID(), revision: 1 };
+  assert.deepEqual(parseVaultReceipt(handle), handle);
+  assert.deepEqual(parseVaultReceipt({ ...handle, revision: 2 }, handle), {
+    ...handle,
+    revision: 2,
+  });
+  for (const change of [
+    { value: "secret" },
+    { revision: 2.5 },
+    { reference: "bad" },
+  ])
+    assert.throws(() => parseVaultReceipt({ ...handle, ...change }));
+  assert.throws(() => parseVaultReceipt(handle, handle));
+  assert.throws(() =>
+    parseVaultReceipt(
+      { ...handle, reference: crypto.randomUUID(), revision: 2 },
+      handle,
+    ),
+  );
+});
+test("project selectors can only originate from a canonical compact project identifier", () => {
+  const id = crypto.randomUUID();
+  assert.equal(projectWorkspace(id.replaceAll("-", "")), "project:" + id);
+  for (const invalid of ["0".repeat(32), id, "project:" + id, "x".repeat(32)])
+    assert.throws(() => projectWorkspace(invalid));
+});
+test("the activation is a live request pin independent of the installation and project", () => {
+  const installationId = crypto.randomUUID();
+  const release = {
+    ...neutral,
+    installationId,
+    installationVersion: "1.0.0",
+    frontend: { ...neutral.frontend, business_context: context },
+  };
+  assert.deepEqual(
+    parseExtensionUi([{ ...release, installationId: undefined }]),
+    [],
+  );
+  assert.deepEqual(
+    parseExtensionUi([{ ...release, installationVersion: "!" }]),
+    [],
+  );
+  const [active] = parseExtensionUi([release]);
+  assert.equal(active?.installationId, installationId);
+  const approved = active?.frontend.businessContext;
+  assert.ok(approved);
+  const schema = parseInstanceSchema(schemaResponse, approved, "Assigned");
+  const shared = {
+    ...pin,
+    installationId,
+    workspaceId: "project:" + pin.workspaceId,
+  };
+  const entry = {
+    ...existing,
+    installation_id: installationId,
+    actor_id: shared.workspaceId,
+  };
+  assert.equal(
+    parseInstances([entry], approved, shared, schema)[0]?.revision,
+    3,
+  );
+  assert.throws(() =>
+    parseInstances(
+      [{ ...entry, installation_id: pin.installationId }],
+      approved,
+      shared,
+      schema,
+    ),
+  );
+  assert.throws(() =>
+    parseInstances(
+      [{ ...entry, actor_id: pin.subject }],
+      approved,
+      shared,
+      schema,
+    ),
+  );
+  assert.throws(() =>
+    parseInstances([entry], approved, { ...pin, installationId }, schema),
+  );
 });

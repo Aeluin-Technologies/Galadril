@@ -330,6 +330,7 @@ choice!(DocumentSearchMode, Hybrid => "hybrid", Lexical => "lexical", Semantic =
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSearchInput {
     pub query: String,
+    pub plugin_context: Option<PluginContextInput>,
     pub embedding_profile: Option<String>,
     pub project_id: Option<String>,
     pub file_ids: Option<Vec<String>>,
@@ -531,8 +532,19 @@ pub struct Upload {
     pub headers: Vec<UploadHeader>,
 }
 
+/// User-selected scalar names pinned to the displayed root.
+#[derive(Debug, Clone, Serialize, GraphQLInputObject)]
+#[serde(rename_all = "camelCase")]
+#[graphql(name = "PengoloFieldConsentInput")]
+pub struct FieldConsentInput {
+    pub selected_fields: Vec<String>,
+    pub expected_revision: Long,
+    pub expected_digest: String,
+    pub consent: bool,
+}
+
 /// Selects an exact installation and root for an isolated model lookup.
-#[derive(Serialize, GraphQLInputObject)]
+#[derive(Debug, Clone, Serialize, GraphQLInputObject)]
 #[graphql(name = "PengoloPluginContextInput")]
 pub struct PluginContextInput {
     pub capability_id: String,
@@ -540,6 +552,8 @@ pub struct PluginContextInput {
     pub revision: String,
     pub workspace_id: String,
     pub instance_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<FieldConsentInput>,
 }
 
 #[derive(Serialize, GraphQLInputObject)]
@@ -816,12 +830,17 @@ mod tests {
                 .and_then(|input| input.execution_context)
         }
 
+        fn document_root(input: DocumentSearchInput) -> Option<String> {
+            input.plugin_context.map(|binding| binding.instance_id)
+        }
+
         fn plugin_root(input: SendInput) -> Option<String> {
             crate::domain::pengolo::SendInput::parse(
                 serde_json::to_value(input).ok()?,
             )
             .ok()?
             .plugin_context
+            .filter(|selection| selection.facts.is_some())
             .map(|selection| selection.instance_id)
         }
 
@@ -898,7 +917,7 @@ mod tests {
         let root = "12345678-1234-1234-1234-123456789abc";
         let variables = serde_json::from_value(serde_json::json!({"input":{
             "idempotencyKey":root, "prompt":"Associations", "modelAlias":"fixture", "temporary":true,
-            "pluginContext":{"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
+            "pluginContext":{"facts":{"selectedFields":["category"],"expectedRevision":1,"expectedDigest":"a".repeat(64),"consent":true},"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
         }}))?;
         let (result, errors) = juniper::execute_sync(
             "query($input:PengoloSendInput!) { pluginRoot(input:$input) }",
@@ -911,6 +930,33 @@ mod tests {
         assert_eq!(
             serde_json::to_value(result)?,
             serde_json::json!({"pluginRoot":root})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn document_search_accepts_a_typed_plugin_binding() -> anyhow::Result<()> {
+        let schema = juniper::RootNode::new(
+            InputContractQuery,
+            juniper::EmptyMutation::<()>::new(),
+            juniper::EmptySubscription::<()>::new(),
+        );
+        let root = "12345678-1234-1234-1234-123456789abc";
+        let variables = serde_json::from_value(serde_json::json!({"input":{
+            "query":"evidence", "mode":"hipporag2",
+            "pluginContext":{"instanceId":root, "workspaceId":root,"revision":root, "version":"1.0.0", "capabilityId":"sample.catalog"}
+        }}))?;
+        let (result, errors) = juniper::execute_sync(
+            "query($input:DocumentSearchInput!) { documentRoot(input:$input) }",
+            None,
+            &schema,
+            &variables,
+            &(),
+        )?;
+        anyhow::ensure!(errors.is_empty(), "Invalid search selection");
+        assert_eq!(
+            serde_json::to_value(result)?,
+            serde_json::json!({"documentRoot":root})
         );
         Ok(())
     }

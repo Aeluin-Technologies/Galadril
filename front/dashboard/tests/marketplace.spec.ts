@@ -164,6 +164,9 @@ const catalog = (
       state: current?.state ?? "available",
       canManage,
       revision: current?.revision ?? null,
+      ...(current && !configurable
+        ? { installationId: activeRevision, installationVersion: version }
+        : {}),
       ...(canManage && current?.parameters
         ? { parameters: current.parameters }
         : {}),
@@ -510,6 +513,18 @@ test("a tenant administrator reviews a plugin and explicitly activates and revok
     capabilityVersion: initialVersion,
     state: "REVOKED",
     expectedActivationRevision: activeRevision,
+  });
+  await page.getByRole("button", { name: "Reactivate", exact: true }).click();
+  await approve.check();
+  await expect(activate).toBeDisabled();
+  await consent
+    .getByRole("radio", { name: "Resume the previous installation" })
+    .check();
+  await activate.click();
+  await expect(consent).toBeHidden();
+  expect(mutations[2]).toMatchObject({
+    resumeInstallation: true,
+    expectedActivationRevision: disabledRevision,
   });
   expect(operations).toEqual([]);
 });

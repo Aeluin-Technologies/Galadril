@@ -144,6 +144,36 @@ retrieval hypotheses, separate from canonical ESKG identities. Temporal propagat
 and whole-corpus persistent HippoRAG indexing are outside this bounded integration.
 See [the retrieval audit](retrieval_audit.md) for the exact scope and benchmarks.
 
+## Searching evidence linked to a GOL root
+
+The browser can supply `pluginContext` on `DocumentSearchInput`. It uses
+the same `capabilityId`, `version`, activation `revision`, `workspaceId` and
+`instanceId` as a scoped Pengolo run. Omit `fileIds` and `projectId`.
+Gateway admits the active root, declared relationships and endpoints, checks
+each Library link, and derives the distinct source IDs before querying the
+index. An empty set, more than 128 files, conflicting filters or a refused
+link fails the request. A personal workspace selects personal Library files.
+A `project:<uuid>` selector additionally restricts the index to that project.
+The bounded neighborhood can omit relations that exceed its node budget.
+
+This path uses PostgreSQL text ranking within each document and exact cosine
+distance within the approved embedding space. Global BM25 term statistics and
+approximate neighbor selection could let unrelated files affect the order.
+The ordinary Library search retains its existing backend choices. For
+`mode: hipporag2`, the existing evidence engine checks ESKG event and entity
+permissions before using document links, then rechecks them after ranking.
+The private-project policy still forces lexical retrieval. Check `engine`,
+`embeddingProfile` and `warnings` before interpreting a result. For source
+attribution retain `sourceId`, `sourceChecksum`, `unitId`, page, offsets and
+authorized `eskgRefs`.
+
+Gateway checks every resulting source against the bound set and rebuilds
+the admitted scope before returning the page. A changed installation,
+instance revision, definition pin or link invalidates the search. These checks
+span independent services and do not provide a distributed transaction.
+This browser selection never extends a model tool's permissions or supplies
+GOL field values to the ranker.
+
 ## Associative lookup of GOL instances
 
 ### Explicit multi-space ranking
@@ -190,7 +220,19 @@ must request the same delegated installation, workspace and root on every
 call. A browser projection or a stored context cannot substitute for this call.
 The SDK checks that up to 64 distinct instances share the actor, tenant,
 installation, workspace and exact compiled ontology. Scribe requires an active
-entity root and active participants for every projected relation role.
+entity root in the first position and active participants for every projected
+relation role. The separate `current_references()` tool reads the same live
+binding without ranking. It returns IDs, revisions, immutable definition pins
+and role bindings. Tenant, owner, installation and workspace coordinates,
+business fields, documents, assertions and encoder profiles stay outside the
+tool response.
+
+When a user selects approved fields for a single generation, the separate
+`current_facts()` tool reads that root under renewed GOL transfer checks.
+Gateway compares the revision and definition digest with the user's selection.
+A changed binding invalidates the run. Field values stay out of the embedding
+projection and graph. The browser's linked document search accepts no field
+consent and cannot supply file contents to this tool.
 
 The local embedding model receives the query and synthetic text made from
 symbol names, role names and temporary node numbers. The projection omits

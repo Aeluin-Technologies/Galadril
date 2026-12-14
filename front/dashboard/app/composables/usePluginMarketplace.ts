@@ -144,6 +144,7 @@ export const usePluginMarketplace = () => {
     enable: boolean,
     parameters?: InstallationParameters,
     replacing?: MarketplaceRelease,
+    resume = false,
   ): Promise<MarketplaceMutation> => {
     if (!visible || !scope.value || mutation) return "invalidated";
     const latest = releases.value.find(
@@ -155,6 +156,14 @@ export const usePluginMarketplace = () => {
       latest.state === "unapproved" ||
       latest.state !== approved.state ||
       latest.revision !== approved.revision ||
+      latest.installationId !== approved.installationId ||
+      latest.installationVersion !== approved.installationVersion ||
+      (resume &&
+        (!enable ||
+          replacing ||
+          latest.state !== "disabled" ||
+          !latest.installationId ||
+          !latest.revision)) ||
       JSON.stringify(latest.marketplace) !==
         JSON.stringify(approved.marketplace) ||
       latest.releaseSha256 !== approved.releaseSha256 ||
@@ -203,6 +212,7 @@ export const usePluginMarketplace = () => {
               capabilityId: latest.capabilityId,
               capabilityVersion: latest.version,
               state,
+              ...(resume ? { resumeInstallation: true } : {}),
               ...(latest.releaseSha256
                 ? { expectedReleaseSha256: latest.releaseSha256 }
                 : {}),

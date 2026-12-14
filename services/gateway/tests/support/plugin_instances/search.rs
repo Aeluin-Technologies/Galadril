@@ -35,6 +35,7 @@ async fn stale_attachments_do_not_block_unlink_or_unrelated_exact_matches()
         state: "active".into(),
         body: InstanceBody::default(),
         migrate_from: None,
+        document_import: None,
     };
     api.commit(&user, &installation, unlink).await?;
     assert!(store.committed.load(Ordering::SeqCst));
@@ -51,7 +52,17 @@ async fn exact_search_distinguishes_exhaustion_from_the_last_full_page()
         let mut rows: Vec<_> =
             (0..size).map(|_| item(&installation)).collect();
         rows.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+        let Some(selected) = rows.last().cloned() else {
+            anyhow::bail!("Missing test row");
+        };
         let (api, _) = service(rows, 4, None);
+        let lookup = serde_json::from_value(
+            json!({"operation":"search","symbol":"Item","instance_id":selected.instance_id}),
+        )?;
+        assert_eq!(
+            api.query(&user, &installation, lookup).await?,
+            json!([selected])
+        );
         let query = serde_json::from_value(
             json!({"operation":"search","symbol":"Item","fields":{"name":"absent"}}),
         )?;

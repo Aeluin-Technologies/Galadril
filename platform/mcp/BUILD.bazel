@@ -4,6 +4,7 @@ load("@rules_python//python:defs.bzl", "py_library")
 py_library(
     name = "galadril_mcp_core",
     srcs = glob(["src/**/*.py"]),
+    data = glob(["src/galadril_mcp_core/galadril-latex/**/*"]),
     imports = ["src"],
     visibility = ["//visibility:public"],
     deps = [

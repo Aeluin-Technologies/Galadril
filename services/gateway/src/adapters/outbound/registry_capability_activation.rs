@@ -8,6 +8,7 @@ use galadril_registry::proto::{
 };
 use tonic::Code;
 
+use super::registry_executables::installation_identity;
 use crate::application::ports::capability_activation::{
     CapabilityActivation, CapabilityActivationError,
     CapabilityActivationReceipt, CapabilityActivationRequest,
@@ -39,7 +40,11 @@ impl CapabilityActivation for RegistryClient {
                     capability_version: request
                         .capability_version()
                         .to_owned(),
-                    desired_state: desired_state.into(),
+                    desired_state: if request.resume_installation() {
+                        ExecutableCapabilityState::Resume.into()
+                    } else {
+                        desired_state.into()
+                    },
                     expected_activation_revision: request
                         .expected_activation_revision()
                         .map(|revision| revision.to_string()),
@@ -117,6 +122,15 @@ fn exact_receipt(
         .as_deref()
         .and_then(parse_activation_revision)
         .ok_or(CapabilityActivationError::Unavailable)?;
+    let identity = installation_identity(answer)
+        .map_err(|_| CapabilityActivationError::Unavailable)?;
+    if request.resume_installation() &&
+        (request.expected_activation_revision() ==
+            Some(activation_revision) ||
+            identity.is_none_or(|(id, _)| id == activation_revision))
+    {
+        return Err(CapabilityActivationError::Unavailable);
+    }
     Ok(CapabilityActivationReceipt {
         activation_revision,
     })
@@ -142,6 +156,9 @@ mod tests {
         )?;
         let mut reply = ExecutableCapabilityResolution {
             installation_json: None,
+            installation_id: None,
+            installation_version: None,
+            ontology_generation: None,
             release_sha256: None,
             marketplace_json: None,
             capability_id: request.capability_id().to_owned(),
@@ -166,6 +183,23 @@ mod tests {
             Some(success.activation_revision.to_string()),
             reply.activation_revision
         );
+        let resume = CapabilityActivationRequest::new(
+            request.capability_id(),
+            request.capability_version(),
+            CapabilityActivationState::Active,
+            Some("11111111-1111-4111-8111-111111111111"),
+        )?
+        .with_recovery(true)?;
+        let confirm = |row: &ExecutableCapabilityResolution| {
+            exact_receipt(row, resume, ExecutableCapabilityState::Active)
+        };
+        assert!(confirm(&reply).is_err());
+        reply.installation_version = Some("7.0.0".into());
+        reply.installation_id = reply.activation_revision.clone();
+        assert!(confirm(&reply).is_err());
+        reply.installation_id =
+            Some("22222222-2222-4222-8222-222222222222".into());
+        assert!(confirm(&reply).is_ok());
         let digest = "a".repeat(64);
         let configured = request.with_installation(
             Some(r#"{"batch":2}"#),

@@ -2,10 +2,10 @@
 
 from collections.abc import Sequence
 from hashlib import sha256
-from pathlib import Path
 
 import yaml
-from galadril_mcp_core.provider import SkillSource, skill_files
+from galadril_mcp_core.skills import SkillSource
+from galadril_mcp_core.skills import workspace_skill as workspace_skill
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.extension import Extension, MethodBinding, ResourceBinding
@@ -13,16 +13,8 @@ from mcp.server.mcpserver.resources import TextResource
 from mcp.types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 from pydantic import Field, JsonValue, TypeAdapter
 
-WORKSPACE_SKILL = Path(__file__).with_name("galadril-latex")
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _MODERN = frozenset({"2026-07-28"})
-
-
-def workspace_skill() -> SkillSource:
-    """Use the same workspace files for MCP discovery and client packaging."""
-    return SkillSource(
-        WORKSPACE_SKILL.name, tuple(skill_files(WORKSPACE_SKILL))
-    )
 
 
 class SkillRead(RequestParams):

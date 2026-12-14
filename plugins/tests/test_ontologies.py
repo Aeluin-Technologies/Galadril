@@ -1,12 +1,18 @@
 """Plugin sources carry contracts without implementing a second GOL compiler."""
 
 import unittest
+from importlib.resources import files
 
 from galadril_plugin_runtime import PluginRegistry
+from galadril_plugin_sdk import MarketplaceDescriptor, PluginManifest
+from galadril_plugin_sdk.instances import Assertion, DefinitionPin, InstanceBody
 from galadril_plugin_sdk.ontologies import (
     GolPackageManifest,
     GolSource,
     OntologyPackage,
+)
+from galadril_plugins.recours_contentieux_administratif.migrations.legacy_codes import (
+    translate_codes,
 )
 from pydantic import ValidationError
 
@@ -48,7 +54,15 @@ class Packages(unittest.TestCase):
                 "utils.input.email": {
                     "mode": "optional",
                     "targets": ["communication.mail::Message"],
-                }
+                },
+                "utils.algorithm.message_observation": {
+                    "mode": "required",
+                    "targets": ["communication.mail::Message"],
+                },
+                "utils.algorithm.attachment_observation": {
+                    "mode": "required",
+                    "targets": ["communication.mail::Attachment"],
+                },
             },
         )
         bindings = mail["bindings"]
@@ -79,6 +93,19 @@ class Packages(unittest.TestCase):
         admin = next(
             item for item in packages if item["id"] == "law.administratif"
         )
+        self.assertEqual(socle["plugin_id"], "law")
+        self.assertEqual(
+            admin["plugin_id"], "recours_contentieux_administratif"
+        )
+        self.assertEqual(
+            {
+                json_at(item, "id", expected=str)
+                for item in packages
+                if item["plugin_id"] == "contentieux_judiciaire"
+            },
+            {"law.judiciaire", "law.penal"},
+        )
+        self.assertEqual(admin["version"], "0.6.0")
         self.assertIn(
             "@label(LegalData)",
             json_at(admin["files"], 0, "text", expected=str),
@@ -90,6 +117,125 @@ class Packages(unittest.TestCase):
         self.assertNotIn(
             "extends", json_at(admin["files"], 0, "text", expected=str)
         )
+
+    def test_base_legal_order_is_available_without_specialist_plugins(
+        self,
+    ) -> None:
+        package = files("galadril_plugins.law")
+        manifest = PluginManifest.model_validate_json(
+            package.joinpath("plugin.json").read_bytes()
+        )
+        registry = PluginRegistry([manifest])
+        self.assertEqual(
+            {
+                json_at(item, "id", expected=str)
+                for item in registry.ontology_packages()
+            },
+            {
+                "law.socle",
+                "law.ecritures",
+                "law.moyens",
+                "law.preuves",
+                "law.contentieux",
+            },
+        )
+        self.assertFalse(manifest.document_templates)
+        context = manifest.frontend["law.algorithm.open_case"].business_context
+        assert context is not None
+        self.assertTrue(
+            {"LegalOrder", "AuthorityCitation"} <= set(context.roots)
+        )
+        self.assertTrue(
+            {"GoverningLaw", "AuthorityTreatment"} <= set(context.relations)
+        )
+
+    def test_litigation_workspace_uses_the_reviewed_proposal_contract(
+        self,
+    ) -> None:
+        package = files("galadril_plugins.recours_contentieux_administratif")
+        manifest = PluginManifest.model_validate_json(
+            package.joinpath("plugin.json").read_bytes()
+        )
+        capability = (
+            "recours_contentieux_administratif.algorithm.propose_evidence"
+        )
+        descriptor = manifest.frontend[capability]
+        context = descriptor.business_context
+        assert context is not None
+        self.assertEqual(context.ontology_id, "law.socle")
+        self.assertTrue(context.documents)
+        self.assertTrue(
+            {"Case", "Proceeding", "Exhibit", "EvidenceCandidate"}
+            <= set(context.roots)
+        )
+        self.assertTrue(
+            {"Appearance", "CaseProceedings", "CaseExhibits", "CaseEvidence"}
+            <= set(context.relations)
+        )
+        symbols = {name.lower() for name in context.roots + context.relations}
+        for entry in descriptor.entries:
+            self.assertIn(entry.id, symbols)
+        for slot in context.vault:
+            self.assertIn("document_inject", slot.purposes)
+            self.assertNotIn("model", slot.purposes)
+        marketplace = MarketplaceDescriptor.model_validate_json(
+            package.joinpath("marketplace.json").read_bytes()
+        )
+        self.assertTrue(marketplace.permissions)
+        self.assertTrue(marketplace.requirements)
+
+    def test_unattributed_candidate_is_rejected_at_worker_boundary(
+        self,
+    ) -> None:
+        proposal = PluginRegistry.discover().proposal_contract(
+            "recours_contentieux_administratif.algorithm.propose_evidence",
+            "0.4.0",
+        )
+        with self.assertRaises(ValueError):
+            proposal.validate_output(
+                {
+                    "symbol": "EvidenceCandidate",
+                    "body": {"fields": {"passage": "Unverified"}},
+                }
+            )
+
+    def test_legacy_translation_preserves_the_original_and_its_evidence(
+        self,
+    ) -> None:
+        source = DefinitionPin(
+            ontology_id="law.ecritures",
+            module_version="0.5.0",
+            symbol="Filing",
+            kind="entity",
+            source_revision="original",
+            generation="a" * 32,
+            sha256="b" * 64,
+        )
+        original = InstanceBody(
+            fields={"kind": "courrier", "title": "Original"},
+            documents=("a" * 32,),
+            assertions=(Assertion(field="title", document="a" * 32),),
+        )
+        replacement = translate_codes(source, original)
+        self.assertEqual(original.fields["kind"], "courrier")
+        self.assertEqual(replacement.fields["kind"], "correspondence")
+        self.assertEqual(replacement.fields["title"], "Original")
+        self.assertEqual(replacement.assertions, original.assertions)
+        self.assertEqual(replacement.documents, original.documents)
+        with self.assertRaises(ValueError):
+            translate_codes(source, replacement)
+        with self.assertRaises(ValueError):
+            translate_codes(
+                source.model_copy(update={"module_version": "0.6.0"}),
+                original,
+            )
+        with self.assertRaises(ValueError):
+            translate_codes(
+                source.model_copy(
+                    update={"symbol": "Party", "ontology_id": "law.socle"}
+                ),
+                InstanceBody(fields={"representation": "avocat"}),
+            )
 
     def test_catalog_is_deterministic(self) -> None:
         registry = PluginRegistry.discover()

@@ -2,7 +2,10 @@
 
 import unittest
 
-from galadril_plugins.utils.contacts import parse_contacts, provider_host
+from galadril_plugins.utils.directory.contacts import (
+    parse_contacts,
+    provider_host,
+)
 from galadril_plugins.utils.store import MailError
 
 

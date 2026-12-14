@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use zip::read::ZipFile;
 use zip::{CompressionMethod, ZipArchive};
 
+use crate::domain::ontology_binding::OntologyBinding;
 use crate::domain::plugin_manifest::{valid_path, validate_manifest};
 
 pub(crate) const MAX_ARCHIVE_BYTES: usize = 512 * 1024;
@@ -27,6 +28,8 @@ pub(crate) struct PluginArchiveReceipt {
     pub(crate) files: Vec<String>,
     #[serde(default)]
     pub(crate) capabilities: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) external_contexts: BTreeMap<String, OntologyBinding>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -81,12 +84,12 @@ impl PluginArchiveReceipt {
             .files
             .get(MANIFEST)
             .context("Missing root plugin manifest")?;
-        let (plugin_id, version, capabilities) =
-            validate_manifest(manifest_text, &inventory.files)?;
+        let manifest = validate_manifest(manifest_text, &inventory.files)?;
         Ok(Self {
-            plugin_id,
-            version,
-            capabilities,
+            plugin_id: manifest.plugin_id,
+            version: manifest.version,
+            capabilities: manifest.capabilities,
+            external_contexts: manifest.external_contexts,
             sha256: format!("{:x}", Sha256::digest(bytes)),
             files: inventory.files.into_keys().collect(),
         })

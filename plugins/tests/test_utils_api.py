@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 import httpx
 from galadril_plugin_runtime.ingestion import IngestionSettings
-from galadril_plugins.utils.mime import parse_message
+from galadril_plugins.utils.connectors.login import VaultLogin
+from galadril_plugins.utils.connectors.mime import parse_message
+from galadril_plugins.utils.connectors.transport import MailTransport
 from galadril_plugins.utils.models import (
     Attachment,
     ConnectionInput,
@@ -24,7 +26,6 @@ from galadril_plugins.utils.models import (
 )
 from galadril_plugins.utils.service import MailService, Operation, create_app
 from galadril_plugins.utils.store import MailError, MailStore
-from galadril_plugins.utils.transport import MailTransport
 from pydantic import JsonValue, SecretStr, TypeAdapter
 
 from plugins.tests.json_assertions import json_at
@@ -146,7 +147,7 @@ class ServiceSecurity(unittest.TestCase):
     def test_directory_lookup_requires_read_access_and_hides_sender_accounts(
         self,
     ) -> None:
-        from galadril_plugins.utils.contacts import (
+        from galadril_plugins.utils.directory.contacts import (
             Contact,
             ContactPage,
             ZimbraDirectory,
@@ -405,7 +406,7 @@ class ServiceSecurity(unittest.TestCase):
     ) -> None:
         from unittest.mock import AsyncMock, patch
 
-        from galadril_plugins.utils.discovery import DNSResolver
+        from galadril_plugins.utils.accounts.discovery import DNSResolver
 
         async def run() -> None:
             with tempfile.TemporaryDirectory() as directory:
@@ -579,7 +580,7 @@ class ServiceSecurity(unittest.TestCase):
             def sync(
                 self,
                 config: ConnectionInput,
-                credentials: Credentials,
+                credentials: Credentials | VaultLogin,
                 cursor: Callable[[str], tuple[int | None, int]],
                 consume: Callable[[str, int, int, MailMessage], None],
                 advance: Callable[[str, int, int], None],
@@ -1100,7 +1101,7 @@ class PipelineComposition(unittest.IsolatedAsyncioTestCase):
             def send(
                 self,
                 config: ConnectionInput,
-                credentials: Credentials,
+                credentials: Credentials | VaultLogin,
                 recipients: tuple[str, ...],
                 raw: bytes,
             ) -> None:

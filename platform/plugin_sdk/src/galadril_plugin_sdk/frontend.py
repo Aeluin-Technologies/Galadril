@@ -519,6 +519,52 @@ class VaultRequirement(PresentationContract):
         return self
 
 
+def _absent_digest_field(value: object) -> bool:
+    """Keep manifests without digest verification byte-compatible with prior releases."""
+    return value is None
+
+
+class DocumentImportRule(PresentationContract):
+    """Allow a host to propose one kind of Library link, without granting access."""
+
+    capability_id: str = Field(
+        max_length=128, pattern=r"^[a-z][a-z0-9_]*(?:[.][a-z][a-z0-9_]*)+$"
+    )
+    version: str = Field(pattern=r"^[A-Za-z0-9._+-]{1,64}$")
+    symbol: LocalSymbol
+    target: LocalSymbol
+    source_digest_field: LocalSymbol | None = Field(
+        default=None, exclude_if=_absent_digest_field
+    )
+
+
+def _eligible_field(name: str, slots: set[str]) -> bool:
+    folded = name.lower().replace("_", "")
+    return (
+        name.lower() not in slots
+        and folded not in {"id", "userid", "documentid", "fileid"}
+        and not any(
+            part in folded
+            for part in (
+                "actor",
+                "tenant",
+                "owner",
+                "workspace",
+                "installation",
+                "principal",
+                "credential",
+                "token",
+                "password",
+                "passphrase",
+                "secret",
+                "vault",
+                "apikey",
+                "privatekey",
+            )
+        )
+    )
+
+
 class BusinessContext(PresentationContract):
     """Bound the requested projection of an independently authorized GOL package."""
 
@@ -530,11 +576,35 @@ class BusinessContext(PresentationContract):
     relations: tuple[LocalSymbol, ...] = Field(default=(), max_length=64)
     documents: StrictBool
     max_nodes: StrictInt = Field(ge=1, le=64)
+    disclosable_fields: dict[
+        LocalSymbol,
+        Annotated[tuple[LocalSymbol, ...], Field(min_length=1, max_length=16)],
+    ] = Field(alias="model_fields", default_factory=dict, max_length=64)
+    document_imports: tuple[DocumentImportRule, ...] = Field(
+        default=(), max_length=16
+    )
     vault: tuple[VaultRequirement, ...] = Field(default=(), max_length=32)
 
     @model_validator(mode="after")
     def unique_names(self) -> BusinessContext:
         """Keep entity and relation names disjoint and vault slots unambiguous."""
+        rules = {
+            (r.capability_id, r.version, r.symbol, r.target)
+            for r in self.document_imports
+        }
+        if len(rules) != len(self.document_imports) or any(
+            not self.documents or rule.target not in self.roots
+            for rule in self.document_imports
+        ):
+            raise ValueError("Invalid document import")
+        slots = {entry.slot.lower() for entry in self.vault}
+        for root, fields in self.disclosable_fields.items():
+            if (
+                root not in self.roots
+                or len(set(fields)) != len(fields)
+                or not all(_eligible_field(name, slots) for name in fields)
+            ):
+                raise ValueError("Invalid model field declaration")
         symbols = self.roots + self.relations
         if len(set(symbols)) != len(symbols):
             raise ValueError("Repeated business context symbol")

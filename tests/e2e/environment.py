@@ -836,6 +836,113 @@ class ComposeEnvironment:
             timeout_seconds=1200.0,
         )
 
+    async def restart_control_plane(
+        self, binding: Mapping[str, object]
+    ) -> None:
+        """Provision one synthetic workload in isolated volumes, then restart services."""
+        operator = self._config_volume + "-operator"
+        workload = self._config_volume + "-workload"
+        origin = "https://collector.example.invalid"
+        deployment = {
+            "version": 1,
+            "services": [{"url": origin, "key_slot": 0, "binding": binding}],
+        }
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                "--interactive",
+                "--network=none",
+                "--volume",
+                f"{operator}:/operator",
+                "--volume",
+                f"{workload}:/workload",
+                CONFIGURATION_IMAGE,
+                "sh",
+                "-ec",
+                "mkdir -p /operator/0 /workload/0; "
+                "cat >/operator/extension-services.json; "
+                "head -c 36 /dev/urandom | base64 >/operator/0/service-key; "
+                "head -c 36 /dev/urandom | base64 >/workload/0/credential-key; "
+                "chmod 0444 /operator/*.json /operator/0/* /workload/0/*",
+            ),
+            input_bytes=json.dumps(deployment).encode(),
+        )
+        gateway = {
+            "environment": {
+                "EXTENSION_SERVICES_FILE": "/run/galadril-extension-services/extension-services.json",
+                "EXTENSION_SERVICE_ORIGIN_0": origin,
+            },
+            "volumes": [
+                "operator:/run/galadril-extension-services:ro",
+                "operator:/run/galadril-extension-keys:ro",
+                "workload:/run/galadril-credential-keys:ro",
+            ],
+        }
+        override = {
+            "services": {"gateway": gateway},
+            "volumes": {
+                "operator": {"external": True, "name": operator},
+                "workload": {"external": True, "name": workload},
+            },
+        }
+        await _run(
+            (*self._command, "restart", "--no-deps", "registry"),
+            environment=self._environment,
+        )
+        await _run(
+            (
+                *self._command,
+                "--file",
+                "-",
+                "up",
+                "--detach",
+                "--force-recreate",
+                "--no-deps",
+                "--wait",
+                "gateway",
+            ),
+            environment=self._environment,
+            input_bytes=json.dumps(override).encode(),
+        )
+
+    async def verify_credential_channel(
+        self, context: Mapping[str, object]
+    ) -> None:
+        """Exercise the private listener without exposing the key to Studio or the host."""
+        proxy = await _run(
+            (*self._command, "ps", "--no-trunc", "--quiet", "api-proxy"),
+            environment=self._environment,
+        )
+        (container_id,) = (
+            line
+            for line in proxy.splitlines()
+            if len(line) == 64
+            and all(char in "0123456789abcdef" for char in line)
+        )
+        script = runfile("tests/e2e/credential_probe.cjs").read_text()
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                "--interactive",
+                "--read-only",
+                "--network",
+                f"container:{container_id}",
+                "--volume",
+                f"{self._config_volume}-workload:/run/workload:ro",
+                "--entrypoint",
+                "/nodejs/bin/node",
+                "local/galadril-studio:e2e",
+                "-e",
+                script,
+            ),
+            input_bytes=json.dumps(context).encode(),
+            timeout_seconds=60,
+        )
+
     async def identity_request(
         self, url: str, body: Mapping[str, object] | None, method: str
     ) -> Mapping[str, object]:
@@ -1534,7 +1641,11 @@ sys.stdout.buffer.write(response.read(100_000))
                 "--force",
                 *(
                     f"{self._config_volume}-{category}"
-                    for category in _CONFIG_CATEGORIES
+                    for category in (
+                        *_CONFIG_CATEGORIES,
+                        "operator",
+                        "workload",
+                    )
                 ),
             ),
             check=False,

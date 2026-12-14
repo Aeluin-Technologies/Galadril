@@ -22,6 +22,7 @@ pub struct CapabilityActivationRequest<'a> {
     installation_json: Option<&'a str>,
     expected_release_sha256: Option<&'a str>,
     replacement: Option<ActivationReplacement<'a>>,
+    resume_installation: bool,
 }
 
 /// The previous active release selected for an atomic version replacement.
@@ -80,6 +81,7 @@ impl<'a> CapabilityActivationRequest<'a> {
             installation_json: None,
             expected_release_sha256: None,
             replacement: None,
+            resume_installation: false,
         })
     }
 
@@ -114,7 +116,8 @@ impl<'a> CapabilityActivationRequest<'a> {
             (None, None) => None,
             (Some(version), Some(revision))
                 if valid_version(version) &&
-                    version != self.capability_version =>
+                    version != self.capability_version &&
+                    !self.resume_installation =>
             {
                 Some(ActivationReplacement {
                     version,
@@ -126,6 +129,22 @@ impl<'a> CapabilityActivationRequest<'a> {
         };
         self.installation_json = installation_json;
         self.expected_release_sha256 = expected_release_sha256;
+        Ok(self)
+    }
+
+    /// Recovery applies only to a fenced activation of a revoked release.
+    pub(crate) fn with_recovery(
+        mut self,
+        resume: bool,
+    ) -> Result<Self, CapabilityActivationError> {
+        if resume &&
+            (self.state != CapabilityActivationState::Active ||
+                self.expected_activation_revision.is_none() ||
+                self.replacement.is_some())
+        {
+            return Err(CapabilityActivationError::InvalidSelection);
+        }
+        self.resume_installation = resume;
         Ok(self)
     }
 
@@ -147,6 +166,10 @@ impl<'a> CapabilityActivationRequest<'a> {
     /// Returns the expected prior activation revision, if any.
     pub const fn expected_activation_revision(self) -> Option<Uuid> {
         self.expected_activation_revision
+    }
+
+    pub(crate) const fn resume_installation(self) -> bool {
+        self.resume_installation
     }
 
     pub(crate) const fn installation_json(self) -> Option<&'a str> {
@@ -265,6 +288,8 @@ mod tests {
             Some("1.0")
         );
         assert_eq!(update.expected_release_sha256(), Some(digest.as_str()));
+        assert!(update.with_recovery(true).is_err());
+        assert!(active.with_recovery(true).is_err());
         for request in [
             active.with_installation(
                 Some(r#"{"batch":{}}"#),
@@ -293,6 +318,7 @@ mod tests {
             CapabilityActivationState::Revoked,
             Some(revision),
         )?;
+        assert!(revoked.with_recovery(true).is_err());
         assert!(
             revoked
                 .with_installation(None, Some(&digest), None, None)?

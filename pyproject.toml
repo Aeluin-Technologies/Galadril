@@ -103,6 +103,7 @@ override-dependencies = [
 
 [tool.uv.sources]
 galadril-scribe = { workspace = true }
+galadril-chatgpt = { workspace = true }
 galadril-mcp-core = { workspace = true }
 galadril-mcp-service = { workspace = true }
 eru = { workspace = true }
@@ -114,6 +115,8 @@ galadril-ontology = { workspace = true }
 galadril-pipeline = { workspace = true }
 galadril-plugin-sdk = { workspace = true }
 galadril-plugin-runtime = { workspace = true }
+galadril-plugin-recours-contentieux-administratif = { workspace = true }
+galadril-plugin-contentieux-judiciaire = { workspace = true }
 galadril-plugin-law = { workspace = true }
 galadril-plugin-utils = { workspace = true }
 galadril-registry-api = { workspace = true }
@@ -121,6 +124,9 @@ vision = { workspace = true }
 
 [tool.uv.workspace]
 members = [
+    "plugins/recours_contentieux_administratif",
+    "plugins/contentieux_judiciaire",
+    "integrations/chatgpt",
     "plugins/law",
     "plugins/utils",
     "services/mcp",
@@ -206,6 +212,9 @@ extraPaths = [
     "platform/vision/src",
     "platform/plugin_sdk/src",
     "platform/plugin_runtime/src",
+    "plugins/recours_contentieux_administratif/src",
+    "plugins/contentieux_judiciaire/src",
+    "integrations/chatgpt/src",
     "plugins/law/src",
     "plugins/utils/src",
     "services/mcp/src",

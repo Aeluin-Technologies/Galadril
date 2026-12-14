@@ -301,3 +301,64 @@ def test_graph_search_rejects_scores_and_duplicate_hits(
                     await client.graph_search(graph)
 
     asyncio.run(run())
+
+
+def test_resumed_installation_uses_new_epoch_for_unchanged_data(
+    sample: Instance,
+    settings: InstanceSettings,
+    alternate_id: str,
+    credential: Callable[[], Awaitable[str]],
+) -> None:
+    """An activation is a live request precondition, never a data selector."""
+    data = _JSON.validate_json(settings.model_dump_json())
+    data["activation_revision"] = alternate_id
+    resumed = InstanceSettings.model_validate_json(json.dumps(data))
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        variables = _JSON.validate_json(request.content)["variables"]
+        assert isinstance(variables, dict)
+        assert variables["revision"] == alternate_id
+        return httpx.Response(
+            200, json={"data": {"pluginContext": sample.model_dump_json()}}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport)
+        ) as http:
+            client = GatewayInstances(resumed, http, credential)
+            assert await client.get(sample.instance_id) == sample
+
+    asyncio.run(run())
+
+
+def test_exact_search_requires_the_selected_identity(
+    settings: InstanceSettings,
+    sample: Instance,
+    alternate_id: str,
+    credential: Callable[[], Awaitable[str]],
+) -> None:
+    async def transport(request: httpx.Request) -> httpx.Response:
+        payload = _JSON.validate_json(request.content)
+        variables = payload["variables"]
+        assert isinstance(variables, dict)
+        wire = variables["request"]
+        assert isinstance(wire, str)
+        assert _JSON.validate_json(wire)["instance_id"] == sample.instance_id
+        wrong = sample.model_copy(update={"instance_id": alternate_id})
+        return httpx.Response(
+            200,
+            json={
+                "data": {"pluginContext": "[" + wrong.model_dump_json() + "]"}
+            },
+        )
+
+    async def run() -> None:
+        query = InstanceSearch(symbol="Sample", instance_id=sample.instance_id)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport)
+        ) as http:
+            with pytest.raises(InstanceRejected):
+                await GatewayInstances(settings, http, credential).search(query)
+
+    asyncio.run(run())

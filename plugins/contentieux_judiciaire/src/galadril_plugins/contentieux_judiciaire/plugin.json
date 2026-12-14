@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "id": "contentieux_judiciaire",
+  "version": "0.4.0",
+  "capabilities": [
+    {
+      "id": "contentieux_judiciaire.skill.judiciaire",
+      "plugin_id": "contentieux_judiciaire",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Inventaire des actes civils",
+      "description": "Identifie les instances, demandes et décisions dans les seules pièces civiles partagées.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "contentieux_judiciaire.judiciaire",
+            "name": "Contentieux judiciaire",
+            "aliases": [
+              "judiciaire",
+              "law.judiciaire"
+            ],
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "contentieux_judiciaire.judiciaire",
+        "isolation": "sealed",
+        "role": "specialist"
+      }
+    },
+    {
+      "id": "contentieux_judiciaire.skill.penal",
+      "plugin_id": "contentieux_judiciaire",
+      "plugin_version": "0.4.0",
+      "kind": "skill",
+      "targets": [
+        "scribe"
+      ],
+      "name": "Inventaire des actes pénaux",
+      "description": "Distingue les déclarations, les poursuites et les décisions dans les seules pièces pénales partagées.",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "execution_profile": {
+        "contexts": [
+          {
+            "id": "contentieux_judiciaire.penal",
+            "name": "Procès pénal",
+            "aliases": [
+              "penal",
+              "law.penal"
+            ],
+            "privacy": "pseudonymized"
+          }
+        ],
+        "requires_context": "contentieux_judiciaire.penal",
+        "isolation": "sealed",
+        "role": "specialist"
+      }
+    }
+  ],
+  "bindings": {
+    "contentieux_judiciaire.skill.judiciaire": {
+      "skill": "skills/judiciaire/README.md"
+    },
+    "contentieux_judiciaire.skill.penal": {
+      "skill": "skills/penal/README.md"
+    }
+  },
+  "ontologies": [
+    {
+      "id": "law.judiciaire",
+      "name": "Civil litigation",
+      "version": "0.5.0",
+      "files": [
+        "ontologies/judiciaire.gol"
+      ],
+      "contracts": {},
+      "bindings": {}
+    },
+    {
+      "id": "law.penal",
+      "name": "Criminal proceedings",
+      "version": "0.5.0",
+      "files": [
+        "ontologies/penal.gol"
+      ],
+      "contracts": {},
+      "bindings": {}
+    }
+  ],
+  "requires": {
+    "law": "0.4.0"
+  }
+}

@@ -10,73 +10,27 @@ import {
   type InstanceDraft,
   type InstanceRow,
   type InstanceSchema,
-  type InstanceScope,
 } from "~/utils/plugin-instances";
-import { record, text } from "../../shared/records.ts";
-
-const query =
-  "query Instances($capabilityId:String!,$version:String!,$revision:String!,$workspaceId:String!,$request:JSON!){pluginContext(capabilityId:$capabilityId,version:$version,revision:$revision,workspaceId:$workspaceId,request:$request)}";
-const mutation =
-  "mutation SaveInstance($capabilityId:String!,$version:String!,$revision:String!,$workspaceId:String!,$request:JSON!){commitPluginInstance(capabilityId:$capabilityId,version:$version,revision:$revision,workspaceId:$workspaceId,request:$request)}";
-
-class InputRejected extends Error {}
-class RevisionConflict extends Error {}
-
-/** Send protected variables directly, outside the application cache. */
-const exchange = async (
-  release: ExtensionRelease,
-  scope: InstanceScope,
-  signal: AbortSignal,
-  request: Record<string, unknown>,
-  write = false,
-): Promise<unknown> => {
-  const { capabilityId, version, revision } = release;
-  const response = record(
-    await $fetch<unknown>("/graphql", {
-      method: "POST",
-      credentials: "same-origin",
-      cache: "no-store",
-      retry: 0,
-      timeout: 30000,
-      signal,
-      body: {
-        query: write ? mutation : query,
-        variables: {
-          capabilityId,
-          version,
-          revision,
-          workspaceId: scope.workspaceId,
-          request: JSON.stringify(request),
-        },
-      },
-    }),
-  );
-  signal.throwIfAborted();
-  if (Array.isArray(response.errors) && response.errors.length) {
-    const code = record(record(response.errors[0]).extensions).code;
-    if (response.errors.length === 1 && code === "INSTANCE_INVALID")
-      throw new InputRejected();
-    if (response.errors.length === 1 && code === "INSTANCE_CONFLICT")
-      throw new RevisionConflict();
-    throw new Error("Instance unavailable");
-  }
-  return JSON.parse(
-    text(
-      record(response.data)[write ? "commitPluginInstance" : "pluginContext"],
-    ),
-  );
-};
+import { exchange, InputRejected, RevisionConflict } from "~/utils/plugin-api";
+import { text } from "../../shared/records.ts";
 
 /** Local to one page and one release. KeepAlive and authority changes erase drafts and rows. */
 export const usePluginInstances = (props: {
   release: ExtensionRelease;
   context: BusinessContext;
+  entryId: string;
 }) => {
   const { session } = useAccount();
   const { releases, refresh } = useNuxtApp().$extensionUi;
-  const workspaceId = ref("");
+  const initialSymbol = () =>
+    [...props.context.roots, ...props.context.relations].find(
+      (name) => name.toLowerCase() === props.entryId,
+    ) ??
+    props.context.roots[0] ??
+    "";
+  const workspaceId = ref(props.release.installationId);
   const proposedId = ref("");
-  const symbol = ref(props.context.roots[0] ?? "");
+  const symbol = ref(initialSymbol());
   const schema = shallowRef<InstanceSchema>();
   const rows = shallowRef<InstanceRow[]>([]);
   const linked = shallowRef<LinkedRecord[]>([]);
@@ -113,13 +67,14 @@ export const usePluginInstances = (props: {
   );
   const reset = () => {
     clear();
-    workspaceId.value = "";
-    symbol.value = props.context.roots[0] ?? "";
+    workspaceId.value = props.release.installationId;
+    symbol.value = initialSymbol();
   };
   watch([workspaceId, symbol], clear, { flush: "sync" });
   watch(
     [
       () => props.release,
+      () => props.entryId,
       () => releases.value.includes(props.release),
       () => session.value?.tenant,
       () => session.value?.subject,
@@ -130,6 +85,11 @@ export const usePluginInstances = (props: {
   onDeactivated(reset);
   onBeforeUnmount(reset);
 
+  const denied = () => {
+    clear();
+    status.value = "unavailable";
+    void refresh();
+  };
   const edit = (row?: InstanceRow) => {
     if (!schema.value || pending.value) return;
     status.value = "idle";
@@ -139,7 +99,7 @@ export const usePluginInstances = (props: {
   };
 
   const execute = async (
-    operation: "load" | "save" | "more" | "context",
+    operation: "load" | "save" | "more" | "context" | "reserve",
     row?: InstanceRow,
   ) => {
     const write = operation === "save";
@@ -152,7 +112,7 @@ export const usePluginInstances = (props: {
     const scope = {
       tenant: current.tenant,
       subject: current.subject,
-      revision: props.release.revision,
+      installationId: props.release.installationId,
       workspaceId: workspaceId.value,
       symbol: symbol.value,
     };
@@ -163,6 +123,19 @@ export const usePluginInstances = (props: {
     status.value = "idle";
     linked.value = [];
     try {
+      if (operation === "reserve") {
+        const currentDraft = draft.value;
+        if (!currentDraft || currentDraft.revision || currentDraft.id) return;
+        const id = await exchange(
+          props.release,
+          scope,
+          signal,
+          { symbol: scope.symbol },
+          "reserve",
+        );
+        if (!signal.aborted) currentDraft.id = text(id);
+        return;
+      }
       if (operation === "context" && row) {
         const result = await exchange(props.release, scope, signal, {
           operation: "context",
@@ -204,13 +177,14 @@ export const usePluginInstances = (props: {
           state: "active",
           definition: next.definition,
           body: validated(() => instanceBody(editing)),
+          ...(editing.transfer ? { document_import: editing.transfer } : {}),
         };
         const response = await exchange(
           props.release,
           scope,
           signal,
           command,
-          true,
+          "write",
         );
         if (signal.aborted) return;
         const [saved] = parseInstances([response], props.context, scope, next);
@@ -250,10 +224,8 @@ export const usePluginInstances = (props: {
       else if (error instanceof RevisionConflict) status.value = "conflict";
       else {
         const attemptedId = draft.value?.revision === 0 ? draft.value.id : "";
-        clear();
+        denied();
         proposedId.value = attemptedId;
-        status.value = "unavailable";
-        void refresh();
       }
     } finally {
       if (controller === request) {
@@ -275,6 +247,7 @@ export const usePluginInstances = (props: {
     pending,
     status,
     edit,
+    denied,
     execute,
   };
 };

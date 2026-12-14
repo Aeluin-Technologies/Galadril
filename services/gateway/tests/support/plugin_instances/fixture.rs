@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Result, ensure};
 use galadril_ontology::instance::{
@@ -22,6 +22,7 @@ use crate::application::usecases::pengolo::{
 pub(super) struct Inventory {
     rows: Vec<Instance>,
     pub(super) revoked: AtomicBool,
+    pub(super) revoked_read: OnceLock<String>,
     pub(super) expire_at_commit: AtomicBool,
     pub(super) committed: AtomicBool,
 }
@@ -48,6 +49,12 @@ impl InstanceStore for Inventory {
             .filter(|row| row.definition.symbol == query.symbol)
             .filter(|row| {
                 query
+                    .instance_id
+                    .as_ref()
+                    .is_none_or(|id| id == &row.instance_id)
+            })
+            .filter(|row| {
+                query
                     .after
                     .as_ref()
                     .is_none_or(|cursor| &row.instance_id > cursor)
@@ -55,6 +62,26 @@ impl InstanceStore for Inventory {
             .take(usize::from(query.limit))
             .cloned()
             .collect())
+    }
+
+    async fn migrate(
+        &self,
+        _: &InstanceScope,
+        commands: &[InstanceCommit],
+        guard: &dyn CommitGuard,
+    ) -> Result<()> {
+        if self.expire_at_commit.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+        }
+        for command in commands {
+            let previous = self
+                .rows
+                .iter()
+                .find(|row| row.instance_id == command.instance.instance_id);
+            guard.recheck(previous).await?;
+        }
+        self.committed.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn commit(
@@ -84,21 +111,55 @@ struct Access {
 
 #[async_trait::async_trait]
 impl Authority for Access {
+    async fn reserve(
+        &self,
+        _: &Principal<'_>,
+        _: &InstanceScope,
+        _: &DefinitionPin,
+    ) -> Result<Uuid> {
+        anyhow::bail!("No authoring permission")
+    }
+
+    async fn project_access(&self, _: &Principal<'_>, _: Uuid) -> Result<()> {
+        anyhow::bail!("No project grant")
+    }
+
     async fn release(
         &self,
         _: &Principal<'_>,
-        _: &Installation,
-    ) -> Result<BusinessContext> {
+        selection: &Installation,
+    ) -> Result<(
+        BusinessContext,
+        Uuid,
+        Option<galadril_ontology::archive::remote::Generation>,
+    )> {
         ensure!(!self.inventory.revoked.load(Ordering::SeqCst), "Revoked");
-        Ok(BusinessContext {
-            version: 1,
-            ontology_id: "test.inventory".into(),
-            roots: vec!["Item".into()],
-            relations: vec!["Link".into()],
-            documents: true,
-            max_nodes: self.max_nodes,
-            vault: vec![],
-        })
+        Ok((
+            BusinessContext {
+                version: 1,
+                ontology_id: "test.inventory".into(),
+                roots: vec!["Item".into()],
+                relations: vec!["Link".into()],
+                documents: true,
+                model_fields: std::collections::BTreeMap::from([(
+                    "Item".into(),
+                    vec!["title".into()],
+                )]),
+                document_imports: vec![
+                    galadril_registry::domain::frontend::DocumentImportRule {
+                        capability_id: "input.collect".into(),
+                        version: "1.0.0".into(),
+                        symbol: "Item".into(),
+                        target: "Item".into(),
+                        source_digest_field: Some("sha256".into()),
+                    },
+                ],
+                max_nodes: self.max_nodes,
+                vault: vec![],
+            },
+            Uuid::parse_str(&selection.revision)?,
+            None,
+        ))
     }
 
     async fn describe(
@@ -117,8 +178,15 @@ impl Authority for Access {
         operation: InstanceOperation,
     ) -> Result<Validated> {
         ensure!(
-            operation != InstanceOperation::Model ||
-                self.deny_model.as_ref() != Some(&row.instance_id),
+            operation != InstanceOperation::Read ||
+                self.inventory.revoked_read.get() != Some(&row.instance_id),
+            "Source read revoked"
+        );
+        ensure!(
+            !matches!(
+                operation,
+                InstanceOperation::Model | InstanceOperation::DocumentImport
+            ) || self.deny_model.as_ref() != Some(&row.instance_id),
             "Transfer denied"
         );
         let mut target = row.definition.clone();
@@ -143,11 +211,11 @@ impl Authority for Access {
     async fn document(
         &self,
         _: &Principal<'_>,
-        _: &str,
+        _: crate::domain::instance_workspace::Workspace,
         id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<[u8; 32]>> {
         ensure!(id != "d".repeat(32), UnavailableAttachment);
-        Ok(())
+        Ok((id == "a".repeat(32)).then_some([0xab; 32]))
     }
 }
 
@@ -190,6 +258,7 @@ pub(super) fn service(
     let store = Arc::new(Inventory {
         rows,
         revoked: AtomicBool::new(false),
+        revoked_read: OnceLock::new(),
         expire_at_commit: AtomicBool::new(false),
         committed: AtomicBool::new(false),
     });

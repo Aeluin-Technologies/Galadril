@@ -252,6 +252,42 @@ async def test_registry_rejects_colliding_extensions_and_invalid_target() -> (
             )
 
 
+def test_long_tool_namespaces_are_bounded_distinct_and_replayable() -> None:
+    from galadril_scribe.extensions import MediatedToolset, ToolRegistry
+
+    def factory() -> MediatedToolset:
+        tools = MediatedToolset()
+
+        @tools.tool_plain
+        def verify_official_citation() -> str:
+            return "checked"
+
+        tools.replayable_names = ("verify_official_citation",)
+        return tools
+
+    capabilities = tuple(
+        descriptor().model_copy(
+            update={
+                "id": f"fixture.algorithm.international_legal_research_{suffix}"
+            }
+        )
+        for suffix in ("one", "two")
+    )
+    registry = ToolRegistry(
+        tuple(ToolExtension(item, factory) for item in capabilities)
+    )
+    ids = tuple(item.id for item in capabilities)
+    replayable = registry.replayable(ids)
+    assert len(set(replayable)) == 2
+    assert all(
+        len(name) <= 64 and name.endswith("_verify_official_citation")
+        for name in replayable
+    )
+    assert replayable == registry.replayable(
+        ids, toolsets=registry.toolsets(ids)
+    )
+
+
 @pytest.mark.anyio
 async def test_registry_rejects_colliding_normalized_tool_prefixes() -> None:
     def factory() -> FunctionToolset:

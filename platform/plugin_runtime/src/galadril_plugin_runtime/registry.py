@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
@@ -190,22 +191,51 @@ def _read_manifest(resource: Traversable, plugin: str) -> PluginManifest:
     return manifest
 
 
+def _dependencies_available(
+    manifest: PluginManifest, installed: Mapping[str, PluginManifest]
+) -> bool:
+    """Check plugin releases and the exact exporter of each external package."""
+    for dependency, version in manifest.requires.items():
+        owner = installed.get(dependency)
+        if owner is None or owner.version != version:
+            return False
+    for name, pin in manifest.ontology_dependencies.items():
+        owner = installed.get(pin.plugin_id)
+        if owner is None or not any(
+            package.id == name
+            and package.version == pin.version
+            and all(
+                owner.requires.get(plugin) == version
+                or manifest.requires.get(plugin) == version
+                for plugin, version in package.requires_plugins.items()
+            )
+            for package in owner.ontologies
+        ):
+            return False
+    return True
+
+
 def _resolve_deployment(
     manifests: Mapping[str, PluginManifest],
     unavailable: dict[str, UnavailablePlugin],
 ) -> tuple[PluginManifest, ...]:
     """Admits version-matched dependencies before their dependents."""
+    claims = Counter(
+        package.id for item in manifests.values() for package in item.ontologies
+    )
     installed = dict(manifests)
-    pending = dict(manifests)
+    for identifier, manifest in manifests.items():
+        if any(claims[package.id] != 1 for package in manifest.ontologies):
+            unavailable[identifier] = UnavailablePlugin(
+                "dependency", "AmbiguousOntology"
+            )
+            del installed[identifier]
+    pending = dict(installed)
     ready: dict[str, PluginManifest] = {}
     while pending:
         pending_count = len(pending)
         for identifier, manifest in tuple(pending.items()):
-            if any(
-                (dependency_manifest := installed.get(dependency)) is None
-                or dependency_manifest.version != version
-                for dependency, version in manifest.requires.items()
-            ):
+            if not _dependencies_available(manifest, installed):
                 unavailable[identifier] = UnavailablePlugin(
                     "dependency", "DependencyUnavailable"
                 )
@@ -240,30 +270,27 @@ class PluginRegistry:
 
     def __init__(self, manifests: Sequence[PluginManifest]) -> None:
         self._unavailable: dict[str, UnavailablePlugin] = {}
-        manifests = tuple(item.model_copy(deep=True) for item in manifests)
+        manifests = tuple(
+            PluginManifest.model_validate(item.model_copy(deep=True))
+            for item in manifests
+        )
         self._manifests = {item.id: item for item in manifests}
         if (
             len(self._manifests) != len(manifests)
             or len(manifests) > _MAX_DEPLOYED_PLUGINS
         ):
             raise ValueError("Plugin identities must be bounded and unique")
-        for manifest in manifests:
-            for dependency, version in manifest.requires.items():
-                installed = self._manifests.get(dependency)
-                if installed is None or installed.version != version:
-                    raise ValueError("Plugin dependency version is unavailable")
-        pending = set(self._manifests)
-        while pending:
-            ready = {
-                identifier
-                for identifier in pending
-                if not pending.intersection(
-                    self._manifests[identifier].requires
-                )
-            }
-            if not ready:
+        faults: dict[str, UnavailablePlugin] = {}
+        _resolve_deployment(self._manifests, faults)
+        if faults:
+            if any(
+                fault.error_type == "DependencyCycle"
+                for fault in faults.values()
+            ):
                 raise ValueError("Plugin dependency cycle")
-            pending.difference_update(ready)
+            raise ValueError(
+                "Plugin dependency version is unavailable or ambiguous"
+            )
         self.catalog = CapabilityCatalog(
             capabilities=tuple(
                 item for manifest in manifests for item in manifest.capabilities

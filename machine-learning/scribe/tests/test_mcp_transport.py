@@ -21,16 +21,17 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
             with patch(
                 "galadril_scribe.mcp_transport.delegated_call"
             ) as delegated:
-                response = await tool_request(
-                    client,
-                    "http://gateway/tools",
-                    "parent",
-                    {"operation": "plugin_context"},
-                    endpoint="http://mcp/workspace/mcp",
-                    resource="https://mcp.example/workspace/mcp",
-                )
-                delegated.assert_not_awaited()
-                self.assertEqual(response.status_code, 403)
+                for operation in ("plugin_context", "plugin_facts"):
+                    response = await tool_request(
+                        client,
+                        "http://gateway/tools",
+                        "parent",
+                        {"operation": operation},
+                        endpoint="http://mcp/workspace/mcp",
+                        resource="https://mcp.example/workspace/mcp",
+                    )
+                    delegated.assert_not_awaited()
+                    self.assertEqual(response.status_code, 403)
 
     async def test_delegation_stops_reading_at_the_response_budget(
         self,
