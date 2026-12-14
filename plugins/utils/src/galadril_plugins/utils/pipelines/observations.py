@@ -1,6 +1,6 @@
 """Pure observations derived from an admitted email envelope."""
 
-from datetime import UTC
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Literal
 
@@ -63,26 +63,30 @@ def participant_observations(
     return observations
 
 
+def message_instant(header: str) -> datetime | None:
+    """Return the original message time in UTC only with a known offset."""
+    try:
+        timestamp = parsedate_to_datetime(header)
+        return (
+            timestamp.astimezone(UTC) if timestamp.tzinfo is not None else None
+        )
+    except (ValueError, TypeError, OverflowError):
+        get_logger(__name__).warning("email.pipeline.invalid_date")
+        return None
+
+
 def message_observation(metadata: EmailMetadata) -> dict[str, JsonValue]:
     """Project chronology without replacing the source time on invalid dates."""
     projection: dict[str, JsonValue] = {}
     date: str | None = None
-    try:
-        timestamp = parsedate_to_datetime(metadata.date)
-        if timestamp.tzinfo is not None:
-            utc_time = timestamp.astimezone(UTC)
-            projection["timestamp"] = utc_time.isoformat()
-            # The registered GOL Instant requires nine fractional digits.
-            date = (
-                utc_time.isoformat(timespec="microseconds").removesuffix(
-                    "+00:00"
-                )
-                + "000Z"
-            )
-    except (ValueError, TypeError, OverflowError):
-        # A malformed header must not replace Intake's authenticated timestamp.
-        get_logger(__name__).warning("email.pipeline.invalid_date")
-
+    utc_time = message_instant(metadata.date)
+    if utc_time is not None:
+        projection["timestamp"] = utc_time.isoformat()
+        # The registered GOL Instant requires nine fractional digits.
+        date = (
+            utc_time.isoformat(timespec="microseconds").removesuffix("+00:00")
+            + "000Z"
+        )
     projection["event_type"] = "Observation"
     projection["gol_symbol_key"] = "communication.mail::Message"
     projection["gol_value"] = {

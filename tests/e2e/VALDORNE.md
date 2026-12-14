@@ -152,7 +152,13 @@ caches. No live mailbox, SMTP dispatch or judicial submission is used.
 The user-facing stopwatch starts when the deployment is ready. Track runner
 queueing, image transfer and deployment separately. The ten-minute cutoff
 covers one business journey including negative checks and PDF rendering.
-It is a failure boundary, not a measured runtime guarantee. Scribe has up to
+A late trial fails and cannot produce a grading seal. A bounded diagnostic
+window (900 seconds from readiness) allows an in-progress generation and
+rendering to finish. No drafting starts after the cutoff. The legal recall
+check does not start if rendering is already late. The encrypted mail.json
+records source instants and message identities before drafting. Unknown
+time zones stay undated. This is a mail chronology, distinct from facts
+inferred from documents and linked to the filing. Scribe has up to
 12 model requests, 64 tool calls, USD 1.00 and 240 seconds per generation. The metered drafting
 overlay reserves 250,000 tokens for analysis and another 250,000 for writing
 and verification, including repeated instructions and tool responses. All

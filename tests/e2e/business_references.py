@@ -36,6 +36,29 @@ def _prose(value: object) -> str:
 
 def cite(value: object, labels: dict[str, str] | None) -> str:
     """Replace only explicit, verified version keys and reject unbound citations."""
+    if _record(value):
+        basis = value.get("basis")
+        if (
+            labels is None
+            or set(value) != {"body", "basis"}
+            or not _array(basis)
+            or not 1 <= len(basis) <= 3
+        ):
+            raise ValueError("Missing legal reference")
+        keys: list[str] = []
+        for key in basis:
+            if not isinstance(key, str) or key not in labels or key in keys:
+                raise ValueError("Unbound legal reference")
+            keys.append(key)
+        body = _prose(value["body"])
+        if "[[" in body or "]]" in body:
+            raise ValueError("Mixed citation formats")
+        value = (
+            body.removesuffix(".")
+            + " "
+            + " ".join("[[" + key + "]]" for key in keys)
+            + "."
+        )
     text = _prose(value)
     if labels is None:
         return text
@@ -71,7 +94,10 @@ def _discussion(
         if grounds:
             paragraphs.append(f"[{label}]")
         for point in grounds:
-            if not _record(point) or set(point) != {"heading", "body"}:
+            if not _record(point) or set(point) not in (
+                {"heading", "body"},
+                {"heading", "body", "basis"},
+            ):
                 raise ValueError("Missing supported ground")
             heading = _prose(point["heading"])
             if (
@@ -83,11 +109,23 @@ def _discussion(
             ):
                 raise ValueError("Invalid ground heading")
             paragraphs.extend(
-                ("[moyen]" + heading, cite(point["body"], labels))
+                (
+                    "[moyen]" + heading,
+                    cite(
+                        {"body": point["body"], "basis": point["basis"]}
+                        if "basis" in point
+                        else point["body"],
+                        labels,
+                    ),
+                )
             )
     if len(paragraphs) == 2:
         raise ValueError("Missing supported ground")
     ancillary = result.pop("ancillary", None)
+    if _array(ancillary):
+        if len(ancillary) > 1:
+            raise ValueError("Unexpected ancillary submissions")
+        ancillary = ancillary[0] if ancillary else ""
     result["review_note"] = None
     if isinstance(ancillary, str) and _REFERENCE.search(ancillary):
         result["review_note"] = ancillary

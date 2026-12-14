@@ -203,6 +203,13 @@ def context_samples(logs: str) -> Iterator[str]:
         if not isinstance(row, dict):
             continue
         event = row.get("event")
+        if event == "scribe.context.instruction":
+            receipt = row.get("receipt")
+            if isinstance(receipt, str) and re.fullmatch(
+                "[a-f0-9]{64}", receipt
+            ):
+                yield "instruction " + receipt
+            continue
         if not isinstance(event, str) or event not in fields:
             continue
         counts = [row.get(k) for k in fields[event]]

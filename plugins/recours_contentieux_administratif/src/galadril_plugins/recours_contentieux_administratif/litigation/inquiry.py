@@ -171,6 +171,42 @@ class Inquiry(AnalysisRecord):
             questions=self.questions,
         )
 
+    def defer_unseen(self, delivered: set[str]) -> "Inquiry":
+        """Keep unresolved pointers as lookup requests only, never as evidence links."""
+        issues: list[Issue] = []
+        for issue in self.issues:
+            missing = (
+                set(issue.support + issue.against + issue.both) - delivered
+            )
+            if not missing:
+                issues.append(issue)
+                continue
+            gap = (
+                "À rechercher avant toute utilisation : "
+                + ", ".join(sorted(missing))
+                + "."
+            )
+            if issue.gap:
+                gap += " " + issue.gap
+            issues.append(
+                Issue.model_validate(
+                    {
+                        **issue.model_dump(),
+                        "gap": gap,
+                        "support": [
+                            item for item in issue.support if item in delivered
+                        ],
+                        "against": [
+                            item for item in issue.against if item in delivered
+                        ],
+                        "both": [
+                            item for item in issue.both if item in delivered
+                        ],
+                    }
+                )
+            )
+        return self.model_copy(update={"issues": issues})
+
     def validate_record(
         self, delivered: set[str], consulted: dict[str, str], day: date
     ) -> None:

@@ -272,7 +272,9 @@ async def ingest(
                     ensure_ascii=False,
                 ).encode()
             )
-    for batch in private_batches(projections):
+    for batch in private_batches(
+        projections, target=24576 if previous else 16384
+    ):
         name = hashlib.sha256(batch).hexdigest() + ".txt"
         projected.add(await put(name, batch, "text/plain", scope=legal_project))
     print(
@@ -321,6 +323,7 @@ async def index_working_note(
 ) -> None:
     """Keep authorized questions independently searchable after private indexing."""
     identifiers: set[str] = set()
+    rows: list[bytes] = []
     for question in graph.questions:
         finding = await graph.recall(store, question.key)
         data = json.dumps(
@@ -328,6 +331,8 @@ async def index_working_note(
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode()
+        rows.append(data)
+    for data in private_batches(rows, target=32768):
         record = await upload_pengolo_file(
             scenario.gateway,
             content=data,

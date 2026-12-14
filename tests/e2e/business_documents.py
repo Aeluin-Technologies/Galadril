@@ -16,13 +16,17 @@ from galadril_scribe.retrieval_ocr import LocalOcr
 from pydantic import BaseModel, ConfigDict, Field
 
 
-def private_batches(rows: Iterable[bytes]) -> Iterator[bytes]:
+def private_batches(
+    rows: Iterable[bytes], *, target: int = 16384
+) -> Iterator[bytes]:
     """Group already admitted JSON records for one project without splitting or merging lines."""
+    if not 1 <= target <= 65536:
+        raise ValueError("Invalid private batch target")
     pending = bytearray()
     for row in rows:
         if not row or b"\n" in row or len(row) > 65536:
             raise ValueError("Invalid projected source line")
-        if pending and len(pending) + 1 + len(row) > 16384:
+        if pending and len(pending) + 1 + len(row) > target:
             yield bytes(pending)
             pending.clear()
         if pending:

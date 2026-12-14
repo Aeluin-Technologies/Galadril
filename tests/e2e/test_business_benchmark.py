@@ -65,7 +65,20 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             cite("La condition est remplie [[LEGIARTI000000000123]].", labels),
             "La condition est remplie (Article 12 du code fictif).",
         )
+        self.assertEqual(
+            cite(
+                {
+                    "body": "La condition est remplie.",
+                    "basis": ["LEGIARTI000000000123"],
+                },
+                labels,
+            ),
+            "La condition est remplie (Article 12 du code fictif).",
+        )
         for value in (
+            {"body": "Analyse.", "basis": ["D01"]},
+            {"body": "Analyse.", "basis": list[str]()},
+            {"body": "Analyse.", "basis": ["LEGIARTI000000000333"]},
             "Aucune référence.",
             "Faute [[LEGIARTI000000000333]].",
             "[[LEGIARTI000000000123]] [[FAUX]]",
@@ -222,6 +235,34 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             scoped.rank("copper", attachments=True, threads=True, limit=50), []
         )
+
+    def test_chronology_uses_source_time_and_only_admitted_messages(
+        self,
+    ) -> None:
+        from business_documents import DocumentIndex
+        from business_retrieval import MailIndex
+        from galadril_plugins.utils.connectors.mime import parse_message
+
+        rows = [
+            ("a", parse_message(sample(1))),
+            ("b", parse_message(sample(2).replace(b"+0200", b"+0500"))),
+            ("c", parse_message(sample(3).replace(b"+0200", b""))),
+        ]
+        index = MailIndex.create(
+            rows, DocumentIndex({}, {key: () for key, _ in rows}, {}, 0, 0)
+        )
+        order = tuple(index.messages)
+        budget = EvidenceBudget()
+        budget.admit(order[:2])
+        with self.assertRaises(ValueError):
+            index.chronology(order, budget)
+        budget.admit(order)
+        timeline = index.chronology(order, budget)
+        self.assertEqual(
+            [row["mail"] for row in timeline], ["M02", "M01", "M03"]
+        )
+        self.assertIsNone(timeline[-1]["utc"])
+        self.assertEqual(timeline[0]["utc"], "2026-09-21T05:00:00+00:00")
 
     def test_replies_do_not_displace_stronger_direct_evidence(self) -> None:
         from business_documents import DocumentIndex
@@ -568,6 +609,11 @@ class BenchmarkContracts(unittest.IsolatedAsyncioTestCase):
             list(private_batches(values)),
             [b"\n".join(values[:2]), values[2], values[3]],
         )
+        self.assertEqual(
+            list(private_batches(values, target=32768)), [b"\n".join(values)]
+        )
+        with self.assertRaises(ValueError):
+            list(private_batches(values, target=65537))
         with self.assertRaises(ValueError):
             list(private_batches([b""]))
         with self.assertRaises(ValueError):

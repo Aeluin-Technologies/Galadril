@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from business_documents import DocumentIndex
 from evidence_budget import EvidenceBudget
 from galadril_plugins.utils.models import MailMessage
+from galadril_plugins.utils.pipelines.observations import message_instant
 from galadril_plugins.utils.related_mail import (
     SearchableMail,
     rank_related_mail,
@@ -206,6 +207,31 @@ class MailIndex:
             else:
                 messages[key] = evidence
         return cls(messages, documents)
+
+    def chronology(
+        self, keys: tuple[str, ...], budget: EvidenceBudget
+    ) -> list[dict[str, str | None]]:
+        """Order admitted envelopes by source instant, leaving undated items last."""
+        budget.require_admitted(keys)
+        rows: list[dict[str, str | None]] = []
+        for rank, key in enumerate(dict.fromkeys(keys), 1):
+            evidence = self.messages[key]
+            message = evidence.message
+            instant = message_instant(message.date)
+            rows.append(
+                {
+                    "mail": f"M{rank:02}",
+                    "utc": instant.isoformat() if instant is not None else None,
+                    "original_date": message.date,
+                    "subject": message.subject,
+                    "source_sha256": key,
+                    "thread_sha256": hashlib.sha256(
+                        (message.thread_id or message.message_id).encode()
+                    ).hexdigest(),
+                    "attachments_sha256": " ".join(evidence.digests),
+                }
+            )
+        return sorted(rows, key=lambda row: row["utc"] or "~")
 
     def search(
         self,

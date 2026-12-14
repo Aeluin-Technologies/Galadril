@@ -98,6 +98,10 @@ class InstructionTest(unittest.TestCase):
                 update={"issues": [mixed, *draft.issues[1:]]}
             ).bind_consultations([exact])
             canonical.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            partial = canonical.defer_unseen({"D01"})
+            self.assertEqual(partial.evidence(), {"D01"})
+            self.assertIn("M01", partial.issues[0].gap)
+            partial.validate_record({"D01"}, hashes, date(2024, 2, 1))
             self.assertEqual(canonical.issues[0].both, ["M01"])
             self.assertEqual(canonical.issues[0].support, ["D01"])
             self.assertFalse(canonical.issues[0].against)
