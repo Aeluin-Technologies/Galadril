@@ -28,6 +28,19 @@ from pydantic import JsonValue, ValidationError
 
 
 class InstructionTest(unittest.TestCase):
+    def test_invalid_analysis_reports_only_controlled_paths(self) -> None:
+        from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
+            Inquiry,
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "issues.topic:literal_error"
+        ) as raised:
+            Inquiry.parse_response(
+                '{"issues":[{"topic":"private-secret"}],"versions":[]}'
+            )
+        self.assertNotIn("private-secret", str(raised.exception))
+
     def test_inquiry_requires_delivery_contradictions_and_dated_authorities(
         self,
     ) -> None:
@@ -43,6 +56,11 @@ class InstructionTest(unittest.TestCase):
             "start": "2022-01-01",
             "end": "2028-01-01",
         }
+        from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+            OfficialVersion,
+        )
+
+        exact = OfficialVersion.model_validate(authority)
         for subject in ("retrait de bourse", "mutation individuelle"):
             issue = {
                 "topic": "admissibility",
@@ -65,8 +83,26 @@ class InstructionTest(unittest.TestCase):
                 "versions": [authority],
             }
             plan = Inquiry.model_validate_json(json.dumps(data))
+            draft = plan.model_copy(update={"versions": []})
+            self.assertEqual(draft.bind_consultations([exact]), plan)
+            missing = draft.bind_consultations([])
+            self.assertFalse(missing.versions)
+            self.assertFalse(missing.issues[0].authorities)
+            self.assertTrue(missing.issues[0].gap)
             hashes = {plan.versions[0].fingerprint(): "a" * 64}
             plan.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            mixed = draft.issues[0].model_copy(
+                update={"support": ["D01", "D01", "M01"]}
+            )
+            canonical = draft.model_copy(
+                update={"issues": [mixed, *draft.issues[1:]]}
+            ).bind_consultations([exact])
+            canonical.validate_record({"D01", "M01"}, hashes, date(2024, 2, 1))
+            self.assertEqual(canonical.issues[0].both, ["M01"])
+            self.assertEqual(canonical.issues[0].support, ["D01"])
+            self.assertFalse(canonical.issues[0].against)
+            with self.assertRaisesRegex(ValueError, "evidence_not_delivered"):
+                canonical.validate_record({"D01"}, hashes, date(2024, 2, 1))
             invalid_cases: tuple[tuple[dict[str, JsonValue], str], ...] = (
                 ({"support": ["D02"]}, "evidence_not_delivered"),
                 ({"on": "2026-03-01"}, "future_assessment"),

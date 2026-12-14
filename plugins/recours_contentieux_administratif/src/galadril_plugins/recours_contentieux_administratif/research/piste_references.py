@@ -143,6 +143,52 @@ class OfficialVersion(BaseModel):
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
 
+def lead_ids(result: dict[str, JsonValue]) -> tuple[str, ...]:
+    """Collect canonical public IDs from structured hits, never from free text."""
+    found: dict[str, None] = {}
+
+    def visit(value: JsonValue, depth: int) -> None:
+        if depth > 7 or len(found) >= 5:
+            return
+        if isinstance(value, list):
+            for item in value[:10]:
+                visit(item, depth + 1)
+        elif isinstance(value, dict):
+            for key in (
+                "legifrance_id",
+                "id",
+                "official_url",
+                "source",
+                "text_id",
+            ):
+                raw = value.get(key)
+                if isinstance(raw, str) and (
+                    match := re.fullmatch(
+                        r"(?:https://(?:www[.])?legifrance[.]gouv[.]fr/[^?#]*)?((?:LEGIARTI|CETATEXT|JURITEXT)[0-9]{12})/?(?:[?#].*)?",
+                        raw,
+                    )
+                ):
+                    found[match.group(1)] = None
+            for key in (
+                "data",
+                "results",
+                "sections",
+                "extracts",
+                "titles",
+                "hits",
+                "items",
+                "librejustice",
+                "article",
+                "norm",
+                "decision",
+            ):
+                if key in value:
+                    visit(value[key], depth + 1)
+
+    visit(result, 0)
+    return tuple(found)
+
+
 def official_version(record: dict[str, JsonValue]) -> OfficialVersion | None:
     """Derive a citation only from a full, digest-matched official consultation."""
     data = record.get("data")

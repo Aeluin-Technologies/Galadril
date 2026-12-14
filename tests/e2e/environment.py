@@ -1155,6 +1155,32 @@ class ComposeEnvironment:
             timeout_seconds=60,
         )
 
+    async def public_versions(self) -> list[str]:
+        """Read only the public catalog of the isolated, single-trial Scribe service."""
+        if not isinstance(self._qualification_key, Path):
+            raise ValueError("A live private stack is required")
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "versions.jsonl"
+            await _run(
+                (
+                    *self._command,
+                    "cp",
+                    "scribe:/tmp/qualification-versions.jsonl",
+                    str(target),
+                ),
+                environment=self._environment,
+                timeout_seconds=15,
+            )
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or target.stat().st_size > 256 * 1024
+            ):
+                raise ValueError("Invalid consultation catalog")
+            return (
+                await asyncio.to_thread(target.read_text, encoding="utf-8")
+            ).splitlines()
+
     async def research_receipts(self) -> tuple[set[str], dict[str, str]]:
         """Read only anonymous passage receipts and digest pairs from this disposable stack."""
         if not isinstance(self._qualification_key, Path):

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
     OfficialVersion,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 type EvidenceKey = Annotated[str, Field(pattern=r"^[MD]\d{2,3}$")]
 type Statement = Annotated[str, Field(min_length=1, max_length=900)]
@@ -64,6 +64,7 @@ class Issue(AnalysisRecord):
     on: date
     support: list[EvidenceKey] = Field(max_length=12)
     against: list[EvidenceKey] = Field(max_length=12)
+    both: list[EvidenceKey] = Field(default_factory=list, max_length=12)
     objection: Statement
     gap: str = Field(max_length=512)
     authorities: list[str] = Field(max_length=6)
@@ -75,14 +76,16 @@ class Issue(AnalysisRecord):
         day: date,
     ) -> None:
         """Check evidence membership separately from temporal applicability."""
-        references = self.support + self.against
+        references = self.support + self.against + self.both
         if self.on > day:
             raise PreparationRejected("future_assessment")
         if not set(references) <= delivered:
             raise PreparationRejected("evidence_not_delivered")
         if len(set(references)) != len(references):
             raise PreparationRejected("duplicate_evidence")
-        if not self.gap and (not self.support or not self.authorities):
+        if not self.gap and (
+            not (self.support or self.both) or not self.authorities
+        ):
             raise PreparationRejected("unmarked_gap")
         if len(set(self.authorities)) != len(self.authorities):
             raise PreparationRejected("duplicate_authority")
@@ -97,8 +100,76 @@ class Inquiry(AnalysisRecord):
     """Research can retain open questions. Filing cannot silently promote them."""
 
     issues: list[Issue] = Field(min_length=4, max_length=10)
-    versions: list[OfficialVersion] = Field(max_length=10)
+    versions: list[OfficialVersion] = Field(default_factory=list, max_length=10)
     questions: list[Question] = Field(default_factory=list, max_length=12)
+
+    @classmethod
+    def parse_response(cls, text: str) -> "Inquiry":
+        """Describe schema failures without reflecting keys, values or free-form messages."""
+        try:
+            return cls.model_validate_json(text)
+        except ValidationError as error:
+            codes: set[str] = set()
+            known = (
+                set(cls.model_fields)
+                | set(Issue.model_fields)
+                | set(OfficialVersion.model_fields)
+            )
+            for problem in error.errors(
+                include_input=False, include_context=False, include_url=False
+            ):
+                path = ".".join(
+                    key
+                    for key in problem["loc"]
+                    if isinstance(key, str) and key in known
+                )
+                codes.add((path or "root") + ":" + problem["type"])
+            raise ValueError(",".join(sorted(codes)[:12])) from None
+
+    def bind_consultations(self, sources: list[OfficialVersion]) -> "Inquiry":
+        """Resolve suggestions against official records. Unconfirmed leads stay open."""
+        available: dict[str, OfficialVersion] = {}
+        for source in sources:
+            if source != available.setdefault(source.identifier, source):
+                raise PreparationRejected("duplicate_version")
+        used: dict[str, OfficialVersion] = {}
+        issues: list[Issue] = []
+        for issue in self.issues:
+            keys: list[str] = []
+            for key in issue.authorities:
+                source = available.get(key)
+                if source is not None and source.applies(issue.on):
+                    keys.append(key)
+                    used[key] = source
+            gap = issue.gap
+            if len(keys) != len(issue.authorities) and not gap:
+                gap = "Fondement à vérifier dans une version officielle applicable."
+            supporting = dict.fromkeys(issue.support)
+            contrary = dict.fromkeys(issue.against)
+            shared = dict.fromkeys(
+                [*issue.both, *(ref for ref in supporting if ref in contrary)]
+            )
+            issues.append(
+                Issue.model_validate(
+                    {
+                        **issue.model_dump(),
+                        "authorities": list(dict.fromkeys(keys)),
+                        "gap": gap,
+                        "support": [
+                            ref for ref in supporting if ref not in shared
+                        ],
+                        "against": [
+                            ref for ref in contrary if ref not in shared
+                        ],
+                        "both": list(shared),
+                    }
+                )
+            )
+        return Inquiry(
+            issues=issues,
+            versions=list(used.values()),
+            questions=self.questions,
+        )
 
     def validate_record(
         self, delivered: set[str], consulted: dict[str, str], day: date
@@ -129,5 +200,5 @@ class Inquiry(AnalysisRecord):
         return {
             key
             for issue in self.issues
-            for key in (*issue.support, *issue.against)
+            for key in (*issue.support, *issue.against, *issue.both)
         }

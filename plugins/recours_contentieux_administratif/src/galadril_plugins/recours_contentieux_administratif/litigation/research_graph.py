@@ -73,8 +73,8 @@ class WorkingRecord:
                     "on": issue.on.isoformat(),
                     "rule": issue.rule,
                     "conditions": issue.conditions,
-                    "support": list(issue.support),
-                    "against": list(issue.against),
+                    "support": [*issue.support, *issue.both],
+                    "against": [*issue.against, *issue.both],
                     "objection": issue.objection,
                     "gap": issue.gap,
                     "authorities": list(issue.authorities),
@@ -137,15 +137,15 @@ async def record_inquiry(
     questions: list[QuestionSnapshot] = []
     for number, issue in enumerate(inquiry.issues, 1):
         offset = len(writer.saved)
-        positive = tuple(aliases[key] for key in issue.support)
-        contrary = tuple(aliases[key] for key in issue.against)
+        positive = tuple(aliases[key] for key in (*issue.support, *issue.both))
+        contrary = tuple(aliases[key] for key in (*issue.against, *issue.both))
         position = await writer.entity(
             "Position",
             relief="Analyse préparatoire",
             grounds=issue.topic,
             argument=issue.rule,
             counterargument=issue.objection,
-            documents=positive + contrary,
+            documents=tuple(dict.fromkeys(positive + contrary)),
         )
         await writer.link(
             "CasePositions", **scope, party=claimant, target=position

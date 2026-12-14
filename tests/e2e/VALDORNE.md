@@ -349,6 +349,23 @@ events. Count filed exhibits separately. Authority receipts bind a successful
 official lookup and the stated validity interval. They do not prove the
 material applicability of the holding or the accuracy of paraphrased prose.
 
+A search can open the first canonical Légifrance hit through the same
+delegated MCP authorization. The child consultation is counted in MCP
+attempts. A model tool invocation includes at most one such extra read.
+In the disposable live service, only public version metadata enters the
+temporary catalog. The host checks catalog fingerprints against the set
+of consultation receipts before binding identifiers. The model supplies
+no official labels or validity intervals. Missing or out-of-period leads
+cannot be cited. An inquiry with no verified basis stops before drafting.
+
+Each issue stores an original once. When the same document appears on
+both sides of an issue, the supporting and opposing assessments each
+retain their link. Every alias still requires a delivery receipt.
+
+The temporary title lookup polls less frequently because each read
+rebuilds the authorized projection. Its 210-second observation limit
+remains inside the overall journey deadline.
+
 ## Separate evaluation
 
 Stop the deployment before grading. Move only complete trial directories to a

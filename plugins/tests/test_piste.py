@@ -25,6 +25,33 @@ _REQUEST_BODY = TypeAdapter(dict[str, JsonValue])
 
 
 class PisteTest(unittest.IsolatedAsyncioTestCase):
+    def test_only_canonical_leads_trigger_consultation(self) -> None:
+        from galadril_plugins.recours_contentieux_administratif.research.piste_references import (
+            lead_ids,
+        )
+
+        article = "LEGIARTI000000000123"
+        case = "CETATEXT000000000321"
+        self.assertEqual(
+            lead_ids(
+                {
+                    "data": {
+                        "results": [
+                            {"titles": [{"id": case}]},
+                            {"sections": [{"extracts": [{"id": article}]}]},
+                            {"id": case},
+                            {"id": "bad"},
+                            {"snippet": "JURITEXT000000000555"},
+                        ]
+                    }
+                }
+            ),
+            (case, article),
+        )
+        self.assertEqual(
+            lead_ids({"url": "https://unknown.example/" + article}), ()
+        )
+
     async def test_throttled_consultation_stops_search_until_provider_reset(
         self,
     ) -> None:
