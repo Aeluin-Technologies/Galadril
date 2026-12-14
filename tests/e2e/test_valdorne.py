@@ -149,6 +149,9 @@ async def generate(
 
     async def terminal() -> dict[str, object] | None:
         nonlocal after, usage
+        if context is not None:
+            # Temporary reads reauthorize the entire bounded GOL projection.
+            await asyncio.sleep(8 if after else 2)
         page = await read_pengolo_events(
             session.gateway,
             generation,
@@ -208,7 +211,7 @@ async def generate(
 
     page = await eventually(
         terminal,
-        timeout_seconds=260 if context is None else 60,
+        timeout_seconds=260 if context is None else 210,
         description="authenticated Pengolo generation",
         abort_on=(
             GenerationFailure,

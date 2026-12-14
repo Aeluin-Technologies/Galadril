@@ -191,14 +191,21 @@ async def _recall(app: ApplicationSession, saved: Saved) -> None:
             require_mapping(sent.get("generation"), "generation"), "id"
         )
 
+        # Every temporary read rebuilds the authorized neighborhood. Avoid
+        # competing with Scribe for the same checks during field delivery.
+        delay = 2
+
         async def response() -> dict[str, object]:
+            nonlocal delay
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 12)
             return await completed_pengolo_generation(
                 session.gateway, identifier, temporary=True
             )
 
         page = await eventually(
             response,
-            timeout_seconds=100,
+            timeout_seconds=210,
             description="Temporary field projection",
             abort_on=(GenerationFailure, GraphQLOperationError),
         )
