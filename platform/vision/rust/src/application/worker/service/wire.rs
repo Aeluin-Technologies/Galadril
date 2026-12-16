@@ -461,6 +461,50 @@ struct CompletedEnvelope<'a> {
     _output: IgnoredAny,
 }
 
+/// A signed command identifier fixes the parent command and the destination.
+/// Verify this binding before trusting a broker-supplied lookup coordinate.
+pub(super) fn partition_parent_id(
+    command: &PipelineCommand,
+) -> Result<Uuid, WorkerServiceError> {
+    let parent = command
+        .attributes()
+        .get("parent_command_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or(WorkerServiceError::InvalidResult)?;
+    let expected = Uuid::new_v5(
+        &parent,
+        format!("step:{}", command.step_id()).as_bytes(),
+    );
+    if expected != command.event_id() {
+        return Err(WorkerServiceError::InvalidResult);
+    }
+    Ok(parent)
+}
+
+/// Compare the complete command input with the checkpointed parent output.
+/// A retry can change delivery time and attempt, while keeping the same data.
+pub(super) fn verify_parent_output(
+    command: &PipelineCommand,
+    body: &Value,
+) -> Result<(), WorkerServiceError> {
+    let event = CompletedEnvelope::deserialize(body)
+        .map_err(|_| WorkerServiceError::InvalidResult)?;
+    if event.command_id != partition_parent_id(command)? ||
+        event.status != "completed" ||
+        event.entity_id != command.entity_id() ||
+        event.correlation_id != command.correlation_id() ||
+        command.causation_id() != Some(event.event_id) ||
+        command.attributes().get("parent_result_id") !=
+            Some(&json!(event.event_id)) ||
+        body.get("output").and_then(Value::as_object) !=
+            Some(command.payload())
+    {
+        return Err(WorkerServiceError::InvalidResult);
+    }
+    Ok(())
+}
+
 fn validate_record_scope(
     command: &PipelineCommand,
     output: &Map<String, Value>,

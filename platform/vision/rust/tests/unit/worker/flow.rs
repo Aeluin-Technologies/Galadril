@@ -53,6 +53,7 @@ struct State {
     identity_output: Option<Map<String, Value>>,
     identity_deferred: bool,
     causal_failed: bool,
+    discovery: Option<Value>,
     published: Vec<WorkerDestination>,
     calls: Vec<&'static str>,
 }
@@ -311,9 +312,14 @@ impl Fixture {
             }
         }
         state.calls.push("open");
+        let mut symbols =
+            vec![json!({"key":"mail::Document","kind":"entity"})];
+        if state.discovery.is_some() {
+            symbols.push(json!({"key":"mail::Input","kind":"entity"}));
+        }
         Ok(json!({
             "contextId": "context", "generationId": "generation", "tenantId": "tenant",
-            "symbols": [{"key":"mail::Document","kind":"entity"}],
+            "symbols": symbols,
         }))
     }
 }
@@ -786,6 +792,18 @@ impl ScientificRuntime for &Fixture {
         }
         assert_eq!(entrypoint.as_str(), "embed");
         assert_eq!(input.get("admission"), Some(&json!(TEST_ADMISSION)));
+        assert!(input.get("lineage").is_none());
+        if let Some(report) = &state.discovery {
+            return Ok(Map::from_iter([
+                ("type".to_owned(), json!("completed")),
+                ("output".to_owned(), json!({
+                    "record":{"storage_path":"s3://lake/tenant/raw/file",
+                        "tenant_id":"tenant",
+                        "gol_value":{"partition_report":report.to_string()}},
+                    "data":{"prediction":{"partition":report}}
+                })),
+            ]).into());
+        }
         Ok(Map::from_iter([
             ("type".to_owned(), json!("completed")),
             (
@@ -1805,6 +1823,121 @@ async fn memory_replays_the_committed_receipt_without_worker_redispatch()
             assert!(!state.permit);
             Ok(())
         }).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovery_replays_only_proven_investigations_and_always_stores()
+-> Result<(), TestError> {
+    for (findings, investigate) in [
+        (json!([]), Some(false)),
+        (json!([{"active":false}]), Some(false)),
+        (json!([{"active":false},{"active":true}]), Some(true)),
+        (json!([{"active":true},{"active":"false"}]), None),
+        (Value::Null, None),
+    ] {
+        let fixture = Fixture::default();
+        fixture.state()?.discovery = Some(json!({
+            "investigate":true, "discovery":{"findings":findings}
+        }));
+        with_test_gateway(&fixture, |gate| async {
+            let identity = command()
+                .map_err(|error| io::Error::other(error.to_string()))?
+                .identity()
+                .clone();
+            let graph = json!({"sources":[], "pipeline":[
+                {"step":"embed","type":"inference","input_from":[],
+                 "model":"encoder","ontology_required":true,
+                 "params":{"trigger":"cron","cron":"@hourly",
+                    "gol_transfer_symbol_key":"mail::Document",
+                    "gol_symbol_key":"mail::Input","investigate":true,
+                    "partition":{"version":"1","features":["x"],
+                        "axes":[{"kind":"category","field":"group"}],
+                        "discovery":{"series":"x"}}}},
+                {"step":"sink","type":"sink","input_from":["embed"],
+                 "ontology_required":true,
+                 "params":{"gol_event_symbol_key":"mail::Document",
+                    "gol_transfer_symbol_key":"mail::Document"}},
+                {"step":"analyse","type":"causal","input_from":["embed"],
+                 "params":{"gol_transfer_symbol_key":"mail::Document"}}
+            ]});
+            let publication = Publication::from_runtime_definition(
+                identity.clone(),
+                &serde_json::to_vec(&graph)?,
+            )?;
+            let catalogue = PublicationCatalog::new([publication])?;
+            let due = "2026-12-07T10:00:00+00:00".parse()?;
+            let (correlation, event) =
+                crate::schedule::occurrence_ids(&identity, "embed", None, due);
+            let wire = serde_json::to_vec(&json!({
+                "schema_version":1,"event_id":event,"occurred_at":due,
+                "correlation_id":correlation,"causation_id":correlation,
+                "tenant_id":"tenant","pipeline":identity.execution_identity(),
+                "step":"embed","step_type":"inference","resource_class":"gpu",
+                "attempt":0,"lineage":"server-proof",
+                "payload":{"scheduled_for":"2026-12-07T10:00:00+00:00",
+                    "record":{"tenant_id":"tenant",
+                        "storage_path":"s3://lake/tenant/raw/file"}}
+            }))?;
+            let binding = ScientificBinding::new(
+                identity,
+                RuntimeName::try_from("embed")?,
+                RuntimeName::try_from("approved-profile")?,
+                Requirements::try_from(
+                    vision_orchestration::wire::ResourceVector::new(
+                        1_000, 1_024, 0, 0,
+                    ),
+                )?,
+            );
+            let service = WorkerService::with_clock(
+                &fixture,
+                &fixture,
+                &fixture,
+                gate,
+                LeaseDuration::new(Duration::from_secs(30))?,
+                Duration::from_secs(5),
+                crate::clock::SystemClock,
+            )?;
+            let handle = async || {
+                service
+                    .handle(
+                        &catalogue,
+                        ResourceClass::Gpu,
+                        PipelineCommand::decode(&wire)?,
+                        &binding,
+                    )
+                    .await
+            };
+            let first = handle().await;
+            let Some(active) = investigate else {
+                assert!(matches!(first, Err(WorkerServiceError::Routing(_))));
+                assert!(fixture.state()?.completed.is_none());
+                return Ok(());
+            };
+            assert_eq!(first?, DeliveryOutcome::Completed);
+            assert_eq!(handle().await?, DeliveryOutcome::Replayed);
+            let state = fixture.state()?;
+            let count =
+                |name| state.calls.iter().filter(|&&c| c == name).count();
+            assert_eq!(count("compute"), 1);
+            assert_eq!(count("strict_resume"), 2);
+            let commands = state
+                .published
+                .iter()
+                .filter_map(|event| match event {
+                    WorkerDestination::Commands(lane) => Some(*lane),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut expected = vec![ResourceClass::Cpu];
+            if active {
+                expected.push(ResourceClass::Causal);
+            }
+            assert_eq!(commands, expected.repeat(2));
+            Ok(())
+        })
+        .await?;
     }
     Ok(())
 }

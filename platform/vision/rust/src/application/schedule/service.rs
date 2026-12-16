@@ -1,4 +1,4 @@
-//! UTC scheduling of immutable, Gateway-authorized causal commands.
+//! UTC scheduling of Gateway-authorized causal and discovery commands.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -18,9 +18,7 @@ use crate::domain::schedule::{
 };
 use crate::execution_policy::ExecutionCommandId;
 use crate::gol::{GolError, source_object_id};
-use crate::publication::{
-    PublicationCatalog, PublicationId, StepKind, StepRoute, Trigger,
-};
+use crate::publication::{PublicationCatalog, PublicationId, StepRoute};
 
 mod dispatch;
 
@@ -36,7 +34,7 @@ const MAX_RETRY_SECONDS: u32 = 30;
 /// Errors reported without exposing authored targets or authorization proofs.
 #[derive(Debug, Error)]
 pub enum ScheduleError {
-    /// A published causal schedule has an invalid cron, target, or retry
+    /// A published schedule has an invalid cron, target, or retry
     /// window.
     #[error("invalid causal schedule")]
     InvalidSchedule,
@@ -98,7 +96,7 @@ impl ScheduledAuthorization {
     }
 }
 
-/// One deterministic UTC occurrence for a target in a published causal step.
+/// One deterministic UTC occurrence for a target in a published timer step.
 pub struct ScheduledOccurrence<'a> {
     identity: &'a PublicationId,
     step: &'a StepId,
@@ -151,7 +149,7 @@ impl<'a> ScheduledOccurrence<'a> {
         self.step.as_str()
     }
 
-    /// Returns the configured causal target, when a target is explicit.
+    /// Returns the configured target, when a target is explicit.
     pub fn target(&self) -> Option<&'a str> {
         self.target.map(TargetId::as_str)
     }
@@ -238,10 +236,7 @@ impl<'a> ScheduledOccurrence<'a> {
         catalogue
             .get(self.identity)
             .and_then(|publication| publication.step(self.step()))
-            .filter(|step| {
-                step.kind() == StepKind::Causal &&
-                    step.trigger() == Trigger::Cron
-            })
+            .filter(|step| step.accepts_timer())
             .ok_or(ScheduleError::InconsistentPublication)
     }
 }
@@ -287,7 +282,7 @@ impl CausalScheduler {
     ///
     /// # Errors
     ///
-    /// Rejects invalid published causal schedules and nonpositive replay ages.
+    /// Rejects invalid published schedules and nonpositive replay ages.
     pub fn new(
         catalogue: &PublicationCatalog,
         after: DateTime<Utc>,
@@ -329,7 +324,7 @@ impl CausalScheduler {
                 let step = publication
                     .step(id)
                     .ok_or(ScheduleError::InconsistentPublication)?;
-                if step.kind() != StepKind::Causal {
+                if !step.accepts_timer() {
                     continue;
                 }
                 let identity = publication.identity();

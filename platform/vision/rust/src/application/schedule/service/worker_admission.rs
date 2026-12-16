@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{occurrence_ids, parse_cron, parse_targets};
 use crate::admission::{AdmissionError, PipelineCommand};
 use crate::gol::source_object_id;
-use crate::publication::{StepKind, StepRoute, Trigger};
+use crate::publication::{StepRoute, Trigger};
 
 pub(crate) fn verify_scheduled_command(
     command: &PipelineCommand,
@@ -20,7 +20,7 @@ pub(crate) fn verify_scheduled_command(
         };
     }
 
-    if step.kind() != StepKind::Causal ||
+    if !step.accepts_timer() ||
         command.lineage().is_none() ||
         command.admission().is_some() ||
         !command.attributes().is_empty()
