@@ -986,6 +986,14 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "discovery_test",
+    src = "test_discovery.py",
+    intake = True,
+    vision = True,
+    deps = _PARTITION_DEPS + ["@pip//psycopg"],
+)
+
+pipeline_e2e_test(
     name = "partition_forecast_test",
     src = "test_partition_forecast.py",
     intake = True,
