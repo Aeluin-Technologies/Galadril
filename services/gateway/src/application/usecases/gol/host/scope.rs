@@ -119,9 +119,47 @@ struct Step {
     kind: String,
     capability_id: Option<String>,
     #[serde(default)]
+    input_from: Vec<String>,
+    #[serde(default)]
     ontology_required: bool,
     #[serde(default)]
     params: Value,
+}
+
+impl Published {
+    /// Resolve a manifest addressed to the signed parent only for a native,
+    /// same-symbol investigation on its immediate, published outgoing edge.
+    fn consumer(
+        &self,
+        block: &str,
+        producer: Option<&str>,
+    ) -> Result<(&Step, &str)> {
+        let step = self
+            .pipeline
+            .iter()
+            .find(|item| item.step == block)
+            .context("Missing step")?;
+        ensure!(
+            step.capability_id.is_none() && step.ontology_required,
+            "Invalid consumer"
+        );
+        let parent = self.pipeline.iter().find(|candidate| {
+            Some(candidate.step.as_str()) == producer &&
+                matches!(step.input_from.as_slice(), [source] if source == &candidate.step) &&
+                step.kind == "inference" &&
+                candidate.kind == "inference" &&
+                candidate.ontology_required &&
+                candidate.capability_id.is_none() &&
+                candidate.params.pointer("/partition/discovery").is_some_and(Value::is_object) &&
+                candidate.params.get("investigate") == Some(&Value::Bool(true)) &&
+                candidate.params.get("gol_symbol_key").is_some_and(|key| {
+                    key.is_string() && Some(key) == step.params.get("gol_symbol_key")
+                })
+        });
+        let owner =
+            parent.map_or(step.step.as_str(), |item| item.step.as_str());
+        Ok((step, owner))
+    }
 }
 
 #[derive(Deserialize)]
@@ -130,6 +168,23 @@ struct Selection {
     revision: String,
     step: String,
     run_id: String,
+    #[serde(default)]
+    previous_runs: Vec<String>,
+}
+
+impl Selection {
+    fn validate(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        ensure!(
+            self.previous_runs.len() <= 31 &&
+                self.previous_runs
+                    .iter()
+                    .chain(std::iter::once(&self.run_id))
+                    .all(|run| hexadecimal(run, 64) && ids.insert(run)),
+            "Invalid run selection"
+        );
+        Ok(())
+    }
 }
 
 impl GolService {
@@ -180,7 +235,13 @@ impl GolService {
         self.verify_worker(&worker, &lease.pipeline).await?;
         self.recheck_effect_binding(&request.tenant_id, &lease)
             .await?;
-        let step = self.partition_step(&request.tenant_id, &lease).await?;
+        let producer = worker
+            .resume
+            .as_ref()
+            .filter(|s| s.exact_handoff)
+            .and_then(|s| s.producer.as_deref());
+        let graph = self.partition_graph(&request.tenant_id, &lease).await?;
+        let (step, owner) = graph.consumer(&lease.block, producer)?;
         let result = match request.partition_read {
             PartitionRead::Scope => {
                 ensure!(
@@ -190,7 +251,11 @@ impl GolService {
                             .is_some_and(Value::is_object),
                     "Not partition inference"
                 );
-                self.resolve_manifest(&worker, &lease).await?
+                let scan = step
+                    .params
+                    .pointer("/partition/discovery")
+                    .is_some_and(Value::is_object);
+                self.resolve_manifest(&worker, &lease, owner, scan).await?
             },
             PartitionRead::Result => {
                 let selected: Selection = serde_json::from_value(
@@ -199,23 +264,7 @@ impl GolService {
                         .context("Missing input")?
                         .clone(),
                 )?;
-                ensure!(
-                    hexadecimal(&selected.run_id, 64),
-                    "Invalid selection"
-                );
-                let (_, report, origin) = self
-                    .admitted_report(
-                        &worker,
-                        &selected.pipeline,
-                        &selected.step,
-                        &selected.run_id,
-                    )
-                    .await?;
-                ensure!(
-                    origin.pipeline_revision_id == selected.revision,
-                    "Stale result"
-                );
-                report
+                self.selected_reports(&worker, &selected).await?
             },
         };
         self.recheck_dependencies(&worker, &mut BTreeMap::new(), None)
@@ -230,11 +279,68 @@ impl GolService {
         Ok(result)
     }
 
-    async fn partition_step(
+    async fn selected_reports(
+        &self,
+        worker: &Worker,
+        selected: &Selection,
+    ) -> Result<Value> {
+        selected.validate()?;
+        let (_, mut report, origin) = self
+            .admitted_report(
+                worker,
+                &selected.pipeline,
+                &selected.step,
+                &selected.run_id,
+            )
+            .await?;
+        ensure!(
+            origin.pipeline_revision_id == selected.revision,
+            "Stale result"
+        );
+        if !selected.previous_runs.is_empty() {
+            let series = report
+                .pointer("/discovery/series")
+                .and_then(Value::as_str)
+                .context("Expected discovery")?;
+            let mut history = Vec::with_capacity(selected.previous_runs.len());
+            for run in &selected.previous_runs {
+                let (_, prior, producer) = self
+                    .admitted_report(
+                        worker,
+                        &selected.pipeline,
+                        &selected.step,
+                        run,
+                    )
+                    .await?;
+                ensure!(
+                    producer.pipeline_revision_id == selected.revision &&
+                        producer.subject_id == origin.subject_id &&
+                        producer.issuer == origin.issuer &&
+                        prior
+                            .pointer("/discovery/series")
+                            .and_then(Value::as_str) ==
+                            Some(series),
+                    "Incompatible discovery history"
+                );
+                history.push(prior);
+            }
+            ensure!(
+                report
+                    .as_object_mut()
+                    .context("Invalid report")?
+                    .insert("previous".to_owned(), Value::Array(history))
+                    .is_none(),
+                "Ambiguous history"
+            );
+        }
+        Ok(report)
+    }
+
+    async fn partition_graph(
         &self,
         tenant: &str,
         lease: &Lease,
-    ) -> Result<Step> {
+    ) -> Result<Published> {
         let publication = self
             .registry
             .clone()
@@ -252,16 +358,7 @@ impl GolService {
         );
         let graph: Published =
             serde_json::from_slice(&publication.definition_json)?;
-        let step = graph
-            .pipeline
-            .into_iter()
-            .find(|step| step.step == lease.block)
-            .context("Missing step")?;
-        ensure!(
-            step.capability_id.is_none() && step.ontology_required,
-            "Invalid consumer"
-        );
-        Ok(step)
+        Ok(graph)
     }
 
     async fn read_raw_rows(
@@ -376,6 +473,8 @@ impl GolService {
         &self,
         worker: &Worker,
         lease: &Lease,
+        owner: &str,
+        scan: bool,
     ) -> Result<Value> {
         let admission = &worker.admission;
         let source = admission
@@ -388,23 +487,47 @@ impl GolService {
                 worker,
                 source,
                 Some(&admission.input.revision),
-                MAX_MANIFEST,
+                if scan || owner != lease.block {
+                    MAX_OBJECT
+                } else {
+                    MAX_MANIFEST
+                },
             )
             .await?;
+        if let Value::Array(values) = control {
+            ensure!(scan || owner != lease.block, "Expected manifest");
+            let mut rows = Rows::default();
+            rows.extend(values)?;
+            return Ok(json!({
+                "rows":rows.values, "prior":null, "branches":[],
+                "request_id":null, "overrides":{}
+            }));
+        }
+        ensure!(
+            serde_json::to_vec(&control)?.len() <= MAX_MANIFEST,
+            "Invalid manifest"
+        );
         let manifest = Manifest::parse(
             &control,
             &lease.pipeline,
             &lease.revision,
-            &lease.block,
+            owner,
         )?;
         let (rows, mut priors) = match manifest.inputs {
             Inputs::Sources(sources) => {
                 (self.load_inputs(worker, sources).await?, Vec::new())
             },
             Inputs::Replay(branches) => {
-                self.restore_branches(worker, lease, branches).await?
+                self.restore_branches(worker, lease, owner, branches)
+                    .await?
             },
         };
+        if owner != lease.block {
+            return Ok(json!({
+                "rows":rows.values, "prior":null, "branches":[],
+                "request_id":manifest.request_id, "overrides":{}
+            }));
+        }
         let prior = if priors.is_empty() {
             None
         } else {
@@ -420,6 +543,7 @@ impl GolService {
         &self,
         worker: &Worker,
         lease: &Lease,
+        owner: &str,
         branches: Vec<Branch>,
     ) -> Result<(Rows, Vec<Value>)> {
         let mut priors = Vec::with_capacity(branches.len());
@@ -429,6 +553,7 @@ impl GolService {
                 .replay_report(
                     worker,
                     lease,
+                    owner,
                     &branch.run_id,
                     &branch.data_digest,
                 )
@@ -442,7 +567,9 @@ impl GolService {
         let origin = if let Some(origin) = initial {
             origin
         } else {
-            self.replay_report(worker, lease, base, digest).await?.1
+            self.replay_report(worker, lease, owner, base, digest)
+                .await?
+                .1
         };
         let original = self
             .read_raw_rows(
@@ -464,7 +591,7 @@ impl GolService {
                 &original,
                 &lease.pipeline,
                 &lease.revision,
-                &lease.block,
+                owner,
             )?;
             let Inputs::Sources(sources) = base.inputs else {
                 anyhow::bail!("Nested replay");
@@ -478,6 +605,7 @@ impl GolService {
         &self,
         worker: &Worker,
         lease: &Lease,
+        owner: &str,
         run_id: &str,
         data_digest: &str,
     ) -> Result<(Value, super::LineageOrigin)> {
@@ -486,7 +614,7 @@ impl GolService {
             "Invalid replay"
         );
         let (_, report, origin) = self
-            .admitted_report(worker, &lease.pipeline, &lease.block, run_id)
+            .admitted_report(worker, &lease.pipeline, owner, run_id)
             .await?;
         ensure!(
             report.get("data_digest").and_then(Value::as_str) ==
@@ -523,9 +651,49 @@ fn common_base(reports: &[Value]) -> Result<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
     use serde_json::json;
 
     use super::{Manifest, Rows, raw_group};
+
+    #[test]
+    fn only_a_direct_authorized_investigation_inherits_the_source_scope()
+    -> anyhow::Result<()> {
+        let mut published: super::Published = serde_json::from_value(
+            json!({"pipeline":[
+              {"step":"scan","type":"inference","ontology_required":true,"params":{"investigate":true,"gol_symbol_key":"analysis::Input","partition":{"discovery":{}}}},
+              {"step":"measure","type":"inference","input_from":["scan"],"ontology_required":true,"params":{"gol_symbol_key":"analysis::Input","partition":{}}}
+            ]}),
+        )?;
+        assert_eq!(published.consumer("measure", Some("scan"))?.1, "scan");
+        for other in [None, Some("forged")] {
+            assert_eq!(published.consumer("measure", other)?.1, "measure");
+        }
+        published
+            .pipeline
+            .last_mut()
+            .context("missing measure")?
+            .params =
+            json!({"gol_symbol_key":"analysis::Different","partition":{}});
+        assert_eq!(published.consumer("measure", Some("scan"))?.1, "measure");
+        Ok(())
+    }
+
+    #[test]
+    fn signed_history_rejects_repeated_or_malformed_coordinates()
+    -> anyhow::Result<()> {
+        let mut selected: super::Selection = serde_json::from_value(json!({
+            "pipeline":"p","revision":"r","step":"s","run_id":"a".repeat(64)
+        }))?;
+        selected.validate()?;
+        selected.previous_runs.push("b".repeat(64));
+        selected.validate()?;
+        for invalid in ["bad".into(), "a".repeat(64), "b".repeat(64)] {
+            selected.previous_runs = vec!["b".repeat(64), invalid];
+            assert!(selected.validate().is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn replay_cannot_mix_identical_values_from_different_origins()

@@ -94,6 +94,23 @@ struct MemorySearch;
 
 #[async_trait::async_trait]
 impl SearchStore for MemorySearch {
+    async fn partition_candidates(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        step: &str,
+        limit: u8,
+    ) -> Result<Vec<(String, Value)>> {
+        ensure!(tenant == "tenant_a" && limit == 32);
+        Ok(vec![(
+            "event-1".to_owned(),
+            serde_json::json!({
+                "gol_value":{"pipeline_id":pipeline,"step_id":step,"partition_report":"{}"},
+                "gol_symbol_key":"test::Report","gol_receipt":"invalid"
+            }),
+        )])
+    }
+
     async fn has_embeddings(
         &self,
         tenant: &str,

@@ -82,6 +82,7 @@ pub trait SearchStore: Send + Sync {
         _tenant: &str,
         _pipeline: &str,
         _step: &str,
+        _limit: u8,
     ) -> Result<Vec<(String, Value)>> {
         anyhow::bail!("Partition storage unavailable")
     }

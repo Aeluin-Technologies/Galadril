@@ -2377,6 +2377,27 @@ impl Query {
             .collect())
     }
 
+    /// Latest bounded discovery history, in signed observation order.
+    async fn discovery_history(
+        #[graphql(context)] ctx: &AppContext,
+        pipeline_id: String,
+        step_id: String,
+    ) -> FieldResult<Vec<String>> {
+        ctx.identity
+            .verify_user(&ctx.tenant_id, &ctx.user_id)
+            .await?;
+        ctx.search
+            .discovery_history(
+                (&ctx.tenant_id, &ctx.user_id),
+                &ctx.authz_context,
+                &pipeline_id,
+                &step_id,
+                &ctx.gol,
+            )
+            .await
+            .map_err(|_| gol::unavailable())
+    }
+
     /// Return signed reports the caller may currently read.
     async fn partition_reports(
         #[graphql(context)] ctx: &AppContext,
@@ -4743,7 +4764,7 @@ mod tests {
     fn pipeline_composition_queries_use_native_authorized_contracts()
     -> anyhow::Result<()> {
         let schema = create_schema();
-        let source = "query($definition: JSON!) { partitionReports(pipelineId: \"example\",stepId: \"infer\") pipelineDefinition(pipelineId: \"example\", revisionId: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") { pipelineId definition } pipelineLinkTargets(limit: 100) { pipelineId publishedRevisionId } pipelineComposition(pipelineId: \"draft\", definition: $definition) { definition blocks transfers } }";
+        let source = "query($definition: JSON!) { discoveryHistory(pipelineId: \"example\",stepId: \"infer\") partitionReports(pipelineId: \"example\",stepId: \"infer\") pipelineDefinition(pipelineId: \"example\", revisionId: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") { pipelineId definition } pipelineLinkTargets(limit: 100) { pipelineId publishedRevisionId } pipelineComposition(pipelineId: \"draft\", definition: $definition) { definition blocks transfers } }";
         let document =
             juniper::parser::parse_document_source(source, &schema.schema)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;
