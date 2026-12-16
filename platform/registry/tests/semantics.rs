@@ -101,6 +101,32 @@ fn causal_inputs_pin_a_signed_node_under_an_ontology_binding() -> Result<()> {
         "tick_unit":"ms","alias":"upstream"
     });
     validate_pipeline(&graph(true, &input), &binding)?;
+    for (history, expected) in [
+        (json!([]), true),
+        (
+            json!((0..31).map(|id| format!("{id:064x}")).collect::<Vec<_>>()),
+            true,
+        ),
+        (
+            json!((0..32).map(|id| format!("{id:064x}")).collect::<Vec<_>>()),
+            false,
+        ),
+        (json!(["d".repeat(64)]), false),
+        (json!(["b".repeat(64), "b".repeat(64)]), false),
+        (json!(["B".repeat(64)]), false),
+        (json!(["latest"]), false),
+        (json!(null), false),
+    ] {
+        let mut selected = input.clone();
+        let Some(fields) = selected.as_object_mut() else {
+            bail!("Expected a selector");
+        };
+        fields.insert("previous_runs".into(), history);
+        assert_eq!(
+            validate_pipeline(&graph(true, &selected), &binding).is_ok(),
+            expected
+        );
+    }
     assert!(validate_pipeline(&graph(false, &input), &binding).is_err());
     assert!(validate_pipeline(&graph(true, &input), &[]).is_err());
     for (field, invalid) in [
@@ -224,6 +250,147 @@ fn invalid_forecast_contracts_are_rejected() {
         });
         assert!(validate_plan(&plan).is_err(), "accepted {forecast}");
     }
+}
+
+#[test]
+fn discovery_supports_defaults_and_bounded_scalar_parameters() -> Result<()> {
+    let parameters = (0..16)
+        .map(|index| (format!("p{index}"), json!(index)))
+        .collect::<serde_json::Map<_, _>>();
+    for discovery in [
+        json!({"series":"unit"}),
+        json!({"series":"unit","parameters":parameters,"max_axes":12,"max_depth":1}),
+        json!({"series":"unit","parameters":{"flag":false,"quantity":-2.25,"name":"é".repeat(128)},"alpha":0.001}),
+    ] {
+        let plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"tag"}],
+            "discovery":discovery,
+            "forecast":null,"crossed":false,"policy":{"min_samples":4}
+        });
+        validate_plan(&plan)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn discovery_rejects_malformed_parameters_and_incompatible_modes() {
+    let parameters = (0..17)
+        .map(|index| (format!("p{index}"), json!(index)))
+        .collect::<serde_json::Map<_, _>>();
+    for discovery in [
+        json!({}),
+        json!({"series":"a.b"}),
+        json!({"series":"id","parameters":parameters}),
+        json!({"series":"id","parameters":{"a.b":true}}),
+        json!({"series":"id","parameters":{"key":"é".repeat(129)}}),
+        json!({"series":"id","parameters":{"key":""}}),
+        json!({"series":"id","parameters":{"key":null}}),
+        json!({"series":"id","parameters":{"key":[]}}),
+        json!({"series":"id","parameters":{"key":{}}}),
+        json!({"series":"id","parameters":null}),
+        json!({"series":"id","alpha":0}),
+        json!({"series":"id","alpha":1}),
+        json!({"series":"id","alpha":"0.05"}),
+        json!({"series":"id","max_axes":13}),
+        json!({"series":"id","max_depth":0}),
+        json!({"series":"id","max_depth":true}),
+        json!({"series":"id","extra":1}),
+    ] {
+        let plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"tag"}],
+            "discovery":discovery
+        });
+        assert!(validate_plan(&plan).is_err(), "accepted {discovery}");
+    }
+    for (crossed, forecast, policy) in [
+        (true, json!(null), json!({})),
+        (false, json!({"tick":"t","horizon":1,"step":1}), json!({})),
+        (false, json!(null), json!({"loss":0})),
+    ] {
+        let plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"tag"},{"kind":"hierarchy","field":"region"}],
+            "discovery":{"series":"unit"},"forecast":forecast,"crossed":crossed,"policy":policy
+        });
+        assert!(validate_plan(&plan).is_err());
+    }
+}
+
+#[test]
+fn discovery_axes_are_distinct_after_normalizing_nulls() {
+    let plan = json!({
+        "version":"1","features":["x"],
+        "axes":[{"kind":"category","field":"tag"},{"kind":"category","field":"tag","width":null}],
+        "discovery":{"series":"unit"}
+    });
+    assert!(validate_plan(&plan).is_err());
+}
+
+#[test]
+fn scheduled_discovery_requires_a_durable_and_an_investigation_route()
+-> Result<()> {
+    use galadril_registry::authoring::validate_executable;
+
+    let graph = |investigate: &serde_json::Value,
+                 discovery: &serde_json::Value,
+                 sink: bool,
+                 consumer: &str| {
+        let steps = vec![
+            json!({
+                "step":"detect","type":"inference","input_from":[],
+                "model":"extension.Detector","ontology_required":true,
+                "params":{
+                    "trigger":"cron","cron":"0 * * * *","investigate":investigate,
+                    "gol_symbol_key":"analysis::Sample",
+                    "gol_transfer_symbol_key":"analysis::Report",
+                    "partition":{"version":"1","features":["x"],"discovery":discovery,
+                        "axes":[{"kind":"category","field":"group"}]}
+                }
+            }),
+            json!({
+                "step":"persist","type":"sink","input_from":["detect"],
+                "ontology_required":sink,"connector":"postgres","capability_id":null,
+                "params":{"gol_event_symbol_key":"analysis::Report"}
+            }),
+            json!({
+                "step":"follow","type":"forward","input_from":[consumer]
+            }),
+        ];
+        json!({"name":"analysis","sources":[],"pipeline":steps})
+    };
+    let discovery = json!({"series":"unit"});
+    validate_executable(&graph(&json!(true), &discovery, true, "detect"))?;
+    validate_executable(&graph(&json!(false), &discovery, true, "persist"))?;
+    for (path, replacement) in [
+        (
+            "/pipeline/1/params/gol_event_symbol_key",
+            json!("analysis::Other"),
+        ),
+        (
+            "/pipeline/1/params",
+            json!({"trigger":"on_demand","gol_event_symbol_key":"analysis::Report"}),
+        ),
+        ("/pipeline/0/params/cron", json!(" ")),
+        ("/pipeline/1/capability_id", json!("core.output.eskg")),
+    ] {
+        let mut invalid = graph(&json!(true), &discovery, true, "detect");
+        let Some(value) = invalid.pointer_mut(path) else {
+            bail!("Missing graph field");
+        };
+        *value = replacement;
+        assert!(validate_executable(&invalid).is_err());
+    }
+    for invalid in [
+        graph(&json!(true), &discovery, false, "detect"),
+        graph(&json!(true), &discovery, true, "persist"),
+        graph(&json!(true), &json!(null), true, "detect"),
+        graph(&json!("yes"), &discovery, true, "detect"),
+    ] {
+        assert!(validate_executable(&invalid).is_err());
+    }
+    Ok(())
 }
 
 #[test]
