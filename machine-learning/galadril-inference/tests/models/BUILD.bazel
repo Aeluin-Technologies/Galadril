@@ -312,3 +312,26 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_discovery_models",
+    srcs = ["test_discovery_models.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_discovery_live",
+    srcs = ["test_discovery_live.py"],
+    exec_properties = {"test.network": "external"},
+    tags = ["manual", "requires-network"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//httpx",
+        "@pip//pytest",
+    ],
+)
