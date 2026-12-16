@@ -17,6 +17,7 @@ const onboarding = useOnboardingStore();
 const compact = useMediaQuery("(width < 42rem)");
 
 const widgetOptions = computed(() => [
+  { id: "Inference", label: t("pipeline.partition.title") },
   { id: "Card", label: t("builder.widgets.card") },
   { id: "LineChart", label: t("builder.widgets.line_chart") },
   { id: "Alerts", label: t("builder.widgets.alerts") },
@@ -61,7 +62,10 @@ const addWidget = (type: string) => {
   let h = 4;
   let config: WidgetConfig = {};
 
-  if (type === "Map") {
+  if (type === "Inference") {
+    w = 8;
+    h = 14;
+  } else if (type === "Map") {
     w = 8;
     h = 12;
   } else if (type === "LineChart") {
@@ -254,6 +258,16 @@ const saveDashboard = () => {
 
               <div class="builder-widget__preview">
                 <WidgetCard v-if="item.type === 'Card'" v-bind="item.config" />
+                <template v-else-if="item.type === 'Inference'">
+                  <PipelinePartitionExplorer
+                    v-if="item.config.pipelineId && item.config.stepId"
+                    :pipeline="item.config.pipelineId"
+                    :step="item.config.stepId"
+                    :run="item.config.runId"
+                    dashboard
+                  />
+                  <p v-else>{{ $t("pipeline.partition.configure") }}</p>
+                </template>
                 <LazyWidgetMap
                   v-else-if="item.type === 'Map'"
                   :points="[]"

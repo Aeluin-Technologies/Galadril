@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { graphQL } from "./graphql-fixture.ts";
-import { text, parseObject } from "../shared/records.ts";
+import { text, parseObject, record } from "../shared/records.ts";
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
 import AxeBuilder from "@axe-core/playwright";
@@ -1444,4 +1444,336 @@ test("Studio switches from guided setup to its authorized workspace after export
     path: testInfo.outputPath("studio-overview-mobile.png"),
     fullPage: true,
   });
+});
+
+test("partitioned inference authors a GOL plan and refines a signed result", async ({
+  page,
+}) => {
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "author",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  let composed: Definition | undefined;
+  let revision: string | null = null;
+  let saved: Definition | undefined;
+  let lifecycle = "draft";
+  let id = "";
+  const operations: string[] = [];
+  const artifact = () => ({
+    pipeline_id: id,
+    name: saved?.name,
+    head_revision_id: revision,
+    published_revision_id: lifecycle === "deployed" ? "abc" : null,
+    definition: JSON.stringify(saved),
+    authoring: "{}",
+    lifecycle,
+  });
+  const targets = {
+    gol_event_symbol_key: "test::Output",
+    gol_symbol_key: "test::Entity",
+    gol_transfer_symbol_key: "test::Output",
+  };
+  let requestId = "";
+  await page.route("**/control-upload", (route) => {
+    expect(route.request().method()).toBe("PUT");
+    const file = parseObject(route.request().postData());
+    const body = record(file.galadril_partition);
+    requestId = text(body.request_id);
+    expect(body).toEqual({
+      pipeline: id,
+      step: saved?.pipeline[0]?.step,
+      revision: "abc",
+      request_id: requestId,
+      inputs: [
+        { kind: "replay", run_id: "d".repeat(64), data_digest: "e".repeat(64) },
+      ],
+      overrides: { ["a".repeat(32)]: "split" },
+    });
+    expect(requestId).toHaveLength(36);
+    return route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("requestStagingUpload")) {
+      expect(variables.group).toBe("default");
+      return route.fulfill({
+        json: {
+          data: {
+            requestStagingUpload: {
+              uploadUrl: "/control-upload",
+              stagingKey: "staging/1",
+            },
+          },
+        },
+      });
+    }
+    if (query.includes("completeUpload")) {
+      expect(variables).toEqual({
+        group: "default",
+        key: "staging/1",
+        name: "partition.txt",
+      });
+      return route.fulfill({
+        json: { data: { completeUpload: "tenant/raw/default/partition.txt" } },
+      });
+    }
+    if (query.includes("authorPipeline")) {
+      expect(variables.expected).toBe(revision);
+      const operation = text(parseObject(variables.command).operation);
+      operations.push(operation);
+      id = text(variables.id);
+      saved = parseDefinition(variables.definition);
+      lifecycle =
+        operation === "publish"
+          ? "published"
+          : operation === "deploy"
+            ? "deployed"
+            : "draft";
+      revision = String(operations.length).padStart(32, "0");
+      return route.fulfill({ json: { data: { authorPipeline: artifact() } } });
+    }
+    if (query.includes("bindGolOntology")) {
+      expect(variables).toMatchObject({ id, revision, ontology: "test" });
+      const step = saved?.pipeline.find((item) => item.step === variables.step);
+      if (!step) throw new Error("Missing step");
+      operations.push("bind_" + step.type);
+      step.ontology_required = true;
+      revision = String(operations.length).padStart(32, "0");
+      return route.fulfill({ json: { data: { bindGolOntology: revision } } });
+    }
+    if (query.includes("pipelineDefinition(")) {
+      expect(variables.id).toBe(id);
+      return route.fulfill({
+        json: { data: { pipelineDefinition: artifact() } },
+      });
+    }
+    if (query.includes("pipelineComposition")) {
+      composed = parseDefinition(variables.definition);
+      return route.fulfill({
+        json: {
+          data: {
+            pipelineComposition: {
+              definition: JSON.stringify(composed),
+              blocks: 2,
+              transfers: 0,
+            },
+          },
+        },
+      });
+    }
+    if (query.includes("partitionReports")) {
+      if (new URL(page.url()).pathname === "/builder") {
+        expect(variables.run).toBe("d".repeat(64));
+      }
+      const report = {
+        pipeline: variables.id,
+        step: variables.step,
+        model: "extension.Location",
+        version: "1.0.0",
+        revision: "abc",
+        generation: "published",
+        data_digest: "e".repeat(64),
+        run_id: "d".repeat(64),
+        request_id: requestId,
+        aggregate: {
+          prediction: {
+            origin: 1,
+            step: 2,
+            point: [12, 15],
+            quantiles: [{ probability: 0.9, values: [14, 17] }],
+          },
+        },
+        nodes: [
+          {
+            key: "a".repeat(32),
+            label: "",
+            size: 5,
+            parent: null,
+            depth: 0,
+            estimate: { values: { location: 12 } },
+            decision: "keep",
+          },
+        ],
+      };
+      return route.fulfill({
+        json: { data: { partitionReports: [JSON.stringify(report)] } },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          pipelineDiagnostics: "[]",
+          pipelineCapabilities: { capabilities: [] },
+        },
+      },
+    });
+  });
+  const shell = await page.request.get("/login");
+  await page.route(/\/pipeline\/[^/?]+$/, (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  await page.route("**/builder", (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.goto("/pipeline/new");
+  await page.getByRole("button", { name: "Add a block", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Model/ }).click();
+  await page.getByRole("button", { name: "Partitioned inference" }).click();
+  const panel = page.locator('[data-ui="pipeline-inspector"]');
+  await panel.getByRole("combobox", { name: "Incoming block" }).click();
+  await page.getByRole("option", { name: "input", exact: true }).click();
+  await panel.getByLabel("Installed model ID").fill("extension.Location");
+  await panel.getByLabel("GOL row type").fill("test::Row");
+  await panel.getByLabel("GOL transfer target").fill("test::Output");
+  await panel.getByLabel("Model fields").fill("value");
+  await panel.getByLabel("Field or latitude").fill("group");
+  await panel.getByRole("button", { name: "Add level", exact: true }).click();
+  await panel.getByLabel("Field or latitude").last().fill("region");
+  await panel.getByText("Cross dimensions", { exact: true }).click();
+  await panel.getByText("Forecast a series", { exact: true }).click();
+  await panel.getByLabel("Time field").fill("t");
+  await panel.getByLabel("Forecast horizon").fill("2");
+  await panel.getByLabel("Forecast step").fill("2");
+  await panel.getByRole("button", { name: "Explore signed results" }).click();
+  await expect(
+    panel.getByRole("cell", { name: "17", exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Subdivide", exact: true }).click();
+  await expect(panel.getByText("Clear manual decisions (1)")).toBeVisible();
+  await panel.getByRole("button", { name: "Apply changes" }).click();
+  await expect
+    .poll(() => composed?.pipeline[0])
+    .toMatchObject({
+      ontology_required: true,
+      model: "extension.Location",
+      params: {
+        partition: {
+          features: ["value"],
+          crossed: true,
+          forecast: { tick: "t", horizon: 2, step: 2 },
+          axes: [
+            { kind: "category", field: "group" },
+            { kind: "category", field: "region" },
+          ],
+          overrides: { ["a".repeat(32)]: "split" },
+        },
+      },
+    });
+
+  await page.getByRole("button", { name: "Add a block", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Output/ }).click();
+  const configure = async (kind: string) => {
+    await page
+      .locator(`[data-step-kind="${kind}"]`)
+      .getByRole("button", { name: "Configure block" })
+      .click();
+  };
+  await configure("sink");
+  await panel.getByRole("combobox", { name: "Incoming block" }).click();
+  await page.getByRole("option", { name: "Model", exact: true }).click();
+  for (const field of [
+    "GOL event type",
+    "GOL entity type",
+    "GOL transfer target",
+  ]) {
+    await expect(panel.getByLabel(field)).toHaveValue("test::Output");
+  }
+  await panel.getByLabel("GOL entity type").fill("test::Entity");
+  await panel.getByRole("button", { name: "Apply changes" }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await page.waitForURL(/\/pipeline\/pipeline-/);
+  expect(saved?.pipeline[1]?.params).toMatchObject(targets);
+  expect(saved?.pipeline[1]?.capability_id).toBeUndefined();
+  for (const kind of ["inference", "sink"]) {
+    await configure(kind);
+    if (kind === "sink")
+      await expect(panel.getByLabel("GOL entity type")).toHaveValue(
+        "test::Entity",
+      );
+    const binding = panel
+      .locator("details")
+      .filter({ hasText: "Bind GOL ontology" });
+    await binding.locator("summary").click();
+    await binding.getByLabel("Ontology ID").fill("test");
+    await binding.getByRole("button", { name: "Bind GOL ontology" }).click();
+    await expect(panel).toBeHidden();
+    await expect(
+      page.getByText("Ontology bound to the saved block."),
+    ).toBeVisible();
+  }
+  await page
+    .getByRole("button", { name: "Publish pipeline", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Deploy published revision", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Deployed", exact: true }),
+  ).toBeDisabled();
+  await configure("inference");
+  await panel.getByRole("button", { name: "Explore signed results" }).click();
+  await expect(
+    panel.getByRole("cell", { name: "17", exact: true }),
+  ).toBeVisible();
+  await panel.getByText("Run or refine now", { exact: true }).click();
+  await panel.getByRole("combobox", { name: "Data source" }).click();
+  await page.getByRole("option", { name: "Refine selected result" }).click();
+  await panel.getByRole("button", { name: "Submit inference request" }).click();
+  await expect(
+    panel.getByText("Result received.", { exact: true }),
+  ).toBeVisible();
+  expect(operations).toEqual([
+    "save_draft",
+    "bind_inference",
+    "bind_sink",
+    "approve",
+    "publish",
+    "deploy",
+  ]);
+
+  await page.goto("/builder");
+  await page.getByRole("button", { name: "Add a widget" }).click();
+  await page
+    .getByRole("menuitem", { name: "Partitioned inference", exact: true })
+    .click();
+  const widget = page.locator('[data-widget-type="Inference"]');
+  await widget.getByRole("button", { name: "Edit", exact: true }).click();
+  const modal = page.locator("cds-modal[open]");
+  await modal.getByLabel("Pipeline ID").fill(id);
+  await modal
+    .getByLabel("Inference block ID")
+    .fill(text(saved?.pipeline[0]?.step));
+  await modal.getByLabel("Run ID (optional)").fill("d".repeat(64));
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    widget.getByRole("cell", { name: "17", exact: true }),
+  ).toBeVisible();
+  await expect(widget.getByRole("button", { name: "Subdivide" })).toHaveCount(
+    0,
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(
+    widget.getByRole("cell", { name: "17", exact: true }),
+  ).toHaveCount(0);
 });

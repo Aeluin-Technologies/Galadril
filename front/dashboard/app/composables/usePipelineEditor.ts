@@ -146,6 +146,7 @@ export function usePipelineEditor() {
     artifact?: PipelineArtifact,
     inputSource?: string,
     plugin?: PluginBlock,
+    partitioned = false,
   ) {
     const config: NodeConfig =
       kind === "source"
@@ -156,6 +157,16 @@ export function usePipelineEditor() {
             parser: "text",
           }
         : { params: {} };
+    if (partitioned && kind === "inference") {
+      config.ontology_required = true;
+      config.params = {
+        partition: {
+          version: "1.0.0",
+          axes: [{ kind: "category", field: "" }],
+          features: [],
+        },
+      };
+    }
     if (kind === "causal")
       config.params = { trigger: "cron", amarth_window_size: "14D" };
     if (kind === "filter")
@@ -216,6 +227,7 @@ export function usePipelineEditor() {
     validateConnections([...nodes.value, candidate], edges.value);
     nodes.value = [...nodes.value, candidate];
     remember();
+    return candidate.id;
   }
   function addPlugin(plugin: PluginBlock) {
     add(blockKind(plugin.stepType), undefined, undefined, plugin);

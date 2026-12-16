@@ -327,6 +327,54 @@ function save(config: NodeConfig, upstream: string, branch: string) {
     failure.value = true;
   }
 }
+const addPartition = () => {
+  const id = editor.add("inference", undefined, undefined, undefined, true);
+  configure(id, false);
+};
+const bind = async (ontology: string) => {
+  if (
+    !artifact.value ||
+    !current.value ||
+    dirty.value ||
+    busy.value ||
+    branch.value !== "main"
+  )
+    return;
+  const request = epoch;
+  busy.value = true;
+  operationError.value = "";
+  notice.value = "";
+  try {
+    const revision = await catalog.bind(
+      identifier.value,
+      current.value.id,
+      ontology,
+      artifact.value.head_revision_id,
+    );
+    if (request !== epoch) return;
+    const result = await catalog.read(identifier.value);
+    if (request !== epoch) return;
+    if (
+      result.pipeline_id !== identifier.value ||
+      result.head_revision_id !== revision ||
+      dirty.value
+    )
+      throw new Error("CONFLICT");
+    configuring.value = false;
+    changedWorkspace(result);
+    notice.value = t("pipeline.partition.bound");
+  } catch (error) {
+    if (request !== epoch) return;
+    conflicted.value = error instanceof Error && error.message === "CONFLICT";
+    operationError.value = t(
+      conflicted.value
+        ? "pipeline.collaboration.diverged"
+        : "pipeline.partition.failed",
+    );
+  } finally {
+    if (request === epoch) busy.value = false;
+  }
+};
 const keyboard = (event: KeyboardEvent) => {
   if (
     event.target instanceof HTMLElement &&
@@ -424,6 +472,13 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
       @failure="failure = true"
     />
     <p v-if="loading" role="status">{{ $t("pipeline.library.loading") }}</p>
+    <p
+      v-if="notice && !operationError && !dirty"
+      role="status"
+      class="px-5 text-sm text-success"
+    >
+      {{ notice }}
+    </p>
     <p v-if="operationError" role="alert" class="px-5 text-sm text-danger">
       {{ operationError }}
     </p>
@@ -480,6 +535,7 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
       v-show="view === 'edit'"
       v-if="!loading && (!props.pipelineId || artifact)"
       id="pipeline-panel-edit"
+      :inert="busy"
       role="tabpanel"
       aria-labelledby="pipeline-tab-edit"
       class="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -574,18 +630,23 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
               (issue) => issue.nodeId === current?.id,
             )
           "
+          :pipeline="identifier"
+          :revision="artifact?.published_revision_id"
+          :can-bind="!!artifact && !dirty && !busy && branch === 'main'"
           :node="current"
           :catalog="labels"
           :failed="failure"
           :nodes="nodes"
           :incoming="incoming?.source ?? ''"
           :branch="incoming?.sourceHandle ?? ''"
+          @bind="bind"
           @save="save"
         />
       </div>
       <PipelinePluginPicker
         v-model="pluginsOpen"
         :computation="pickingModel"
+        @partition="addPartition"
         @select="pluginSelected"
       />
       <PipelineLinkPicker

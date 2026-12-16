@@ -18,6 +18,9 @@ export interface WidgetObject {
 
 /** Dashboard export data includes presentation options and an in-memory icon. */
 export interface WidgetConfig {
+  pipelineId?: string;
+  stepId?: string;
+  runId?: string;
   title?: string;
   value?: string;
   trend?: string;

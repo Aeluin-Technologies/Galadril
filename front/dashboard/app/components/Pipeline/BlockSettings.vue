@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { XMarkIcon } from "@heroicons/vue/24/outline";
-import { branchLabels, copyConfig, isScheduled } from "~/utils/pipeline";
+import {
+  branchLabels,
+  copyConfig,
+  isScheduled,
+  partitionEventTarget,
+} from "~/utils/pipeline";
 import type { NodeConfig } from "~/utils/pipeline";
 import type { EditorNode } from "~/types/pipeline-editor";
 const props = defineProps<{
+  pipeline: string;
+  canBind: boolean;
+  revision?: string | null;
   node: EditorNode;
   catalog: readonly import("~/utils/plugin-blocks").PluginBlock[];
   nodes: EditorNode[];
@@ -23,15 +31,43 @@ const dismiss = (event: KeyboardEvent) => {
   open.value = false;
 };
 const emit = defineEmits<{
+  bind: [ontology: string];
   save: [config: NodeConfig, upstream: string, branch: string];
 }>();
 const draft = ref<NodeConfig>(copyConfig(props.node.data.config));
 const upstream = ref(props.incoming),
   label = ref(props.branch);
+const ontology = ref("");
+const unchanged = computed(
+  () =>
+    JSON.stringify(draft.value) === JSON.stringify(props.node.data.config) &&
+    upstream.value === props.incoming &&
+    label.value === props.branch,
+);
 const advanced = ref(false);
 const available = ref(!props.node.data.config.capability_id);
 const parent = computed(() =>
   props.nodes.find((node) => node.id === upstream.value),
+);
+const reportTarget = computed(() =>
+  partitionEventTarget(parent.value, props.node),
+);
+const reportFields = {
+  gol_event_symbol_key: "eventType",
+  gol_symbol_key: "entityType",
+  gol_transfer_symbol_key: "transfer",
+};
+watch(
+  reportTarget,
+  (target) => {
+    if (!target) return;
+    const params = { ...draft.value.params };
+    for (const key of Object.keys(reportFields)) {
+      if (!params[key]) params[key] = target;
+    }
+    draft.value = { ...draft.value, params };
+  },
+  { immediate: true },
 );
 const choices = computed(() =>
   props.nodes
@@ -151,6 +187,9 @@ watch(upstream, () => {
           }))
         "
       />
+      <p v-if="reportTarget" class="break-all text-sm text-muted">
+        {{ $t("pipeline.partition.eventTarget", { symbol: reportTarget }) }}
+      </p>
       <PipelinePluginSettings
         v-if="node.data.config.capability_id"
         v-model="draft"
@@ -192,11 +231,58 @@ watch(upstream, () => {
         {{ draft.pipeline_ref?.pipeline_id }} ·
         {{ draft.pipeline_ref?.revision_id }}
       </p>
+      <PipelinePartitionSettings
+        v-else-if="
+          node.data.stepType === 'inference' && draft.params?.partition
+        "
+        v-model="draft"
+        :pipeline="pipeline"
+        :revision="revision"
+        :pattern="parent?.data.config.match_pattern"
+        :group="parent?.data.config.group_id"
+        :step="node.id"
+      />
+      <template v-else-if="reportTarget">
+        <UiInput
+          v-for="(field, key) in reportFields"
+          :key="key"
+          required
+          :label="$t('pipeline.partition.' + field)"
+          :model-value="String(draft.params?.[key] ?? '')"
+          @update:model-value="
+            draft.params = { ...draft.params, [key]: $event ?? '' }
+          "
+        />
+      </template>
       <PipelineNativeSettings
         v-else
         v-model="draft"
         :kind="node.data.stepType"
       />
+      <details
+        v-if="
+          !['source', 'filter', 'forward', 'pipeline'].includes(
+            node.data.stepType,
+          )
+        "
+      >
+        <summary class="cursor-pointer text-sm">
+          {{ $t("pipeline.partition.bind") }}
+        </summary>
+        <div class="grid gap-2 pt-2">
+          <UiInput
+            v-model="ontology"
+            :label="$t('pipeline.partition.ontology')"
+            :help="$t('pipeline.partition.bindHelp')"
+          />
+          <UiButton
+            variant="secondary"
+            :disabled="!canBind || !unchanged || !ontology.trim()"
+            @click="emit('bind', ontology.trim())"
+            >{{ $t("pipeline.partition.bind") }}</UiButton
+          >
+        </div>
+      </details>
       <details>
         <summary class="cursor-pointer text-sm text-muted">
           {{ $t("pipeline.plugins.advanced") }}

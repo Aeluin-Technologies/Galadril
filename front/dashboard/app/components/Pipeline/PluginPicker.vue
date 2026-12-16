@@ -4,7 +4,10 @@ import type { PluginBlock } from "~/utils/plugin-blocks";
 const props = defineProps<{ computation?: boolean }>();
 const { modelOption } = usePipelineModelOptions();
 const open = defineModel<boolean>({ required: true });
-const emit = defineEmits<{ select: [capability: PluginBlock] }>();
+const emit = defineEmits<{
+  partition: [];
+  select: [capability: PluginBlock];
+}>();
 const catalog = usePipelineCatalog();
 const entries = shallowRef<PluginBlock[]>([]);
 const selected = ref("");
@@ -171,6 +174,15 @@ async function add() {
           :disabled="!current || loading"
           @action-error="failed = true"
           >{{ $t("pipeline.composition.add_block") }}</UiButton
+        >
+        <UiButton
+          v-if="computation"
+          variant="secondary"
+          @click="
+            open = false;
+            emit('partition');
+          "
+          >{{ $t("pipeline.partition.title") }}</UiButton
         >
         <UiButton variant="secondary" :action="refresh">{{
           $t("pipeline.composition.refresh")

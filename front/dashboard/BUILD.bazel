@@ -55,6 +55,8 @@ js_test(
     copy_data_to_bin = False,
     data = [
         "tests/support.ts",
+        "app/utils/partition.ts",
+        "shared/records.ts",
         "app/utils/pipeline.ts",
         "app/utils/pipeline-authoring.ts",
         "app/utils/pipeline-review.ts",
