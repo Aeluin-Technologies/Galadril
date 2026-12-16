@@ -111,8 +111,7 @@ pub(crate) fn entry_commands_with_admission(
 ///
 /// # Errors
 ///
-/// Rejects a missing or undeclared branch, a missing filter decision, or an
-/// inconsistent publication snapshot.
+/// Rejects missing or inconsistent routing decisions or publication snapshots.
 pub fn successor_commands(
     admitted: &AdmittedCommand<'_>,
     result_id: Uuid,
@@ -121,6 +120,9 @@ pub fn successor_commands(
 ) -> Result<Vec<PipelineCommand>, DispatchError> {
     let step = admitted.step();
     let decision = match step.kind() {
+        StepKind::Inference if step.requires_investigation_decision() => {
+            StepDecision::Investigate(active_discovery(&output)?)
+        },
         StepKind::Route => StepDecision::Branch(
             output
                 .get("branch")
@@ -160,6 +162,41 @@ pub fn successor_commands(
     dispatch(admitted.publication(), destinations, batch, |step| {
         Uuid::new_v5(&event_id, format!("step:{step}").as_bytes())
     })
+}
+
+/// Check the exact report being handed to the sink before releasing children.
+/// Validate the entire list even after an active finding has been observed.
+fn active_discovery(
+    output: &Map<String, Value>,
+) -> Result<bool, PublicationError> {
+    let report = output
+        .get("data")
+        .and_then(|data| data.pointer("/prediction/partition"))
+        .filter(|report| report.get("investigate") == Some(&Value::Bool(true)))
+        .ok_or(PublicationError::InvalidDecision)?;
+    let encoded = output
+        .get("record")
+        .and_then(|record| record.pointer("/gol_value/partition_report"))
+        .and_then(Value::as_str)
+        .filter(|wire| wire.len() <= 128 * 1024)
+        .ok_or(PublicationError::InvalidDecision)?;
+    let stored: Value = serde_json::from_str(encoded)
+        .map_err(|_| PublicationError::InvalidDecision)?;
+    if &stored != report {
+        return Err(PublicationError::InvalidDecision);
+    }
+    let findings = report
+        .pointer("/discovery/findings")
+        .and_then(Value::as_array)
+        .ok_or(PublicationError::InvalidDecision)?;
+    let mut active = false;
+    for finding in findings {
+        active |= finding
+            .get("active")
+            .and_then(Value::as_bool)
+            .ok_or(PublicationError::InvalidDecision)?;
+    }
+    Ok(active && report.get("parent_run").is_none())
 }
 
 struct DispatchBatch {

@@ -258,6 +258,8 @@ pub enum StepDecision<'a> {
     Branch(&'a str),
     /// Traverse ordinary edges only when the filter accepted the record.
     Filter(bool),
+    /// Keep all sink edges, adding investigations only for active findings.
+    Investigate(bool),
 }
 
 /// Compiler-owned block address for linked ontology authorization.
@@ -331,6 +333,7 @@ pub struct StepRoute {
     id: crate::domain::schedule::StepId,
     definition: StepDefinition,
     downstream: Vec<String>,
+    investigation_sinks: Option<Vec<String>>,
     retry_delay: Duration,
 }
 
@@ -352,6 +355,41 @@ impl StepRoute {
     /// Returns how the block is dispatched.
     pub fn trigger(&self) -> Trigger {
         self.definition.params.trigger
+    }
+
+    /// Partition outputs have a single producer and are forwarded verbatim.
+    pub(crate) fn partition_parent<'a>(
+        &self,
+        publication: &'a Publication,
+    ) -> Option<&'a StepRoute> {
+        let [source] = self.definition.input_from.as_slice() else {
+            return None;
+        };
+        publication.step(source).filter(|parent| {
+            parent.kind() == StepKind::Inference &&
+                parent.capability_id().is_none() &&
+                parent
+                    .parameters()
+                    .get("partition")
+                    .is_some_and(Value::is_object)
+        })
+    }
+
+    /// Only published causal and native discovery steps accept timer proofs.
+    pub(crate) fn accepts_timer(&self) -> bool {
+        self.trigger() == Trigger::Cron &&
+            (self.kind() == StepKind::Causal ||
+                (self.kind() == StepKind::Inference &&
+                    self.capability_id().is_none() &&
+                    self.parameters()
+                        .get("partition")
+                        .and_then(|plan| plan.get("discovery"))
+                        .is_some_and(Value::is_object)))
+    }
+
+    /// A gated route cannot fall back to unconditional fan-out on replay.
+    pub(crate) fn requires_investigation_decision(&self) -> bool {
+        self.investigation_sinks.is_some()
     }
 
     /// Returns the operator-authored cron expression, when scheduled.
@@ -427,6 +465,13 @@ impl StepRoute {
         &self,
         decision: StepDecision<'_>,
     ) -> Result<&[String], PublicationError> {
+        if let Some(sinks) = &self.investigation_sinks {
+            return match decision {
+                StepDecision::Investigate(true) => Ok(&self.downstream),
+                StepDecision::Investigate(false) => Ok(sinks),
+                _ => Err(PublicationError::InvalidDecision),
+            };
+        }
         match (self.kind(), decision) {
             (StepKind::Route, StepDecision::Branch(label)) => self
                 .definition
@@ -700,6 +745,12 @@ impl Publication {
 
         let mut scheduled_steps = Vec::new();
         let mut steps = HashMap::with_capacity(definition.pipeline.len());
+        let sinks: HashSet<_> = definition
+            .pipeline
+            .iter()
+            .filter(|step| step.kind == StepKind::Sink)
+            .map(|step| step.step.clone())
+            .collect();
         for step in definition.pipeline {
             if step.params.trigger == Trigger::Cron {
                 scheduled_steps.push(step.step.clone());
@@ -709,6 +760,16 @@ impl Publication {
             )
             .map_err(|_| PublicationError::InvalidDefinition)?;
             let downstream = downstream.remove(&step.step).unwrap_or_default();
+            let investigation_sinks = (step.kind == StepKind::Inference &&
+                step.params.business.get("investigate") ==
+                    Some(&Value::Bool(true)))
+            .then(|| {
+                downstream
+                    .iter()
+                    .filter(|id| sinks.contains(*id))
+                    .cloned()
+                    .collect()
+            });
             steps.insert(
                 step.step.clone(),
                 StepRoute {
@@ -718,6 +779,7 @@ impl Publication {
                     .map_err(|_| PublicationError::InvalidDefinition)?,
                     definition: step,
                     downstream,
+                    investigation_sinks,
                     retry_delay,
                 },
             );

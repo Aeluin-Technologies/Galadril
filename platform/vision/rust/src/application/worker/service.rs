@@ -348,6 +348,11 @@ impl<
                 .await?;
             None
         };
+        if let Some(parent) =
+            admitted.step().partition_parent(admitted.publication())
+        {
+            self.verify_partition_parent(&command, parent).await?;
+        }
         let execution = ExecutionCommand::new(
             command.identity().clone(),
             command.event_id(),
@@ -611,6 +616,29 @@ impl<
         let wire = ResultWire::new(result.body())?;
         self.seal_result(delivery, lease, command, result, wire)
             .await
+    }
+
+    /// Check the immutable producer through the tenant-scoped ledger after
+    /// live handoff authorization and before any result lookup or effect.
+    async fn verify_partition_parent(
+        &self,
+        command: &PipelineCommand,
+        parent: &StepRoute,
+    ) -> Result<(), WorkerServiceError> {
+        let upstream = ExecutionCommand::new(
+            command.identity().clone(),
+            wire::partition_parent_id(command)?,
+            command.correlation_id(),
+            parent.id(),
+            0,
+        )?;
+        let completed = self
+            .ledger
+            .lookup_completed(&upstream)
+            .await?
+            .filter(|result| result.checkpoint().is_some())
+            .ok_or(WorkerServiceError::InvalidResult)?;
+        wire::verify_parent_output(command, &completed.wire().decode()?)
     }
 
     async fn seal_result(

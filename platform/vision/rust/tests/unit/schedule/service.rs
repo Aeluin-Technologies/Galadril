@@ -316,6 +316,51 @@ fn scheduled_command(
 }
 
 #[test]
+fn only_discovery_can_schedule_inference_under_an_exact_occurrence()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = |discovery: Value| -> Result<_, Box<dyn Error>> {
+        let document = json!({"sources":[], "pipeline":[{
+            "step":"detect", "type":"inference", "model":"detector",
+            "input_from":[], "ontology_required":true,
+            "params":{
+                "trigger":"cron", "cron":"@hourly", "targets":["scope"],
+                "gol_symbol_key":"analysis::Input",
+                "gol_transfer_symbol_key":"analysis::Transfer",
+                "partition":{"version":"1", "features":["x"],
+                    "axes":[{"field":"group","kind":"category"}],
+                    "discovery":discovery}
+            }
+        }]});
+        Ok(PublicationCatalog::new([
+            Publication::from_runtime_definition(
+                PublicationId::new("tenant", "analysis", REVISION)?,
+                &serde_json::to_vec(&document)?,
+            )?,
+        ])?)
+    };
+    let due = date("2026-12-07T10:00:00Z")?;
+    let active = catalogue(json!({"series":"x"}))?;
+    let ordinary = catalogue(Value::Null)?;
+    let mut wire = scheduled_command(&active, due)?;
+    let command = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    assert!(
+        admit_command(&active, &command, ResourceClass::Gpu)?.is_scheduled()
+    );
+    assert!(admit_command(&ordinary, &command, ResourceClass::Gpu).is_err());
+    assert!(
+        CausalScheduler::new(&ordinary, due, TimeDelta::hours(2))?
+            .next_wake()
+            .is_none()
+    );
+    *wire
+        .pointer_mut("/payload/target")
+        .ok_or("missing target")? = json!("other");
+    let tampered = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+    assert!(admit_command(&active, &tampered, ResourceClass::Gpu).is_err());
+    Ok(())
+}
+
+#[test]
 fn admits_published_exact_occurrence_and_preserves_its_clock_on_retry()
 -> Result<(), Box<dyn Error>> {
     let catalogue = catalogue(REVISION, "@hourly", &json!(["entity:one"]))?;

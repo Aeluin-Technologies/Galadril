@@ -62,7 +62,7 @@ reloads immutable Registry publications every five seconds and only updates its
 Kafka subscription when topics change. A receipt authorizes every command
 release. Kafka offsets advance after all required sends are acknowledged.
 
-For scheduled causal steps, an ingress may configure `causal_schedule`
+For scheduled causal steps and [discovery scans](../../../platform/vision/automatic-discovery.md), an ingress may configure `causal_schedule`
 with `proofs_path`, `raw_bucket`, an exclusive UTC `after` watermark and
 `replay_seconds`. Keep the credentials file on a trusted read-only mount.
 Each preissued Gateway proof must bind one tenant, publication revision,
