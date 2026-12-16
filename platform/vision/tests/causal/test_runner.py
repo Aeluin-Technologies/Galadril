@@ -1759,5 +1759,220 @@ async def test_stale_partition_input_never_reaches_cache(key: str) -> None:
     assert client.connection.statements == 0
 
 
+def test_discovery_history_requires_exact_observations_and_identity() -> None:
+    """A missing evaluation cannot create a zero, trend or resolution."""
+    from galadril_vision.causal.partition import PartitionInput, project_result
+
+    selector = PartitionInput.model_validate(
+        {**_PARTITION_INPUT, "previous_runs": ["e" * 64]}
+    )
+    old: dict[str, object] = {
+        **_partition_report(),
+        "run_id": "e" * 64,
+        "event_id": "first",
+        "nodes": [{"key": "d" * 32, "estimate": {"values": {"value": 4.0}}}],
+        "discovery": {
+            "series": "pressure",
+            "findings": [{"key": "f" * 32, "node": "d" * 32}],
+        },
+    }
+    new: dict[str, object] = {
+        **old,
+        "run_id": "c" * 64,
+        "event_id": "last",
+        "observed_ms": 2000,
+        "nodes": [{"key": "d" * 32, "estimate": {"values": {"value": 1.0}}}],
+        "previous": [old],
+    }
+    start, end = datetime.fromtimestamp(0, UTC), datetime.fromtimestamp(3, UTC)
+    observations = project_result(selector, new, start, end)
+    assert [row.graph_node_id for row in observations] == ["first", "last"]
+    assert [row.scalar_values["value"] for row in observations] == [4.0, 1.0]
+    invalid_histories: tuple[list[dict[str, object]], ...] = (
+        [],
+        [{**old, "observed_ms": 2000}],
+        [{**old, "run_id": "b" * 64}],
+        [{**old, "discovery": {"series": "pressure", "findings": []}}],
+        [{**old, "discovery": {"series": "different", "findings": []}}],
+        [{**old, "parent_run": "a" * 64}],
+    )
+    for invalid in invalid_histories:
+        with pytest.raises(GolDenied):
+            project_result(selector, {**new, "previous": invalid}, start, end)
+    for previous in [["e" * 64] * 2, ["c" * 64], ["bad"]]:
+        with pytest.raises(ValueError):
+            PartitionInput.model_validate(
+                {**_PARTITION_INPUT, "previous_runs": previous}
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    ("times_ms", "lookback"),
+    [
+        ([0, 31_000], "31s"),
+        ([i * 1000 for i in range(3, 32)], "28s"),
+        ([*range(31), 31_000], "31s"),
+        ([i * 1000 for i in range(32) if i != 16], "31s"),
+        ([i * 1000 for i in range(32)], "32s"),
+        ([i * 1000 for i in range(31)] + [30_500], "31s"),
+    ],
+)
+async def test_discovery_grid_rejects_imputed_samples_before_cache(
+    times_ms: list[int], lookback: str
+) -> None:
+    """Neither bucket averaging nor padding may create discovery samples."""
+    client = _Client()
+    ids = [f"{i:064x}" for i in range(len(times_ms))]
+    spec = build_slice_spec_from_step_params(
+        {
+            "partition_input": {
+                **_PARTITION_INPUT,
+                "run_id": ids[-1],
+                "previous_runs": ids[:-1],
+            },
+            "bucket": "1s",
+            "lookback": lookback,
+        }
+    )
+    rows = [
+        {
+            **_partition_report(),
+            "run_id": identifier,
+            "observed_ms": at,
+            "event_id": f"event-{i}",
+            "nodes": [
+                {"key": "d" * 32, "estimate": {"values": {"value": float(i)}}}
+            ],
+            "discovery": {
+                "series": "pressure",
+                "findings": [{"key": "f" * 32, "node": "d" * 32}],
+            },
+        }
+        for i, (identifier, at) in enumerate(zip(ids, times_ms, strict=True))
+    ]
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=Mock(spec=GraphStore),
+        tenant_id="tenant-a",
+        spec=spec,
+        target_outcome="forecast.value",
+    )
+    with (
+        patch(
+            "galadril_vision.causal.runner.read_partition_result",
+            return_value={**rows[-1], "previous": rows[:-1]},
+        ),
+        pytest.raises(GolDenied, match="discovery grid"),
+    ):
+        await runner.run(at=datetime.fromtimestamp(31, UTC))
+    assert client.connection.statements == 0
+
+
+def test_detected_series_reaches_temporal_discovery() -> None:
+    """Reach the actual temporal search threshold with independently measured runs."""
+    from random import Random
+
+    from amarth.router import AmarthRouter
+    from galadril_inference.models.discovery import RobustOutlier
+    from galadril_inference.partition.contracts import Plan, Snapshot
+    from galadril_inference.partition.execution import execute
+    from galadril_vision.causal.partition import PartitionInput, project_result
+
+    rng = Random(1138)
+    plan = Plan.model_validate(
+        {
+            "features": ["x"],
+            "version": "1.0.0",
+            "axes": [{"field": "region", "kind": "category"}],
+            "discovery": {"series": "screen"},
+        }
+    )
+    model = RobustOutlier()
+    rows: list[dict[str, object]] = []
+    ids = [f"{i:064x}" for i in range(32)]
+    nodes: set[str] = set()
+    for i, identifier in enumerate(ids):
+        sample = Snapshot.model_validate(
+            [
+                {"x": rng.gauss(0, 1), "region": "center"}
+                for _ in range(rng.randrange(16, 64))
+            ]
+        )
+        result = execute(model, plan, sample)
+        nodes.add(result.nodes[0].key)
+        rows.append(
+            {
+                **result.model_dump(mode="json"),
+                "pipeline": "source",
+                "step": "estimate",
+                "revision": "b" * 40,
+                "run_id": identifier,
+                "observed_ms": i * 1000,
+                "event_id": f"observed-{i}",
+            }
+        )
+    assert len(nodes) == 1
+    selector = PartitionInput.model_validate(
+        {
+            **_PARTITION_INPUT,
+            "alias": "screen",
+            "node": nodes.pop(),
+            "run_id": ids[-1],
+            "previous_runs": ids[:-1],
+        }
+    )
+    start, end = datetime.fromtimestamp(0, UTC), datetime.fromtimestamp(31, UTC)
+    minimum = project_result(
+        selector,
+        {**rows[-1], "previous": rows[:-1]},
+        datetime.fromtimestamp(2, UTC),
+        end,
+        analysis_bucket=timedelta(seconds=1),
+    )
+    assert len(minimum) == 30
+    missing_support = {
+        **rows[0],
+        "nodes": [
+            {"key": selector.node, "estimate": {"values": {"value": 1.0}}}
+        ],
+    }
+    with pytest.raises(GolDenied, match="discovery grid"):
+        project_result(
+            selector,
+            {**rows[-1], "previous": [missing_support, *rows[1:-1]]},
+            start,
+            end,
+            analysis_bucket=timedelta(seconds=1),
+        )
+    observations = project_result(
+        selector,
+        {**rows[-1], "previous": rows[:-1]},
+        start,
+        end,
+        analysis_bucket=timedelta(seconds=1),
+    )
+    assert len(observations) == 32
+    assert all(
+        set(row.scalar_values) == {"support", "value"} for row in observations
+    )
+    window = ObservationWindow(
+        start=start,
+        end=end,
+        bucket=timedelta(seconds=1),
+        observations=observations,
+    )
+    analysis = AmarthRouter(strict_dag=True).analyze_observation_window(
+        window, "screen.value", analysis_window_size="32s"
+    )
+    metadata = analysis["metadata"]
+    assert (
+        metadata["is_temporal"] and metadata["target_outcome"] == "screen.value"
+    )
+    assert metadata["samples_processed"] >= 30
+    assert metadata["sampling_interval_seconds"] == 1
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

@@ -1,5 +1,7 @@
 # Amarth
 
+[Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
+
 > "Behind that, there was something else at work, beyond any design of the ring
 > maker. I can put it no plainer than by saying that Bilbo was meant to find the
 > ring, and not by its maker. In which case you also were meant to have it. And
@@ -131,3 +133,26 @@ Use a bucket matching the forecast cadence to avoid averaging adjacent
 leads. No usable points yields an empty slice. Temporal discovery needs
 enough varying samples. A single scalar result cannot establish an effect,
 and links between model predictions alone describe modeled dependencies.
+
+### Measuring a discovery series
+
+For detector outputs, pin a single finding across original runs of the
+same deployment, step, series and node. Set `partition_input.previous_runs`
+to the earlier signed run IDs in chronological order, oldest first, and
+`run_id` to the final run. Use `prior.value` as the outcome for alias
+`prior`. The available covariates are sample support and, when nonzero,
+reference size.
+
+Vision checks the discovery grid before consulting the causal cache.
+The analysis requires at least 30 measured observations within the
+window. The selector accepts up to 31 previous runs plus the current one.
+Each bucket must contain exactly one observation with the same numeric
+columns. A gap, a collision or a missing measurement rejects the analysis
+before Amarth can interpolate, pad or average the series.
+
+The UTC window ends at the occurrence time rounded down to the bucket
+boundary. Both endpoints count. For 32 hourly runs exactly on the hour,
+set `bucket: 1h`, `lookback: 31h` and end the analysis at the last measured
+hour. A `32h` lookback would require 33 buckets. Earlier observations
+outside the window do not count toward the minimum. The standalone
+projection API can still inspect a shorter history without temporal search.
