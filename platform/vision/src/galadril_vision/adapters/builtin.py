@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 import orjson
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.core.engine import InferenceEngine
+from galadril_inference.partition.execution import Memo
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
 from jsonschema import Draft202012Validator
@@ -21,6 +22,7 @@ from galadril_vision.adapters.inference import (
     predict_with_admission,
 )
 from galadril_vision.adapters.memory import MemorySink
+from galadril_vision.adapters.partition import partition_event, run_partition
 from galadril_vision.adapters.routing import (
     ConditionRouter,
     ForwardingStepAdapter,
@@ -128,6 +130,7 @@ class BuiltinStepAdapter:
         "_postgres_state",
         "_s3_client",
         "_identity_state",
+        "_memo",
     )
 
     def __init__(
@@ -138,6 +141,7 @@ class BuiltinStepAdapter:
     ) -> None:
         """Defers I/O until execution inside the owning Ray worker."""
         self._config = config
+        self._memo = Memo()
         self._postgres_state = PostgresRuntimeState()
         self._s3_client: S3Client | None = None
         self._identity_state = (
@@ -223,12 +227,21 @@ class BuiltinStepAdapter:
                 f"Inference step '{step.step}' has no model"
             )
         record = _required_object(command.payload, "record")
-        raw_data = await self._load_raw_data(record, config, command.tenant_id)
         params = step.params.model_extra or {}
+        raw_data = await self._load_raw_data(
+            record,
+            config,
+            command.tenant_id,
+            partitioned="partition" in params,
+        )
         action = str(params.get("action") or "embed")
         engine = await self.prepare_inference_model(step)
         modality = raw_data["modality"]
         data = raw_data["data"]
+        if "partition" in params:
+            return await run_partition(
+                command, step, config, engine, record, data, params, self._memo
+            )
         features: dict[str, object] = {
             "action": action,
             "data": data,
@@ -274,6 +287,8 @@ class BuiltinStepAdapter:
         record: dict[str, JsonValue],
         config: VisionConfig,
         tenant_id: str,
+        *,
+        partitioned: bool = False,
     ) -> RawInferenceInput:
         """Loads inline text or S3 bytes once inside the long-lived actor."""
         raw_payload = record.get("raw_payload")
@@ -317,14 +332,26 @@ class BuiltinStepAdapter:
                 aws_region=store.region_name,
             )
 
-        (
-            content,
-            stored_mime_type,
-        ) = await self._s3_client.get_object_with_metadata(key)
+        if partitioned:
+            (
+                content,
+                stored_mime_type,
+            ) = await self._s3_client.get_object_with_metadata(
+                key, max_bytes=4_194_304
+            )
+        else:
+            (
+                content,
+                stored_mime_type,
+            ) = await self._s3_client.get_object_with_metadata(key)
 
         effective_mime_type = stored_mime_type or mime_type
-        decoded = decode_raw_content(
-            content, modality, effective_mime_type, record_id
+        decoded = (
+            content
+            if partitioned
+            else decode_raw_content(
+                content, modality, effective_mime_type, record_id
+            )
         )
         return build_raw_data_record(
             record_id=record_id,
@@ -403,6 +430,9 @@ class BuiltinStepAdapter:
         """Persists one resolved record in a database transaction."""
         record = _required_object(command.payload, "record")
         resolved = command.payload.get("data")
+        event_only = partition_event(config, step, record, resolved)
+        if event_only:
+            resolved = []
         if not isinstance(resolved, list) or any(
             not isinstance(item, dict) for item in resolved
         ):
@@ -449,6 +479,7 @@ class BuiltinStepAdapter:
                 params, "gol_embedding_symbol_key"
             ),
             event_values=[_required_object(record, "gol_value")],
+            event_only=event_only,
             execution_fence=execution_fence,
         )
         return _json_object(
@@ -489,7 +520,7 @@ class BuiltinStepAdapter:
             spec=spec,
             target_outcome=outcome,
             window_size=str(params.get("amarth_window_size") or "14D"),
-        ).run()
+        ).run(at=command.occurred_at if spec.partition_input else None)
         return _json_object({"data": result})
 
 

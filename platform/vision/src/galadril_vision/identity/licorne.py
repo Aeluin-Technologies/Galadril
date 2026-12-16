@@ -785,3 +785,25 @@ def _sigmoid(value: float) -> float:
         return 1.0 / (1.0 + exponential)
     exponential = math.exp(value)
     return exponential / (1.0 + exponential)
+
+
+class H3Projection:
+    """Reuse the native cell encoder per resolution without registering identities."""
+
+    def __init__(self) -> None:
+        module = _load_licorne()
+        if not isinstance(module, _LicorneModule):
+            raise IdentityResolutionError("H3 backend unavailable")
+        self._native = module
+        self._indices: dict[int, _H3CandidateIndex] = {}
+
+    def __call__(
+        self, latitude: float, longitude: float, resolution: int
+    ) -> str:
+        """Return the canonical hexadecimal cell at the requested resolution."""
+        index = self._indices.get(resolution)
+        if index is None:
+            index = self._native.H3CandidateIndex(resolution, 1)
+            self._indices[resolution] = index
+        point = self._native.GeoPoint(latitude, longitude)
+        return format(index.cell(point), "x")

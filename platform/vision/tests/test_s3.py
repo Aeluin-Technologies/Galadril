@@ -110,6 +110,7 @@ class _Client:
     )
     pagination: list[tuple[str, str]] = field(default_factory=list)
     reads: list[tuple[str, str]] = field(default_factory=list)
+    ranges: list[str] = field(default_factory=list)
     opens: int = 0
     closes: int = 0
 
@@ -156,9 +157,17 @@ class _Client:
             ]
         }
 
-    async def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+    async def get_object(
+        self, *, Bucket: str, Key: str, Range: str | None = None
+    ) -> dict[str, object]:
         self.reads.append((Bucket, Key))
-        return {"Body": _Body(), "ContentType": "application/x-yaml"}
+        if Range:
+            self.ranges.append(Range)
+        return {
+            "Body": _Body(),
+            "ContentType": "application/x-yaml",
+            "ContentLength": 16,
+        }
 
 
 @pytest.fixture
@@ -210,6 +219,18 @@ async def test_s3_client_get_object_bytes_and_metadata(sdk: _Client) -> None:
         ("default-bucket", "manifest.yaml"),
         ("custom-bucket", "shared.yaml"),
     ]
+
+
+@pytest.mark.anyio
+async def test_bounded_download_rejects_the_overflow_byte(sdk: _Client) -> None:
+    """A truncated JSON prefix must not become an authorized input."""
+    async with S3Client(bucket="raw") as client:
+        with pytest.raises(ValueError, match="budget"):
+            await client.get_object_with_metadata("source", max_bytes=15)
+        assert await client.get_object_with_metadata(
+            "source", max_bytes=16
+        ) == (b"raw_file_payload", "application/x-yaml")
+    assert sdk.ranges == ["bytes=0-15", "bytes=0-16"]
 
 
 @pytest.fixture

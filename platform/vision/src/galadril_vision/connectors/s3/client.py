@@ -150,20 +150,32 @@ class S3Client:
         return content
 
     async def get_object_with_metadata(
-        self, key: str, target_bucket: str | None = None
+        self,
+        key: str,
+        target_bucket: str | None = None,
+        *,
+        max_bytes: int | None = None,
     ) -> tuple[bytes, str | None]:
         """Downloads an S3 object and retrieves its Content-Type metadata.
 
         Args:
             key: S3 object key to fetch.
             target_bucket: Optional bucket override. Defaults to default bucket.
+            max_bytes: Bound the transfer and reject a partial object.
 
         Returns:
             A tuple containing the object bytes and the content type string.
         """
         client = await self._connected_client()
         bucket_name = target_bucket or self.bucket
-        response = await client.get_object(Bucket=bucket_name, Key=key)
+        if max_bytes is None:
+            response = await client.get_object(Bucket=bucket_name, Key=key)
+        else:
+            if max_bytes <= 0:
+                raise ValueError("Invalid S3 byte budget")
+            response = await client.get_object(
+                Bucket=bucket_name, Key=key, Range=f"bytes=0-{max_bytes}"
+            )
 
         try:
             body = response["Body"]
@@ -171,7 +183,15 @@ class S3Client:
             raise TypeError("S3 response is missing its body") from None
 
         async with body:
+            if max_bytes is not None:
+                size = response.get("ContentLength", max_bytes + 1)
+                if not 0 <= size <= max_bytes:
+                    raise ValueError("S3 byte budget exceeded")
             content = await body.read()
+            if max_bytes is not None and len(content) != response.get(
+                "ContentLength"
+            ):
+                raise ValueError("Incomplete S3 object")
 
         return content, response.get("ContentType")
 

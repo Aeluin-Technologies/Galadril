@@ -1376,7 +1376,9 @@ async def test_empty_sink_does_not_open_a_transaction(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("receipts", [(None,), (), ("unexpected", "extra")])
+@pytest.mark.parametrize("event_only", [True, False])
 async def test_sink_missing_receipt_cannot_create_database_effects(
+    event_only: bool,
     receipts: tuple[str | None, ...],
 ) -> None:
     @asynccontextmanager
@@ -1406,7 +1408,8 @@ async def test_sink_missing_receipt_cannot_create_database_effects(
             await sink_to_db_batch(
                 state=PostgresRuntimeState(),
                 postgres_config=_postgres_config(),
-                resolved_items=[[{}]],
+                resolved_items=[[] if event_only else [{}]],
+                event_only=event_only,
                 record_ids=["record"],
                 sources=["source"],
                 tenant_ids=["acme"],
