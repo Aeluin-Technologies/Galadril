@@ -598,6 +598,30 @@ export interface PipelineDiagnostic {
   edgeIndex?: number;
 }
 
+/** A streaming investigation still needs its own durable report output. */
+export const canInvestigate = (
+  transfer: Json | undefined,
+  children: readonly GraphNode[],
+) => {
+  if (typeof transfer !== "string" || !transfer.trim()) return false;
+  let sink = false,
+    consumer = false;
+  for (const {
+    data: { stepType, config },
+  } of children) {
+    const trigger = config.params?.trigger;
+    if (trigger !== undefined && trigger !== "manual") continue;
+    if (stepType !== "sink") consumer = true;
+    else if (
+      !config.capability_id &&
+      config.ontology_required &&
+      config.params?.gol_event_symbol_key === transfer
+    )
+      sink = true;
+  }
+  return sink && consumer;
+};
+
 /** Derive the ESKG event type from the direct upstream partition transfer. */
 export const partitionEventTarget = (
   source: GraphNode | undefined,

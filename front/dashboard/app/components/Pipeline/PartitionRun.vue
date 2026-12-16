@@ -18,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ received: [result: PartitionReport] }>();
 const { t } = useI18n();
 const catalog = usePipelineCatalog();
+const details = useTemplateRef<HTMLDetailsElement>("details");
 const groupId = ref(props.group || "default");
 const filename = ref("partition.txt");
 const kind = ref("raw");
@@ -38,15 +39,13 @@ const targets = computed(
       })) ?? [],
 );
 const canReplay = computed(
-  () =>
-    !!props.report?.run &&
-    props.report.revision === props.revision &&
-    !!targets.value.length,
+  () => !!props.report?.run && props.report.revision === props.revision,
 );
 watch(
   () => props.report,
   () => {
     key.value = targets.value[0]?.value ?? "";
+    action.value = targets.value.length ? "split" : "repeat";
     if (kind.value === "replay" && !canReplay.value) kind.value = "raw";
   },
   { immediate: true },
@@ -86,6 +85,16 @@ const state = ref<
 const busy = computed(
   () => state.value === "sending" || state.value === "waiting",
 );
+const prepare = (target: string) => {
+  if (!canReplay.value || busy.value || !details.value) return;
+  kind.value = "replay";
+  action.value = "repeat";
+  if (targets.value.some((option) => option.value === target))
+    key.value = target;
+  details.value.open = true;
+  details.value.querySelector("summary")?.focus();
+};
+defineExpose({ prepare });
 const add = () => {
   try {
     inputs.value.push(sourceReference({ ...fields.value, kind: kind.value }));
@@ -147,16 +156,23 @@ const submit = async () => {
   try {
     let overrides: Record<string, Json> = {};
     let sources = inputs.value;
+    action.value = targets.value.length ? "split" : "repeat";
     if (kind.value === "replay") {
       const report = props.report;
       const decision = action.value;
       if (
         !report ||
-        !(decision === "split" || decision === "keep" || decision === "merge")
+        !(
+          decision === "repeat" ||
+          decision === "split" ||
+          decision === "keep" ||
+          decision === "merge"
+        )
       )
         throw new Error("INVALID_REPLAY");
       sources = [replayReference(report, props.revision)];
-      overrides = refinePlan({}, report, key.value, decision).overrides;
+      if (decision !== "repeat")
+        overrides = refinePlan({}, report, key.value, decision).overrides;
     }
     const name = filename.value.trim(),
       group = groupId.value.trim();
@@ -185,7 +201,7 @@ const submit = async () => {
 };
 </script>
 <template>
-  <details>
+  <details ref="details">
     <summary class="cursor-pointer">
       {{ t("pipeline.partition.runNow") }}
     </summary>
@@ -205,7 +221,11 @@ const submit = async () => {
         :options="options"
       />
       <template v-if="kind === 'replay'">
+        <p class="break-all text-xs">
+          {{ t("pipeline.discovery.run") }} · {{ report?.run }}
+        </p>
         <UiSelect
+          v-if="action !== 'repeat'"
           v-model="key"
           :label="t('pipeline.partition.target')"
           :options="targets"
@@ -214,9 +234,14 @@ const submit = async () => {
           v-model="action"
           :label="t('pipeline.partition.action')"
           :options="[
-            { value: 'split', label: t('pipeline.partition.refine') },
-            { value: 'merge', label: t('pipeline.partition.collapse') },
-            { value: 'keep', label: t('pipeline.partition.retain') },
+            { value: 'repeat', label: t('pipeline.discovery.repeat') },
+            ...(targets.length
+              ? [
+                  { value: 'split', label: t('pipeline.partition.refine') },
+                  { value: 'merge', label: t('pipeline.partition.collapse') },
+                  { value: 'keep', label: t('pipeline.partition.retain') },
+                ]
+              : []),
           ]"
         />
       </template>

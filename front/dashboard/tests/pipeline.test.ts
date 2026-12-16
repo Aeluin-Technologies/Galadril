@@ -1,4 +1,5 @@
 import {
+  discoveryHistory,
   parseReport,
   refinePlan,
   sourceReference,
@@ -9,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   partitionEventTarget,
+  canInvestigate,
   primaryPipelineAction,
   copyConfig,
   graphFromDefinition,
@@ -938,4 +940,187 @@ test("on demand inputs project references without copying observations or creden
     data_digest: data,
   });
   assert.throws(() => replayReference({ run, data, revision: "old" }, "r"));
+});
+
+test("discovery preserves evaluated transitions across gaps and separates series", () => {
+  const node = "a".repeat(32),
+    key = "b".repeat(32),
+    run = (i: number) => String(i).repeat(64);
+  const snapshot = (
+    i: number,
+    status: string,
+    overrides: Record<string, unknown> = {},
+    first = 1,
+    axis?: number,
+  ) =>
+    JSON.stringify({
+      pipeline: "p",
+      step: "s",
+      revision: "abc",
+      model: "m",
+      version: "1",
+      generation: "g",
+      data_digest: run(9),
+      run_id: run(i),
+      event_id: "event-" + i,
+      history_limit: 32,
+      observed_ms: i,
+      aggregate: { score: 1 },
+      nodes: [
+        {
+          key: node,
+          label: "",
+          size: 5,
+          parent: null,
+          depth: 0,
+          estimate: { values: { score: 1 } },
+          decision: axis === undefined ? "keep" : "split",
+        },
+        ...(axis === undefined
+          ? []
+          : [
+              {
+                key: "c".repeat(32),
+                parent: node,
+                label: "west",
+                size: 3,
+                depth: 1,
+                axis_index: axis,
+                estimate: { values: { score: 1 } },
+                decision: "leaf",
+              },
+            ]),
+      ],
+      discovery: {
+        series: "sensor",
+        feature_roles: { measurement: "reading" },
+        parameters: { direction: "above", horizon: 1, exact: false },
+        method: "A",
+        evaluation: "B",
+        assumptions: "C",
+        alpha: 0.05,
+        truncated: false,
+        family_size: 1,
+        axes: [{ kind: "category", field: "region" }],
+        findings: status
+          ? [
+              {
+                key,
+                node,
+                phenomenon: "outlier",
+                kind: "test",
+                active: status !== "resolved",
+                value: 1,
+                threshold: 0.05,
+                evidence: { median: 2 },
+                p_value: status === "resolved" ? 0.7 : 0.01,
+                adjusted_p: status === "resolved" ? 0.7 : 0.01,
+                status,
+                first_run: run(first),
+                previous_run: i === first ? null : run(i === 3 ? 1 : i - 1),
+                observations: i === first ? 1 : i - 1,
+                ...overrides,
+              },
+            ]
+          : [],
+      },
+    });
+  const snapshots = [
+    snapshot(1, "opened"),
+    snapshot(2, ""),
+    snapshot(3, "resolved"),
+    snapshot(4, "reopened"),
+    snapshot(5, "opened", {}, 5),
+  ];
+  const read = (rows: string[]) => discoveryHistory(rows, "p", "s");
+  assert.equal(read(snapshots.slice(0, 2))[0]?.latest.status, "opened");
+  const history = read(snapshots);
+  assert.equal(history.length, 2);
+  assert.deepEqual(history[0]?.latest.discovery.roles, [
+    { name: "measurement", field: "reading" },
+  ]);
+  assert.deepEqual(history[0]?.latest.discovery.parameters, [
+    { name: "direction", value: "above" },
+    { name: "horizon", value: 1 },
+    { name: "exact", value: false },
+  ]);
+
+  assert.deepEqual(
+    history
+      .find((group) => group.latest.status === "reopened")
+      ?.events.map((event) => event.status),
+    ["opened", "resolved", "reopened"],
+  );
+  const scoped = (axis: number) =>
+    snapshot(1, "opened", { node: "c".repeat(32) }, 1, axis);
+  assert.deepEqual(read([scoped(0)])[0]?.latest.finding.scope, [
+    "1 · region = west",
+  ]);
+  assert.throws(() => read([scoped(2)]));
+  for (const invalid of [
+    { adjusted_p: 2 },
+    { p_value: null },
+    { probability: 1 },
+    { kind: "score" },
+    { kind: "prediction", probability: 0.1 },
+    { node: "f".repeat(32) },
+    { status: "other" },
+    { first_run: "bad" },
+    { evidence: { bad: "4" } },
+  ]) {
+    assert.throws(() => read([snapshot(1, "opened", invalid)]));
+  }
+  assert.throws(() =>
+    read(Array.from({ length: 33 }, () => snapshot(1, "opened"))),
+  );
+  for (const probability of [0, 0.5, 1]) {
+    const forecast = read([
+      snapshot(1, "opened", {
+        kind: "prediction",
+        probability,
+        p_value: null,
+        adjusted_p: null,
+      }),
+    ]);
+    assert.equal(forecast[0]?.latest.finding.probability, probability);
+  }
+});
+
+test("investigation needs a streaming transfer sink and an independent streaming consumer", () => {
+  const sink = {
+    id: "sink",
+    data: {
+      stepType: "sink",
+      config: {
+        ontology_required: true,
+        params: { gol_event_symbol_key: "report" },
+      },
+    },
+  };
+  const consumer = {
+    id: "consumer",
+    data: { stepType: "algorithm", config: { params: { trigger: "manual" } } },
+  };
+  const scheduled = {
+    ...consumer,
+    data: { ...consumer.data, config: { params: { trigger: "cron" } } },
+  };
+  assert.equal(canInvestigate("report", [sink, consumer]), true);
+  for (const children of [
+    [sink],
+    [consumer],
+    [sink, scheduled],
+    [
+      {
+        ...sink,
+        data: {
+          ...sink.data,
+          config: { ...sink.data.config, capability_id: "core.output.eskg" },
+        },
+      },
+      consumer,
+    ],
+  ])
+    assert.equal(canInvestigate("report", children), false);
+  assert.equal(canInvestigate("another", [sink, consumer]), false);
 });

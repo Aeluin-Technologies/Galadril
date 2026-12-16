@@ -19,11 +19,29 @@ const props = defineProps<{
 }>();
 const plan = defineModel<Record<string, Json>>({ default: () => ({}) });
 const catalog = usePipelineCatalog();
+const controls = useTemplateRef<{ prepare: (node: string) => void }>(
+  "controls",
+);
 const reports = shallowRef<PartitionReport[]>([]);
 const selected = ref("0");
 const report = computed(() => reports.value[Number(selected.value)]);
 const status = ref<"idle" | "loading" | "empty" | "failed" | "ready">("idle");
 const focus = ref<string | null>(null);
+const evidence = ref("");
+const findings = computed(() => {
+  const discovery = report.value?.discovery;
+  if (!discovery) return null;
+  const result = new Map<string, typeof discovery.findings>();
+  for (const finding of discovery.findings) {
+    const list = result.get(finding.node) ?? [];
+    list.push(finding);
+    result.set(finding.node, list);
+  }
+  return result;
+});
+watch(report, () => {
+  evidence.value = "";
+});
 const parent = computed(() =>
   report.value?.nodes.find((node) => node.key === focus.value),
 );
@@ -47,6 +65,7 @@ watch(
     () => props.model,
     () => props.version,
     () => props.revision,
+    () => plan.value.discovery,
     () => plan.value.forecast,
     () => plan.value.crossed,
     () => plan.value.axes,
@@ -101,6 +120,19 @@ const received = (result: PartitionReport) => {
   focus.value = null;
   status.value = "ready";
 };
+const inspect = async (
+  result: PartitionReport,
+  node: string,
+  replay: boolean,
+) => {
+  clear();
+  const ticket = epoch;
+  received(result);
+  await nextTick();
+  if (ticket !== epoch) return;
+  focus.value = result.nodes.find((item) => item.key === node)?.parent ?? null;
+  if (replay) controls.value?.prepare(node);
+};
 const refine = (key: string, action: "split" | "merge" | "keep") => {
   if (report.value)
     plan.value = refinePlan(plan.value, report.value, key, action);
@@ -110,6 +142,7 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
   <div class="grid min-w-0 gap-3">
     <PipelinePartitionRun
       v-if="revision && !dashboard"
+      ref="controls"
       :pipeline="pipeline"
       :step="step"
       :revision="revision"
@@ -117,6 +150,16 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
       :group="group"
       :report="report"
       @received="received"
+    />
+    <PipelineDiscoveryWorkspace
+      v-if="!run"
+      :pipeline="pipeline"
+      :step="step"
+      :revision="revision"
+      :dashboard="dashboard"
+      :model="model"
+      :version="version"
+      @inspect="inspect"
     />
     <UiButton variant="secondary" :action="load">{{
       $t("pipeline.partition.explore")
@@ -183,6 +226,53 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
           {{ node.label || $t("pipeline.partition.root") }} · {{ node.size }} ·
           {{ $t("pipeline.partition." + node.decision) }}
         </h4>
+        <template v-if="report.discovery">
+          <div
+            v-for="finding in findings?.get(node.key) ?? []"
+            :key="finding.key"
+            class="grid gap-1 break-words"
+          >
+            <p>
+              {{ finding.phenomenon }} ·
+              {{ $t("pipeline.discovery." + finding.kind) }} ·
+              {{
+                $t(
+                  finding.active
+                    ? "pipeline.discovery.active"
+                    : "pipeline.discovery.inactive",
+                )
+              }}
+            </p>
+            <p>
+              {{ $t("pipeline.discovery.measure") }} {{ finding.value }} ·
+              {{ $t("pipeline.discovery.threshold") }} {{ finding.threshold }}
+            </p>
+            <p v-if="finding.adjusted !== null">
+              {{ $t("pipeline.discovery.adjusted") }} {{ finding.adjusted }}
+            </p>
+            <p v-if="finding.probability !== null">
+              {{ $t("pipeline.discovery.probability") }}
+              {{ finding.probability }}
+            </p>
+            <UiButton
+              variant="ghost"
+              :aria-expanded="evidence === finding.key"
+              @click="evidence = evidence === finding.key ? '' : finding.key"
+              >{{
+                $t(
+                  evidence === finding.key
+                    ? "pipeline.discovery.hideEvidence"
+                    : "pipeline.discovery.viewEvidence",
+                )
+              }}</UiButton
+            >
+            <PipelineDiscoveryEvidence
+              v-if="evidence === finding.key"
+              :discovery="report.discovery"
+              :finding="finding"
+            />
+          </div>
+        </template>
         <div
           v-for="metric in node.values"
           :key="metric.label"

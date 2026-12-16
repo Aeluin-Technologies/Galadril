@@ -57,6 +57,7 @@ js_test(
         "tests/support.ts",
         "app/utils/partition.ts",
         "app/utils/partition-estimates.ts",
+        "app/utils/discovery.ts",
         "shared/records.ts",
         "app/utils/pipeline.ts",
         "app/utils/pipeline-authoring.ts",
