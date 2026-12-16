@@ -1,3 +1,4 @@
+import { parseDiscovery } from "./discovery.ts";
 import type { Json } from "./pipeline.ts";
 import { parseObject, record, records, text } from "../../shared/records.ts";
 
@@ -65,6 +66,9 @@ export const parseReport = (raw: unknown, pipeline: string, step: string) => {
   const methods = record(value.methods);
   return {
     nodes,
+    discovery: parseDiscovery(value.discovery, nodes),
+    observed: value.observed_ms == null ? null : finite(value.observed_ms),
+    event: value.event_id == null ? null : text(value.event_id),
     model: text(value.model),
     version: text(value.version),
     generation: text(value.generation),
@@ -188,4 +192,68 @@ export const sourceReference = (
   )
     throw new Error("INVALID_RANGE");
   return { kind, ids, fields, start_ms: start, end_ms: end };
+};
+
+type Discovery = NonNullable<PartitionReport["discovery"]>;
+type Occurrence = {
+  report: PartitionReport;
+  discovery: Discovery;
+  finding: Discovery["findings"][number];
+  status: string;
+  date: Date;
+};
+type Group = { id: string; latest: Occurrence; events: Occurrence[] };
+
+/** Preserve Gateway's scoped lifecycle. Missing groups are never negative observations. */
+export const discoveryHistory = (
+  rows: string[],
+  pipeline: string,
+  step: string,
+) => {
+  if (rows.length > 32) throw new Error("INVALID_HISTORY");
+  const groups = new Map<string, Group>();
+  const runs = new Set<string>();
+  for (const raw of rows) {
+    const report = parseReport(raw, pipeline, step);
+    const discovery = report.discovery;
+    const run = digest(report.run);
+    if (
+      !discovery ||
+      !report.event ||
+      report.observed === null ||
+      !Number.isSafeInteger(report.observed) ||
+      Math.abs(report.observed) > 8640000000000000 ||
+      runs.has(run)
+    )
+      throw new Error("INVALID_OBSERVATION");
+    runs.add(run);
+    const date = new Date(report.observed);
+    for (const finding of discovery.findings) {
+      const transition = finding.transition;
+      if (!transition) throw new Error("MISSING_TRANSITION");
+      const id = transition.first + finding.key;
+      const group = groups.get(id);
+      if (
+        (group?.latest.report.run ?? null) !== transition.previous ||
+        (!group && transition.first !== run) ||
+        transition.count !== (group?.events.length ?? 0) + 1
+      )
+        throw new Error("INVALID_HISTORY_LINK");
+      const latest = {
+        report,
+        discovery,
+        finding,
+        status: transition.status,
+        date,
+      };
+      const events = group?.events ?? [];
+      events.push(latest);
+      groups.set(id, { id, latest, events });
+    }
+  }
+  return [...groups.values()].sort(
+    (a, b) =>
+      Number(b.latest.finding.active) - Number(a.latest.finding.active) ||
+      b.latest.date.getTime() - a.latest.date.getTime(),
+  );
 };
