@@ -6,6 +6,7 @@
 //!   event are authorized through SpiceDB/Loth.
 
 mod embeddings;
+mod partition;
 mod service;
 
 pub use service::{

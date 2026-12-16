@@ -138,6 +138,40 @@ impl GolService {
         Ok(())
     }
 
+    /// Join the model-authorized root into an existing worker calculation.
+    /// The caller obtained this exact revision through the live model context.
+    pub(in crate::application::usecases::gol) async fn include_instance(
+        &self,
+        principal: (&str, &str),
+        facts: &QueryContext,
+        record: &Record,
+        context: &ExecutionContext,
+    ) -> Result<()> {
+        let expected = &record.definition;
+        let admission = self
+            .instance_admission(
+                principal.0,
+                principal.1,
+                facts,
+                &expected.ontology_id,
+            )
+            .await?;
+        let (active, description) = admission
+            .definition(&expected.ontology_id, &expected.symbol)
+            .await?;
+        ensure!(&active == expected, "Stale model context");
+        let revision = record.revision.to_string();
+        let data = Data {
+            admission: &admission,
+            object: resource(record, owner(&description.target)?)?,
+            revision: &revision,
+            operation: InstanceOperation::Model,
+        };
+        data.check(&description, InstanceOperation::Model).await?;
+        context.include_input(&admission.state.current_label()?)?;
+        Ok(())
+    }
+
     /// Validate the complete replacement or persisted value before use.
     /// Each participant and attached resource still needs separate admission.
     pub(crate) async fn admit_instance(

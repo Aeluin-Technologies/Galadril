@@ -5,8 +5,12 @@ mod checkpoint;
 pub(super) mod document_delivery;
 mod embedding;
 mod native_authorization;
+mod partition;
 mod related_resource;
 mod resource_resolver;
+mod result_rows;
+mod scope;
+mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -843,7 +847,25 @@ impl GolService {
                 .execution_metadata_opened
                 .store(true, Ordering::Release);
         }
+        // Resumed attempts receive a new admission token. Only a verified
+        // origin, principal, flow and deployment may share pure estimates.
+        let scope = serde_json::to_vec(&(
+            "gol.compute.v1",
+            worker.source_marker,
+            &worker.admission.input.revision,
+            &actor.tenant,
+            &actor.issuer,
+            &actor.subject_type,
+            &actor.subject_id,
+            &actor.clearance.classification,
+            &actor.clearance.compartments,
+            worker.admission.context.current_label()?,
+            &lease.pipeline,
+            &lease.revision,
+            &lease.block,
+        ))?;
         Ok(RuntimeLease {
+            computation_scope: format!("{:x}", Sha256::digest(scope)),
             tenant_id: request.tenant_id,
             ontology_id: lease.ontology.clone(),
             ontology_version: version,
@@ -1246,6 +1268,25 @@ impl GolService {
         value: &serde_json::Value,
         fields: &[&str],
     ) -> Result<()> {
+        self.release_record(
+            (tenant, user),
+            facts,
+            (instance, key, encoded),
+            value,
+            fields,
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn release_record(
+        &self,
+        (tenant, user): (&str, &str),
+        facts: &QueryContext,
+        (instance, key, encoded): (&str, &str, &str),
+        value: &serde_json::Value,
+        fields: &[&str],
+    ) -> Result<Option<LineageOrigin>> {
         let backend = self.backend()?;
         let receipt = backend
             .signer
@@ -1328,7 +1369,7 @@ impl GolService {
             )
             .await?;
         }
-        Ok(())
+        Ok(receipt.lineage)
     }
 
     async fn recheck_dependency(
@@ -1341,6 +1382,11 @@ impl GolService {
         relationships: &DecisionProvider<'_>,
     ) -> Result<()> {
         let backend = self.backend()?;
+        if dependency.ontology.is_empty() &&
+            dependency.target.starts_with("stored:")
+        {
+            return self.recheck_stored(actor, facts, dependency).await;
+        }
         if dependency.ontology.is_empty() && dependency.target.is_empty() {
             let key = dependency
                 .instance_id
@@ -2811,6 +2857,7 @@ mod tests {
                 Duration::from_secs(30),
             )?,
             workers: Workers::new()?,
+            partition_readers: std::sync::OnceLock::new(),
             native_settlements: None,
         };
         let now = Instant::now();
