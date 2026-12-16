@@ -163,6 +163,9 @@ py_test(
     legacy_create_init = False,
     deps = [
         "//plugins:proposal_worker_lib",
+        "//platform/plugin_sdk",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "@pip//pydantic",
         "@pip//pytest",
     ],
