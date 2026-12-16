@@ -22,7 +22,11 @@ from galadril_vision.adapters.inference import (
     predict_with_admission,
 )
 from galadril_vision.adapters.memory import MemorySink
-from galadril_vision.adapters.partition import partition_event, run_partition
+from galadril_vision.adapters.partition import (
+    partition_event,
+    requires_host_snapshot,
+    run_partition,
+)
 from galadril_vision.adapters.routing import (
     ConditionRouter,
     ForwardingStepAdapter,
@@ -228,6 +232,11 @@ class BuiltinStepAdapter:
             )
         record = _required_object(command.payload, "record")
         params = step.params.model_extra or {}
+        if requires_host_snapshot(step, config):
+            engine = await self.prepare_inference_model(step)
+            return await run_partition(
+                command, step, config, engine, record, None, params, self._memo
+            )
         raw_data = await self._load_raw_data(
             record,
             config,

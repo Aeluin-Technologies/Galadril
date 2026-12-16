@@ -796,6 +796,22 @@ class _ObservationRelationships:
     tuples: list[_OutboxRelationship]
 
 
+def _partition_relationships(
+    tenant: str, admitted_source: str | None
+) -> _ObservationRelationships:
+    """Derive event links from the active lease without replaying raw grants."""
+    if admitted_source is None:
+        raise GolDenied("Partition events require GOL admission")
+    prefix = f"raw:{tenant}/"
+    if (
+        not admitted_source.startswith(prefix)
+        or admitted_source == prefix
+        or "#" in admitted_source
+    ):
+        raise TenantIsolationError("Partition source outside the tenant")
+    return _ObservationRelationships(admitted_source, [])
+
+
 def _prepare_observation_relationships(
     payload: dict[str, object] | None, tenant: str, admitted_source: str | None
 ) -> _ObservationRelationships | None:
@@ -1252,8 +1268,12 @@ def _prepare_sink_observation(
 
     if len(effects) == _MAX_SINK_EFFECTS:
         raise GolDenied("ESKG effect budget exceeded")
-    relationships = _prepare_observation_relationships(
-        row.raw_payload, tenant, admitted_source
+    relationships = (
+        _prepare_observation_relationships(
+            row.raw_payload, tenant, admitted_source
+        )
+        if row.batch
+        else _partition_relationships(tenant, admitted_source)
     )
     parsed_spatial = _spatial_evidence(row.spatial)
     if any("embedding_profile" in item for item in row.batch) and (
