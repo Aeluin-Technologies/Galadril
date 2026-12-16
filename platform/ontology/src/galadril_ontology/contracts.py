@@ -104,6 +104,13 @@ class GolProjection(Transport):
 class GolLease(GolProjection):
     """The calculation handle must never enter model prompts or public payloads."""
 
+    computation_scope: str | None = Field(
+        default=None,
+        alias="computationScope",
+        pattern="^[0-9a-f]{64}$",
+        repr=False,
+        exclude=True,
+    )
     context_id: str = Field(
         alias="contextId",
         min_length=1,

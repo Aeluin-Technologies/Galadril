@@ -22,6 +22,8 @@ from .runtime import (
     protected_gol_effect,
     protected_gol_effects,
     protected_gol_state_effect,
+    read_partition_result,
+    read_partition_scope,
     scoped_instance_id,
 )
 
@@ -47,6 +49,8 @@ __all__ = [
     "protected_gol_effects",
     "protected_gol_state_effect",
     "make_gol_state_effect",
+    "read_partition_result",
+    "read_partition_scope",
     "scoped_instance_id",
     "require_same_tenant",
     "source_object_id",

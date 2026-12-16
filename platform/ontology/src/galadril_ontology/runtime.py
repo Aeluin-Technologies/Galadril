@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 
 import orjson
@@ -52,6 +52,19 @@ class RuntimeGateway(Protocol):
         *,
         effects: Sequence[GolEffect],
     ) -> AbstractAsyncContextManager[tuple[bool, ...]]: ...
+
+
+@runtime_checkable
+class PartitionReader(Protocol):
+    """The host resolves the immutable published source, never a worker query."""
+
+    async def partition_read(
+        self,
+        request: GolRequest,
+        lease: GolLease,
+        admission: str,
+        operation: Literal["scope", "result"],
+    ) -> dict[str, JsonValue]: ...
 
 
 @runtime_checkable
@@ -261,6 +274,25 @@ async def protected_gol_state_effect(
         yield next(iter(receipts))
 
 
+async def read_partition_scope() -> dict[str, JsonValue]:
+    """Resolve the current admitted manifest with fresh source authorization."""
+    return await _partition_read("scope")
+
+
+async def read_partition_result() -> dict[str, JsonValue]:
+    """Read the exact signed result selected by this block's deployment."""
+    return await _partition_read("result")
+
+
+async def _partition_read(
+    operation: Literal["scope", "result"],
+) -> dict[str, JsonValue]:
+    bound = _current_calculation()
+    if not bound or _EFFECT_ACTIVE.get() is not None:
+        raise GolDenied("Missing partition authority")
+    return await bound.manager.partition_read(operation)
+
+
 class GolRuntimeManager:
     """Task-local scope is never proof of independent information provenance."""
 
@@ -268,6 +300,25 @@ class GolRuntimeManager:
 
     def __init__(self, gateway: RuntimeGateway) -> None:
         self._gateway = gateway
+
+    async def partition_read(
+        self, operation: Literal["scope", "result"]
+    ) -> dict[str, JsonValue]:
+        """Do not carry a read grant outside its owning calculation."""
+        bound = _current_calculation()
+        if (
+            bound is None
+            or bound.manager is not self
+            or _EFFECT_ACTIVE.get() is not None
+            or not isinstance(self._gateway, PartitionReader)
+        ):
+            raise GolDenied("Partition authority unavailable")
+        result = await self._gateway.partition_read(
+            bound.request, bound.lease, bound.admission, operation
+        )
+        if _current_calculation() is not bound:
+            raise GolDenied("Partition authority expired")
+        return result
 
     async def resume(
         self, request: GolRequest, lineage: str, command_id: UUID
