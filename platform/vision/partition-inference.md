@@ -1,5 +1,7 @@
 # Partitioned inference
 
+[Automatic discovery](automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
+
 One published inference step processes a bounded snapshot from an admitted
 array or an authorized selection of persistent records. A model evaluates the root, then the scheduler expands selected nodes
 into batches and reduces the resulting frontier. The existing worker owns the
