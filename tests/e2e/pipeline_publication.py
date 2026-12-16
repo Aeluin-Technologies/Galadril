@@ -34,6 +34,7 @@ from gateway_scenario import (
 from gol_authoring import gol_access, publish_gol_source
 from pipeline_definition import pipeline_fixture
 from vision_cpu_fixture import (
+    VISION_DURABLE_CPU_GROUPS,
     CpuStepProfile,
     VisionCpuMode,
     vision_cpu_configuration,
@@ -214,7 +215,9 @@ async def publish_fixture_pipeline(
     return await _publish_fixture_graph(scenario, definition, review=review)
 
 
-async def _publish_fixture_ontology(scenario: GatewayScenario) -> None:
+async def _publish_fixture_ontology(
+    scenario: GatewayScenario, source: str | None = None
+) -> None:
     gateway = scenario.gateway
     uploader_token = scenario.uploader_token
     await eventually(
@@ -223,7 +226,9 @@ async def _publish_fixture_ontology(scenario: GatewayScenario) -> None:
         description="Registry catalog and fixture ontology creation grant",
     )
     print("E2E stage: publishing ontology", flush=True)
-    await publish_gol_source(gateway, uploader_token, ONTOLOGY_ID, _ontology())
+    await publish_gol_source(
+        gateway, uploader_token, ONTOLOGY_ID, source or _ontology()
+    )
 
 
 async def _publish_fixture_graph(
@@ -445,15 +450,22 @@ async def _require_unpublished_fixture(scenario: GatewayScenario) -> None:
 
 
 async def start_streaming_pipeline(
-    scenario: GatewayScenario, *, review: AuthoringReview | None = None
+    scenario: GatewayScenario,
+    *,
+    review: AuthoringReview | None = None,
+    definition: dict[str, object] | None = None,
+    ontology: str | None = None,
 ) -> str:
     """Prove cold-start discovery, then bind workers to the released revision."""
-    definition = _pipeline()
+    definition = definition or _pipeline()
     profiles = streaming_step_profiles(definition)
     environment = scenario.environment
     # Saving the ontology through Gateway provisions the Registry tenant.
     # Ingress still takes its first trusted snapshot before any pipeline exists.
-    await _publish_fixture_ontology(scenario)
+    if ontology is None:
+        await _publish_fixture_ontology(scenario)
+    else:
+        await _publish_fixture_ontology(scenario, ontology)
     await environment.start_streaming_vision_ingress(
         vision_streaming_ingress_configuration(TENANT_ID)
     )
@@ -478,7 +490,9 @@ async def start_streaming_pipeline(
     )
     await environment.start_streaming_vision_workers(settings)
     await eventually(
-        vision_runtime_ready,
+        vision_runtime_ready
+        if settings.causal_command_topic
+        else lambda: vision_runtime_ready(VISION_DURABLE_CPU_GROUPS),
         timeout_seconds=VISION_RUNTIME_READY_TIMEOUT_SECONDS,
         description="Vision database and all native Kafka consumer groups",
     )
