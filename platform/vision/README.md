@@ -1,5 +1,7 @@
 # Galadril Vision
 
+See [Partitioned inference](partition-inference.md) for GOL plans, the model SDK, Studio and replay.
+
 Galadril Vision is a real-time, multi-tenant pipeline for multimodal inference,
 entity resolution, graph persistence, and causal analysis.
 
