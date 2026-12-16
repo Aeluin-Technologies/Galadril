@@ -1,0 +1,314 @@
+"""Exercise discovery, selective follow-up and timeline reconstruction on a live DAG."""
+
+import json
+import sys
+from collections.abc import Sequence
+from copy import deepcopy
+from uuid import uuid4
+
+import psycopg
+import pytest
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
+from clients import (
+    PIPELINE_ID,
+    POSTGRES_DSN,
+    TENANT_ID,
+    UPLOADER_ID,
+    PipelineExecutionError,
+    RelationshipSpec,
+    require_pipeline_execution_not_failed,
+)
+from gateway_scenario import GatewayScenario, gateway_scenario
+from partition_scenario import definition, source
+from pipeline_ingestion import upload_fixture_text
+from pipeline_publication import start_streaming_pipeline
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Use the production asynchronous backend."""
+    return "asyncio"
+
+
+def _graph() -> dict[str, object]:
+    graph = definition(
+        "galadril_inference.models.discovery.DistributionShift",
+        {
+            "version": "1.0.0",
+            "features": ["reading"],
+            "budget": 12,
+            "axes": [
+                {"kind": "category", "field": "region"},
+                {"kind": "category", "field": "tick"},
+            ],
+            "discovery": {
+                "series": "stream",
+                "alpha": 0.05,
+                "max_axes": 1,
+                "max_depth": 1,
+            },
+        },
+    )
+    infer, sink = require_sequence(graph["pipeline"], "DAG")
+    producer = require_mapping(infer, "producer")
+    require_mapping(producer["params"], "options")["investigate"] = True
+    follow_up = deepcopy(producer)
+    follow_up.update(
+        step="measure",
+        model="galadril_inference.models.statistics.RobustLocation",
+        input_from=["infer"],
+    )
+    params = require_mapping(follow_up["params"], "measure")
+    params.pop("investigate")
+    params["partition"] = {
+        "version": "1.0.0",
+        "features": ["reading"],
+        "axes": [{"kind": "category", "field": "region"}],
+    }
+    require_mapping(sink, "sink")["ontology_required"] = True
+    downstream = {
+        **require_mapping(sink, "sink"),
+        "step": "measured",
+        "input_from": ["measure"],
+    }
+    graph["pipeline"] = [producer, sink, follow_up, downstream]
+    return graph
+
+
+def _population(gap: int) -> bytes:
+    return json.dumps(
+        [
+            {
+                "region": region,
+                "tick": str((i // 8) % 2),
+                "reading": float(i % 8 + offset),
+            }
+            for region, offset in (("north", gap), ("south", 0))
+            for i in range(64)
+        ]
+    ).encode()
+
+
+async def _committed(count: int, investigations: int) -> bool:
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        cursor = await db.execute(
+            """SELECT step,status,error FROM pipeline_executions
+               WHERE tenant_id=%s AND pipeline LIKE %s""",
+            (TENANT_ID, f"%/{PIPELINE_ID}/%"),
+        )
+        _check_steps(await cursor.fetchall(), count, investigations)
+        return True
+
+
+def _check_steps(
+    rows: Sequence[tuple[object, object, object]],
+    count: int,
+    investigations: int,
+) -> None:
+    require_pipeline_execution_not_failed(rows)
+    expected = [("infer", "completed"), ("sink", "completed")] * count + [
+        ("measure", "completed"),
+        ("measured", "completed"),
+    ] * investigations
+    assert sorted(
+        (str(step), str(status)) for step, status, _ in rows
+    ) == sorted(expected)
+
+
+async def _history(
+    scenario: GatewayScenario, token: str, count: int
+) -> list[dict[str, object]]:
+    data = await scenario.gateway.execute(
+        token,
+        'query($id:String!){discoveryHistory(pipelineId:$id,stepId:"infer")}',
+        {"id": PIPELINE_ID},
+    )
+    encoded = require_sequence(data.get("discoveryHistory"), "history")
+    assert len(encoded) == count
+    rows: list[dict[str, object]] = []
+    for value in encoded:
+        assert isinstance(value, str)
+        assert all(
+            secret not in value
+            for secret in ("gol_receipt", "storage_path", "raw_payload")
+        )
+        rows.append(require_json_object(value, "discovery"))
+    return rows
+
+
+def _status(result: dict[str, object], state: str) -> set[str]:
+    scan = require_mapping(result["discovery"], "scan")
+    assert scan["family_size"] == 4 and scan["truncated"] is False
+    findings = require_sequence(scan["findings"], "comparisons")
+    assert len(findings) == 2
+    keys: set[str] = set()
+    for entry in findings:
+        finding = require_mapping(entry, "finding")
+        assert finding["status"] == state and finding["kind"] == "test"
+        assert finding["probability"] is None
+        assert finding["active"] is (state != "resolved")
+        if state != "resolved":
+            assert finding["value"] == 1.0
+            raw, corrected = finding["p_value"], finding["adjusted_p"]
+            assert isinstance(raw, float) and isinstance(corrected, float)
+            assert corrected == pytest.approx(4 * raw) and 0 < corrected < 0.05
+        key = finding["key"]
+        assert isinstance(key, str)
+        keys.add(key)
+    assert len(keys) == 2
+    return keys
+
+
+@pytest.mark.anyio
+async def test_live_discovery() -> None:
+    """One detector and one scientific follow-up, both normally provisioned."""
+    async with gateway_scenario() as scenario:
+        await start_streaming_pipeline(
+            scenario, definition=_graph(), ontology=source()
+        )
+
+        async def read(n: int) -> list[dict[str, object]]:
+            return await eventually(
+                lambda: _history(scenario, scenario.uploader_token, n),
+                timeout_seconds=120,
+                description="authorized discovery timeline",
+            )
+
+        first = await upload_fixture_text(
+            scenario, _population(100), "e2e-record-01.txt"
+        )
+
+        async def complete(n: int, expected: int) -> None:
+            await eventually(
+                lambda: _committed(n, expected),
+                timeout_seconds=420,
+                abort_on=(PipelineExecutionError,),
+                description="signed detections and conditional investigation",
+            )
+
+        await complete(1, 1)
+        (opened,) = await read(1)
+        assert opened["investigate"] is True
+        keys = _status(opened, "opened")
+        assert await _history(scenario, scenario.outsider_token, 0) == []
+        control = await upload_fixture_text(
+            scenario, _population(2), "quiet.txt"
+        )
+
+        def manifest(key: str) -> bytes:
+            return json.dumps(
+                {
+                    "galadril_partition": {
+                        "request_id": str(uuid4()),
+                        "pipeline": PIPELINE_ID,
+                        "revision": opened["revision"],
+                        "step": "infer",
+                        "inputs": [{"kind": "raw", "key": key}],
+                    }
+                }
+            ).encode()
+
+        await upload_fixture_text(
+            scenario, manifest(control), "e2e-record-02.txt"
+        )
+        await complete(2, 1)
+        _, closed = await read(2)
+        assert _status(closed, "resolved") == keys
+        active = await upload_fixture_text(
+            scenario, _population(100), "active.txt"
+        )
+        await upload_fixture_text(
+            scenario, manifest(active), "e2e-record-03.txt"
+        )
+        await complete(3, 2)
+        _, _, again = await read(3)
+        assert _status(again, "reopened") == keys
+
+        async def measured() -> bool:
+            result = await scenario.gateway.execute(
+                scenario.uploader_token,
+                'query($id:String!){partitionReports(pipelineId:$id,stepId:"measure")}',
+                {"id": PIPELINE_ID},
+            )
+            reports = require_sequence(
+                result.get("partitionReports"), "measured"
+            )
+            assert len(reports) == 2
+            for report in reports:
+                assert isinstance(report, str)
+                assert require_json_object(report, "estimate")["aggregate"] == {
+                    "location": 53.5
+                }
+            return True
+
+        await eventually(
+            measured, timeout_seconds=120, description="two positive follow-ups"
+        )
+        # Reuse signed observations through a new admitted calculation. Two
+        # rows are insufficient for this detector, so no track changes state.
+        projection = {
+            "galadril_partition": {
+                "request_id": str(uuid4()),
+                "pipeline": PIPELINE_ID,
+                "revision": opened["revision"],
+                "step": "infer",
+                "inputs": [
+                    {
+                        "kind": "pipeline",
+                        "pipeline": PIPELINE_ID,
+                        "step": "infer",
+                        "run": opened["run_id"],
+                        "fields": [
+                            "region=@finding.key",
+                            "tick=@observed_ms",
+                            "reading=@finding.value",
+                        ],
+                    }
+                ],
+            }
+        }
+        await upload_fixture_text(
+            scenario, json.dumps(projection).encode(), "e2e-record-04.txt"
+        )
+        await complete(4, 2)
+        *_, projected = await read(4)
+        assert (
+            require_mapping(projected["discovery"], "projected")["findings"]
+            == []
+        )
+        (root,) = require_sequence(projected["nodes"], "nodes")
+        assert require_mapping(root, "root")["size"] == 2
+
+        await scenario.spicedb.delete(
+            RelationshipSpec("raw", first, "parent", "tenant", TENANT_ID)
+        )
+        assert not await scenario.spicedb.allowed(
+            resource_type="raw",
+            resource_id=first,
+            permission="view",
+            user_id=UPLOADER_ID,
+        )
+        # Reconstruct only from authorized evidence after revocation.
+        prior, newest = await read(2)
+        assert (
+            prior["run_id"] == closed["run_id"]
+            and newest["run_id"] == again["run_id"]
+        )
+        assert _status(newest, "opened") == keys
+        print(
+            "Discovery: 4 observations, 2 follow-ups, revocation removed direct and derived observations.",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        pytest.main(
+            [__file__, "--import-mode=importlib", "--capture=no", *sys.argv[1:]]
+        )
+    )
