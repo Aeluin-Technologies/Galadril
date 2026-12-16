@@ -1575,5 +1575,189 @@ async def test_lost_causal_cache_race_rolls_back_before_reusing_signed_success(
     assert all(effect.receipt == "winner-receipt" for effect in read_permits)
 
 
+_PARTITION_INPUT = {
+    "pipeline": "source",
+    "step": "estimate",
+    "revision": "b" * 40,
+    "run_id": "c" * 64,
+    "node": "d" * 32,
+    "alias": "forecast",
+    "tick_unit": "s",
+}
+
+
+def _partition_report() -> dict[str, object]:
+    return {
+        **{
+            k: _PARTITION_INPUT[k]
+            for k in ("pipeline", "revision", "step", "run_id")
+        },
+        "observed_ms": 1000,
+        "event_id": "event",
+        "nodes": [
+            {
+                "key": "d" * 32,
+                "estimate": {
+                    "values": {
+                        "level": 1.5,
+                        "detail": {
+                            "fields": {"values": [7, 8], "name": "category"}
+                        },
+                        "trend": {
+                            "origin": 1,
+                            "step": 1,
+                            "point": [3, 4, 99],
+                            "quantiles": [
+                                {"probability": 0.5, "values": [2, 3, 101]}
+                            ],
+                        },
+                    }
+                },
+            },
+        ],
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_partition_forecast_rejects_excessive_dense_grid() -> None:
+    client = _Client()
+    spec = build_slice_spec_from_step_params(
+        {"partition_input": _PARTITION_INPUT, "lookback": "60d", "bucket": "1s"}
+    )
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=Mock(spec=GraphStore),
+        tenant_id="tenant-a",
+        spec=spec,
+        target_outcome="forecast.trend",
+    )
+    with (
+        patch(
+            "galadril_vision.causal.runner.read_partition_result",
+            return_value=_partition_report(),
+        ),
+        pytest.raises(GolDenied, match="dense grid"),
+    ):
+        await runner.run(at=datetime.fromtimestamp(3, UTC))
+    assert client.connection.statements == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("with_entity", [False, True])
+async def test_partition_forecast_reaches_amarth_and_rechecks_before_cache(
+    with_entity: bool,
+) -> None:
+    from amarth.observations import prepare_observation_window
+
+    client = _Client()
+    spec = build_slice_spec_from_step_params(
+        {
+            "partition_input": _PARTITION_INPUT,
+            "bucket": "1s",
+            "lookback": "3s",
+            "target": "entity:e" if with_entity else None,
+        }
+    )
+    assert spec.target == ("entity:e" if with_entity else "partition:forecast")
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=Mock(spec=GraphStore),
+        tenant_id="tenant-a",
+        spec=spec,
+        target_outcome="forecast.trend",
+    )
+    windows: list[ObservationWindow] = []
+
+    def analyze(
+        window: ObservationWindow, *_args: object, **_kwargs: object
+    ) -> dict[str, object]:
+        windows.append(window)
+        return {
+            "causal_links": (),
+            "causal_effects": (),
+            "metadata": {"counterfactual_ready": False},
+        }
+
+    at = datetime.fromtimestamp(3, UTC)
+    graph_window = AsyncMock(
+        return_value=(
+            ("e",),
+            ("obs",),
+            ((at, "observed", {"measure": 5}, "e", "obs"),),
+            (),
+            (),
+            (),
+        )
+    )
+    with (
+        patch.object(runner, "_graph_window", graph_window),
+        patch(
+            "galadril_vision.causal.runner.read_partition_result",
+            side_effect=[_partition_report(), GolDenied("revoked")],
+        ),
+        patch(
+            "galadril_vision.causal.runner.AmarthRouter",
+            return_value=SimpleNamespace(analyze_observation_window=analyze),
+        ),
+    ):
+        result = await runner.run(at=at)
+        assert result["status"] == "success"
+        before = client.connection.statements
+        with pytest.raises(GolDenied, match="revoked"):
+            await runner.run(at=at)
+        assert client.connection.statements == before
+    (window,) = windows
+    assert graph_window.await_count == int(with_entity)
+    forecasts = tuple(
+        ob for ob in window.observations if ob.observation_type == "forecast"
+    )
+    assert [ob.observed_at.timestamp() for ob in forecasts] == [
+        1,
+        2,
+        3,
+    ]
+    assert [ob.scalar_values.get("trend") for ob in forecasts] == [
+        None,
+        3,
+        4,
+    ]
+    assert forecasts[0].embeddings == {"detail.values": (7.0, 8.0)}
+    assert forecasts[1].scalar_values["trend.q0.5"] == 2
+    prepared = prepare_observation_window(window)
+    assert prepared.feature_node_ids["forecast"] == ("event",)
+    if with_entity:
+        assert prepared.feature_node_ids["observed"] == ("e",)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize(
+    "key", ["pipeline", "revision", "step", "run_id", "nodes", "observed_ms"]
+)
+async def test_stale_partition_input_never_reaches_cache(key: str) -> None:
+    client = _Client()
+    spec = build_slice_spec_from_step_params(
+        {"partition_input": _PARTITION_INPUT}
+    )
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=Mock(spec=GraphStore),
+        tenant_id="tenant-a",
+        spec=spec,
+        target_outcome="forecast.level",
+    )
+    with (
+        patch(
+            "galadril_vision.causal.runner.read_partition_result",
+            return_value={**_partition_report(), key: "wrong"},
+        ),
+        pytest.raises(GolDenied),
+    ):
+        await runner.run()
+    assert client.connection.statements == 0
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
