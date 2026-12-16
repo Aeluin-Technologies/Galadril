@@ -242,12 +242,128 @@ class Policy(Contract):
         return not comparisons or any(comparisons)
 
 
+type DetectionKind = Literal[
+    "observation", "score", "test", "prediction", "hypothesis"
+]
+type ParameterText = Annotated[StrictStr, Field(min_length=1, max_length=128)]
+type Parameter = StrictBool | StrictInt | Number | ParameterText
+type Rate = Annotated[Number, Field(ge=0, le=1)]
+type Evidence = Annotated[
+    dict[Name, Number], Field(min_length=1, max_length=16)
+]
+
+
+def _absent(value: object) -> bool:
+    """Preserve historical digests and serialized event IDs for other models."""
+    return value is None
+
+
+class DiscoveryRequest(Contract):
+    """Bound the search over an explicit whitelist of admitted dimensions."""
+
+    series: Name
+    parameters: Annotated[dict[Name, Parameter], Field(max_length=16)] = Field(
+        default_factory=dict
+    )
+    alpha: Probability = 0.05
+    max_axes: Annotated[StrictInt, Field(ge=1, le=12)] = 2
+    max_depth: Annotated[StrictInt, Field(ge=1, le=12)] = 2
+
+
+class Finding(Contract):
+    """One evaluated comparison. Inactivity records an explicit negative result."""
+
+    key: Key
+    node: Key
+    phenomenon: ParameterText
+    kind: DetectionKind
+    active: StrictBool
+    value: Number
+    threshold: Number
+    evidence: Evidence
+    p_value: Rate | None = None
+    adjusted_p: Rate | None = None
+    probability: Rate | None = None
+
+    def metrics(self) -> Values:
+        """Mirror detector outputs for numerical consumers without conflating kinds."""
+        values: Values = {
+            "value": self.value,
+            "threshold": self.threshold,
+            "active": float(self.active),
+        }
+        for name, metric in (
+            ("p_value", self.p_value),
+            ("adjusted_p", self.adjusted_p),
+            ("probability", self.probability),
+        ):
+            if metric is not None:
+                values[name] = metric
+        return values
+
+    @model_validator(mode="after")
+    def semantics(self) -> Self:
+        """Forbid exchanging a predictive probability and a test result."""
+        if (self.kind == "prediction") != (self.probability is not None):
+            raise ValueError("Invalid prediction semantics")
+        if (self.kind == "test") != (self.p_value is not None) or (
+            self.kind == "test"
+        ) != (self.adjusted_p is not None):
+            raise ValueError("Invalid significance semantics")
+        return self
+
+
+class DiscoveryReport(Contract):
+    """The predeclared comparison family and its evaluated subset."""
+
+    series: Name
+    method: ParameterText
+    evaluation: ParameterText
+    assumptions: Label
+    alpha: Probability
+    family_size: Annotated[StrictInt, Field(ge=0, le=4096)]
+    axes: Annotated[tuple[Axis, ...], Field(min_length=1, max_length=12)]
+    findings: Annotated[tuple[Finding, ...], Field(max_length=512)]
+    parameters: Annotated[dict[Name, Parameter], Field(max_length=16)] = Field(
+        default_factory=dict
+    )
+    feature_roles: Annotated[dict[Name, Name], Field(max_length=32)] = Field(
+        default_factory=dict
+    )
+    truncated: StrictBool
+
+    def totals(self) -> Values:
+        """Expose counts over evaluated findings rather than candidate paths."""
+        return {
+            "tested": float(len(self.findings)),
+            "active": float(sum(f.active for f in self.findings)),
+            "family_size": float(self.family_size),
+        }
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        """Validate multiplicity and uniqueness before releasing the report."""
+        if len(self.findings) > self.family_size or len(
+            {f.key for f in self.findings}
+        ) != len(self.findings):
+            raise ValueError("Invalid finding identities")
+        for finding in self.findings:
+            if finding.p_value is not None:
+                adjusted = min(1.0, finding.p_value * self.family_size)
+                if finding.adjusted_p != adjusted or (
+                    finding.active and adjusted > self.alpha
+                ):
+                    raise ValueError("Invalid Bonferroni adjustment")
+        return self
+
+
 class Plan(Contract):
     """Pipeline-owned execution policy. The data cannot select a handler."""
 
     axes: Annotated[tuple[Axis, ...], Field(min_length=1, max_length=12)]
     features: Annotated[tuple[Name, ...], Field(min_length=1, max_length=32)]
     version: Label
+    discovery: DiscoveryRequest | None = Field(default=None, exclude_if=_absent)
     forecast: ForecastRequest | None = None
     crossed: StrictBool = False
     policy: Policy = Policy()
@@ -271,6 +387,23 @@ class Plan(Contract):
     @model_validator(mode="after")
     def unique(self) -> Self:
         """Avoid ambiguous model input order."""
+        if self.discovery and (
+            self.crossed
+            or self.forecast
+            or len(set(self.axes)) != len(self.axes)
+            or any(
+                x is not None
+                for x in (
+                    self.policy.loss,
+                    self.policy.uncertainty,
+                    self.policy.heterogeneity,
+                    self.policy.interval_width,
+                )
+            )
+        ):
+            raise ValueError(
+                "Discovery requires distinct candidate axes and detector-owned thresholds"
+            )
         if self.crossed and len(self.axes) < 2:
             raise ValueError("Crossing requires multiple axes")
         if len(set(self.features)) != len(self.features):
@@ -399,15 +532,79 @@ class Node(Contract):
     decision: Literal["split", "keep", "merge", "budget", "leaf"] = "leaf"
 
 
+def _bind_metrics(node: Node, finding: Finding | None) -> None:
+    """Check every mirrored scalar before a consumer can project the node."""
+    metrics = finding.metrics() if finding else {}
+    for name in (
+        "active",
+        "value",
+        "threshold",
+        "p_value",
+        "adjusted_p",
+        "probability",
+    ):
+        if name in metrics:
+            if node.estimate.number(name) != metrics[name]:
+                raise ValueError("Invalid discovery metric")
+        elif name in node.estimate.values:
+            raise ValueError("Unbound discovery metric")
+
+
 class Report(Contract):
     """Replayable predictions, without timings, opaque handles or source rows."""
 
     model: str
     version: str
     methods: Methods | None = None
+    discovery: DiscoveryReport | None = Field(default=None, exclude_if=_absent)
     replay_digest: Annotated[str, Field(pattern="^[a-f0-9]{64}$")] | None = None
     plan_digest: str
     node_bytes: Annotated[StrictInt, Field(ge=1, le=512 * 1024)]
     data_digest: str
     nodes: Annotated[tuple[Node, ...], Field(min_length=1, max_length=512)]
     aggregate: Annotated[Values, Field(min_length=1, max_length=64)]
+
+    @model_validator(mode="after")
+    def bind_findings(self) -> Self:
+        """Require one parent-first tree with metrics matching its discovery evidence."""
+        discovery = self.discovery
+        if discovery is None:
+            return self
+        totals = discovery.totals()
+        if self.aggregate != totals or any(
+            type(v) is not float for v in self.aggregate.values()
+        ):
+            raise ValueError("Invalid discovery aggregate")
+        findings = {item.node: item for item in discovery.findings}
+        if len(findings) != len(discovery.findings):
+            raise ValueError("Duplicate comparison")
+        seen: dict[str, Node] = {}
+        for node in self.nodes:
+            if (
+                node.key in seen
+                or node.size < 1
+                or node.estimate.number("support") != node.size
+            ):
+                raise ValueError("Invalid discovery support")
+            if node.parent is None:
+                if seen or node.depth != 0 or node.axis_index is not None:
+                    raise ValueError("Invalid discovery root")
+            else:
+                parent = seen.get(node.parent)
+                if (
+                    parent is None
+                    or parent.decision != "split"
+                    or node.depth != parent.depth + 1
+                    or node.axis_index is None
+                    or node.axis_index >= len(discovery.axes)
+                    or node.size >= parent.size
+                    or node.estimate.number("reference")
+                    != parent.size - node.size
+                ):
+                    raise ValueError("Invalid comparison parent")
+            seen[node.key] = node
+            finding = findings.pop(node.key, None)
+            _bind_metrics(node, finding)
+        if findings:
+            raise ValueError("Unbound discovery finding")
+        return self
