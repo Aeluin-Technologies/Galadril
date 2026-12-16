@@ -56,10 +56,22 @@ py_library(
 )
 
 py_library(
-    name = "models",
+    name = "base",
     srcs = [
         "__init__.py",
         "base.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "models",
+    srcs = [
         "qwen_reranking.py",
         "reranking.py",
         "runtime.py",
@@ -67,6 +79,7 @@ py_library(
     imports = ["../.."],
     visibility = ["//visibility:public"],
     deps = [
+        ":base",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "@pip//huggingface_hub",
         "@pip//llama_cpp_python",
@@ -74,5 +87,16 @@ py_library(
         ":onnx_runtime",  # keep: provider discovery imports the selected wheel at runtime
         "@pip//pydantic",
         "@pip//tokenizers",
+    ],
+)
+
+py_library(
+    name = "statistics",
+    srcs = ["statistics.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )

@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "partition",
+    srcs = [
+        "__init__.py",
+        "contracts.py",
+        "execution.py",
+        "grouping.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:base",
+        "@pip//pydantic",
+    ],
+)

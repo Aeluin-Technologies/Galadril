@@ -80,3 +80,13 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "partition_runtime",
+    srcs = ["partition_runtime.py"],
+    tags = ["benchmark"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+    ],
+)
