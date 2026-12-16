@@ -117,3 +117,36 @@ async fn navigation_rechecks_administrator_authority_and_never_caches_an_allow()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn discovery_requires_both_pipeline_and_event_visibility() -> Result<()>
+{
+    for search in [
+        service(AuthorizationDecision::Deny),
+        with_auth(Arc::new(EntityOnlyAuthorization)),
+    ] {
+        let candidates = search
+            .visible_report_candidates(
+                ("tenant_a", "user_a"),
+                &QueryContext::default(),
+                "pipeline",
+                "step",
+                None,
+                32,
+            )
+            .await?;
+        ensure!(candidates.is_empty());
+    }
+    let candidates = service(AuthorizationDecision::Allow)
+        .visible_report_candidates(
+            ("tenant_a", "user_a"),
+            &QueryContext::default(),
+            "pipeline",
+            "step",
+            None,
+            32,
+        )
+        .await?;
+    ensure!(candidates.len() == 1);
+    Ok(())
+}

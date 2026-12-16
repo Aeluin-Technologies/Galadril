@@ -247,6 +247,7 @@ impl GolService {
                 command_id: request.command_id,
                 proof_hash: request.command_proof_hash,
                 exact_handoff: true,
+                producer: None,
                 pipeline: request.pipeline_id,
                 revision: request.pipeline_revision_id,
                 block: command.block_id,

@@ -190,6 +190,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
             command_id: Uuid::from_u128(42),
             proof_hash: [1; 32],
             exact_handoff: true,
+            producer: None,
             pipeline: PIPELINE.into(),
             revision: REVISION.into(),
             block: BLOCK.into(),

@@ -7,6 +7,7 @@ pub mod agent_activity;
 pub mod capabilities;
 pub mod chatgpt;
 pub mod directory_label;
+pub(crate) mod discovery;
 pub mod document_retrieval;
 pub mod evidence;
 pub mod federation;

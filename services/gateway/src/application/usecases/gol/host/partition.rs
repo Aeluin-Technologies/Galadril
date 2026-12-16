@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use galadril_registry::proto::GetRuntimePipelineRequest;
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{GolService, LineageOrigin, QueryContext};
 
@@ -101,7 +102,8 @@ impl Publication {
 }
 
 impl GolService {
-    /// Require the signed event producer and its exact deployed input edge.
+    /// Return a private grouping key only after verifying the signed event
+    /// producer and its exact deployed input edge. Never serialize the key.
     ///
     /// # Errors
     /// Fails closed for missing provenance, denied reads or a replaced graph.
@@ -112,16 +114,22 @@ impl GolService {
         record: (&str, &str, &str),
         value: &Value,
         (pipeline, step): (&str, &str),
-    ) -> Result<()> {
-        self.verify_partition_origin(
-            principal,
-            facts,
-            record,
-            value,
-            (pipeline, step),
-        )
-        .await
-        .map(drop)
+    ) -> Result<[u8; 32]> {
+        let origin = self
+            .verify_partition_origin(
+                principal,
+                facts,
+                record,
+                value,
+                (pipeline, step),
+            )
+            .await?;
+        Ok(Sha256::digest(serde_json::to_vec(&(
+            principal.0,
+            origin.issuer,
+            origin.subject_id,
+        ))?)
+        .into())
     }
 
     pub(super) async fn verify_partition_origin(
