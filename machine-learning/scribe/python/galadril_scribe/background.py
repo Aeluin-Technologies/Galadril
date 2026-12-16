@@ -56,25 +56,30 @@ async def deliver(
     kind: str,
     content: str = "",
 ) -> None:
+    """Keep all retries of one callback inside the 45-second generation lease."""
     endpoint = (
         runtime.settings.gateway_tools_url.removesuffix("/tools") + "/events"
     )
+    # A plugin callback rebuilds the authorized GOL neighborhood before commit.
+    timeout = 30 if request.plugin_root is not None else 10
+    deadline = asyncio.get_running_loop().time() + 40
     for attempt in range(3):
         try:
-            response = await runtime.client.post(
-                endpoint,
-                headers={
-                    "authorization": "Bearer "
-                    + request.capability.get_secret_value()
-                },
-                json={
-                    "generationId": request.id,
-                    "sequence": sequence,
-                    "kind": kind,
-                    "content": content,
-                },
-                timeout=10,
-            )
+            async with asyncio.timeout_at(deadline):
+                response = await runtime.client.post(
+                    endpoint,
+                    headers={
+                        "authorization": "Bearer "
+                        + request.capability.get_secret_value()
+                    },
+                    json={
+                        "generationId": request.id,
+                        "sequence": sequence,
+                        "kind": kind,
+                        "content": content,
+                    },
+                    timeout=timeout,
+                )
             if response.status_code == 200:
                 return
             logger.warning(
@@ -96,18 +101,19 @@ async def deliver(
 async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
     """Own the model stream and callback tasks for the admitted generation."""
     worker = asyncio.current_task()
-    phase: Literal["heartbeat", "model", "callback", "settlement"] = "model"
+    phase: Literal["heartbeat", "model", "callback", "settlement"] = "heartbeat"
+    lock = asyncio.Lock()
 
     async def heartbeat() -> None:
         try:
             while True:
                 await asyncio.sleep(2)
-                await deliver(runtime, request, 0, "heartbeat")
+                async with lock:
+                    await deliver(runtime, request, 0, "heartbeat")
         except Exception:
             _request_stop(worker)
 
     sequence = 0
-    lock = asyncio.Lock()
     pending: list[str] = []
     pending_bytes = 0
 
@@ -167,12 +173,11 @@ async def execute(runtime: "Runtime", request: GenerationRequest) -> None:
 
     try:
         async with aclosing(runtime.stream(request)) as chunks:
+            await deliver(runtime, request, 0, "heartbeat")
             monitor = asyncio.create_task(heartbeat())
             flusher = asyncio.create_task(interval_flush())
             runtime.progress[request.id] = progress
             try:
-                phase = "heartbeat"
-                await deliver(runtime, request, 0, "heartbeat")
                 phase = "model"
                 async for chunk in chunks:
                     phase = "callback"

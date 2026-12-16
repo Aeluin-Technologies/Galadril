@@ -177,6 +177,54 @@ def test_cancel_joins_the_stream_owner_when_a_callback_is_blocked(
     asyncio.run(scenario())
 
 
+def test_plugin_authorization_does_not_race_the_initial_heartbeat() -> None:
+    """A slow GOL projection must finish before the next renewal can begin."""
+
+    class Timeouts(BaseModel):
+        read: float
+
+    async def scenario() -> None:
+        calls: list[tuple[str, float]] = []
+
+        class ProducingRuntime(Runtime):
+            __slots__ = ()
+
+            async def stream(
+                self, request: RunRequest
+            ) -> AsyncGenerator[Chunk]:
+                yield Chunk(kind="completed")
+
+        async def gateway(incoming: httpx.Request) -> httpx.Response:
+            event = Callback.model_validate_json(incoming.content)
+            budget = Timeouts.model_validate(incoming.extensions.get("timeout"))
+            calls.append((event.kind, budget.read))
+            if len(calls) == 1:
+                await asyncio.sleep(2.2)
+            return httpx.Response(200)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(gateway)
+        ) as client:
+            runtime = ProducingRuntime(
+                settings(), client, model=TestModel(call_tools=[])
+            )
+            projected = GenerationRequest(
+                id="a" * 32,
+                prompt="Find evidence",
+                capability=SecretStr("b" * 64),
+                plugin_root="fd824a34-6879-4cca-9af0-290d97f4d707",
+            )
+            await execute(runtime, projected)
+            await background.deliver(runtime, generation(), 0, "heartbeat")
+        assert calls == [
+            ("heartbeat", 30),
+            ("completed", 30),
+            ("heartbeat", 10),
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_callback_retry_replays_the_same_cursor_before_advancing() -> None:
     async def scenario() -> None:
         attempted: list[Callback] = []

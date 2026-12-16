@@ -243,7 +243,7 @@ static_resources:
                   path: /internal/chat/events
                 route:
                   cluster: application
-                  timeout: 15s
+                  timeout: 35s
               - match:
                   path: /internal/extensions/v1/ingestion
                 route:
