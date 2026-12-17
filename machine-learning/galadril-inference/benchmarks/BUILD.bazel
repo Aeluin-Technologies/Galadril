@@ -90,3 +90,14 @@ py_test(
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )
+
+py_test(
+    name = "process_runtime",
+    srcs = ["process_runtime.py"],
+    tags = ["benchmark", "requires-network"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//httpx",
+    ],
+)
