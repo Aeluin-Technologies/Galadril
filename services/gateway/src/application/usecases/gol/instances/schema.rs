@@ -28,6 +28,19 @@ pub(crate) struct InstanceRole {
     maximum: Option<u32>,
 }
 
+impl InstanceSymbol {
+    /// Only roles in the authorized metadata may participate in joins.
+    pub(in crate::application::usecases::gol) fn role_target(
+        &self,
+        name: &str,
+    ) -> Option<&str> {
+        self.roles
+            .iter()
+            .find(|role| role.name == name)
+            .map(|role| role.target.as_str())
+    }
+}
+
 impl TryFrom<SymbolDescription> for InstanceSymbol {
     type Error = anyhow::Error;
 

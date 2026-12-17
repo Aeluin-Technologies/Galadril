@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use self::inputs::{Branch, Inputs, Source};
 use super::super::runtime::{PartitionRead, PartitionRequest};
-use super::sources::StoredSource;
+use super::sources::{ModelInput, StoredSource};
 use super::{
     Dependency, GolService, Lease, MAX_DEPENDENCIES, Operation, Permission,
     RuntimeError, Worker, ingress_floor,
@@ -460,6 +460,9 @@ impl GolService {
                         value => vec![value],
                     }
                 },
+                Source::Analytical(input) => {
+                    self.selected_analytical_rows(worker, &input).await?
+                },
                 Source::Stored(source) => {
                     self.stored_rows(worker, &source).await?
                 },
@@ -706,6 +709,37 @@ mod tests {
             ("a", "data")
         );
         assert!(super::common_base(&[branch, unrelated]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn analytical_inputs_bind_ordinals_to_a_read_only_stored_selector()
+    -> anyhow::Result<()> {
+        let control = |source: serde_json::Value,
+                       indices: serde_json::Value| {
+            json!({
+                "galadril_partition":{
+                    "pipeline":"p","revision":"r","step":"s",
+                    "request_id":"4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+                    "inputs":[{"kind":"analytical","snapshot":"a".repeat(64),
+                        "input":source,"indices":indices,"fields":["reading=v"]}]
+                }
+            })
+        };
+        let read = |source, indices| {
+            Manifest::parse(&control(source, indices), "p", "r", "s")
+        };
+        let events = json!({"kind":"events","ids":["event"],"start_ms":0,"end_ms":8,"fields":["v=value"],"symbol":"m::T","revision":"r"});
+        read(events.clone(), json!([0]))?;
+        for invalid in [json!([]), json!([1, 1]), json!([512])] {
+            assert!(read(events.clone(), invalid).is_err());
+        }
+        let mut spoof = events;
+        if let Some(fields) = spoof.as_object_mut() {
+            fields.insert("tenant".into(), json!("other"));
+        }
+        assert!(read(spoof, json!([0])).is_err());
+        assert!(read(json!({"kind":"causal","ids":["e"],"fields":["v=causal_links"]}),json!([0])).is_err());
         Ok(())
     }
 

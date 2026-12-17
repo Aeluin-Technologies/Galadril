@@ -627,6 +627,7 @@ async fn build_services(
         Arc::clone(&authorization),
         Arc::clone(&gol),
     ));
+    gol.bind_analytics_causal(&causal)?;
     let pengolo_store = Arc::new(
         crate::adapters::outbound::database::pengolo::PgPengoloStore::new(
             database.clone(),

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 
-use super::{StoredSource, hexadecimal};
+use super::{ModelInput, StoredSource, hexadecimal};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -19,11 +19,13 @@ enum Input {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Reference {
+    Analytical(Box<ModelInput>),
     Raw { key: String },
     Replay { run_id: String, data_digest: String },
 }
 
 pub(super) enum Source {
+    Analytical(Box<ModelInput>),
     Raw(String),
     Stored(StoredSource),
 }
@@ -49,6 +51,9 @@ impl TryFrom<Vec<Input>> for Inputs {
         let mut branches = Vec::new();
         for input in inputs {
             match input {
+                Input::Object(Reference::Analytical(input)) => {
+                    sources.push(Source::Analytical(input))
+                },
                 Input::Stored(source) => sources.push(Source::Stored(source)),
                 Input::Object(Reference::Raw { key }) => {
                     sources.push(Source::Raw(key))
