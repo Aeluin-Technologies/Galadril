@@ -11,6 +11,7 @@ export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
       {
         name: "workspace",
         testMatch: [
+          "analytics-ui.spec.ts",
           "command-bar.spec.ts",
           "email-profile.spec.ts",
           "email-ui.spec.ts",

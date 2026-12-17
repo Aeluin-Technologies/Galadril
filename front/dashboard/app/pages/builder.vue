@@ -157,6 +157,9 @@ const saveDashboard = () => {
   <div class="space-y-6 p-4 sm:p-6 lg:p-8">
     <UiPageHeader :title="$t('builder.title')">
       <template #actions>
+        <NuxtLink class="cds--btn cds--btn--tertiary" to="/analytics">{{
+          t("analytics.title")
+        }}</NuxtLink>
         <UiButton variant="secondary" @click="saveDashboard">
           <template #leading><ArrowDownTrayIcon aria-hidden="true" /></template>
           {{ $t("builder.save_dashboard") }}
