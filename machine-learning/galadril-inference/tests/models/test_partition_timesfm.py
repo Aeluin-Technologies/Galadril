@@ -15,6 +15,12 @@ from galadril_inference.partition.execution import execute
 from numpy.typing import NDArray
 
 
+def test_missing_artifact_preserves_the_io_failure(tmp_path: Path) -> None:
+    with pytest.raises(ModelLoadError, match="integrity") as failure:
+        PartitionTimesFM().load(str(tmp_path))
+    assert isinstance(failure.value.__cause__, FileNotFoundError)
+
+
 def test_rejects_unverified_artifact(tmp_path: Path) -> None:
     (tmp_path / "model.onnx").write_bytes(b"corrupt")
     with pytest.raises(ModelLoadError, match="integrity"):

@@ -55,8 +55,10 @@ def _verify(path: Path) -> None:
             with path.open("rb") as stream:
                 if file_digest(stream, "sha256").hexdigest() == _DIGEST:
                     return
-    except OSError:
-        pass
+    except OSError as error:
+        raise ModelLoadError(
+            _NAME, "Cannot read TimesFM artifact for integrity check"
+        ) from error
     raise ModelLoadError(_NAME, "TimesFM artifact integrity check failed")
 
 
