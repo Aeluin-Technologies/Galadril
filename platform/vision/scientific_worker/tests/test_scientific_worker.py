@@ -1433,6 +1433,147 @@ def test_published_discovery(
     _check_partition_sink(config, output, monkeypatch)
 
 
+@pytest.mark.parametrize("terminal", ["absent", "fanout", "event"])
+def test_scenario_only_emits_isolated_signed_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str
+) -> None:
+    """The live worker must refuse any graph that might publish an operational action."""
+    from galadril_inference.storage.local import LocalLoader
+
+    def artifacts(**_options: object) -> LocalLoader:
+        return LocalLoader(tmp_path)
+
+    monkeypatch.setattr(inference, "S3Loader", artifacts)
+    monkeypatch.setattr(inference, "_INFERENCE_ENGINES", {})
+    config = _config()
+    model = "galadril_inference.models.statistics.RobustLocation"
+    config.sources[0].parser = "text"
+    config.pipeline = [
+        PipelineStepConfig(
+            step="embed",
+            type="inference",
+            input_from=["source"],
+            model=model,
+            ontology_required=True,
+            params={
+                "gol_symbol_key": "test::Sample",
+                "gol_transfer_symbol_key": "test::Sample",
+                "partition": {
+                    "version": "1.0.0",
+                    "features": ["value"],
+                    "axes": [
+                        {"kind": "relation", "field": "groups"},
+                        {
+                            "kind": "h3",
+                            "field": "lat",
+                            "longitude": "lon",
+                            "resolution": 9,
+                        },
+                    ],
+                },
+                "scenario": {
+                    "version": 1,
+                    "levels": [0, 1, 2],
+                    "variables": [
+                        {
+                            "name": "reading",
+                            "field": "value",
+                            "mutable": True,
+                            "min": 0,
+                            "max": 20,
+                        },
+                        {"name": "location", "metric": "location"},
+                        {"name": "balance", "value": 0},
+                        {"name": "predicted", "value": 0},
+                    ],
+                    "stages": [
+                        {
+                            "id": "rerun",
+                            "method": "partition",
+                            "version": "1",
+                            "inputs": {"value": "reading"},
+                            "outputs": {"location": "predicted"},
+                        },
+                        {
+                            "id": "difference",
+                            "method": "linear",
+                            "version": "1",
+                            "inputs": {"x": "predicted", "base": "location"},
+                            "outputs": {"result": "balance"},
+                            "options": {"weights": {"x": 1, "base": -1}},
+                        },
+                    ],
+                    "observe": ["balance"],
+                    "variants": [
+                        {
+                            "name": "stress",
+                            "changes": [{"variable": "reading", "value": 9}],
+                        }
+                    ],
+                },
+            },
+        )
+    ]
+    if terminal != "absent":
+        config.pipeline.append(
+            PipelineStepConfig(
+                step="store",
+                type="sink",
+                input_from=["embed"],
+                ontology_required=True,
+                params={
+                    "gol_event_symbol_key": "test::Sample",
+                    "gol_transfer_symbol_key": "test::Sample",
+                    "gol_symbol_key": "test::Sample",
+                },
+            )
+        )
+    if terminal == "fanout":
+        config.pipeline.append(
+            PipelineStepConfig(step="other", type="sink", input_from=["embed"])
+        )
+    worker = PublishedWorker(_PROFILE, config, _PartitionGateway())
+    try:
+        worker.load(model)
+        command = _command(record_id="observation")
+        payload = command["payload"]
+        assert isinstance(payload, dict)
+        record = payload["record"]
+        assert isinstance(record, dict)
+        record["raw_payload"] = {
+            "content": '[{"groups":[{"id":"north","type":"test::Group@1.0.0"}],"lat":37.775938728915946,"lon":-122.41795063018799,"value":7}]'
+        }
+        result = worker.execute("embed", command)
+        if terminal != "event":
+            assert result["type"] == "failed"
+            return
+        assert result["type"] == "completed", result
+        output = _JSON_OBJECT.validate_python(result["output"])
+        event = _JSON_OBJECT.validate_python(
+            _JSON_OBJECT.validate_python(output["record"])["gol_value"]
+        )
+        encoded = event["partition_report"]
+        assert isinstance(encoded, str)
+        report = _JSON_OBJECT.validate_json(encoded)
+        assert report["aggregate"] == {"location": 7}
+        outcome = _JSON_OBJECT.validate_python(report["scenario"])
+        tables = _JSON_OBJECT.validate_python(outcome["tables"])
+        rows = tables["scenario_outcomes"]
+        assert isinstance(rows, list)
+        assert [row["delta"] for row in rows if isinstance(row, dict)] == [
+            0,
+            0,
+            0,
+            2,
+            2,
+            2,
+        ]
+    finally:
+        worker.drain()
+    config.pipeline.pop()
+    _check_partition_sink(config, output, monkeypatch)
+
+
 def test_published_partition_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

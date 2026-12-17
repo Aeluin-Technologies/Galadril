@@ -159,6 +159,8 @@ class PartitionTimesFM(PartitionModel):
     def __init__(self) -> None:
         self._session: OnnxSession | None = None
 
+    scenario_safe = True
+
     def meta(self) -> ModelMeta:
         """Pin the partition implementation separately from legacy TimesFM."""
         return ModelMeta(
