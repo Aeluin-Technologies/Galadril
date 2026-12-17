@@ -208,7 +208,12 @@ const submit = async () => {
       },
     });
     state.value = "sending";
-    await catalog.submitPartition(name, group, body);
+    await catalog.submitPartition(
+      name,
+      group,
+      body,
+      props.scenario ? "scenario" : "partition",
+    );
     if (ticket !== epoch) return;
     state.value = "waiting";
     await poll(ticket, id, 1);
@@ -322,7 +327,7 @@ const submit = async () => {
         }}</UiButton
       >
     </fieldset>
-    <p v-if="state !== 'idle'" role="status">
+    <p v-if="state !== 'idle'" role="status" :data-submission="state">
       {{ t("pipeline.partition." + state) }}
     </p>
   </details>
