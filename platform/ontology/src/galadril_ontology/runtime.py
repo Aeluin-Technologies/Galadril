@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from abc import abstractmethod
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
@@ -58,13 +59,15 @@ class RuntimeGateway(Protocol):
 class PartitionReader(Protocol):
     """The host resolves the immutable published source, never a worker query."""
 
+    @abstractmethod
     async def partition_read(
         self,
         request: GolRequest,
         lease: GolLease,
         admission: str,
         operation: Literal["scope", "result"],
-    ) -> dict[str, JsonValue]: ...
+    ) -> dict[str, JsonValue]:
+        """Resolve the scope or prior result under this lease and admission."""
 
 
 @runtime_checkable

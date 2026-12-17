@@ -1,5 +1,6 @@
 """Adapt an admitted raw observation array to a GOL-bound scientific job."""
 
+from abc import abstractmethod
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -97,7 +98,9 @@ def _is_manifest(data: object) -> bool:
 
 
 class _RowValidator(Protocol):
-    def validate(self, instance: object, /) -> None: ...
+    @abstractmethod
+    def validate(self, instance: object, /) -> None:
+        """Raise a schema validation error for an inadmissible GOL row."""
 
 
 def _validator(schema: dict[str, JsonValue]) -> _RowValidator:
