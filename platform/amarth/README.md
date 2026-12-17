@@ -1,5 +1,11 @@
 # Amarth
 
+Use [Causal investigations](../../docs/src/studio/causal-investigations.md)
+to test explicit DAGs, investigate time series, run interventions and inspect
+signed evidence. The opt-in study API separates identified contrasts from
+candidate links produced by the legacy router.
+
+
 [Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
 
 > "Behind that, there was something else at work, beyond any design of the ring
