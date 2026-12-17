@@ -113,6 +113,7 @@ class HeterogeneousEstimateResult:
     refutation_passed: bool
     summary: str
     p_value: float | None
+    modifier_slope: float | None = None
 
 
 class _LightGbmNuisanceOptions(TypedDict):
@@ -207,14 +208,17 @@ class EmbeddingConfounderEstimator:
             confounders.discard(outcome)
 
             if treatment in dag:
-                mediators = nx.descendants(dag, treatment)
-                confounders -= mediators
+                confounders = {
+                    node
+                    for node in confounders
+                    if node not in dag or not nx.has_path(dag, treatment, node)
+                }
 
         model = _dml_model(
             df_processed,
             treatment,
             outcome,
-            list(confounders),
+            sorted(confounders, key=str),
             emb_feature_names,
         )
 
@@ -271,6 +275,15 @@ class EmbeddingConfounderEstimator:
             )
 
         cates = _numerical_result(estimator.effect(effect_modifiers))
+        modifier_slope: float | None = None
+        if len(emb_feature_names) == 1 and cates.size == len(effect_modifiers):
+            modifier = effect_modifiers.to_numpy(dtype=np.float64).ravel()
+            centered = modifier - modifier.mean()
+            spread = float(centered @ centered)
+            if spread > 0:
+                modifier_slope = float(
+                    centered @ (cates.ravel() - cates.mean()) / spread
+                )
         ate = np.mean(cates)
         cate_std = np.std(cates)
         p_value = _inference_p_value(estimator, effect_modifiers)
@@ -302,6 +315,7 @@ class EmbeddingConfounderEstimator:
             outcome=outcome,
             ate=float(ate),
             cate_std=float(cate_std),
+            modifier_slope=modifier_slope,
             refutation_passed=refutation_passed,
             summary=str(estimate),
             p_value=p_value,

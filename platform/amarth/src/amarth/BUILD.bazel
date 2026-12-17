@@ -4,9 +4,12 @@ py_library(
     name = "amarth",
     srcs = [
         "__init__.py",
+        "experiment.py",
         "observations.py",
         "router.py",
         "simulation.py",
+        "structural.py",
+        "study.py",
     ],
     imports = [".."],
     visibility = ["//visibility:public"],

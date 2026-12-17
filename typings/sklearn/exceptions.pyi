@@ -1,0 +1,3 @@
+"""Scikit-learn data conversion diagnostics."""
+
+class DataConversionWarning(UserWarning): ...
