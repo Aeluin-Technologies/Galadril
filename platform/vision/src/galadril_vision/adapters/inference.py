@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
+from threading import Event
 
 from galadril_inference.common.types import PredictionRequest, PredictionResult
 from galadril_inference.core.engine import InferenceEngine
@@ -56,7 +57,9 @@ async def predict_with_admission(
     )
 
 
-async def run_admitted[T](model: str, operation: Callable[[], T]) -> T:
+async def run_admitted[T](
+    model: str, operation: Callable[[], T], *, cancel: Event | None = None
+) -> T:
     """Drain blocking work before releasing the owning admission on cancellation."""
     loop = asyncio.get_running_loop()
     invoke = partial(copy_context().run, operation)
@@ -65,6 +68,8 @@ async def run_admitted[T](model: str, operation: Callable[[], T]) -> T:
     try:
         return await asyncio.shield(native)
     except asyncio.CancelledError:
+        if cancel is not None:
+            cancel.set()
         while not native.done():
             try:
                 # Waiting for completion does not propagate the native outcome.

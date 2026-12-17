@@ -34,6 +34,7 @@ py_test(
         "//platform/vision/tests/actors:test_actor_inference",
         "//platform/vision/tests/adapters:test_entity_embedding",
         "//platform/vision/tests/adapters:test_memory",
+        "//platform/vision/tests/adapters:test_scenarios",
         "//platform/vision/tests/application:test_execution",
         "//platform/vision/tests/authz:test_flusher",
         "//platform/vision/tests/authz:test_relay",
@@ -58,6 +59,8 @@ py_test(
     main = "coverage_gate.py",
     tags = ["exclusive-if-local"],
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",

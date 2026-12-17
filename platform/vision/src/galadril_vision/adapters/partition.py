@@ -3,14 +3,20 @@
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Annotated, Literal
+from threading import Event
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 import orjson
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.partition.contracts import Plan, Report, Snapshot
-from galadril_inference.partition.execution import Job, Memo, digest
+from galadril_inference.partition.execution import (
+    Job,
+    Memo,
+    PartitionModel,
+    digest,
+)
 from galadril_ontology import (
     GolLease,
     active_gol_lease,
@@ -33,6 +39,10 @@ from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.identity.licorne import H3Projection
 
+if TYPE_CHECKING:
+    from amarth.scenario_contract import Result
+
+
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
@@ -51,6 +61,7 @@ class _Scope(BaseModel):
         dict[str, Literal["keep", "merge", "split"]], Field(max_length=128)
     ]
     request_id: UUID | None
+    scenario: dict[str, JsonValue] | None = None
 
     def replay(
         self, lease: GolLease, config: VisionConfig, step: PipelineStep
@@ -167,6 +178,78 @@ def _admit_input(
     return lease, source, selector, step.model
 
 
+def _isolated(config: VisionConfig, step: PipelineStep) -> None:
+    """Only allow the sealed projection and its terminal signed-event producer."""
+    if len(config.sources) != 1 or len(config.pipeline) != 2:
+        raise ValueError("Invalid scenario graph")
+    source = config.sources[0]
+    producer, sink = sorted(
+        config.pipeline, key=lambda item: item.step != step.step
+    )
+    if (
+        source.parser != "text"
+        or source.capability_id
+        or step.capability_id
+        or step.capability_binding
+        or producer.step != step.step
+        or producer.type != "inference"
+        or producer.model != step.model
+        or producer.input_from != [source.id]
+        or sink.type != "sink"
+        or sink.input_from != [step.step]
+        or sink.model
+    ):
+        raise ValueError("Invalid scenario route")
+    for item in config.pipeline:
+        if (
+            not item.ontology_required
+            or item.capability_id
+            or item.artifact_path
+            or item.branches
+            or item.routing
+            or item.origin
+        ):
+            raise ValueError("Operational scenario route")
+    fields = {
+        "gol_transfer_symbol_key",
+        "gol_event_symbol_key",
+        "gol_symbol_key",
+    }
+    transfer = producer.params.get("gol_transfer_symbol_key")
+    if (
+        not transfer
+        or any(sink.params.get(k) != transfer for k in fields)
+        or sink.params.keys() - fields - {"ontology_id"}
+        or producer.params.keys()
+        - {
+            "partition",
+            "scenario",
+            "gol_symbol_key",
+            "gol_transfer_symbol_key",
+            "ontology_id",
+        }
+    ):
+        raise ValueError("Invalid scenario publication")
+
+
+def _simulate(
+    published: object,
+    replacement: object,
+    prior: object,
+    model: PartitionModel,
+    job: Job,
+    report: Report,
+    identity: tuple[str | None, ...],
+    cancel: Event,
+) -> "Result":
+    """Load scientific dependencies off the event loop only for admitted scenarios."""
+    from galadril_vision.adapters.scenarios import run_scenario
+
+    return run_scenario(
+        published, replacement, prior, model, job, report, identity, cancel
+    )
+
+
 async def run_partition(
     command: PipelineCommand,
     step: PipelineStep,
@@ -183,6 +266,10 @@ async def run_partition(
     )
     try:
         plan = Plan.model_validate(params["partition"])
+        scenario_model = None
+        if "scenario" in params:
+            _isolated(config, step)
+            scenario_model = engine.scenario_model(model)
         if step.params.trigger == TriggerType.CRON:
             if (
                 plan.discovery is None
@@ -222,6 +309,13 @@ async def run_partition(
                 step,
             ),
         )
+        if control and (
+            control.scenario is not None
+            and scenario_model is None
+            or scenario_model is not None
+            and (control.branches or control.overrides)
+        ):
+            raise ValueError("Invalid scenario request")
         scope = digest(
             [
                 command.tenant_id,
@@ -295,6 +389,54 @@ async def run_partition(
             },
             strict=True,
         )
+        if scenario_model is not None:
+            stop = Event()
+            previous = (
+                control.prior["scenario"]
+                if control and control.prior and "scenario" in control.prior
+                else None
+            )
+            if control and control.prior is not None and not previous:
+                raise ValueError("Missing authorized reference")
+            with trace.get_tracer(__name__).start_as_current_span(
+                "vision.inference.scenario",
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                result = await run_admitted(
+                    model,
+                    partial(
+                        _simulate,
+                        params["scenario"],
+                        control.scenario if control else None,
+                        previous,
+                        scenario_model,
+                        job,
+                        report,
+                        (
+                            command.tenant_id,
+                            config.runtime_pipeline_id,
+                            config.runtime_revision_id,
+                            step.step,
+                            lease.generation_id,
+                            lease.source_revision,
+                            selector,
+                        ),
+                        stop,
+                    ),
+                    cancel=stop,
+                )
+                span.set_attribute(
+                    "scenario.replicas", result.plan.replications
+                )
+                span.set_attribute("scenario.reused", len(result.reused))
+                span.set_attribute(
+                    "scenario.variants", len(result.plan.variants)
+                )
+                full["scenario"] = _OBJECT.validate_python(
+                    result.model_dump(mode="json", exclude_none=True),
+                    strict=True,
+                )
         if discovery is not None:
             investigate = params.get("investigate", False)
             if not isinstance(investigate, bool):
@@ -375,6 +517,7 @@ def partition_event(
         or not producer.ontology_required
         or not sink.ontology_required
         or not producer.model
+        or ("scenario" in report) != ("scenario" in producer.params)
         or report.get("model") != producer.model
         or report.get("revision") != config.runtime_revision_id
         or report.get("pipeline") != config.runtime_pipeline_id

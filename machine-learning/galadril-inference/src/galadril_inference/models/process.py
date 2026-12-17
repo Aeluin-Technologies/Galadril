@@ -54,6 +54,8 @@ def _contrast(values: list[int], groups: tuple[tuple[int, ...], ...]) -> float:
 class ObjectCentricProcess(DiscoveryModel):
     """Object-relative temporal discovery and explicitly conditional diagnostics."""
 
+    scenario_safe = True
+
     def meta(self) -> ModelMeta:
         """Identify the deployed algorithm independently of its feature bindings."""
         return ModelMeta(
