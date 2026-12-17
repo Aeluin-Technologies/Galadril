@@ -16,6 +16,12 @@ service Registry {
   // Permanently purges all Registry data for one tenant for GDPR compliance.
   rpc DeleteTenant(DeleteTenantRequest) returns (DeleteTenantResponse);
 
+  // Gateway only. The authenticated Gateway supplies the actor and checks source access.
+  rpc PutAnalyticArtifact(PutAnalyticArtifactRequest) returns (AnalyticArtifact);
+  rpc GetAnalyticArtifact(GetAnalyticArtifactRequest) returns (AnalyticArtifact);
+  rpc ListAnalyticArtifacts(ListAnalyticArtifactsRequest)
+      returns (ListAnalyticArtifactsResponse);
+
   rpc PutPipeline(PutPipelineRequest) returns (Pipeline);
   rpc GetPipeline(GetPipelineRequest) returns (Pipeline);
   rpc ListPipelines(ListPipelinesRequest) returns (ListPipelinesResponse);
@@ -91,6 +97,49 @@ message DeleteTenantRequest {
 }
 
 message DeleteTenantResponse {}
+
+message AnalyticArtifact {
+  string artifact_id = 1;
+  string owner_id = 2;
+  bool shared = 3;
+  bytes definition_json = 4;
+  string head_revision_id = 5;
+  optional string previous_revision_id = 6;
+  int64 updated_at_ms = 7;
+}
+
+message PutAnalyticArtifactRequest {
+  string tenant_id = 1;
+  string actor_id = 2;
+  string artifact_id = 3;
+  bytes definition_json = 4;
+  bool shared = 5;
+  // Absent creates a new artifact. Updates and restores pin the current artifact revision.
+  optional string expected_revision_id = 6;
+}
+
+message GetAnalyticArtifactRequest {
+  string tenant_id = 1;
+  string actor_id = 2;
+  string artifact_id = 3;
+  optional string revision_id = 4;
+}
+
+message ListAnalyticArtifactsRequest {
+  string tenant_id = 1;
+  string actor_id = 2;
+  uint32 limit = 3;
+  // Opaque next_after_id from the preceding page. Restart without a cursor
+  // when the anchor revision changes or is no longer visible to this actor.
+  optional string after_id = 4;
+}
+
+message ListAnalyticArtifactsResponse {
+  repeated AnalyticArtifact artifacts = 1;
+  // Random 32-character lowercase hexadecimal head revision of the last
+  // Registry-visible item. Gateway may withhold the item and its name.
+  optional string next_after_id = 2;
+}
 
 message Pipeline {
   string pipeline_id = 1;

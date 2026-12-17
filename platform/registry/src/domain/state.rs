@@ -10,6 +10,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 /// Complete reconstructible tenant projection stored at one lakeFS commit.
 pub struct TenantState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) analytic_artifacts: BTreeMap<String, AnalyticRecord>,
     #[serde(default)]
     /// Current pipeline records keyed by tenant-local pipeline ID.
     pub pipelines: BTreeMap<String, PipelineRecord>,
@@ -25,6 +27,27 @@ pub struct TenantState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) plugin_archives:
         BTreeMap<String, crate::domain::plugin_archive::PluginArchiveRecord>,
+}
+
+/// One version of a declarative artifact. Historical locations stay internal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AnalyticRecord {
+    pub(crate) artifact_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) shared: bool,
+    pub(crate) definition: Value,
+    pub(crate) revision: String,
+    pub(crate) previous_revision: Option<String>,
+    pub(crate) updated_at_ms: i64,
+    /// Opaque artifact revision to immutable tenant snapshot containing it.
+    pub(crate) history: BTreeMap<String, String>,
+}
+
+impl AnalyticRecord {
+    pub(crate) fn visible_to(&self, actor: &str) -> bool {
+        self.owner_id == actor || self.shared
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

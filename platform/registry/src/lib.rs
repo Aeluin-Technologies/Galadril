@@ -22,6 +22,7 @@ pub mod application;
 #[forbid(clippy::missing_errors_doc)]
 pub mod domain {
     pub(crate) mod activation;
+    pub mod analytics;
     pub mod authoring;
     pub mod capabilities;
     pub mod composition;
@@ -49,8 +50,8 @@ pub mod domain {
 
 pub use adapters::{deployment_file, grpc};
 pub use domain::{
-    authoring, capabilities, composition, gol, semantics, source_release,
-    source_schema, state,
+    analytics, authoring, capabilities, composition, gol, semantics,
+    source_release, source_schema, state,
 };
 
 /// Original entry point for GOL publication use cases and their contracts.
