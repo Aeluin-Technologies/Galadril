@@ -68,12 +68,84 @@ fn check_table(kind: &str, fields: &[Value]) -> Result<()> {
     Ok(())
 }
 
+/// Enforce one record grain and a single canonical entity pin for historical
+/// studies. Both persisted definitions and live selectors use this contract.
+///
+/// # Errors
+/// Returns an error for mixed grains, unknown columns or ambiguous run pins.
+pub fn validate_study(value: &Value) -> Result<()> {
+    let fields = value
+        .get("fields")
+        .and_then(Value::as_array)
+        .context("Missing fields")?;
+    let run = value.get("run");
+    if run.is_none() &&
+        !fields
+            .iter()
+            .any(|f| f.as_str().is_some_and(|s| s.contains("=@study.")))
+    {
+        return Ok(());
+    }
+    let mut study = false;
+    for field in fields {
+        let (_, column) = selector(field)?
+            .split_once('=')
+            .context("Expected study alias")?;
+        if column == "@id" {
+            continue;
+        }
+        ensure!(
+            matches!(
+                column.strip_prefix("@study."),
+                Some(
+                    "run" |
+                        "graph" |
+                        "kind" |
+                        "source" |
+                        "target" |
+                        "method" |
+                        "status" |
+                        "detail" |
+                        "scale" |
+                        "lag" |
+                        "samples" |
+                        "value" |
+                        "lower" |
+                        "upper" |
+                        "probability"
+                )
+            ),
+            "Invalid study column"
+        );
+        study = true;
+    }
+    ensure!(study, "Missing study field");
+    if let Some(pin) = run {
+        let key = selector(pin)?;
+        ensure!(
+            key.len() == 64 &&
+                key.bytes().all(
+                    |b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                ) &&
+                value
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.len() == 1),
+            "Invalid study pin"
+        );
+    }
+    Ok(())
+}
+
 fn check_input(value: &Value, template: bool) -> Result<&[Value]> {
     let input = value.as_object().context("Expected source")?;
     let get = |key: &str| input.get(key).context("Missing selector");
     let kind = selector(get("kind")?)?;
     let settings: &[&str] = match kind {
-        "causal" => &["ids"],
+        "causal" => {
+            validate_study(value)?;
+            &["ids"]
+        },
         "pipeline" => &["pipeline", "run", "step"],
         "instances" => &["ids", "installation"],
         "events" | "history" => &["ids", "start_ms", "end_ms"],
@@ -89,6 +161,7 @@ fn check_input(value: &Value, template: bool) -> Result<&[Value]> {
     for key in input.keys() {
         match key.as_str() {
             "kind" | "fields" => {},
+            "run" if kind == "causal" => {},
             "symbol" | "revision" => {
                 selector(get(key)?)?;
             },

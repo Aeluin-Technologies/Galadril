@@ -50,8 +50,8 @@ impl Reader<'_> {
 
     async fn load(&self, source: &Source) -> Result<Projection> {
         match source {
-            Source::Analysis(Causal::Causal { ids, fields }) => {
-                self.causal(ids, fields).await
+            Source::Analysis(Causal::Causal { ids, fields, run }) => {
+                self.causal(ids, fields, run.as_deref()).await
             },
             Source::Stored(StoredSource::Instances {
                 installation,
@@ -396,6 +396,7 @@ impl Reader<'_> {
         &self,
         ids: &[String],
         fields: &[String],
+        run: Option<&str>,
     ) -> Result<Projection> {
         let service = self
             .gol
@@ -404,17 +405,32 @@ impl Reader<'_> {
             .and_then(std::sync::Weak::upgrade)
             .context("Causal analysis unavailable")?;
         let mut projection = Projection::default();
+        let study = fields.iter().any(|f| column(f).1.starts_with("@study."));
         for id in ids {
-            let (analysis, envelope) = service
-                .signed_analysis(
-                    self.actor.tenant,
-                    self.actor.user,
-                    self.actor.context,
-                    id,
-                )
-                .await?
-                .context("Causal analysis unavailable")?;
-            projection.evidence.push(json!(analysis.cache_key));
+            let (key, envelope, summary) = if study {
+                let (key, envelope) = service
+                    .signed_study(
+                        self.actor.tenant,
+                        self.actor.user,
+                        self.actor.context,
+                        id,
+                        run,
+                    )
+                    .await?
+                    .context("Causal analysis unavailable")?;
+                (key, envelope, None)
+            } else {
+                let (analysis, envelope) = service
+                    .signed_analysis(
+                        self.actor.tenant,
+                        self.actor.user,
+                        self.actor.context,
+                        id,
+                    )
+                    .await?
+                    .context("Causal analysis unavailable")?;
+                (analysis.cache_key, envelope, Some(analysis.summary))
+            };
             self.bind_signed(
                 &mut projection,
                 &Evidence {
@@ -427,9 +443,13 @@ impl Reader<'_> {
                 None,
             )
             .await?;
-            for row in
-                estimates(&serde_json::to_value(analysis.summary)?, fields)?
-            {
+            let rows = if let Some(summary) = summary {
+                estimates(&serde_json::to_value(summary)?, fields)?
+            } else {
+                super::study::rows(&envelope.gol_value, &key, fields)?
+            };
+            projection.evidence.push(json!(key));
+            for row in rows {
                 projection.derived(id, fields, row, true)?;
             }
         }
