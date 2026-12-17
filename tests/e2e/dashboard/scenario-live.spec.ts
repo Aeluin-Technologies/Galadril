@@ -1,0 +1,71 @@
+import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { cookies, record, stringField } from "./wire.ts";
+
+test("replay an intervention from the signed reference", async ({
+  context,
+  page,
+}) => {
+  const fixture = record(JSON.parse(readFileSync("live-fixture.json", "utf8")));
+  const run = stringField(fixture.run);
+  const query = new URLSearchParams({
+    pipeline: stringField(fixture.pipeline),
+    step: "infer",
+    run,
+  });
+  await context.addCookies(cookies(fixture.cookies));
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  await page.goto("/analytics?" + query.toString());
+  const lab = page.locator("[data-scenario-lab]");
+  const results = lab.locator("[data-scenario-results]");
+  await expect(lab).toHaveAttribute("data-run", run, { timeout: 30000 });
+  await expect(results).toContainText("stress");
+  await expect(results).toContainText("P05");
+  await expect(results).toContainText("P95");
+  await expect(results).toContainText("inflow");
+  await lab.getByLabel("Scenario name", { exact: true }).fill("alternative");
+  const input = lab.getByLabel("Intervention value", { exact: true });
+  const submit = lab.getByRole("button", { name: "Run scenarios" });
+  await input.fill("101");
+  await expect(submit).toBeDisabled();
+  await input.fill("4");
+  const filename = lab.getByLabel("Replay filename", { exact: true });
+  await filename.fill("e2e-record-01.txt");
+  const submission = lab.locator("[data-submission]");
+  await submit.click();
+  await expect(submission).toHaveAttribute(
+    "data-submission",
+    /^(waiting|received)$/,
+    { timeout: 30000 },
+  );
+  await expect(results).toContainText("alternative", { timeout: 120000 });
+  await expect(lab).toHaveAttribute("data-run", /^[a-f0-9]{64}$/);
+  await expect(lab).not.toHaveAttribute("data-run", run);
+  const replay = stringField(await lab.getAttribute("data-run"));
+  const pin = lab.locator("a[href*='run=" + replay + "']");
+  await expect(pin).toHaveAttribute("href", /^\/analytics\?/);
+  await pin.click();
+  await page.waitForURL((url) => url.searchParams.get("run") === replay);
+  await page.reload();
+  await expect(lab).toHaveAttribute("data-run", replay, { timeout: 30000 });
+  await expect(results).toContainText("alternative");
+  await expect(results).not.toContainText("stress");
+  await expect(input).toHaveValue("4");
+  await filename.fill("e2e-record-02.txt");
+  await submit.click();
+  await expect(submission).toHaveAttribute(
+    "data-submission",
+    /^(waiting|received)$/,
+    { timeout: 30000 },
+  );
+  await expect(lab).not.toHaveAttribute("data-run", replay, {
+    timeout: 120000,
+  });
+  await expect(lab).toHaveAttribute("data-run", /^[a-f0-9]{64}$/);
+  await expect(results).toContainText("alternative");
+});

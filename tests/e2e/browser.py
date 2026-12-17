@@ -22,6 +22,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         "causal-live.spec.ts",
         "analytics-live.spec.ts",
         "process-live.spec.ts",
+        "scenario-live.spec.ts",
         "live.spec.ts",
         "gol-live.spec.ts",
         "business.spec.ts",
@@ -36,6 +37,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
             "causal-live.spec.ts",
             "analytics-live.spec.ts",
             "process-live.spec.ts",
+            "scenario-live.spec.ts",
             "live.spec.ts",
             "business.spec.ts",
         }
@@ -57,6 +59,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         "causal-live.spec.ts",
         "analytics-live.spec.ts",
         "process-live.spec.ts",
+        "scenario-live.spec.ts",
     }:
         files["playwright.config.ts"] = files["playwright.config.ts"].replace(
             b"retain-on-failure", b"off"
