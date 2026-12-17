@@ -286,6 +286,7 @@ def project_result(
     end: datetime,
     *,
     analysis_bucket: timedelta | None = None,
+    require_measurements: bool = False,
 ) -> tuple[Observation, ...]:
     """Reject stale coordinates and restrict forecast horizons to elapsed time.
 
@@ -297,6 +298,8 @@ def project_result(
     """
     try:
         report = _History.model_validate(payload)
+        if require_measurements and report.discovery is None:
+            raise GolDenied("Interventions require measured observations")
         rows = _observations(source, report, start, end)
     except (ValueError, OverflowError):
         raise GolDenied("Partition evidence unavailable") from None
