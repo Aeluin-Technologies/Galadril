@@ -157,6 +157,9 @@ spec:
         - /galadril.registry.v1.Registry/PutBinding
         - /galadril.registry.v1.Registry/ListBindings
         - /galadril.registry.v1.Registry/GetGolBinding
+        - /galadril.registry.v1.Registry/PutAnalyticArtifact
+        - /galadril.registry.v1.Registry/GetAnalyticArtifact
+        - /galadril.registry.v1.Registry/ListAnalyticArtifacts
         - /galadril.registry.v1.Registry/ListEmbeddingProfiles
         - /galadril.registry.v1.Registry/ListExecutableCapabilities
         - /galadril.registry.v1.Registry/ResolveExecutableCapability
