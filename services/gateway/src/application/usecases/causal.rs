@@ -141,6 +141,7 @@ pub(super) trait CausalRelease: Send + Sync {
         user: &str,
         context: &QueryContext,
         envelope: &CausalEnvelope,
+        fields: &[&str],
     ) -> Result<()>;
 }
 
@@ -152,6 +153,7 @@ impl CausalRelease for super::gol::GolService {
         user: &str,
         context: &QueryContext,
         envelope: &CausalEnvelope,
+        fields: &[&str],
     ) -> Result<()> {
         self.verify_record_release(
             (tenant, user),
@@ -162,7 +164,7 @@ impl CausalRelease for super::gol::GolService {
                 &envelope.gol_receipt,
             ),
             &envelope.gol_value,
-            RELEASE_FIELDS,
+            fields,
         )
         .await
     }
@@ -201,6 +203,11 @@ impl AuthorizedAnalysis {
     pub(super) fn evidence_id(&self) -> String {
         format!("{}:{}", self.cache_key, self.receipt_hash)
     }
+}
+
+enum Read<'a> {
+    Summary(Option<CausalReplayKey<'a>>),
+    Study(Option<&'a str>),
 }
 
 pub struct CausalService {
@@ -274,14 +281,42 @@ impl CausalService {
             .is_some())
     }
 
-    async fn read(
+    /// Recheck the investigation and its inputs separately from chatbot
+    /// summaries.
+    pub(super) async fn signed_study(
         &self,
         tenant_id: &str,
         user_id: &str,
         context: &QueryContext,
         entity_id: &str,
-        expected: Option<CausalReplayKey<'_>>,
-    ) -> Result<Option<(AuthorizedAnalysis, CausalEnvelope)>> {
+        run: Option<&str>,
+    ) -> Result<Option<(String, CausalEnvelope)>> {
+        Ok(self
+            .admit(tenant_id, user_id, context, entity_id, Read::Study(run))
+            .await?
+            .map(|(key, _, envelope)| (key, envelope)))
+    }
+
+    async fn admit(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        entity_id: &str,
+        read: Read<'_>,
+    ) -> Result<Option<(String, String, CausalEnvelope)>> {
+        let (cache_key, expected_hash, fields) = match read {
+            Read::Summary(key) => (
+                key.map(|k| k.cache_key),
+                key.map(|k| k.receipt_hash),
+                RELEASE_FIELDS,
+            ),
+            Read::Study(key) => (
+                key,
+                None,
+                ["cache_key", "status", "target", "investigation"].as_slice(),
+            ),
+        };
         let context = QueryContext {
             entity_id: Some(entity_id.to_owned()),
             modality: None,
@@ -304,11 +339,7 @@ impl CausalService {
         }
         let Some(run) = self
             .store
-            .for_entity(
-                tenant_id,
-                entity_id,
-                expected.map(|key| key.cache_key),
-            )
+            .for_entity(tenant_id, entity_id, cache_key)
             .await?
         else {
             return Ok(None);
@@ -333,10 +364,8 @@ impl CausalService {
             Some(run.cache_key.as_str()) ||
             target_entity != Some(entity_id) ||
             value.get("status").and_then(Value::as_str) != Some("success") ||
-            expected.is_some_and(|key| {
-                key.cache_key != run.cache_key ||
-                    key.receipt_hash != receipt_hash
-            })
+            cache_key.is_some_and(|key| key != run.cache_key) ||
+            expected_hash.is_some_and(|hash| hash != receipt_hash)
         {
             tracing::warn!(
                 event.name = "gol.causal.release_denied",
@@ -347,7 +376,7 @@ impl CausalService {
 
         if self
             .release
-            .authorize(tenant_id, user_id, &context, &envelope)
+            .authorize(tenant_id, user_id, &context, &envelope, fields)
             .await
             .is_err()
         {
@@ -357,11 +386,34 @@ impl CausalService {
             );
             return Ok(None);
         }
+        Ok(Some((run.cache_key, receipt_hash, envelope)))
+    }
+
+    async fn read(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        entity_id: &str,
+        expected: Option<CausalReplayKey<'_>>,
+    ) -> Result<Option<(AuthorizedAnalysis, CausalEnvelope)>> {
+        let Some((cache_key, receipt_hash, envelope)) = self
+            .admit(
+                tenant_id,
+                user_id,
+                context,
+                entity_id,
+                Read::Summary(expected),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
         let summary =
             CausalColumns::deserialize(&envelope.gol_value)?.into_summary()?;
         Ok(Some((
             AuthorizedAnalysis {
-                cache_key: run.cache_key,
+                cache_key,
                 receipt_hash,
                 summary,
             },
@@ -406,8 +458,20 @@ mod tests {
             user: &str,
             _: &QueryContext,
             _: &CausalEnvelope,
+            fields: &[&str],
         ) -> Result<()> {
-            ensure!(user == "owner", "Required input revoked");
+            ensure!(
+                (user == "owner" && fields == RELEASE_FIELDS) ||
+                    (user == "study_reader" &&
+                        fields ==
+                            [
+                                "cache_key",
+                                "status",
+                                "target",
+                                "investigation"
+                            ]),
+                "Required input revoked"
+            );
             Ok(())
         }
     }
@@ -444,7 +508,8 @@ mod tests {
                             "p_values": [2.0030397744267762e-253, null],
                             "q_values": [null, 0.05],
                             "stabilities": [0.9745365320034685, 0.75],
-                            "counterfactual_flags": [true, false]
+                            "counterfactual_flags": [true, false],
+                            "investigation": "private_study"
                         }
                     }"#,
                 )?,
@@ -489,7 +554,7 @@ mod tests {
             _: &str,
             context: Option<&QueryContext>,
         ) -> Result<bool> {
-            Ok(matches!(user, "owner" | "root_reader") &&
+            Ok(matches!(user, "owner" | "root_reader" | "study_reader") &&
                 kind == "entity_state" &&
                 context.is_some_and(|context| {
                     context.entity_id.as_deref() == Some("entity_a")
@@ -556,6 +621,39 @@ mod tests {
                 "supports_counterfactual": false
             }]))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn study_release_rechecks_inputs_and_rejects_mismatched_store_results()
+    -> Result<()> {
+        let service = CausalService::with_release(
+            Arc::new(Runs),
+            Arc::new(Access),
+            Arc::new(Release),
+        );
+        let context = QueryContext::default();
+        for (tenant, user, pin, allowed) in [
+            ("tenant_a", "study_reader", None, true),
+            ("tenant_a", "study_reader", Some("run_a"), true),
+            ("tenant_a", "study_reader", Some("run_b"), false),
+            ("tenant_a", "owner", None, false),
+            ("tenant_a", "root_reader", None, false),
+            ("tenant_a", "outsider", None, false),
+            ("tenant_b", "study_reader", None, false),
+        ] {
+            assert_eq!(
+                service
+                    .signed_study(tenant, user, &context, "entity_a", pin)
+                    .await?
+                    .is_some(),
+                allowed
+            );
+        }
+        let chat = service
+            .latest("tenant_a", "owner", &context, "entity_a")
+            .await?;
+        assert!(!serde_json::to_string(&chat)?.contains("private_study"));
         Ok(())
     }
 

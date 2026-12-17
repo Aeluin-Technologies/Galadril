@@ -215,3 +215,31 @@ fn one_selected_node_per_source() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn study_selector_keeps_one_grain_and_an_optional_exact_pin() -> Result<()> {
+    for (column, run, ids, valid) in [
+        ("@study.value", json!("a".repeat(64)), json!(["e"]), true),
+        ("@study.value", json!("A".repeat(64)), json!(["e"]), false),
+        (
+            "@study.value",
+            json!("a".repeat(64)),
+            json!(["e", "f"]),
+            false,
+        ),
+        (
+            "@estimate.p_value",
+            json!("a".repeat(64)),
+            json!(["e"]),
+            false,
+        ),
+        ("@study.raw", json!("a".repeat(64)), json!(["e"]), false),
+    ] {
+        let mut dashboard = example();
+        *dashboard
+            .pointer_mut("/sources/0/input")
+            .ok_or_else(|| anyhow::anyhow!("source"))? = json!({"kind":"causal","ids":ids,"run":run,"fields":["region=@study.graph",format!("reading={column}")]});
+        assert_eq!(validate_definition(&dashboard).is_ok(), valid);
+    }
+    Ok(())
+}
