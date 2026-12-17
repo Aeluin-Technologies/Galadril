@@ -1,5 +1,7 @@
 //! Materialize a signed result as typed GOL row proposals. The receiving
 //! block still validates every row against its authorized input projection.
+mod tables;
+
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 
@@ -106,6 +108,13 @@ pub(super) fn result_rows(
     report: &Value,
     fields: &[String],
 ) -> Result<Vec<Value>> {
+    if let Some(path) = fields.iter().find_map(|field| {
+        field
+            .split_once('=')
+            .and_then(|(_, selector)| selector.strip_prefix("@table."))
+    }) {
+        return tables::project(report, path, fields);
+    }
     if fields.iter().any(|field| {
         field
             .split_once('=')
@@ -291,5 +300,110 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use serde_json::json;
+
+    use super::result_rows;
+
+    #[test]
+    fn tables_preserve_row_identity_and_reject_implicit_joins()
+    -> anyhow::Result<()> {
+        let report = json!({"observed_ms":12,"step":"scan","tables":{"edges":[{"from":"a","weight":0.75,"n":3,"open":true},{"from":"b","weight":0.1,"n":2,"open":false}],"other":[{"n":1}]}});
+        let fields = [
+            "at=@observed_ms",
+            "step=@step",
+            "src=@table.edges.from",
+            "w=@table.edges.weight",
+            "n=@table.edges.n",
+            "open=@table.edges.open",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            result_rows(&report, &fields)?,
+            vec![
+                json!({"at":"12","step":"scan","src":"a","w":0.75,"n":3,"open":true}),
+                json!({"at":"12","step":"scan","src":"b","w":0.1,"n":2,"open":false})
+            ]
+        );
+        for invalid in [
+            "x=@table.other.n",
+            "x=@finding.key",
+            "x=@table.edges.missing",
+            "x=@table.edges.from.key",
+            "x=foo",
+            "src=@table.edges.n",
+            "x=@table..n",
+            "x=@table.edges",
+            "@step",
+        ] {
+            assert!(
+                result_rows(
+                    &report,
+                    &["src=@table.edges.from".to_owned(), invalid.to_owned()]
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn table_scope_is_exact_and_never_falls_back_to_the_root()
+    -> anyhow::Result<()> {
+        let key = "a".repeat(32);
+        let child = json!({"key":key,"parent":"b".repeat(32),"tables":{"steps":[{"n":1}]}});
+        let report = json!({"tables":{"steps":[{"n":3}]},"nodes":[child]});
+        let field = format!("amount=@table.{key}.steps.n");
+        assert_eq!(
+            result_rows(&report, std::slice::from_ref(&field))?,
+            vec![json!({"amount":1})]
+        );
+        assert!(
+            result_rows(
+                &report,
+                &[field.clone(), "total=@table.steps.n".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(
+            result_rows(
+                &report,
+                &[format!("amount=@table.{}.steps.n", "c".repeat(32))]
+            )
+            .is_err()
+        );
+        let report = json!({"nodes":[child,child]});
+        assert!(result_rows(&report, &[field]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_table_never_returns_a_partial_projection() {
+        for rows in [
+            json!([]),
+            json!(vec![json!({"n":1}); 513]),
+            json!([{"n":1},{"n":"1"}]),
+            json!([{"n":1},{"n":1.5}]),
+            json!([{"n":1},{"n":null}]),
+            json!([{"n":1},{"n":2,"extra":42}]),
+            json!([{"n":1,"extra":[0]}]),
+            json!([{"n":1,"extra":"x".repeat(257)}]),
+            json!([{"n":1},{"n":u64::MAX}]),
+            json!([{"n":9007199254740992_i64}]),
+            json!([{"n":-9007199254740992.0}]),
+            json!([{"n":0,"constructor":true}]),
+        ] {
+            assert!(
+                result_rows(
+                    &json!({"tables":{"m":rows}}),
+                    &["size=@table.m.n".into()]
+                )
+                .is_err()
+            );
+        }
     }
 }

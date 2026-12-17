@@ -164,19 +164,101 @@ impl Published {
 
 #[derive(Deserialize)]
 struct Selection {
+    node: String,
     pipeline: String,
     revision: String,
     step: String,
     run_id: String,
     #[serde(default)]
     previous_runs: Vec<String>,
+    measurement: Option<Measurement>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Measurement {
+    table: String,
+    columns: Vec<String>,
+}
+
+impl Measurement {
+    fn project(&self, source: &Value) -> Result<Value> {
+        ensure!(
+            (1..=32).contains(&self.columns.len()) &&
+                !self.table.contains('.'),
+            "Invalid measurement selection"
+        );
+        let fields = self
+            .columns
+            .iter()
+            .map(|name| format!("{name}=@table.{}.{name}", self.table))
+            .collect::<Vec<_>>();
+        let rows = super::result_rows::result_rows(source, &fields)?;
+        ensure!(
+            matches!(rows.as_slice(), [Value::Object(row)] if row.values().all(Value::is_number)),
+            "Expected a single numeric measurement"
+        );
+        Ok(json!({(self.table.clone()):rows}))
+    }
 }
 
 impl Selection {
+    /// Project only the pinned observation after verifying the complete signed
+    /// report.
+    fn project(&self, report: &mut Value) -> Result<()> {
+        let nodes = report
+            .get("nodes")
+            .and_then(Value::as_array)
+            .filter(|nodes| (1..=512).contains(&nodes.len()))
+            .context("Missing nodes")?;
+        let mut matches = nodes.iter().enumerate().filter(|(_, node)| {
+            node.get("key").and_then(Value::as_str) == Some(self.node.as_str())
+        });
+        let (index, selected) =
+            matches.next().context("Missing observation")?;
+        ensure!(matches.next().is_none(), "Ambiguous observation");
+        let tables = self
+            .measurement
+            .as_ref()
+            .map(|measurement| {
+                measurement.project(if index == 0 { report } else { selected })
+            })
+            .transpose()?;
+        report
+            .as_object_mut()
+            .context("Expected report")?
+            .remove("tables");
+        let nodes = report
+            .get_mut("nodes")
+            .and_then(Value::as_array_mut)
+            .context("Expected nodes")?;
+        for node in nodes.iter_mut() {
+            node.as_object_mut()
+                .context("Expected node")?
+                .remove("tables");
+        }
+        if let Some(tables) = tables {
+            let target = if index == 0 {
+                report
+            } else {
+                report
+                    .get_mut("nodes")
+                    .and_then(|values| values.get_mut(index))
+                    .context("Missing observation")?
+            };
+            target
+                .as_object_mut()
+                .context("Expected observation")?
+                .insert("tables".to_owned(), tables);
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         ensure!(
-            self.previous_runs.len() <= 31 &&
+            hexadecimal(&self.node, 32) &&
+                self.previous_runs.len() <= 31 &&
                 self.previous_runs
                     .iter()
                     .chain(std::iter::once(&self.run_id))
@@ -297,6 +379,7 @@ impl GolService {
             origin.pipeline_revision_id == selected.revision,
             "Stale result"
         );
+        selected.project(&mut report)?;
         if !selected.previous_runs.is_empty() {
             let series = report
                 .pointer("/discovery/series")
@@ -304,7 +387,7 @@ impl GolService {
                 .context("Expected discovery")?;
             let mut history = Vec::with_capacity(selected.previous_runs.len());
             for run in &selected.previous_runs {
-                let (_, prior, producer) = self
+                let (_, mut prior, producer) = self
                     .admitted_report(
                         worker,
                         &selected.pipeline,
@@ -322,6 +405,7 @@ impl GolService {
                             Some(series),
                     "Incompatible discovery history"
                 );
+                selected.project(&mut prior)?;
                 history.push(prior);
             }
             ensure!(
@@ -683,10 +767,58 @@ mod tests {
     }
 
     #[test]
+    fn causal_table_input_transfers_only_one_numeric_observation()
+    -> anyhow::Result<()> {
+        let selection: super::Selection = serde_json::from_value(
+            json!({"pipeline":"p","revision":"r","step":"s","node":"b".repeat(32),"run_id":"a".repeat(64),"measurement":{"table":"summary","columns":["count"]}}),
+        )?;
+        let mut report = json!({"nodes":[{"key":"b".repeat(32)}],"tables":{"summary":[{"count":3,"private":"note"}],"other":[{"a":1}]},"run_id":"run"});
+        selection.project(&mut report)?;
+        assert_eq!(
+            report,
+            json!({"nodes":[{"key":"b".repeat(32)}],"tables":{"summary":[{"count":3}]},"run_id":"run"})
+        );
+        for rows in [
+            json!([{"other":1}]),
+            json!([{"count":true}]),
+            json!([{"count":1},{"count":2}]),
+        ] {
+            let mut candidate = json!({"nodes":[{"key":"b".repeat(32)}],"tables":{"summary":rows}});
+            assert!(selection.project(&mut candidate).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn causal_table_selection_drops_unrelated_grains_at_all_depths()
+    -> anyhow::Result<()> {
+        let root = "b".repeat(32);
+        let child = "c".repeat(32);
+        let mut selected: super::Selection = serde_json::from_value(
+            json!({"pipeline":"p","revision":"r","step":"s","node":child,"run_id":"a".repeat(64),"measurement":{"table":"summary","columns":["count"]}}),
+        )?;
+        let original = json!({"tables":{"summary":[{"count":3}]},"nodes":[{"key":root},{"key":child,"parent":root,"tables":{"summary":[{"count":1,"private":"note"}]}},{"key":"d".repeat(32),"parent":root,"tables":{"summary":[{"count":2}]}}]});
+        let mut report = original.clone();
+        selected.project(&mut report)?;
+        assert_eq!(
+            report.pointer("/nodes/1/tables"),
+            Some(&json!({"summary":[{"count":1}]}))
+        );
+        assert!(report.get("tables").is_none());
+        assert!(report.pointer("/nodes/2/tables").is_none());
+        selected.measurement = None;
+        let mut plain = original;
+        selected.project(&mut plain)?;
+        assert!(plain.get("tables").is_none());
+        assert!(plain.pointer("/nodes/1/tables").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn signed_history_rejects_repeated_or_malformed_coordinates()
     -> anyhow::Result<()> {
         let mut selected: super::Selection = serde_json::from_value(json!({
-            "pipeline":"p","revision":"r","step":"s","run_id":"a".repeat(64)
+            "pipeline":"p","revision":"r","step":"s","node":"b".repeat(32),"run_id":"a".repeat(64)
         }))?;
         selected.validate()?;
         selected.previous_runs.push("b".repeat(64));
