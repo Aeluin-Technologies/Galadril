@@ -24,7 +24,8 @@ from amarth.observations import (
     Observation,
     ObservationWindow,
 )
-from amarth.router import AmarthRouter
+from amarth.router import AmarthRouter, AnalysisResult
+from amarth.study import Investigation, Report, investigate, method_identity
 from galadril_ontology import (
     GolDenied,
     GolEffect,
@@ -112,6 +113,7 @@ class CausalSliceSpec:
     max_vertices: int
     include_presence_links: bool
     partition_input: PartitionInput | None = None
+    investigation: Investigation | None = None
 
 
 _ALLOWED_ESKG_RELATIONSHIPS: tuple[str, ...] = (
@@ -849,6 +851,7 @@ async def _partition_evidence(
                 window_start,
                 window_end,
                 analysis_bucket=bucket,
+                require_measurements=spec.investigation is not None,
             )
         )
         try:
@@ -862,6 +865,67 @@ async def _partition_evidence(
         cache_payload["partition_input"] = source.model_dump(mode="json")
         cache_payload["report"] = _make_cache_key(payload)
     return predictions
+
+
+def _analyze(
+    window: ObservationWindow,
+    outcome: str,
+    duration: str | None,
+    study: Investigation | None,
+) -> AnalysisResult | Report:
+    """Keep statistical links separate from claims under supplied causal hypotheses."""
+    if study is None:
+        return AmarthRouter(strict_dag=True).analyze_observation_window(
+            window, outcome, analysis_window_size=duration
+        )
+    return investigate(study, window)
+
+
+async def _parent_fingerprint(
+    client: PostgresClient, tenant: str, target: str, key: str
+) -> str:
+    """Reauthorize the exact predecessor before recording a revision."""
+    async with client.tenant_connection(tenant) as connection:
+        cursor = await connection.execute(
+            "SELECT result_summary FROM causal_runs WHERE tenant_id=%s AND target=%s AND cache_key=%s AND status='success'",
+            (tenant, target, key),
+        )
+        row = await cursor.fetchone()
+    if row is None:
+        raise GolDenied("Missing investigation predecessor")
+    (metadata,) = cast(tuple[object], row)
+    effect = _read_evidence(
+        metadata, fields=("cache_key", "status", "target", "investigation")
+    )
+    (signed,) = await _admitted_evidence((effect,), tenant)
+    previous = signed.get("investigation")
+    if (
+        signed.get("cache_key") != key
+        or signed.get("status") != "success"
+        or signed.get("target") != target
+        or not isinstance(previous, str)
+    ):
+        raise GolDenied("Invalid investigation predecessor")
+    return hashlib.sha256(previous.encode()).hexdigest()
+
+
+def _study_identity(window: ObservationWindow) -> str:
+    """Bind the cache to the admitted scalar evidence, not just to a time range."""
+    digest = hashlib.sha256()
+    for row in window.observations:
+        digest.update(
+            orjson.dumps(
+                (
+                    row.observation_id,
+                    row.graph_node_id,
+                    row.observed_at,
+                    row.observation_type,
+                    row.scalar_values,
+                ),
+                option=orjson.OPT_SORT_KEYS,
+            )
+        )
+    return digest.hexdigest()
 
 
 class AmarthCausalRunner:
@@ -959,14 +1023,31 @@ class AmarthCausalRunner:
         predictions = await _partition_evidence(
             effective_spec, window_start, window_end, bucket, cache_payload
         )
+        study = effective_spec.investigation
+        if study is not None:
+            if study.outcome_feature != effective_outcome:
+                raise CausalJobError("Mismatched investigation response")
+            cache_payload["investigation"] = study.model_dump(mode="json")
+            cache_payload["methods"] = [
+                contract.model_dump(mode="json")
+                for contract in method_identity(study)
+            ]
+            if study.previous_run:
+                cache_payload["predecessor"] = await _parent_fingerprint(
+                    self._pg,
+                    self._tenant_id,
+                    effective_spec.target,
+                    study.previous_run,
+                )
         cache_key = _make_cache_key(cache_payload)
-        cached = await _successful_run(
-            self._pg, self._tenant_id, cache_key, effective_spec.target
-        )
-        if cached is not None:
-            return await self._report_cache_hit(
-                cached, cache_key, execution_fence
+        if study is None:
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache_key, effective_spec.target
             )
+            if cached is not None:
+                return await self._report_cache_hit(
+                    cached, cache_key, execution_fence
+                )
 
         entity_id = _parse_entity_target(effective_spec.target)
         standalone = (
@@ -1003,13 +1084,25 @@ class AmarthCausalRunner:
                 execution_fence,
             )
 
-        router = AmarthRouter(strict_dag=True)
+        if study is not None:
+            cache_payload["observations"] = await asyncio.to_thread(
+                _study_identity, observation_window
+            )
+            cache_key = _make_cache_key(cache_payload)
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache_key, effective_spec.target
+            )
+            if cached is not None:
+                return await self._report_cache_hit(
+                    cached, cache_key, execution_fence
+                )
         analysis = asyncio.create_task(
             asyncio.to_thread(
-                router.analyze_observation_window,
+                _analyze,
                 observation_window,
                 effective_outcome,
-                analysis_window_size=effective_window,
+                effective_window,
+                study,
             )
         )
         try:
@@ -1034,6 +1127,41 @@ class AmarthCausalRunner:
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
+        if isinstance(result, Report):
+            document = result.model_dump_json()
+            if len(document.encode()) > 1_048_576:
+                raise CausalJobError("Investigation exceeds evidence budget")
+            return await self._write_run(
+                _CausalCacheWrite(
+                    cache_key,
+                    effective_spec.target,
+                    window_start,
+                    window_end,
+                    "success",
+                    {
+                        "investigation": document,
+                        "root_estimates": [],
+                        "persisted_edges": 0,
+                        "causal_links": 0,
+                        "validated_effects": 0,
+                        "entity_scope_size": entity_count,
+                        "event_scope_size": event_count,
+                        "observation_count": len(
+                            observation_window.observations
+                        ),
+                        "relationship_count": len(
+                            observation_window.relationships
+                        ),
+                        "counterfactual_ready": any(
+                            row.kind == "counterfactual"
+                            and row.status == "simulated"
+                            for row in result.records
+                        ),
+                    },
+                ),
+                {"status": "success", "cache_key": cache_key},
+                execution_fence,
+            )
         links = result["causal_links"]
         effects = result["causal_effects"]
         metadata = result["metadata"]
@@ -1428,8 +1556,26 @@ def build_slice_spec_from_step_params(
     )
     if source and target != source.target and not _parse_entity_target(target):
         raise ValueError("Invalid partition target")
+    study = (
+        Investigation.model_validate(params["investigation"])
+        if "investigation" in params
+        else None
+    )
+    if study is not None and study.outcome_feature != params.get(
+        "amarth_target_outcome"
+    ):
+        raise ValueError("Unbound investigation response")
+    if (
+        study is not None
+        and source is not None
+        and not _parse_entity_target(target)
+    ):
+        raise ValueError(
+            "Study requires an entity target for authorized replay"
+        )
     return CausalSliceSpec(
         target=target,
+        investigation=study,
         partition_input=source,
         lookback=_parse_lookback(lookback),
         bucket=str(params.get("bucket") or "1h"),
