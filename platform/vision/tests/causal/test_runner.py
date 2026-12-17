@@ -1759,6 +1759,82 @@ async def test_stale_partition_input_never_reaches_cache(key: str) -> None:
     assert client.connection.statements == 0
 
 
+def test_admitted_measurements_require_single_rows_and_exact_numbers() -> None:
+    """A signed sample contributes one scalar row per run, with no synthetic times."""
+    from galadril_vision.causal.partition import PartitionInput, project_result
+
+    measurement = {"table": "summary", "columns": ["total", "rate"]}
+    source = PartitionInput.model_validate(
+        {
+            **_PARTITION_INPUT,
+            "measurement": measurement,
+            "previous_runs": ["e" * 64],
+        }
+    )
+    start, end = datetime.fromtimestamp(0, UTC), datetime.fromtimestamp(3, UTC)
+    old: dict[str, object] = {
+        **_partition_report(),
+        "run_id": "e" * 64,
+        "event_id": "first",
+        "nodes": [{"key": "d" * 32, "estimate": {"values": {"value": 3.0}}}],
+        "discovery": {
+            "series": "window",
+            "findings": [{"node": "d" * 32, "key": "f" * 32}],
+        },
+        "tables": {"summary": [{"total": 7, "rate": 0.4, "extra": "x"}]},
+    }
+    new: dict[str, object] = {
+        **old,
+        "run_id": "c" * 64,
+        "event_id": "last",
+        "observed_ms": 2000,
+        "tables": {"summary": [{"total": 4, "rate": 0.25}]},
+        "previous": [old],
+    }
+    rows = project_result(source, new, start, end)
+    assert [row.graph_node_id for row in rows] == ["first", "last"]
+    assert [row.scalar_values for row in rows] == [
+        {"total": 7.0, "rate": 0.4},
+        {"total": 4.0, "rate": 0.25},
+    ]
+    for invalid in [
+        [],
+        [{"total": 0}],
+        [{"total": 2, "rate": 1}] * 2,
+        [{"total": True, "rate": 1.0}],
+        [{"total": 9007199254740993, "rate": 0.5}],
+        [{"total": 1, "rate": "0.4"}],
+    ]:
+        with pytest.raises(GolDenied):
+            project_result(
+                source, {**new, "tables": {"summary": invalid}}, start, end
+            )
+    root = {"key": "b" * 32, "estimate": {"values": {"value": 9.0}}}
+    child = {"key": "d" * 32, "estimate": {"values": {"value": 2.0}}}
+    local = {
+        **old,
+        "nodes": [
+            root,
+            {**child, "tables": {"summary": [{"total": 2, "rate": 0.5}]}},
+        ],
+    }
+    selection = source.model_copy(
+        update={"run_id": "e" * 64, "previous_runs": ()}
+    )
+    (observed,) = project_result(selection, local, start, end)
+    assert observed.scalar_values == {"total": 2.0, "rate": 0.5}
+    with pytest.raises(GolDenied):
+        project_result(selection, {**local, "nodes": [root, child]}, start, end)
+    for columns in [[], ["rate", "rate"], ["bad.field"]]:
+        with pytest.raises(ValueError):
+            PartitionInput.model_validate(
+                {
+                    **_PARTITION_INPUT,
+                    "measurement": {"table": "summary", "columns": columns},
+                }
+            )
+
+
 def test_discovery_history_requires_exact_observations_and_identity() -> None:
     """A missing evaluation cannot create a zero, trend or resolution."""
     from galadril_vision.causal.partition import PartitionInput, project_result
