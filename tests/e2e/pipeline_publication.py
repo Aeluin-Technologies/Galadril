@@ -127,6 +127,7 @@ def _ontology() -> str:
         field window_start: String;
         field window_end: String;
         field status: String;
+        field investigation: Option<String>;
         field error: Option<String>;
         field reason: Option<String>;
         field persisted_edges: Option<u32>;

@@ -1,7 +1,12 @@
 """Pure runtime DAG fixture shared by contract and interservice tests."""
 
 
-def pipeline_fixture(tenant_id: str, pipeline_id: str) -> dict[str, object]:
+def pipeline_fixture(
+    tenant_id: str,
+    pipeline_id: str,
+    *,
+    investigation: dict[str, object] | None = None,
+) -> dict[str, object]:
     """Returns one deterministic source-to-sink runtime DAG."""
     return {
         "version": 1,
@@ -12,7 +17,7 @@ def pipeline_fixture(tenant_id: str, pipeline_id: str) -> dict[str, object]:
                 "topic": "e2e.raw",
                 "match_pattern": (
                     rf"^{tenant_id}/raw/default/(?:[a-f0-9]{{32}}/)?"
-                    r"(?:e2e-record(?:-[0-9]{2})?|e2e-failing-record)\.txt$"
+                    r"(?:e2e-record(?:-[0-9]{2,3})?|e2e-failing-record)\.txt$"
                 ),
                 "schema_path": "schemas/avro/text.avsc",
                 "parser": "text",
@@ -73,6 +78,11 @@ def pipeline_fixture(tenant_id: str, pipeline_id: str) -> dict[str, object]:
             {
                 "step": "causal",
                 "type": "causal",
+                **(
+                    {"ontology_required": True}
+                    if investigation is not None
+                    else {}
+                ),
                 "input_from": [],
                 "params": {
                     "gol_transfer_symbol_key": "e2e.lifecycle::E2EObservation",
@@ -80,7 +90,14 @@ def pipeline_fixture(tenant_id: str, pipeline_id: str) -> dict[str, object]:
                     "gol_derived_symbol_key": "e2e.lifecycle::CausalLink",
                     "gol_required_symbols": ["e2e.lifecycle::ObservationState"],
                     "trigger": "on_demand",
-                    "amarth_target_outcome": "E2E_OBSERVATION.confidence",
+                    "amarth_target_outcome": "E2E_OBSERVATION.confidence"
+                    if investigation is None
+                    else "E2E_OBSERVATION.y",
+                    **(
+                        {"investigation": investigation}
+                        if investigation is not None
+                        else {}
+                    ),
                     "amarth_window_size": "30m",
                     "lookback": "30m",
                     "bucket": "1s",
