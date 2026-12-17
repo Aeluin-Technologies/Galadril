@@ -10,7 +10,12 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
-from assertions import eventually, require_mapping, require_sequence
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
 from clients import (
     GATEWAY_URL,
     POSTGRES_DSN,
@@ -502,6 +507,84 @@ async def _vault(
     return intent
 
 
+async def _pair_definition(
+    authority: FixtureAuthority, relation: Instance
+) -> str:
+    """Bind the authorized installation to the plugin's published template."""
+    data = await authority.scenario.gateway.execute(
+        authority.scenario.uploader_token, "query { extensionUi }"
+    )
+    (release,) = TypeAdapter(list[dict[str, object]]).validate_json(
+        require_nonempty_string_field(data, "extensionUi")
+    )
+    assert release.get("capabilityId") == CAPABILITY
+    assert release.get("version") == VERSION
+    assert release.get("revision") == authority.installation
+    frontend = require_graphql_object_field(release, "frontend")
+    analytics = require_graphql_object_field(frontend, "analytics")
+    (template,) = require_sequence(analytics.get("dashboards"), "dashboards")
+    dashboard = require_mapping(template, "dashboard")
+    assert dashboard.get("id") == "sample-pairs"
+    definition = require_graphql_object_field(dashboard, "definition")
+    (source,) = require_sequence(definition.get("sources"), "template sources")
+    selector = require_graphql_object_field(
+        require_mapping(source, "pair source"), "input"
+    )
+    assert selector == {
+        "kind": "instances",
+        "fields": ["pair_id=@id", "left=@role.first", "right=@role.second"],
+    }
+    selector["installation"] = {
+        "capability_id": CAPABILITY,
+        "version": VERSION,
+        "revision": authority.installation,
+        "workspace_id": authority.workspace,
+    }
+    selector["ids"] = [relation.instance_id]
+    return json.dumps(definition)
+
+
+async def _pair_snapshot(
+    authority: FixtureAuthority,
+    definition: str,
+    known: str | None = None,
+) -> dict[str, object]:
+    result = await authority.scenario.gateway.execute(
+        authority.scenario.uploader_token,
+        """query Pairs($definition:String!, $known:String) {
+            analyticalSnapshot(definition:$definition, known:$known)
+        }""",
+        {"definition": definition, "known": known},
+    )
+    snapshot = require_json_object(
+        require_nonempty_string_field(result, "analyticalSnapshot"),
+        "analytical snapshot",
+    )
+    return require_mapping(snapshot.get("sources"), "analytical sources")
+
+
+async def _project_pair(
+    authority: FixtureAuthority, relation: Instance, definition: str
+) -> str:
+    """Prove that a live incremental read can omit the unchanged projection."""
+    sources = await _pair_snapshot(authority, definition)
+    pairs = require_mapping(sources.get("pairs"), "pair projection")
+    assert pairs.get("generation") == relation.definition.generation
+    assert pairs.get("ids") == [relation.instance_id]
+    assert pairs.get("rows") == [
+        {
+            "pair_id": relation.instance_id,
+            "left": list(relation.body.roles["first"]),
+            "right": list(relation.body.roles["second"]),
+        }
+    ]
+    known = json.dumps(
+        {"pairs": require_nonempty_string_field(pairs, "snapshot")}
+    )
+    assert await _pair_snapshot(authority, definition, known) == {}
+    return known
+
+
 async def _objects(
     store: GatewayInstances,
     document: str,
@@ -623,7 +706,12 @@ async def _objects(
     )
     assert await authority.evidence(first.instance_id) == {document}
     await authority.rejected_evidence(first.instance_id, files=(unlinked,))
+    definition = await _pair_definition(authority, relation)
+    known = await _project_pair(authority, relation, definition)
     await authority.scenario.spicedb.delete(second_owner)
+    with pytest.raises(GraphQLOperationError) as revoked:
+        await _pair_snapshot(authority, definition, known)
+    revoked.value.require_forbidden(("analyticalSnapshot",))
     await authority.rejected_evidence(first.instance_id)
     await authority.denied(first.instance_id)
     await authority.denied(relation.instance_id, operation="get")

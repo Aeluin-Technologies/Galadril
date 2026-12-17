@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from environment import _run, runfile
+from environment import run_command, runfile
 
 from infrastructure.envoy.testing import identity_files
 
@@ -18,12 +18,20 @@ PLAYWRIGHT = "mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b
 
 async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     """Shares the real-session runner without proxying or replacing application calls."""
-    if spec not in {"live.spec.ts", "gol-live.spec.ts", "business.spec.ts"}:
+    if spec not in {
+        "analytics-live.spec.ts",
+        "live.spec.ts",
+        "gol-live.spec.ts",
+        "business.spec.ts",
+    }:
         raise ValueError("Unknown browser scenario")
     name = "galadril-browser-" + uuid.uuid4().hex
     bundle = io.BytesIO()
     helpers = (
-        ("wire.ts",) if spec in {"live.spec.ts", "business.spec.ts"} else ()
+        ("wire.ts",)
+        if spec
+        in {"analytics-live.spec.ts", "live.spec.ts", "business.spec.ts"}
+        else ()
     )
     files = {
         filename: runfile("tests/e2e/dashboard/" + filename).read_bytes()
@@ -36,7 +44,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         + json.dumps(spec)
         + ',workers:1,retries:0,timeout:240000,use:{baseURL:"https://127.0.0.1:18080",viewport:{width:1440,height:1000},screenshot:"only-on-failure",trace:"retain-on-failure"},outputDir:"/tmp/results/browser"});'
     ).encode()
-    if spec == "business.spec.ts":
+    if spec in {"business.spec.ts", "analytics-live.spec.ts"}:
         files["playwright.config.ts"] = files["playwright.config.ts"].replace(
             b"retain-on-failure", b"off"
         )
@@ -46,7 +54,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
             metadata.size = len(content)
             metadata.mode = 0o600
             archive.addfile(metadata, io.BytesIO(content))
-    await _run(
+    await run_command(
         (
             "docker",
             "create",
@@ -64,11 +72,11 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         )
     )
     try:
-        await _run(
+        await run_command(
             ("docker", "cp", "-", name + ":/tmp"), input_bytes=bundle.getvalue()
         )
-        await _run(("docker", "start", name))
-        await _run(
+        await run_command(("docker", "start", name))
+        await run_command(
             (
                 "docker",
                 "exec",
@@ -83,7 +91,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         )
         try:
             print(
-                await _run(
+                await run_command(
                     (
                         "docker",
                         "exec",
@@ -119,4 +127,4 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
                     filter="data",
                 )
     finally:
-        await _run(("docker", "rm", "--force", name), check=False)
+        await run_command(("docker", "rm", "--force", name), check=False)

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 
-from assertions import eventually, require_mapping
+from assertions import eventually, require_json_object, require_mapping
 from clients import (
     OUTSIDER_ID,
     TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
+    GraphQLOperationError,
     PipelineExecutionError,
     SpiceDBProbe,
     WorkerRequest,
@@ -32,6 +33,8 @@ async def exercise_causal_branch(
     spicedb: SpiceDBProbe,
     token: str,
     authorize: WorkerRequest,
+    *,
+    outsider_token: str,
 ) -> None:
     """Runs real Amarth on Gateway observations resolved by native LI-ESKG."""
     first_source_key: str | None = None
@@ -128,6 +131,9 @@ async def exercise_causal_branch(
     assert type(causal_links) is int and causal_links >= 1
     assert type(causal.get("validated_effects")) is int
     assert causal.get("counterfactual_ready") is True
+    await _verify_causal_snapshot(
+        gateway, token, outsider_token, alpha_entity, causal
+    )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         lineage = await consume_lineage(
             {"causal": frozenset({"running", "completed"})},
@@ -138,3 +144,100 @@ async def exercise_causal_branch(
         "running",
         "completed",
     }
+
+
+async def _verify_causal_snapshot(
+    gateway: GatewayClient,
+    token: str,
+    outsider_token: str,
+    entity: str,
+    signed: dict[str, object],
+) -> None:
+    """Compare the authorized analytical projection to the exact Amarth run."""
+    query = """
+        query CausalSnapshot($definition: String!, $known: String) {
+            analyticalSnapshot(definition: $definition, known: $known)
+        }
+    """
+    definition = json.dumps(
+        {
+            "version": 1,
+            "title": "Causal evidence",
+            "sources": [
+                {
+                    "id": "analysis",
+                    "label": "Analysis",
+                    "grain": "entity",
+                    "input": {
+                        "kind": "causal",
+                        "ids": [entity],
+                        "fields": [
+                            "samples=observation_count",
+                            "links=causal_links",
+                        ],
+                    },
+                }
+            ],
+            "fields": [
+                {
+                    "id": "samples",
+                    "source": "analysis",
+                    "label": "Samples",
+                    "kind": "integer",
+                },
+                {
+                    "id": "links",
+                    "source": "analysis",
+                    "label": "Links",
+                    "kind": "integer",
+                },
+            ],
+            "measures": [
+                {
+                    "id": "observations",
+                    "label": "Observations",
+                    "source": "analysis",
+                    "field": "samples",
+                    "role": "causal",
+                    "op": "max",
+                }
+            ],
+            "widgets": [
+                {
+                    "id": "summary",
+                    "title": "Observations",
+                    "kind": "metric",
+                    "rows": [],
+                    "columns": [],
+                    "measures": ["observations"],
+                }
+            ],
+        }
+    )
+    data = await gateway.execute(token, query, {"definition": definition})
+    payload = data.get("analyticalSnapshot")
+    assert isinstance(payload, str)
+    snapshot = require_json_object(payload, "Causal snapshot")
+    sources = require_mapping(snapshot.get("sources"), "Analytical sources")
+    analysis = require_mapping(sources.get("analysis"), "Causal projection")
+    assert analysis.get("ids") == [entity]
+    assert analysis.get("rows") == [
+        {
+            "samples": str(signed["observation_count"]),
+            "links": str(signed["causal_links"]),
+        }
+    ]
+    pin = analysis.get("snapshot")
+    assert isinstance(pin, str) and len(pin) == 64
+    try:
+        await gateway.execute(
+            outsider_token,
+            query,
+            {"definition": definition, "known": json.dumps({"analysis": pin})},
+        )
+    except GraphQLOperationError as error:
+        error.require_forbidden(["analyticalSnapshot"])
+    else:
+        raise AssertionError(
+            "A known snapshot bypassed causal evidence authorization"
+        )

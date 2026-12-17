@@ -713,6 +713,10 @@ async def _run(
     return output
 
 
+# The live Chromium harness uses the same bounded command executor as Compose.
+run_command = _run
+
+
 def credential_path(secret: Path) -> str:
     """Validate a private runner-owned file without reading its contents."""
     if not secret.is_absolute() or secret.is_symlink() or not secret.is_file():
