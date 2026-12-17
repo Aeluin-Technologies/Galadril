@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {
+  discoveryDefaults,
+  type ProcessTemplate,
+} from "~/utils/analytics/process";
 import type { Json, NodeConfig } from "~/utils/pipeline";
 import type { GolSymbol } from "~/types/ontology";
 import { settings } from "~/utils/partition";
@@ -173,10 +177,38 @@ const chooseFeatures = (value: string | undefined) => {
     overrides: {},
   });
 };
+const propose = (template: ProcessTemplate) => {
+  const ordered = template.roles.map((item) => item.field);
+  features.value = ordered.join(", ");
+  const previous = settings(plan.value.discovery);
+  config.value = {
+    ...config.value,
+    model: template.method,
+    ontology_required: true,
+    params: {
+      ...config.value.params,
+      partition: {
+        ...plan.value,
+        version: template.version,
+        features: ordered,
+        overrides: {},
+        discovery: {
+          max_axes: 1,
+          max_depth: 2,
+          alpha: 0.05,
+          ...previous,
+          series: "",
+          parameters: discoveryDefaults(template),
+        },
+      },
+    },
+  };
+};
 </script>
 <template>
   <div class="grid min-w-0 gap-3">
     <h3 class="ui-heading-section">{{ $t("pipeline.partition.title") }}</h3>
+    <PipelineProcessTemplates v-if="!incompatible" @apply="propose" />
     <UiInput
       v-model="config.model"
       required

@@ -740,6 +740,43 @@ test("linked analytics authors a projection from Builder and stages only an expl
         run_id: "a".repeat(64),
         data_digest: "b".repeat(64),
         aggregate: { n: 1 },
+        tables: {
+          edges: [
+            {
+              source: "Intake",
+              target: "Review",
+              count: 2,
+              example: "e0",
+              successor: "e1",
+            },
+            {
+              source: "Review",
+              target: "Review",
+              count: 1,
+              example: "e1",
+              successor: "e2",
+            },
+          ],
+          variants: [
+            {
+              variant: "abc",
+              path: "Intake > Review",
+              objects: 2,
+              example: "object1",
+              duration_ms: 230,
+            },
+          ],
+          summary: [
+            {
+              events: 3,
+              objects: 2,
+              variants: 1,
+              repeats: 1,
+              synchronizations: 1,
+              violations: 0,
+            },
+          ],
+        },
         nodes: [
           {
             key: "1".repeat(32),
@@ -795,6 +832,20 @@ test("linked analytics authors a projection from Builder and stages only an expl
         { kind: "analytical", snapshot, indices: [0], fields: ["dimension"] },
       ],
     });
+  const processView = dialog.locator("[data-process-report]");
+  await expect(processView.locator("[data-process-flow]")).toBeVisible();
+  await processView
+    .getByRole("button", { name: "Intake → Review", exact: true })
+    .click();
+  await expect(processView.locator("[data-process-rows]")).toContainText("e0");
+  await expect(processView.locator("[data-process-rows]")).not.toContainText(
+    "e2",
+  );
+  await processView.getByRole("combobox", { name: "Process view" }).click();
+  await page.getByRole("option", { name: "Variants", exact: true }).click();
+  await expect(processView.locator("[data-process-rows]")).toContainText(
+    "Intake > Review",
+  );
   await dialog.getByText("Run or refine now", { exact: true }).click();
   const refinement = dialog
     .locator("details")
