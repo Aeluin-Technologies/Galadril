@@ -12,6 +12,7 @@ from random import Random
 import pytest
 from galadril_plugin_runtime.frontend_package import main, package_frontend
 from galadril_plugin_sdk import (
+    AnalyticalDashboard,
     FrontendDescriptor,
     MarketplaceDescriptor,
     MarketplaceInstallation,
@@ -779,6 +780,176 @@ def test_installation_dependencies_are_exact_and_unique() -> None:
     for rejected in rejected_documents:
         with pytest.raises(ValidationError):
             MarketplaceInstallation.model_validate(rejected)
+
+
+def _process(**options: object) -> dict[str, object]:
+    release = _analytics(
+        sources=[
+            {
+                "id": "sample",
+                "label": "Steps",
+                "grain": "activity",
+                "input": {
+                    "kind": "pipeline",
+                    "fields": [
+                        "category=@table.activities.activity",
+                        "amount=@table.activities.events",
+                    ],
+                },
+            }
+        ]
+    )
+    declaration = {
+        "method": "fixture.analysis.Flow",
+        "version": "1.0.0",
+        "roles": [
+            {"role": "event", "field": "identifier", "optional": False},
+            {"role": "resource", "field": "agent", "optional": True},
+        ],
+        "parameters": {
+            "required": "A,B",
+            "wait_limit_ms": 12,
+            "no_rework": True,
+        },
+        "transitions": [{"source": "A", "target": "B"}],
+        **options,
+    }
+    template = FrontendDescriptor.model_validate(release)
+    assert template.analytics
+    return {
+        **release,
+        "analytics": {
+            "visualizations": ["chart"],
+            "dashboards": [
+                {
+                    "id": "analysis",
+                    "definition": template.analytics.dashboards[
+                        0
+                    ].definition.model_dump(mode="json", exclude_none=True),
+                    "process": declaration,
+                }
+            ],
+        },
+    }
+
+
+def test_process_release_compiles_only_ordered_roles_and_settings() -> None:
+    source = _process()
+    manifest = PluginManifest.model_validate(_manifest({_CAPABILITY: source}))
+    declared = package_frontend(manifest, _CAPABILITY)
+    assert declared.model_dump(mode="json", exclude_none=True) == source
+    assert declared.analytics
+    process = declared.analytics.dashboards[0].process
+    assert process
+    assert process.features() == ("identifier", "agent")
+    assert process.discovery_parameters() == {
+        "expected": "A>B",
+        "optional": "resource",
+        "required": "A,B",
+        "wait_limit_ms": 12,
+        "no_rework": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"method": "run()"},
+        {"version": "latest"},
+        {"parameters": {f"p{i}": i for i in range(15)}},
+        {"run": "secret"},
+        {"parameters": {"expected": "A>B"}},
+        {"parameters": {"optional": "other"}},
+        {"parameters": {"x": "data:payload"}},
+        {"parameters": {"x": 2**54}},
+        {"parameters": {"x": None}},
+        {"parameters": {"x": float("inf")}},
+        {"roles": []},
+        {"roles": [{"role": "a", "field": "a", "optional": True}]},
+        {"roles": [{"role": "a", "field": "a", "optional": False}] * 2},
+        {"transitions": [{"source": "A", "target": "B"}] * 2},
+        {"transitions": [{"source": "A,C", "target": "B"}]},
+        {"transitions": [{"source": "A", "target": "B" * 128}]},
+    ],
+)
+def test_process_release_rejects_ambiguous_or_executable_contracts(
+    invalid: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(_process(**invalid))
+
+
+def test_analysis_template_pins_a_single_node() -> None:
+    key = "a" * 32
+    for peer in (key, "b" * 32):
+        source = _analytics(
+            sources=[
+                {
+                    "id": "sample",
+                    "label": "Steps",
+                    "grain": "activity",
+                    "input": {
+                        "kind": "pipeline",
+                        "fields": [
+                            f"category=@table.{key}.steps.activity",
+                            f"amount=@table.{peer}.steps.events",
+                        ],
+                    },
+                }
+            ]
+        )
+        if key == peer:
+            FrontendDescriptor.model_validate(source)
+        else:
+            with pytest.raises(ValidationError):
+                FrontendDescriptor.model_validate(source)
+
+
+def test_declared_process_requires_a_table_projection() -> None:
+    descriptor = FrontendDescriptor.model_validate(_process())
+    assert descriptor.analytics
+    dashboard = descriptor.analytics.dashboards[0]
+    unbound = FrontendDescriptor.model_validate(_analytics())
+    assert unbound.analytics
+    with pytest.raises(ValidationError):
+        AnalyticalDashboard(
+            id=dashboard.id,
+            definition=unbound.analytics.dashboards[0].definition,
+            process=dashboard.process,
+        )
+
+
+@pytest.mark.parametrize(
+    "kind,column",
+    [
+        ("events", "@table.steps.events"),
+        ("pipeline", "@table.cost.events"),
+        ("pipeline", "@table.steps"),
+        ("pipeline", "@finding.value"),
+        ("pipeline", "@table.steps.x.y"),
+        ("pipeline", "@table.steps.3"),
+    ],
+)
+def test_projection_rejects_mixed_result_grains(kind: str, column: str) -> None:
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(
+            _analytics(
+                sources=[
+                    {
+                        "id": "sample",
+                        "label": "Steps",
+                        "grain": "activity",
+                        "input": {
+                            "kind": kind,
+                            "fields": [
+                                "category=@table.steps.activity",
+                                f"amount={column}",
+                            ],
+                        },
+                    }
+                ]
+            )
+        )
 
 
 if __name__ == "__main__":

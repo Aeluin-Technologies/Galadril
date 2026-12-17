@@ -10,6 +10,9 @@ from galadril_plugin_sdk.analytics import (
     AnalyticalWidget,
     DashboardTemplate,
     FrontendAnalytics,
+    ProcessRole,
+    ProcessTemplate,
+    ProcessTransition,
     SourceProjection,
 )
 from galadril_plugin_sdk.contracts import Binding, PluginManifest, PluginScope
@@ -62,6 +65,9 @@ __all__ = [
     "MarketplaceInstallation",
     "PluginManifest",
     "PluginScope",
+    "ProcessRole",
+    "ProcessTemplate",
+    "ProcessTransition",
     "SourceProjection",
     "VaultRequirement",
 ]
