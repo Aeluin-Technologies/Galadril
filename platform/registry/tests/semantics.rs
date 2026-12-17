@@ -524,6 +524,27 @@ fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
     let plan = valid
         .pointer("/pipeline/0/params/scenario")
         .ok_or_else(|| anyhow::anyhow!("missing plan"))?;
+    for (metric, expected) in [
+        ("location", true),
+        ("process_2.wait", true),
+        ("_estimate", true),
+        ("", false),
+        (".value", false),
+        ("2value", false),
+        ("source/secret", false),
+        ("bad name", false),
+        (&"a".repeat(257), false),
+    ] {
+        let mut measured = valid.clone();
+        *measured
+            .pointer_mut("/pipeline/0/params/scenario/variables/0")
+            .ok_or_else(|| anyhow::anyhow!("missing variable"))? = json!({"name":"x","metric":metric,"mutable":true,"min":0,"max":10});
+        assert_eq!(
+            validate_pipeline_structure(&measured).is_ok(),
+            expected,
+            "metric {metric}"
+        );
+    }
     let mut executed = plan.clone();
     executed
         .as_object_mut()
