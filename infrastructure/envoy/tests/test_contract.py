@@ -20,9 +20,12 @@ _MAPPING = TypeAdapter(dict[str, object])
 _MAPPINGS = TypeAdapter(list[dict[str, object]])
 _SEQUENCE = TypeAdapter(list[object])
 _STRINGS = TypeAdapter(list[str])
-_EXECUTABLE_CAPABILITY_RPCS = {
+_GATEWAY_REGISTRY_RPCS = {
     f"/galadril.registry.v1.Registry/{method}"
     for method in (
+        "PutAnalyticArtifact",
+        "GetAnalyticArtifact",
+        "ListAnalyticArtifacts",
         "ListEmbeddingProfiles",
         "ListExecutableCapabilities",
         "ResolveExecutableCapability",
@@ -161,7 +164,7 @@ class TrustBoundaryTest(unittest.TestCase):
             )
             self.assertNotIn("GetOntologySlice", (ROOT / filename).read_text())
 
-    def test_executable_capability_rpc_routes_are_exact_and_gateway_scoped(
+    def test_privileged_registry_routes_are_exact_and_gateway_scoped(
         self,
     ) -> None:
         gateway: list[dict[str, object]] = [
@@ -204,7 +207,7 @@ class TrustBoundaryTest(unittest.TestCase):
                             configuration_at(guard, "or_rules", "rules")
                         )
                     }
-                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                    if not _GATEWAY_REGISTRY_RPCS.intersection(paths):
                         continue
                     self.assertNotIn(name, seen)
                     self.assertEqual(policy["principals"], expected.get(name))
@@ -229,11 +232,11 @@ class TrustBoundaryTest(unittest.TestCase):
                             ),
                             {"address": "127.0.0.1", "port_value": 50054},
                         )
-                    self.assertTrue(_EXECUTABLE_CAPABILITY_RPCS <= paths)
+                    self.assertTrue(_GATEWAY_REGISTRY_RPCS <= paths)
                     seen.add(name)
                 self.assertEqual(seen, set(expected))
 
-    def test_only_ambient_gateway_can_call_executable_capability_rpcs(
+    def test_only_ambient_gateway_can_call_privileged_registry_rpcs(
         self,
     ) -> None:
         grants: list[set[str]] = []
@@ -258,7 +261,7 @@ class TrustBoundaryTest(unittest.TestCase):
                                 for path in paths
                             )
                         )
-                    if not _EXECUTABLE_CAPABILITY_RPCS.intersection(paths):
+                    if not _GATEWAY_REGISTRY_RPCS.intersection(paths):
                         continue
                     self.assertEqual(
                         mapping(document["metadata"])["name"], "api-requests"
@@ -277,10 +280,8 @@ class TrustBoundaryTest(unittest.TestCase):
                     )
                     self.assertEqual(operation["methods"], ["POST"])
                     self.assertEqual(operation["ports"], ["50053"])
-                    grants.append(
-                        _EXECUTABLE_CAPABILITY_RPCS.intersection(paths)
-                    )
-        self.assertEqual(grants, [_EXECUTABLE_CAPABILITY_RPCS])
+                    grants.append(_GATEWAY_REGISTRY_RPCS.intersection(paths))
+        self.assertEqual(grants, [_GATEWAY_REGISTRY_RPCS])
 
     def test_workspace_oauth_cannot_authenticate_graphql_or_the_native_grant_route(
         self,

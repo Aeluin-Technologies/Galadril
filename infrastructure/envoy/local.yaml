@@ -464,6 +464,15 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/PutAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
                             - url_path:
                                 path:
@@ -700,6 +709,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/PutAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
