@@ -10,6 +10,12 @@ const props = withDefaults(
 const emit = defineEmits<{ close: []; save: [widget: WidgetLayout] }>();
 const formData = ref<WidgetConfig>({});
 
+/** The adapter owns initial field focus. A second deferred Carbon focus can
+ * run after Escape and steal focus back from the launcher. */
+const fieldFocus = computed(() =>
+  props.widget && props.widget.type !== "Map" ? "" : undefined,
+);
+
 watch(
   () => props.widget,
   (newWidget) => {
@@ -28,6 +34,7 @@ const handleSave = () => {
 <template>
   <UiCarbonModal
     :open="isOpen"
+    :managed-focus="fieldFocus"
     :title="
       $t('builder.config_modal.title', { type: widget?.type || 'Widget' })
     "
@@ -41,7 +48,6 @@ const handleSave = () => {
         v-model="formData.title"
         :label="$t('builder.config_modal.card.title')"
         data-modal-primary-focus
-        autofocus
       />
       <UiInput
         v-model="formData.value"
@@ -58,7 +64,6 @@ const handleSave = () => {
         v-model="formData.pipelineId"
         :label="$t('pipeline.partition.pipelineId')"
         data-modal-primary-focus
-        autofocus
       />
       <UiInput
         v-model="formData.stepId"
@@ -83,7 +88,6 @@ const handleSave = () => {
           : undefined
       "
       data-modal-primary-focus
-      autofocus
     />
 
     <p v-else-if="widget?.type === 'Map'" class="text-ui text-muted">

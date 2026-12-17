@@ -2057,6 +2057,13 @@ test("Dashboard Builder keeps its widgets editable on mobile and preserves their
   });
   await expect(objectsTitle).toBeFocused();
   await expect(objectsTitle).toHaveValue("New Objects");
+  await expect(widgetModal).toHaveJSProperty("managedFocus", true);
+  await page.keyboard.press("Escape");
+  await expect(objectsConfig).toBeHidden();
+  await expect(editObjects).toBeFocused();
+
+  await editObjects.press("Enter");
+  await expect(objectsTitle).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(objectsConfig).toBeHidden();
   await expect(editObjects).toBeFocused();
