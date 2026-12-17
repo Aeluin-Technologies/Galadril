@@ -232,7 +232,7 @@ class TrustBoundaryTest(unittest.TestCase):
                             ),
                             {"address": "127.0.0.1", "port_value": 50054},
                         )
-                    self.assertTrue(_GATEWAY_REGISTRY_RPCS <= paths)
+                    self.assertLessEqual(_GATEWAY_REGISTRY_RPCS, paths)
                     seen.add(name)
                 self.assertEqual(seen, set(expected))
 
