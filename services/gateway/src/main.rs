@@ -93,6 +93,10 @@ const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 impl crate::application::ports::upload_store::UploadAdmission
     for crate::application::usecases::gol::GolService
 {
+    fn validate_scenario_replay(&self, control: &str) -> Result<()> {
+        crate::application::usecases::gol::validate_scenario_replay(control)
+    }
+
     /// Keeps the storage coordinator on the same trusted GOL host boundary.
     async fn issue_ingress(
         &self,
