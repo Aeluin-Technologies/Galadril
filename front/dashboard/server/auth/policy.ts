@@ -13,6 +13,7 @@ export function isDashboardDocument(path: string) {
     [
       "/",
       "/builder",
+      "/analytics",
       "/pipeline/new",
       "/pipeline",
       "/settings/sso",

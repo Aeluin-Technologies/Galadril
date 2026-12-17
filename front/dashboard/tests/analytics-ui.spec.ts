@@ -1,0 +1,818 @@
+import { expect, type Locator, type Page } from "@playwright/test";
+import { test } from "../../testing/browser-test.ts";
+import { graphQL } from "./graphql-fixture.ts";
+import { parseObject, record, records, text } from "../shared/records.ts";
+
+const readings = async (page: Page, updates = false) => {
+  const shell = await page.request.get("/login");
+  await page.route(/\/analytics(?:\?.*)?$/, (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "user",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  const revision = "a".repeat(64),
+    snapshot = "b".repeat(64);
+  const definition = {
+    version: 1,
+    title: "Readings",
+    group: "sensors",
+    sources: [
+      {
+        id: "obs",
+        label: "Events",
+        grain: "reading",
+        input: {
+          kind: "events",
+          ids: ["e1", "e2"],
+          start_ms: 0,
+          end_ms: 1000,
+          fields: ["region", "reading", "station"],
+        },
+      },
+    ],
+    hierarchies: [
+      { id: "sites", label: "Sites", levels: ["region", "station"] },
+    ],
+    fields: [
+      { id: "station", label: "Station", source: "obs", kind: "text" },
+      {
+        id: "region",
+        label: "Region",
+        source: "obs",
+        kind: "text",
+        semantic: "region",
+      },
+      {
+        id: "reading",
+        label: "Measurement",
+        source: "obs",
+        kind: "decimal",
+        unit: "m",
+      },
+    ],
+    measures: [
+      {
+        id: "total",
+        source: "obs",
+        label: "Total",
+        field: "reading",
+        op: "sum",
+        unit: "m",
+      },
+    ],
+    widgets: [
+      {
+        id: "pivot",
+        title: "By region",
+        kind: "pivot",
+        rows: ["region"],
+        columns: [],
+        measures: ["total"],
+        width: 12,
+      },
+      {
+        id: "kpi",
+        title: "All readings",
+        kind: "metric",
+        rows: [],
+        columns: [],
+        measures: ["total"],
+        width: 6,
+      },
+    ],
+  };
+  const board = {
+    id: "readings",
+    owned: true,
+    revision,
+    previous: null,
+    shared: false,
+    definition,
+  };
+  const peer = {
+    ...board,
+    id: "linked",
+    shared: true,
+    owned: false,
+    definition: {
+      ...definition,
+      title: "Linked stations",
+      widgets: definition.widgets.map((item) => ({
+        ...item,
+        id: "peer_" + item.id,
+      })),
+    },
+  };
+  let reads = 0;
+  let saved: Record<string, unknown> | undefined;
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    const reply = (name: string, data: unknown) =>
+      route.fulfill({ json: { data: { [name]: JSON.stringify(data) } } });
+    if (query.includes("analyticalDashboards"))
+      return reply("analyticalDashboards", {
+        items: [
+          {
+            id: board.id,
+            title: definition.title,
+            owned: true,
+            revision,
+            shared: false,
+          },
+          {
+            id: peer.id,
+            title: peer.definition.title,
+            owned: false,
+            revision,
+            shared: true,
+          },
+        ],
+        after: null,
+      });
+    if (query.includes("analyticalDashboard(")) {
+      const linked = variables.id === peer.id;
+      if (!linked) reads++;
+      const known = parseObject(variables.known);
+      const changed = updates && reads > 1;
+      if (updates && reads > 2)
+        return route.fulfill({
+          json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+        });
+      expect(known).toEqual(linked || reads === 1 ? {} : { obs: snapshot });
+      const pin = changed ? "d".repeat(64) : snapshot;
+      return reply("analyticalDashboard", {
+        dashboard: linked ? peer : board,
+        projection: {
+          snapshot: pin,
+          sources:
+            known.obs === pin
+              ? {}
+              : {
+                  obs: {
+                    snapshot: pin,
+                    symbol: "geo::Sensor",
+                    revision,
+                    types: {
+                      region: "String",
+                      reading: "F64",
+                      station: "String",
+                    },
+                    rows: [
+                      { region: "North", reading: "32.5", station: "Alpha" },
+                      {
+                        region: "South",
+                        reading: changed ? "23" : "12",
+                        station: "Beta",
+                      },
+                    ],
+                    ids: ["e1", "e2"],
+                  },
+                },
+        },
+      });
+    }
+    if (query.includes("saveAnalyticalDashboard")) {
+      expect(variables.expected).toBe(revision);
+      if (updates)
+        return route.fulfill({
+          json: { errors: [{ extensions: { code: "CONFLICT" } }] },
+        });
+      saved = parseObject(variables.definition);
+      expect(JSON.stringify(saved)).not.toContain("North");
+      return reply("saveAnalyticalDashboard", {
+        ...board,
+        definition: saved,
+        revision: "c".repeat(64),
+        previous: revision,
+      });
+    }
+    return route.fulfill({ json: { data: { extensionUi: [] } } });
+  });
+  await page.goto("/analytics?id=readings");
+  return { reads: () => reads, saved: () => saved };
+};
+
+test("a range tracks new matching observations through refresh, conflict and denial", async ({
+  page,
+}) => {
+  await readings(page, true);
+  const pivot = page.locator('[data-analytics-widget="pivot"]');
+  await page.getByRole("combobox", { name: "Filter field" }).click();
+  await page.getByRole("option", { name: "Measurement", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Select a range" }).check();
+  await page.getByLabel("From", { exact: true }).fill("20");
+  await page.getByRole("button", { name: "Apply selection" }).click();
+  await expect(pivot.getByText("South", { exact: true })).toHaveCount(0);
+  for (const name of ["Original", "Threshold"]) {
+    await page.getByRole("button", { name: "Save selection" }).click();
+    await page.getByLabel("Collection name").fill(name);
+    if (name === "Threshold")
+      await page.getByRole("checkbox", { name: "Dynamic" }).check();
+    await page.getByRole("button", { name: "Create collection" }).click();
+  }
+  await page.getByRole("button", { name: "Clear selections" }).click();
+  await page.getByRole("button", { name: "Threshold · Dynamic · 1" }).click();
+  await expect(pivot.getByText("South", { exact: true })).toHaveCount(0);
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await refresh.click();
+  await expect(
+    page.getByRole("button", { name: "Threshold · Dynamic · 2" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Original · Static/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Clear Filter .*2 records/ }),
+  ).toBeVisible();
+  await expect(pivot.getByText("South", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: /Clear Compare .*2 records/ }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Save revision", exact: true })
+    .click();
+  await expect(
+    page.getByText(/This dashboard has a newer revision/),
+  ).toBeVisible();
+  await expect(pivot).toBeVisible();
+  await refresh.click();
+  await expect(page.getByText(/Data could not be verified/)).toBeVisible();
+  await expect(pivot).toHaveCount(0);
+  await expect(page.getByText(/Threshold/)).toHaveCount(0);
+});
+
+test("linked analytics loads a revision, scopes results, pins a collection and clears access", async ({
+  page,
+}, info) => {
+  const session = await readings(page);
+  const pivot = page.locator('[data-analytics-widget="pivot"]');
+  await expect(pivot.getByText("North", { exact: true }).first()).toBeVisible();
+  await expect(pivot.getByText("South", { exact: true }).first()).toBeVisible();
+  await page.getByRole("combobox", { name: "Filter field" }).click();
+  await page.getByRole("option", { name: "Region", exact: true }).click();
+  await page.getByRole("combobox", { name: "Filter value" }).click();
+  await page.getByRole("option", { name: "North", exact: true }).click();
+  await page.getByRole("button", { name: "Apply selection" }).click();
+  await expect(pivot.getByText("South", { exact: true })).toHaveCount(0);
+  expect(session.reads()).toBe(1);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    page.getByText("Data access rechecked. The snapshot is current."),
+  ).toBeVisible();
+  expect(session.reads()).toBe(2);
+  await expect(pivot.getByText("South", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save selection" }).click();
+  await page.getByLabel("Collection name").fill("Test scope");
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await page
+    .getByRole("button", { name: "Save revision", exact: true })
+    .click();
+  await expect
+    .poll(() => record(session.saved()?.state).collections)
+    .toMatchObject([{ source: "obs", indices: [0] }]);
+  await page.getByRole("button", { name: "Clear selections" }).click();
+  await expect(pivot.getByText("South", { exact: true }).first()).toBeVisible();
+  const connection = page.getByRole("combobox", {
+    name: "Connect another dashboard",
+  });
+  await connection.click();
+  await page
+    .getByRole("option", { name: "Linked stations", exact: true })
+    .click();
+  const linkedPivot = page.locator('[data-analytics-widget="peer_pivot"]');
+  const linkedSouth = linkedPivot.getByText("South", { exact: true });
+  await expect(linkedSouth.first()).toBeVisible();
+  const explore = (region: Locator) =>
+    region
+      .getByRole("row")
+      .filter({ hasText: "North" })
+      .getByRole("button", { name: "Explore level" })
+      .first()
+      .click();
+  await explore(pivot);
+  await expect(pivot.getByText("Alpha", { exact: true }).first()).toBeVisible();
+  await expect(pivot.getByText("Beta", { exact: true })).toHaveCount(0);
+  await expect(linkedSouth).toHaveCount(0);
+  await pivot.getByRole("button", { name: "Roll up from Station" }).click();
+  await expect(linkedSouth.first()).toBeVisible();
+  await explore(linkedPivot);
+  await expect(pivot.getByText("South", { exact: true })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Clear both dashboards’ selections" })
+    .click();
+  await expect(pivot.getByText("South", { exact: true }).first()).toBeVisible();
+  await connection.click();
+  await page
+    .getByRole("option", { name: "No connected dashboard", exact: true })
+    .click();
+  await expect(linkedPivot).toHaveCount(0);
+  expect(session.reads()).toBe(2);
+  await page.screenshot({
+    path: info.outputPath("linked-analytics.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(pivot).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.screenshot({
+    path: info.outputPath("linked-analytics-mobile.png"),
+    fullPage: true,
+  });
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(pivot).toHaveCount(0);
+  await expect(page.getByText("North", { exact: true })).toHaveCount(0);
+});
+
+test("linked visualizations select projected members by brush and keyboard", async ({
+  page,
+}, info) => {
+  const shell = await page.request.get("/login");
+  await page.route(/\/analytics(?:\?.*)?$/, (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "user",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  const revision = "d".repeat(64),
+    snapshot = "e".repeat(64);
+  const roles = ["forecast", "lower", "upper", "discovery", "causal"];
+  const types = {
+    place: "String",
+    neighbor: "String",
+    time: "I64",
+    lat: "F64",
+    lon: "F64",
+    forecast: "F64",
+    lower: "F64",
+    upper: "F64",
+    discovery: "F64",
+    causal: "F64",
+  };
+  const fields = Object.entries(types).map(([id, type]) => ({
+    id,
+    label: id,
+    source: "obs",
+    kind: type === "String" ? "text" : type === "I64" ? "timestamp" : "decimal",
+  }));
+  const measures = roles.map((role) => ({
+    id: role + "Mean",
+    source: "obs",
+    field: role,
+    label: role,
+    op: "mean",
+    role,
+  }));
+  const visual = (
+    id: string,
+    kind: string,
+    rows: string[],
+    metrics: string[],
+  ) => ({
+    id,
+    title: id,
+    kind,
+    rows,
+    columns: [],
+    measures: metrics,
+    width: 12,
+    mode: "filter",
+  });
+  const widgets = [
+    visual(
+      "timeline",
+      "chart",
+      ["time"],
+      measures.map((m) => m.id),
+    ),
+    visual("grid", "table", ["place"], ["forecastMean"]),
+    visual("bars", "chart", ["place"], ["plain"]),
+    visual("choice", "slicer", ["place"], []),
+    visual("network", "graph", ["place", "neighbor"], []),
+    visual("world", "map", ["lat", "lon", "place"], []),
+  ];
+  const definition = {
+    version: 1,
+    title: "Visuals",
+    group: "sites",
+    fields,
+    measures: [
+      ...measures,
+      {
+        id: "plain",
+        source: "obs",
+        label: "Unadjusted series",
+        field: "forecast",
+        op: "mean",
+      },
+    ],
+    widgets,
+    sources: [
+      {
+        id: "obs",
+        label: "Sites",
+        grain: "site",
+        input: {
+          kind: "events",
+          ids: ["e1", "e2"],
+          fields: Object.keys(types),
+          start_ms: 0,
+          end_ms: 3000,
+        },
+      },
+    ],
+  };
+  const board = {
+    id: "visuals",
+    owned: true,
+    revision,
+    previous: null,
+    shared: false,
+    definition,
+  };
+  const rows = [
+    {
+      place: "North",
+      neighbor: "South",
+      time: "1000",
+      lat: "41.9",
+      lon: "12.5",
+      forecast: "10",
+      lower: "6",
+      upper: "12",
+      discovery: "2",
+      causal: "-3",
+    },
+    {
+      place: "South",
+      neighbor: "North",
+      time: "2000",
+      lat: "50",
+      lon: "8",
+      forecast: "7",
+      lower: "3",
+      upper: "9",
+      discovery: "1",
+      causal: "0",
+    },
+  ];
+  await page.route("**/graphql", (route) => {
+    const { query } = graphQL(route.request().postDataJSON());
+    const reply = (name: string, data: unknown) =>
+      route.fulfill({ json: { data: { [name]: JSON.stringify(data) } } });
+    if (query.includes("analyticalDashboards"))
+      return reply("analyticalDashboards", {
+        items: [
+          {
+            id: board.id,
+            title: definition.title,
+            owned: true,
+            revision,
+            shared: false,
+          },
+        ],
+        after: null,
+      });
+    if (query.includes("analyticalDashboard("))
+      return reply("analyticalDashboard", {
+        dashboard: board,
+        projection: {
+          snapshot,
+          sources: {
+            obs: {
+              snapshot,
+              symbol: "geo::Site",
+              revision,
+              types,
+              rows,
+              ids: ["e1", "e2"],
+            },
+          },
+        },
+      });
+    return route.fulfill({ json: { data: { extensionUi: [] } } });
+  });
+  await page.goto("/analytics?id=visuals");
+  const widget = (id: string) =>
+    page.locator(`[data-analytics-widget="${id}"]`);
+  const timeline = widget("timeline");
+  const north = widget("grid").getByText("North", { exact: true });
+  const south = widget("grid").getByText("South", { exact: true });
+  await expect(north).toBeVisible();
+  await expect(south).toBeVisible();
+  await expect(
+    widget("grid").getByText("1 record", { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    timeline.getByRole("listitem").filter({ hasText: "Reported bounds" }),
+  ).toBeVisible();
+  await expect(widget("bars").locator("svg").first()).toBeVisible();
+  for (const id of ["network", "world", "timeline"])
+    await expect(widget(id).locator("canvas").first()).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("linked-visuals.png"),
+    fullPage: true,
+  });
+  await timeline
+    .getByRole("combobox", { name: "Through", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "1970-01-01T00:00:01.000Z", exact: true })
+    .click();
+  await timeline
+    .getByRole("button", { name: "Apply range", exact: true })
+    .press("Enter");
+  await expect(south).toHaveCount(0);
+  await expect(north).toBeVisible();
+  await page.getByRole("button", { name: "Clear selections" }).click();
+  const checkbox = widget("choice").getByRole("checkbox", {
+    name: "South",
+    exact: true,
+  });
+  await checkbox.press("Space");
+  await widget("choice")
+    .getByRole("button", { name: "Apply selection (1)", exact: true })
+    .press("Enter");
+  await expect(north).toHaveCount(0);
+  await expect(south).toBeVisible();
+  await widget("choice")
+    .getByRole("button", { name: "Clear choices", exact: true })
+    .click();
+  await expect(north).toBeVisible();
+  await widget("grid")
+    .getByRole("row")
+    .filter({ hasText: "North" })
+    .getByRole("button", { name: "Underlying records", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("41.9", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("50", { exact: true })).toHaveCount(0);
+});
+
+test("linked analytics authors a projection from Builder and stages only an explicit inference request", async ({
+  page,
+}) => {
+  const shell = await page.request.get("/login");
+  for (const path of ["builder", "analytics"])
+    await page.route("**/" + path, (route) =>
+      route.request().isNavigationRequest()
+        ? route.fulfill({ response: shell })
+        : route.continue(),
+    );
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "user",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  let requests = 0;
+  let uploaded: Record<string, unknown> | undefined;
+  const revision = "d".repeat(64),
+    snapshot = "e".repeat(64);
+  const pipeline = {
+    pipeline_id: "analysis",
+    name: "Live detector",
+    head_revision_id: revision,
+    published_revision_id: revision,
+    lifecycle: "deployed",
+  };
+  await page.route("**/analytical-upload", (route) => {
+    uploaded = record(
+      parseObject(route.request().postData()).galadril_partition,
+    );
+    return route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    const reply = (name: string, data: unknown) =>
+      route.fulfill({ json: { data: { [name]: data } } });
+    if (query.includes("analyticalDashboards"))
+      return reply(
+        "analyticalDashboards",
+        JSON.stringify({ items: [], after: null }),
+      );
+    if (
+      query.includes("analyticalSnapshot") ||
+      query.includes("analyticalScope")
+    ) {
+      const definition = parseObject(variables.definition);
+      const source = records(definition.sources)[0];
+      if (!source) throw new Error("Missing projection");
+      const id = text(source.id);
+      const input = record(source.input);
+      expect(input.fields).toEqual(["dimension=region"]);
+      if (query.includes("analyticalScope")) {
+        requests++;
+        expect(variables.snapshot).toBe(snapshot);
+        expect(variables.selection).toBe(
+          JSON.stringify([{ source: id, indices: [0] }]),
+        );
+        return reply(
+          "analyticalScope",
+          JSON.stringify({
+            inputs: [
+              {
+                kind: "analytical",
+                input,
+                fields: ["dimension"],
+                indices: [0],
+                snapshot,
+              },
+            ],
+          }),
+        );
+      }
+      return reply(
+        "analyticalSnapshot",
+        JSON.stringify({
+          snapshot,
+          sources: {
+            [id]: {
+              snapshot,
+              revision,
+              symbol: "geo::Site",
+              types: { dimension: "String" },
+              ids: ["event"],
+              rows: [{ dimension: "Ouest" }],
+            },
+          },
+        }),
+      );
+    }
+    if (query.includes("pipelineDefinitions"))
+      return reply("pipelineDefinitions", [pipeline]);
+    if (query.includes("pipelineDefinition("))
+      return reply("pipelineDefinition", {
+        ...pipeline,
+        definition: JSON.stringify({
+          name: "Live detector",
+          version: 1,
+          sources: [
+            {
+              id: "input",
+              topic: "raw",
+              match_pattern: ".*",
+              schema_path: "schemas/avro/text.avsc",
+            },
+          ],
+          pipeline: [
+            {
+              step: "detector",
+              type: "inference",
+              model: "model",
+              input_from: ["input"],
+              params: { partition: { version: "1" } },
+            },
+          ],
+        }),
+        authoring: "{}",
+      });
+    if (query.includes("requestStagingUpload"))
+      return reply("requestStagingUpload", {
+        uploadUrl: "/analytical-upload",
+        stagingKey: "staging/1",
+      });
+    if (query.includes("completeUpload"))
+      return reply("completeUpload", "tenant/raw/default/partition.txt");
+    if (query.includes("partitionReports")) {
+      const report = {
+        pipeline: "analysis",
+        step: "detector",
+        model: "model",
+        version: "1.0.0",
+        revision,
+        generation: revision,
+        request_id: uploaded?.request_id,
+        run_id: "a".repeat(64),
+        data_digest: "b".repeat(64),
+        aggregate: { n: 1 },
+        nodes: [
+          {
+            key: "1".repeat(32),
+            label: "Scope",
+            parent: null,
+            depth: 0,
+            size: 1,
+            decision: "keep",
+            estimate: { values: { n: 1 } },
+          },
+        ],
+      };
+      return reply(
+        "partitionReports",
+        uploaded ? [JSON.stringify(report)] : [],
+      );
+    }
+    return reply("extensionUi", []);
+  });
+  await page.goto("/builder");
+  await page
+    .getByRole("link", { name: "Linked analytics", exact: true })
+    .last()
+    .click();
+  await page
+    .getByRole("button", { name: "New dashboard", exact: true })
+    .click();
+  const editor = page.getByRole("dialog", { name: "Dashboard editor" });
+  await editor.getByLabel("Dashboard title").fill("Typed projections");
+  await editor.getByLabel("Identifiers, comma separated").fill("event");
+  await editor.getByLabel("Source field").fill("region");
+  await editor.getByLabel("Display name").fill("Region");
+  await editor.getByRole("button", { name: "Apply configuration" }).click();
+  await expect(page.getByText("Ouest", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "View mode" }).click();
+  await page.getByRole("button", { name: "Run inference" }).click();
+  const dialog = page.getByRole("dialog", { name: "Run inference" });
+  await dialog.getByRole("combobox", { name: "Deployed pipeline" }).click();
+  await page.getByRole("option", { name: "Live detector" }).click();
+  await dialog.getByRole("combobox", { name: "Inference block" }).click();
+  await page.getByRole("option", { name: /^detector/ }).click();
+  expect(requests).toBe(0);
+  await dialog
+    .getByRole("button", { name: "Submit inference request" })
+    .click();
+  await expect
+    .poll(() => uploaded)
+    .toMatchObject({
+      pipeline: "analysis",
+      step: "detector",
+      revision,
+      inputs: [
+        { kind: "analytical", snapshot, indices: [0], fields: ["dimension"] },
+      ],
+    });
+  await dialog.getByText("Run or refine now", { exact: true }).click();
+  const refinement = dialog
+    .locator("details")
+    .filter({ hasText: "Run or refine now" });
+  await refinement
+    .getByRole("combobox", { name: "Decision for this run" })
+    .click();
+  await page.getByRole("option", { name: "Keep", exact: true }).click();
+  await refinement
+    .getByRole("button", { name: "Submit inference request" })
+    .click();
+  await expect
+    .poll(() => uploaded)
+    .toMatchObject({
+      inputs: [
+        { kind: "replay", run_id: "a".repeat(64), data_digest: "b".repeat(64) },
+      ],
+      overrides: { ["1".repeat(32)]: "keep" },
+    });
+  expect(requests).toBe(1);
+});

@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { ChartBarIcon } from "@heroicons/vue/24/outline";
 const route = useRoute();
 const workspaces = [
   { path: "/pengolo/library", label: "library" },
   { path: "/ontology", label: "registry" },
   { path: "/pipeline", label: "pipeline" },
+  { path: "/analytics", label: "analytics" },
   { path: "/builder", label: "builder" },
   { path: "/marketplace", label: "marketplace" },
 ] as const;
@@ -61,7 +63,13 @@ onUnmounted(() => {
           :class="{ 'cds--side-nav__link--current': isActive(workspace.path) }"
           :title="$t(`navbar.workspace_links.${workspace.label}`)"
         >
+          <ChartBarIcon
+            v-if="workspace.label === 'analytics'"
+            class="size-4 text-shell-text"
+            aria-hidden="true"
+          />
           <span
+            v-else
             class="ui-studio-icon"
             :data-workspace="workspace.label"
             aria-hidden="true"

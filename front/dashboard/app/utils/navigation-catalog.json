@@ -200,6 +200,23 @@
     ]
   },
   {
+    "id": "analytics",
+    "href": "/analytics",
+    "labels": { "fr": "Analyses liées", "en": "Linked analytics" },
+    "descriptions": {
+      "fr": "Croiser et comparer des données dans des tableaux de bord",
+      "en": "Explore pivots, compare selections and link dashboards"
+    },
+    "aliases": [
+      "analytics",
+      "tcd",
+      "pivot",
+      "slicer",
+      "analyses",
+      "tableaux croisés"
+    ]
+  },
+  {
     "id": "builder",
     "href": "/builder",
     "labels": {
