@@ -24,7 +24,12 @@ from galadril_ontology import (
     read_partition_scope,
     source_object_id,
 )
-from galadril_pipeline.config import PipelineStep, StepType, TriggerType
+from galadril_pipeline.config import (
+    PipelineStep,
+    StepParams,
+    StepType,
+    TriggerType,
+)
 from galadril_pipeline.events import PipelineCommand
 from jsonschema.exceptions import ValidationError
 from opentelemetry import trace
@@ -200,6 +205,10 @@ def _isolated(config: VisionConfig, step: PipelineStep) -> None:
         or sink.model
     ):
         raise ValueError("Invalid scenario route")
+    # PipelineConfig expands omitted scheduling fields when loading a publication.
+    defaults = _OBJECT.validate_python(
+        StepParams().model_dump(mode="json"), strict=True
+    )
     for item in config.pipeline:
         if (
             not item.ontology_required
@@ -208,6 +217,10 @@ def _isolated(config: VisionConfig, step: PipelineStep) -> None:
             or item.branches
             or item.routing
             or item.origin
+            or any(
+                item.params.get(key, value) != value
+                for key, value in defaults.items()
+            )
         ):
             raise ValueError("Operational scenario route")
     fields = {
@@ -219,8 +232,9 @@ def _isolated(config: VisionConfig, step: PipelineStep) -> None:
     if (
         not transfer
         or any(sink.params.get(k) != transfer for k in fields)
-        or sink.params.keys() - fields - {"ontology_id"}
+        or sink.params.keys() - defaults.keys() - fields - {"ontology_id"}
         or producer.params.keys()
+        - defaults.keys()
         - {
             "partition",
             "scenario",

@@ -1433,7 +1433,9 @@ def test_published_discovery(
     _check_partition_sink(config, output, monkeypatch)
 
 
-@pytest.mark.parametrize("terminal", ["absent", "fanout", "event"])
+@pytest.mark.parametrize(
+    "terminal", ["absent", "fanout", "event", "scheduled", "redirect"]
+)
 def test_scenario_only_emits_isolated_signed_results(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str
 ) -> None:
@@ -1532,6 +1534,19 @@ def test_scenario_only_emits_isolated_signed_results(
         config.pipeline.append(
             PipelineStepConfig(step="other", type="sink", input_from=["embed"])
         )
+    # Registry publications pass through PipelineConfig before entering the worker.
+    config = VisionConfig.with_pipeline(
+        config.model_dump(),
+        config.model_dump(
+            include={"name", "pipeline", "sources"},
+            exclude_none=True,
+            mode="json",
+        ),
+    )
+    if terminal == "scheduled":
+        config.pipeline[0].params.update(trigger="cron", cron="* * * * *")
+    if terminal == "redirect":
+        config.pipeline[-1].params["url"] = "https://example.invalid"
     worker = PublishedWorker(_PROFILE, config, _PartitionGateway())
     try:
         worker.load(model)
