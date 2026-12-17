@@ -27,6 +27,39 @@ pub(super) struct Admission<'a> {
 }
 
 impl GolService {
+    /// Resolve authorized metadata only for the active artifact named by a
+    /// signed observation, including declarations from companion modules.
+    pub(in crate::application::usecases::gol) async fn analytical_symbol(
+        &self,
+        (tenant, user): (&str, &str),
+        facts: &QueryContext,
+        key: &str,
+        generation: &str,
+        revision: &str,
+    ) -> Result<super::super::GolSymbol> {
+        let (module, _) = key.split_once("::").context("Unknown symbol")?;
+        let ontology = self
+            .backend()?
+            .authority
+            .module_owners
+            .get(&module.parse()?)
+            .map_or_else(|| module.to_owned(), ToString::to_string);
+        let admission = self
+            .instance_admission(tenant, user, facts, &ontology)
+            .await?;
+        ensure!(
+            admission.archive.generation().to_string() == generation &&
+                admission
+                    .archive
+                    .provenance()
+                    .is_some_and(|p| p.source_revision.as_ref() == revision),
+            "Inactive analytical revision"
+        );
+        let target = super::super::resolve(&admission.archive, key)?;
+        let access = admission.backend.metadata_access(tenant, target)?;
+        super::super::symbol(admission.project(access, false).await?)
+    }
+
     async fn instance_admission<'a>(
         &'a self,
         tenant: &str,

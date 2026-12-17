@@ -1813,7 +1813,23 @@ mod tests {
                         .to_owned(),
                     installation: None,
                     frontend: FrontendDescriptor::parse(
-                        r#"{"version":1,"permission":"manage","entries":[{"id":"settings","kind":"settings","title":"Settings"}],"actions":["rotate_token"]}"#,
+                        r#"{
+                            "version":1,"permission":"manage",
+                            "entries":[{"id":"settings","kind":"settings","title":"Settings"}],
+                            "actions":["rotate_token"],
+                            "analytics":{"visualizations":["chart"],"dashboards":[{
+                                "id":"analysis",
+                                "definition":{
+                                    "version":1,"title":"Readings",
+                                    "sources":[{"id":"obs","label":"Events","grain":"observation",
+                                        "input":{"kind":"events","fields":["region","reading"]}}],
+                                    "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+                                              {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+                                    "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+                                    "widgets":[{"id":"by_region","title":"By region","kind":"chart","rows":["region"],"columns":[],"measures":["avg"]}]
+                                }
+                            }]}
+                        }"#,
                     )?,
                 }))
             }
@@ -1844,12 +1860,15 @@ mod tests {
                 tenant, "user_a", &context, requested, revision,
             )
         };
+        let permitted = service
+            .frontend_releases("tenant_a", "user_a", &context)
+            .await?;
+        assert_eq!(permitted.len(), 1);
         assert_eq!(
-            service
-                .frontend_releases("tenant_a", "user_a", &context)
-                .await?
-                .len(),
-            1
+            serde_json::to_value(&permitted)?
+                .pointer("/0/frontend/analytics/dashboards/0/definition/title")
+                .and_then(serde_json::Value::as_str),
+            Some("Readings"),
         );
         assert!(
             service

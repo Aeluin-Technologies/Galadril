@@ -75,6 +75,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
     let auth = TestAuthorization::new(AuthorizationDecision::Allow);
     let service = GolService {
         partition_readers: std::sync::OnceLock::new(),
+        analytics_causal: std::sync::OnceLock::new(),
         registry: galadril_registry::grpc::registry_client(
             "http://127.0.0.1:9",
         )?,

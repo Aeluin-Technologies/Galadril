@@ -1,6 +1,7 @@
 //! Admit GOL disclosures through the compiled contract and live authorities.
 
 mod admission;
+pub(crate) mod analytics;
 mod effect_scope;
 mod host;
 pub(crate) mod instances;
@@ -154,6 +155,7 @@ pub struct GolService {
     admissions: admission::AdmissionRegistry,
     workers: host::Workers,
     partition_readers: OnceLock<(Weak<SearchService>, Weak<InstanceService>)>,
+    analytics_causal: OnceLock<Weak<super::causal::CausalService>>,
     native_settlements: Option<Arc<dyn NativeSettlements>>,
 }
 
@@ -271,6 +273,7 @@ impl GolService {
             )?,
             workers: host::Workers::new()?,
             partition_readers: OnceLock::new(),
+            analytics_causal: OnceLock::new(),
             native_settlements: None,
         })
     }
@@ -296,6 +299,16 @@ impl GolService {
             .get()
             .and_then(|(search, _)| search.upgrade())
             .context("Search unavailable")
+    }
+
+    /// Keep a weak reference because causal release itself depends on GOL.
+    pub(crate) fn bind_analytics_causal(
+        &self,
+        causal: &Arc<super::causal::CausalService>,
+    ) -> Result<()> {
+        self.analytics_causal
+            .set(Arc::downgrade(causal))
+            .map_err(|_| anyhow::anyhow!("Duplicate causal reader"))
     }
 
     fn scope_instances(&self) -> Result<Arc<InstanceService>> {

@@ -504,3 +504,52 @@ async fn projection_batches_live_reads_and_rejects_mixed_revisions()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn analytics_rechecks_each_endpoint_and_never_grants_model_transfer()
+-> Result<()> {
+    let installation = install();
+    let target = item(&installation);
+    let mut relation = item(&installation);
+    relation.definition.symbol = "Link".into();
+    relation.definition.kind = "relation".into();
+    relation
+        .body
+        .roles
+        .insert("participants".into(), vec![target.instance_id.clone()]);
+    let rows = vec![relation.clone(), target.clone()];
+    let context = QueryContext::default();
+    let principal = actor(&context);
+    let id = relation.instance_id.as_str();
+    let (api, store) = service(rows.clone(), 3, Some(id.into()));
+    let record = api
+        .analytical_instance(&principal, &installation, id)
+        .await?;
+    ensure!(record == relation);
+    assert!(
+        api.model_context(&principal, &installation, id)
+            .await
+            .is_err()
+    );
+    let mut foreign = actor(&context);
+    foreign.tenant = "other";
+    assert!(
+        api.analytical_instance(&foreign, &installation, id)
+            .await
+            .is_err()
+    );
+    ensure!(store.revoked_read.set(target.instance_id).is_ok());
+    assert!(
+        api.analytical_instance(&principal, &installation, id)
+            .await
+            .is_err()
+    );
+    let (api, store) = service(rows, 3, None);
+    ensure!(store.change_on_reload.set(id.into()).is_ok());
+    assert!(
+        api.analytical_instance(&principal, &installation, id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}

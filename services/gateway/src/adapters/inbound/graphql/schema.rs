@@ -28,6 +28,7 @@ use crate::application::ports::iam_store::{
     IamRole, IamUser, RoleAssignment, UserMutationDenied,
 };
 use crate::application::ports::pipeline_store::PipelineDefinition;
+use crate::application::usecases::gol::analytics::Analysis;
 use crate::application::usecases::iam_admin::{
     DataDomainGrant, DataDomainGrantRequest,
 };
@@ -1788,6 +1789,62 @@ pub struct Query;
 
 #[graphql_object(context = AppContext)]
 impl Query {
+    /// Reauthorize every projection and omit unchanged row payloads.
+    async fn analytical_snapshot(
+        #[graphql(context)] ctx: &AppContext,
+        definition: String,
+        known: Option<String>,
+    ) -> FieldResult<String> {
+        analysis(ctx, Analysis::Snapshot { definition, known }).await
+    }
+
+    /// Convert selected ordinals into pinned, non-executing pipeline inputs.
+    async fn analytical_scope(
+        #[graphql(context)] ctx: &AppContext,
+        definition: String,
+        snapshot: String,
+        selection: String,
+    ) -> FieldResult<String> {
+        analysis(
+            ctx,
+            Analysis::Scope {
+                definition,
+                snapshot,
+                selection,
+            },
+        )
+        .await
+    }
+
+    /// Resolve a live or historical authorized dashboard.
+    async fn analytical_dashboard(
+        #[graphql(context)] ctx: &AppContext,
+        id: String,
+        revision: Option<String>,
+        known: Option<String>,
+    ) -> FieldResult<String> {
+        analysis(
+            ctx,
+            Analysis::Get {
+                id,
+                revision,
+                known,
+            },
+        )
+        .await
+    }
+
+    /// Page accessible dashboards without exposing denied titles or
+    /// identities.
+    async fn analytical_dashboards(
+        #[graphql(context)] ctx: &AppContext,
+        after: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<String> {
+        let limit = u32::try_from(bounded_limit(limit, 10, 20)?)?;
+        analysis(ctx, Analysis::List { after, limit }).await
+    }
+
     /// Resolves a bounded plugin projection under current authority.
     async fn plugin_context(
         #[graphql(context)] ctx: &AppContext,
@@ -2867,6 +2924,33 @@ fn pipeline_error(error: anyhow::Error) -> FieldError {
     )
 }
 
+fn analysis_error(error: &anyhow::Error) -> FieldError {
+    if error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|s| s.code() == tonic::Code::Aborted)
+    {
+        return FieldError::new(
+            "Dashboard revision changed",
+            juniper::graphql_value!({"code":"CONFLICT"}),
+        );
+    }
+    FieldError::new(
+        "Analytical operation unavailable",
+        juniper::graphql_value!({"code":"FORBIDDEN"}),
+    )
+}
+
+async fn analysis(ctx: &AppContext, action: Analysis) -> FieldResult<String> {
+    ctx.verify_authentication()?;
+    let output = ctx
+        .gol
+        .analyze(&ctx.tenant_id, &ctx.user_id, &ctx.authz_context, action)
+        .await
+        .map_err(|error| analysis_error(&error))?;
+    ctx.verify_authentication()?;
+    Ok(output)
+}
+
 /// Applies the public control-plane pagination boundary consistently.
 fn bounded_limit(
     limit: Option<i32>,
@@ -3527,6 +3611,26 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
+    /// Create or conditionally replace an owner-scoped dashboard.
+    async fn save_analytical_dashboard(
+        #[graphql(context)] ctx: &AppContext,
+        id: String,
+        definition: String,
+        shared: bool,
+        expected: Option<String>,
+    ) -> FieldResult<String> {
+        analysis(
+            ctx,
+            Analysis::Save {
+                id,
+                definition,
+                shared,
+                expected,
+            },
+        )
+        .await
+    }
+
     /// Atomically migrate linked, individually authorized GOL instances.
     async fn migrate_plugin_instances(
         #[graphql(context)] ctx: &AppContext,
@@ -4706,6 +4810,19 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_a_revision_race_exposes_a_retryable_analytics_conflict() {
+        let conflict = tonic::Status::aborted("private storage details");
+        assert_eq!(
+            analysis_error(&conflict.into()).message(),
+            "Dashboard revision changed"
+        );
+        assert_eq!(
+            analysis_error(&anyhow::anyhow!("unknown resource")).message(),
+            "Analytical operation unavailable"
+        );
+    }
+
     struct PipelineErrorContract;
 
     #[graphql_object]
@@ -5309,6 +5426,11 @@ mod tests {
             "type PipelineOntologyBinding",
             "type RoleAssignment",
             "auditEvents(",
+            "analyticalSnapshot(",
+            "analyticalScope(",
+            "analyticalDashboard(",
+            "analyticalDashboards(",
+            "saveAnalyticalDashboard(",
             "golOntologies(",
             "golOntologyWorkspace(",
             "golOntologySymbols(",
