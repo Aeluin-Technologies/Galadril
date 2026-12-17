@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from random import Random
-from statistics import median
+from statistics import mean, median
 from time import perf_counter
 
 import pytest
@@ -42,9 +42,13 @@ def _plan(**options: object) -> Investigation:
 
 
 def _window(
-    count: int, *, interaction: bool = False, lagged: bool = False
+    count: int,
+    *,
+    interaction: bool = False,
+    lagged: bool = False,
+    seed: int = 23,
 ) -> ObservationWindow:
-    rng = Random(23)
+    rng = Random(seed)
     start = datetime(2026, 1, 1, tzinfo=UTC)
     step = timedelta(seconds=1)
     observations: list[Observation] = []
@@ -308,6 +312,45 @@ def test_bound_claims_and_avoid_silent_estimation_under_insufficient_assumptions
                 {"name": "y", "feature": "sensor.y"},
             ],
         )
+
+
+def test_calibration_under_measured_and_hidden_confounding() -> None:
+    """Compare two resolutions on paired populations with a known unit effect."""
+    plan = _plan(
+        scales=[1, 2],
+        graphs=[
+            _graph("adjusted", "zx zy xm xy my"),
+            {**_graph("hidden", "ux uy xy"), "latent": ["u"]},
+        ],
+    )
+    errors: dict[int, list[float]] = {scale: [] for scale in plan.scales}
+    inside = dict.fromkeys(plan.scales, 0)
+    for seed in range(128):
+        report = investigate(plan, _window(500, seed=seed))
+        for scale in plan.scales:
+            records = [row for row in report.records if row.scale == scale]
+            (hidden,) = (
+                row
+                for row in records
+                if row.graph == "hidden" and row.kind != "hypothesis"
+            )
+            assert hidden.status == "abstained" and hidden.value is None
+            (total,) = (row for row in records if row.kind == "total")
+            assert total.status == "estimated" and total.value is not None
+            assert total.lower is not None and total.upper is not None
+            inside[scale] += int(total.lower <= 6 <= total.upper)
+            errors[scale].append(total.value - 6)
+
+    for scale, residuals in errors.items():
+        absolute = [abs(error) for error in residuals]
+        print(
+            f"Calibration scale={scale} samples={len(residuals)} "
+            f"bias={mean(residuals):.5f} mae={mean(absolute):.5f} "
+            f"max={max(absolute):.5f} covered={inside[scale]}"
+        )
+        # The omitted common cause would bias this contrast by 0.5.
+        assert mean(absolute) < 0.1
+        assert abs(mean(residuals)) < 0.025
 
 
 def test_warm_study_measurements() -> None:
