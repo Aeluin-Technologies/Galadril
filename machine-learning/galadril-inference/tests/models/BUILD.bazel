@@ -335,3 +335,13 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_process",
+    srcs = ["test_process.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//pytest",
+    ],
+)
