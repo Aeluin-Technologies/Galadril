@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Definition, Measure, Relation } from "~/utils/analytics/index";
+import { simulationProjection } from "~/utils/analytics/definition";
 import { identifier } from "~/utils/boards/authoring";
 const draft = defineModel<Definition>({ required: true });
 const { t } = useI18n();
@@ -26,7 +27,12 @@ const roles: NonNullable<Measure["role"]>[] = [
   "upper",
   "discovery",
   "causal",
+  "simulated",
 ];
+const simulated = (id: string) =>
+  simulationProjection(
+    draft.value.sources.find((source) => source.id === id)?.input.fields ?? [],
+  );
 const cards: Relation["cardinality"][] = [
   "manyToOne",
   "oneToOne",
@@ -48,6 +54,8 @@ const assign = (item: Measure, id: string | undefined) => {
   if (field) {
     item.field = field.id;
     item.source = field.source;
+    if (simulated(field.source)) item.role = "simulated";
+    else if (item.role === "simulated") delete item.role;
     delete item.unit;
   }
 };
@@ -104,12 +112,20 @@ const changeLevels = (item: Measure, keys: string[] | undefined) => {
       <UiSelect
         v-model="item.role"
         :options="
-          roles.map((value) => ({
-            value,
-            label: t('analytics.visual.' + value),
-          }))
+          roles
+            .filter((role) => (role === 'simulated') === simulated(item.source))
+            .map((value) => ({
+              value,
+              label: t('analytics.visual.' + value),
+            }))
         "
-        :placeholder="t('analytics.visual.observed')"
+        :placeholder="
+          t(
+            simulated(item.source)
+              ? 'analytics.visual.simulated'
+              : 'analytics.visual.observed',
+          )
+        "
         :label="t('analytics.role')"
       />
       <AnalyticsAxisPicker

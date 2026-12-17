@@ -1,3 +1,4 @@
+import { parseScenario } from "./scenario.ts";
 import { resultTables } from "./result-tables.ts";
 import { parseDiscovery } from "./discovery.ts";
 import type { Json } from "./pipeline.ts";
@@ -64,11 +65,12 @@ export const parseReport = (raw: unknown, pipeline: string, step: string) => {
     items.length > 512
   )
     throw new Error("INVALID_REPORT");
-  const { nodes } = partitionTree(items);
+  const { nodes, depths } = partitionTree(items);
   const aggregate = partitionOutput(value.aggregate);
   const methods = record(value.methods);
   return {
     nodes,
+    scenario: parseScenario(value.scenario, depths),
     discovery: parseDiscovery(value.discovery, nodes),
     tables: resultTables(value.tables),
     observed:

@@ -51,7 +51,14 @@ export interface Measure {
     "count" | "distinct" | "sum" | "mean" | "ratio" | "min" | "max" | "median";
   denominator?: string;
   unit?: string;
-  role?: "observed" | "forecast" | "lower" | "upper" | "discovery" | "causal";
+  role?:
+    | "observed"
+    | "forecast"
+    | "lower"
+    | "upper"
+    | "discovery"
+    | "causal"
+    | "simulated";
   nonAdditive?: string[];
 }
 /** Coarse-to-fine levels within a source. */
