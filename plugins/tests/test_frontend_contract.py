@@ -952,6 +952,44 @@ def test_projection_rejects_mixed_result_grains(kind: str, column: str) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "kind,column,accepted",
+    [
+        ("causal", "amount=@study.samples", True),
+        ("causal", "amount=observation_count", False),
+        ("causal", "amount=@study.intervention_secret", False),
+        ("events", "amount=@study.samples", False),
+    ],
+)
+def test_study_plugin_projection_is_inert_and_single_grained(
+    kind: str, column: str, accepted: bool
+) -> None:
+    release = _analytics(
+        sources=[
+            {
+                "id": "sample",
+                "label": "Evidence",
+                "grain": "study_record",
+                "input": {
+                    "kind": kind,
+                    "fields": ["category=@study.status", column],
+                },
+            }
+        ]
+    )
+    if not accepted:
+        with pytest.raises(ValueError):
+            FrontendDescriptor.model_validate(release)
+        return
+    manifest = PluginManifest.model_validate(_manifest({_CAPABILITY: release}))
+    assert (
+        package_frontend(manifest, _CAPABILITY).model_dump(
+            mode="json", exclude_none=True
+        )
+        == release
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
 
