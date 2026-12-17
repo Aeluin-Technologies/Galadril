@@ -814,3 +814,62 @@ export function primaryPipelineAction(
   if (lifecycle === "deployed") return "deployed";
   return "publish";
 }
+
+/** Bind the outcome to a declared feature. The scientific implementation validates assumptions and budgets. */
+export const parseInvestigation = (raw: string) => {
+  const plan: unknown = JSON.parse(raw);
+  if (
+    !record(plan) ||
+    !json(plan) ||
+    plan.version !== 1 ||
+    !Array.isArray(plan.variables) ||
+    !Array.isArray(plan.graphs) ||
+    typeof plan.treatment !== "string" ||
+    typeof plan.outcome !== "string" ||
+    plan.treatment === plan.outcome ||
+    typeof plan.control !== "number" ||
+    typeof plan.intervention !== "number" ||
+    plan.control === plan.intervention ||
+    plan.variables.length > 12 ||
+    plan.graphs.length > 4 ||
+    (plan.previous_run != null &&
+      (typeof plan.previous_run !== "string" ||
+        !/^[a-f0-9]{64}$/.test(plan.previous_run)))
+  )
+    throw new Error("INVALID_INVESTIGATION");
+  const names = new Map<string, string>();
+  for (const variable of plan.variables) {
+    if (
+      !record(variable) ||
+      typeof variable.name !== "string" ||
+      !variable.name.trim() ||
+      typeof variable.feature !== "string" ||
+      !variable.feature.trim() ||
+      names.has(variable.name)
+    )
+      throw new Error("INVALID_VARIABLE");
+    names.set(variable.name, variable.feature);
+  }
+  const outcome = names.get(plan.outcome);
+  if (!outcome || !names.has(plan.treatment))
+    throw new Error("INVALID_CONTRAST");
+  for (const graph of plan.graphs) {
+    if (!record(graph) || !Array.isArray(graph.edges))
+      throw new Error("INVALID_MODEL");
+    const nodes = new Set(names.keys());
+    if (Array.isArray(graph.latent))
+      for (const name of graph.latent)
+        if (typeof name === "string") nodes.add(name);
+    for (const edge of graph.edges) {
+      if (
+        !record(edge) ||
+        typeof edge.source !== "string" ||
+        typeof edge.target !== "string" ||
+        !nodes.has(edge.source) ||
+        !nodes.has(edge.target)
+      )
+        throw new Error("INVALID_EDGE");
+    }
+  }
+  return { investigation: plan, amarth_target_outcome: outcome };
+};

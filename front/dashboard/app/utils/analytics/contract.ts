@@ -21,7 +21,7 @@ export type StoredSource = {
       end_ms: number;
     }
   | { kind: "pipeline"; pipeline: string; step: string; run: string }
-  | { kind: "causal"; ids: string[] }
+  | { kind: "causal"; ids: string[]; run?: string }
 );
 
 /** A source defines a single observation grain. */

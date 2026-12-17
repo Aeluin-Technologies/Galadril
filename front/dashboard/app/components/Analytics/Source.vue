@@ -184,7 +184,16 @@ const lookup = async () => {
             required
           />
         </template>
-        <template v-else-if="input.kind !== 'causal'">
+        <UiInput
+          v-else-if="input.kind === 'causal'"
+          :model-value="input.run ?? ''"
+          :label="t('study.pin')"
+          :help="t('study.pinHelp')"
+          @update:model-value="
+            $event ? (input.run = $event.trim()) : delete input.run
+          "
+        />
+        <template v-else>
           <UiInput
             v-model="input.start_ms"
             type="number"

@@ -96,6 +96,17 @@ onBeforeUnmount(() => {
       "
       :options="entries.map((item) => ({ value: item.id, label: item.name }))"
     />
+    <PipelineInvestigation
+      v-if="kind === 'causal'"
+      :params="config.params ?? {}"
+      @update="
+        config = {
+          ...config,
+          ...($event.investigation ? { ontology_required: true } : {}),
+          params: $event,
+        }
+      "
+    />
     <PipelinePluginParameters
       v-if="current"
       :key="current.id"
