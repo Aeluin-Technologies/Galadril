@@ -28,7 +28,10 @@ from galadril_vision.causal.runner import (
     build_slice_spec_from_step_params,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.fence import ExecutionFence
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 from galadril_vision.connectors.postgres.graph import (
     CausalLinkWrite,
     GraphStore,
@@ -924,6 +927,34 @@ async def test_causal_runner_records_native_outcome(
         )
         assert value["causal_links"] == "1"
         assert value["persisted_edges"] == "1"
+
+
+@pytest.mark.anyio
+async def test_causal_admission_rejects_unpinned_or_foreign_occurrences() -> (
+    None
+):
+    """A worker cannot substitute its local clock for the authorized occurrence."""
+    client = _Client()
+    runner = _causal_runner(client)
+    with pytest.raises(ExecutionFenceLost):
+        await runner.run(
+            execution_fence=Mock(spec=ExecutionFence, tenant_id="tenant-a")
+        )
+    with pytest.raises(ExecutionFenceLost):
+        await runner.run(
+            at=datetime(2026, 1, 1, tzinfo=UTC),
+            execution_fence=Mock(spec=ExecutionFence, tenant_id="tenant-b"),
+        )
+    with pytest.raises(CausalJobError, match="UTC offset"):
+        await runner.run(at=datetime(2026, 1, 1))
+    with (
+        patch(
+            "galadril_vision.causal.runner.active_gol_lease", return_value=None
+        ),
+        pytest.raises(GolDenied, match="admitted generation"),
+    ):
+        await runner.run()
+    assert client.connection.statements == 0
 
 
 @pytest.mark.anyio
