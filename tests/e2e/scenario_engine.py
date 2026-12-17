@@ -1,0 +1,115 @@
+"""Exercise isolated scenarios on a real deployed partition pipeline."""
+
+import json
+
+import psycopg
+from assertions import (
+    eventually,
+    require_json_object,
+    require_mapping,
+    require_sequence,
+)
+from clients import PIPELINE_ID, POSTGRES_DSN, TENANT_ID, PipelineExecutionError
+from gateway_scenario import GatewayScenario, require_nonempty_string_field
+from partition_scenario import committed, definition
+from pipeline_ingestion import upload_fixture_text
+from pipeline_publication import start_streaming_pipeline
+
+_QUERY = 'query($id:String!){partitionReports(pipelineId:$id,stepId:"infer")}'
+
+
+async def reports(
+    host: GatewayScenario, token: str
+) -> dict[str, dict[str, object]]:
+    """Read only reports released for this session through the public Gateway."""
+    response = await host.gateway.execute(token, _QUERY, {"id": PIPELINE_ID})
+    result: dict[str, dict[str, object]] = {}
+    for encoded in require_sequence(response["partitionReports"], "reports"):
+        assert isinstance(encoded, str)
+        assert not any(
+            key in encoded
+            for key in ("gol_receipt", "storage_path", "raw_payload")
+        )
+        report = require_json_object(encoded, "partition")
+        run = require_nonempty_string_field(report, "run_id")
+        assert run not in result
+        result[run] = report
+    return result
+
+
+async def assert_isolated(count: int) -> None:
+    """Require the exact signed event count and no operational or causal state."""
+    await eventually(
+        lambda: committed(count),
+        timeout_seconds=360,
+        abort_on=(PipelineExecutionError,),
+        description="isolated simulation and signed ESKG event",
+    )
+    async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
+        cursor = await db.execute(
+            """SELECT
+                (SELECT COUNT(*) FROM entity_states WHERE tenant_id = %s),
+                (SELECT COUNT(*) FROM entity_embeddings WHERE tenant_id = %s),
+                (SELECT COUNT(*) FROM causal_runs WHERE tenant_id = %s),
+                (SELECT COUNT(*) FROM eskg_events WHERE tenant_id = %s)""",
+            (TENANT_ID,) * 4,
+        )
+        assert await cursor.fetchone() == (0, 0, 0, count)
+
+
+async def deploy(
+    host: GatewayScenario,
+    ontology: str,
+    plan: dict[str, object],
+    experiment: dict[str, object],
+    rows: list[dict[str, object]],
+) -> tuple[str, dict[str, object]]:
+    """Publish the experiment, admit original observations and wait for the signed result."""
+    graph = definition(
+        "galadril_inference.models.statistics.RobustLocation", plan
+    )
+    infer, sink = require_sequence(graph["pipeline"], "scenario pipeline")
+    params = require_mapping(
+        require_mapping(infer, "infer")["params"], "settings"
+    )
+    params["scenario"] = experiment
+    require_mapping(sink, "sink")["ontology_required"] = True
+    await start_streaming_pipeline(host, definition=graph, ontology=ontology)
+    key = await upload_fixture_text(
+        host, json.dumps(rows).encode(), "e2e-record.txt"
+    )
+    await assert_isolated(1)
+
+    async def read() -> dict[str, object] | None:
+        current = await reports(host, host.uploader_token)
+        if not current:
+            return None
+        (report,) = current.values()
+        return report
+
+    result = await eventually(
+        read, timeout_seconds=120, description="authorized simulation"
+    )
+    assert result["generation"] and result["revision"] and result["data_digest"]
+    assert result["pipeline"] == PIPELINE_ID
+    assert not await reports(host, host.outsider_token)
+    return key, result
+
+
+def table(report: dict[str, object], name: str) -> list[dict[str, object]]:
+    """Return one signed simulation table, independently of observed estimates."""
+    scenario = require_mapping(report["scenario"], "scenario")
+    assert scenario["version"] == 1
+    assert len(require_nonempty_string_field(scenario, "reference")) == 64
+    tables = require_mapping(scenario["tables"], "tables")
+    return [
+        require_mapping(row, name)
+        for row in require_sequence(tables["scenario_" + name], name)
+    ]
+
+
+def scalar(row: dict[str, object], field: str) -> float:
+    """Require a numeric cell in signed outcomes, excluding booleans and strings."""
+    value = row[field]
+    assert isinstance(value, (int, float)) and not isinstance(value, bool)
+    return value
