@@ -1,0 +1,579 @@
+"""Recover known structural contrasts with the production scientific engines."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from random import Random
+from statistics import median
+from time import perf_counter
+
+import pytest
+from amarth.observations import Observation, ObservationWindow
+from amarth.study import Investigation, Report, investigate
+from pydantic import ValidationError
+
+_ASSUMPTIONS = ["causal_sufficiency", "linear_additive", "independent_errors"]
+
+
+def _graph(name: str, edges: str) -> dict[str, object]:
+    return {
+        "name": name,
+        "edges": [
+            {"source": pair[0], "target": pair[1]} for pair in edges.split()
+        ],
+        "assumptions": _ASSUMPTIONS,
+    }
+
+
+def _plan(**options: object) -> Investigation:
+    return Investigation.model_validate(
+        {
+            "version": 1,
+            "variables": [
+                {"name": n, "feature": f"sensor.{n}"} for n in "zxmy"
+            ],
+            "treatment": "x",
+            "outcome": "y",
+            "control": -0.5,
+            "intervention": 0.5,
+            "graphs": [_graph("adjusted", "zx zy xm xy my")],
+            **options,
+        }
+    )
+
+
+def _window(
+    count: int, *, interaction: bool = False, lagged: bool = False
+) -> ObservationWindow:
+    rng = Random(23)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    step = timedelta(seconds=1)
+    observations: list[Observation] = []
+    previous = 0.0
+    for i in range(count):
+        z = rng.gauss(0, 1)
+        x = z + rng.gauss(0, 1)
+        m = 2 * x + rng.gauss(0, 1)
+        y = 3 * x + 1.5 * m + z + rng.gauss(0, 0.1)
+        if lagged:
+            y = 4 * previous + rng.gauss(0, 0.2)
+        if interaction:
+            y = (2 + 3 * z) * x + z + rng.gauss(0, 0.1)
+        previous = x
+        observations.append(
+            Observation(
+                observation_id=str(i),
+                graph_node_id="id",
+                observed_at=start + i * step,
+                observation_type="sensor",
+                scalar_values={"x": x, "y": y, "z": z, "m": m},
+            )
+        )
+    return ObservationWindow(
+        start=start,
+        end=start + step * count,
+        bucket=step,
+        observations=tuple(observations),
+    )
+
+
+def _value(report: Report, kind: str) -> float:
+    (row,) = [
+        r
+        for r in report.records
+        if r.kind == kind and r.graph == "adjusted" and r.scale == 1
+    ]
+    assert row.value is not None
+    return row.value
+
+
+def test_identify_propagate_and_replay() -> None:
+    window = _window(500)
+    plan = _plan(scales=[1, 2])
+    report = investigate(plan, window)
+    assert report == investigate(plan, window)
+    assert _value(report, "total") == pytest.approx(6, abs=0.25)
+    assert _value(report, "direct") == pytest.approx(3, abs=0.1)
+    assert _value(report, "indirect") == pytest.approx(3, abs=0.25)
+    assert _value(report, "sensitivity") > 0.2
+    assert _value(report, "intervention") == pytest.approx(3, abs=0.4)
+    latest = window.observations[-1].scalar_values
+    assert _value(report, "counterfactual") == pytest.approx(
+        latest["y"] + 6 * (0.5 - latest["x"]), abs=0.35
+    )
+    assert {
+        r.scale
+        for r in report.records
+        if r.kind == "total" and r.lower is not None and r.upper is not None
+    } == {1, 2}
+    contributions = sum(
+        r.value
+        for r in report.records
+        if r.kind == "attribution" and r.scale == 1 and r.value is not None
+    )
+    baseline = sum(o.scalar_values["y"] for o in window.observations) / 500
+    assert contributions == pytest.approx(latest["y"] - baseline)
+
+
+def test_competing_structures_and_unidentifiable_effect() -> None:
+    plan = _plan(
+        graphs=[
+            _graph("adjusted", "zx zy xm xy my"),
+            _graph("omitted", "xy"),
+            {**_graph("hidden", "ux uy xy"), "latent": ["u"]},
+            {**_graph("retired", "xy"), "status": "invalidated"},
+        ]
+    )
+    report = investigate(plan, _window(800))
+    assert any(
+        r.kind == "comparison" and r.status == "contradicted"
+        for r in report.records
+    )
+    assert any(
+        r.graph == "hidden" and r.status == "abstained" for r in report.records
+    )
+    assert any(
+        r.graph == "retired" and r.status == "invalidated"
+        for r in report.records
+    )
+    assert not any(
+        r.graph in ("hidden", "retired") and r.status == "estimated"
+        for r in report.records
+    )
+
+
+def test_no_identification_from_discovery_or_sparse_observations() -> None:
+    report = investigate(
+        _plan(graphs=[], discovery_lag=2), _window(360, lagged=True)
+    )
+    assert any(
+        r.kind == "discovery"
+        and r.source == "x"
+        and r.target == "y"
+        and r.lag == 1
+        for r in report.records
+    )
+    assert not any(
+        r.status in ("identified", "estimated") for r in report.records
+    )
+    assert any(
+        r.status == "abstained"
+        for r in investigate(_plan(), _window(5)).records
+    )
+
+
+def test_effect_modification_uses_cross_fitting() -> None:
+    report = investigate(
+        _plan(graphs=[_graph("adjusted", "zx zy xy")], modifier="z"),
+        _window(1800, interaction=True),
+    )
+    assert _value(report, "heterogeneity") == pytest.approx(3, abs=0.65)
+    assert not any(r.kind in ("direct", "indirect") for r in report.records)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"graphs": [_graph("cycle", "xy yx")]},
+        {"graphs": [_graph("undeclared", "ay")]},
+        {"scales": [1, 1]},
+        {"resamples": 999999},
+        {"seed": True},
+        {"modifier": "y"},
+        {"treatment": "y"},
+        {"control": 0.5},
+    ],
+)
+def test_reject_invalid_contract(invalid: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        _plan(**invalid)
+
+
+def test_only_admitted_prerun_objects_and_lagged_buckets_enter_the_structural_model() -> (
+    None
+):
+    base = _window(400, lagged=True)
+    split = tuple(
+        sample.model_copy(
+            update={
+                "graph_node_id": node,
+                "scalar_values": {signal: sample.scalar_values[signal]},
+            }
+        )
+        for sample in base.observations
+        for node, signal in (("upstream", "x"), ("downstream", "y"))
+    )
+    variables = [
+        {"name": "x", "feature": "sensor.x", "node": "upstream", "lag": 1},
+        {"name": "y", "feature": "sensor.y", "node": "downstream"},
+    ]
+    plan = _plan(
+        variables=variables, graphs=[_graph("adjusted", "xy")], block_size=8
+    )
+    report = investigate(plan, base.model_copy(update={"observations": split}))
+    assert _value(report, "total") == pytest.approx(4, abs=0.1)
+    assert any(
+        r.samples == 399 and r.lag == 1 and r.kind == "total"
+        for r in report.records
+    )
+    hidden = investigate(
+        plan, base.model_copy(update={"observations": split[1::2]})
+    )
+    assert any(
+        r.status == "abstained" and r.samples == 0 for r in hidden.records
+    )
+    assert all(r.kind != "total" for r in hidden.records)
+    gap = split[:10] + split[12:]
+    sparse = investigate(plan, base.model_copy(update={"observations": gap}))
+    assert any(
+        r.status == "abstained" and r.detail == "irregular_temporal_support"
+        for r in sparse.records
+    )
+
+
+def test_unit_shift_keeps_contrast_and_moves_intervention_prediction() -> None:
+    window = _window(160)
+    original = investigate(_plan(), window)
+    for shift in (-4.2, 0.01, 100):
+        changes = tuple(
+            o.model_copy(
+                update={
+                    "scalar_values": {
+                        **o.scalar_values,
+                        "y": o.scalar_values["y"] + shift,
+                    }
+                }
+            )
+            for o in window.observations
+        )
+        moved = investigate(
+            _plan(), window.model_copy(update={"observations": changes})
+        )
+        for kind in ("total", "direct", "indirect"):
+            assert _value(moved, kind) == pytest.approx(_value(original, kind))
+        for kind in ("intervention", "counterfactual"):
+            assert _value(moved, kind) == pytest.approx(
+                _value(original, kind) + shift
+            )
+        assert moved.evidence != original.evidence
+
+
+def test_separate_hidden_noise_from_a_shared_unobserved_cause() -> None:
+    plan = _plan(
+        graphs=[{**_graph("adjusted", "zx zy xm xy my uy"), "latent": ["u"]}]
+    )
+    assert _value(investigate(plan, _window(350)), "total") == pytest.approx(
+        6, abs=0.35
+    )
+
+
+def test_abstain_when_treatment_has_no_residual_variation() -> None:
+    window = _window(100)
+    changes = tuple(
+        o.model_copy(
+            update={
+                "scalar_values": {
+                    **o.scalar_values,
+                    "x": 2 * o.scalar_values["z"],
+                }
+            }
+        )
+        for o in window.observations
+    )
+    report = investigate(
+        _plan(graphs=[_graph("adjusted", "zx zy xy")]),
+        window.model_copy(update={"observations": changes}),
+    )
+    assert any(
+        r.status == "abstained" and r.detail == "no_treatment_overlap"
+        for r in report.records
+    )
+    assert not any(r.kind == "total" for r in report.records)
+
+
+def test_bound_claims_and_avoid_silent_estimation_under_insufficient_assumptions() -> (
+    None
+):
+    plan = _plan(graphs=[{**_graph("naked", "xy"), "assumptions": list[str]()}])
+    report = investigate(plan, _window(80))
+    assert any(r.detail == "missing_assumptions" for r in report.records)
+    with pytest.raises(ValidationError):
+        _plan(version=True)
+    with pytest.raises(ValidationError):
+        _plan(max_candidates=100)
+    with pytest.raises(ValidationError):
+        _plan(
+            graphs=[_graph("bad", "yx")],
+            variables=[
+                {"name": "x", "feature": "sensor.x", "lag": 2},
+                {"name": "y", "feature": "sensor.y"},
+            ],
+        )
+
+
+def test_warm_study_measurements() -> None:
+    """Report repeatable one-worker timings beside the structural recovery oracle."""
+    window = _window(500)
+    for scales in ([1], [1, 2]):
+        plan = _plan(scales=scales)
+        first = investigate(plan, window)
+        times: list[float] = []
+        for _ in range(7):
+            started = perf_counter()
+            other = investigate(plan, window)
+            times.append((perf_counter() - started) * 1000)
+            assert first == other
+        print(
+            f"study_benchmark samples=500 scales={len(scales)} refits={plan.resamples} repeats={len(times)} "
+            f"median_ms={median(times):.2f} min_ms={min(times):.2f} max_ms={max(times):.2f} "
+            f"bytes={len(first.model_dump_json().encode())} total={_value(first, 'total'):.4f}"
+        )
+
+
+def test_comparison_requires_identical_cohorts() -> None:
+    plan = _plan(
+        graphs=[_graph("adjusted", "zx zy xy"), _graph("alternate", "xy")]
+    )
+    window = _window(180)
+    samples = tuple(
+        o
+        if i % 2
+        else o.model_copy(
+            update={
+                "scalar_values": {
+                    k: v for k, v in o.scalar_values.items() if k != "z"
+                }
+            }
+        )
+        for i, o in enumerate(window.observations)
+    )
+    report = investigate(
+        plan, window.model_copy(update={"observations": samples})
+    )
+    assert any(
+        r.kind == "comparison"
+        and r.status == "abstained"
+        and r.detail == "different_cohorts"
+        for r in report.records
+    )
+    assert not any(r.status == "contradicted" for r in report.records)
+
+
+def test_lag_is_the_elapsed_time_along_the_edge() -> None:
+    plan = _plan(
+        graphs=[_graph("adjusted", "xm my")],
+        variables=[
+            {"name": name, "feature": f"sensor.{name}", "lag": lag}
+            for name, lag in (("x", 3), ("m", 2), ("y", 0))
+        ],
+    )
+    report = investigate(plan, _window(64))
+    assert {
+        r.lag
+        for r in report.records
+        if r.target == "m" and r.kind in ("hypothesis", "mechanism")
+    } == {1}
+    with pytest.raises(ValidationError):
+        _plan(
+            modifier="z",
+            graphs=[_graph("adjusted", "xy zy")],
+            variables=[
+                {"name": name, "feature": f"sensor.{name}", "lag": lag}
+                for name, lag in (("x", 3), ("z", 2), ("y", 0))
+            ],
+        )
+
+
+def test_scientific_extension_uses_only_declared_variables_and_assumptions() -> (
+    None
+):
+    from amarth.experiment import Method, Record, Scope
+
+    class IndependentMethod:
+        contract = Method(
+            name="independent",
+            version="2",
+            capabilities=("diagnostic",),
+            assumptions=("exchangeable",),
+            requirements=("paired",),
+            identification="none",
+            estimation="sample_mean",
+            evaluation=("sample_support",),
+            minimum_samples=16,
+        )
+
+        def evaluate(self, scope: Scope) -> tuple[Record, ...]:
+            assert set(scope.frame.columns) == {"x", "y"}
+            return (
+                scope.record(
+                    self.contract,
+                    "diagnostic",
+                    "evaluated",
+                    "response_mean",
+                    value=float(scope.frame["y"].mean()),
+                ),
+            )
+
+    plan = _plan(
+        graphs=[
+            _graph("ineligible", "xy"),
+            {**_graph("eligible", "xy"), "assumptions": ["exchangeable"]},
+        ]
+    )
+    result = investigate(plan, _window(64), methods=(IndependentMethod(),))
+    assert any(
+        r.graph == "ineligible" and r.status == "abstained"
+        for r in result.records
+    )
+    assert [r.graph for r in result.records if r.kind == "diagnostic"] == [
+        "eligible"
+    ]
+    assert result.methods[-1].version == "2"
+
+
+def test_scope_search_only_returns_admitted_candidates_with_support() -> None:
+    base = _window(160)
+    samples = tuple(
+        sample.model_copy(
+            update={
+                "graph_node_id": node,
+                "scalar_values": {
+                    "x": sample.scalar_values["x"],
+                    "y": sample.scalar_values[key],
+                },
+            }
+        )
+        for sample in base.observations
+        for node, key in (("unit-a", "y"), ("unit-b", "z"))
+    )
+    plan = _plan(graphs=[], max_objects=2, max_candidates=1)
+    report = investigate(
+        plan, base.model_copy(update={"observations": samples})
+    )
+    selected = [
+        r
+        for r in report.records
+        if r.kind == "scope" and r.status == "associated"
+    ]
+    assert len(selected) == 1 and selected[0].samples == 160
+    assert selected[0].value is not None and selected[0].value > 0.95
+    focused = _plan(
+        graphs=[],
+        variables=[
+            {
+                "feature": f"sensor.{name}",
+                "name": name,
+                "node": selected[0].detail,
+            }
+            for name in "xy"
+        ],
+    )
+    subset = investigate(
+        focused, base.model_copy(update={"observations": samples})
+    )
+    assert any(
+        r.kind == "association" and r.value == selected[0].value
+        for r in subset.records
+    )
+    assert "unit-a" not in report.model_dump_json()
+    assert not any(r.status == "estimated" for r in report.records)
+
+
+def test_refutation_reports_permuted_contrast_separately() -> None:
+    report = investigate(_plan(), _window(450))
+    (placebo,) = (r for r in report.records if r.kind == "placebo")
+    assert (
+        placebo.status == "evaluated"
+        and placebo.lower is not None
+        and placebo.upper is not None
+    )
+    assert placebo.lower < 0 < placebo.upper and placebo.upper < 3
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"intervention": 1e6}, "outside_observed_support"),
+        ({"graphs": [_graph("reverse", "yx")]}, "no_directed_path"),
+        ({"block_size": 64}, "insufficient_independent_blocks"),
+        ({"modifier": "z", "block_size": 2}, "requires_independent_cross_fit"),
+        ({"modifier": "m"}, "requires_pre_treatment_modifier"),
+    ],
+)
+def test_ineligible_design_retains_reason_without_numeric_effect(
+    options: dict[str, object], reason: str
+) -> None:
+    report = investigate(_plan(**options), _window(160))
+    (finding,) = (r for r in report.records if r.kind == "identification")
+    assert finding.status == "abstained" and finding.detail == reason
+    assert finding.value is None
+    assert not any(
+        r.status in ("identified", "estimated", "simulated")
+        for r in report.records
+    )
+
+
+def test_missing_ticks_cannot_be_compressed_into_a_regular_series() -> None:
+    base = _window(200)
+    window = base.model_copy(update={"observations": base.observations[::2]})
+    report = investigate(_plan(discovery_lag=2, block_size=4), window)
+    assert {
+        (r.kind, r.detail) for r in report.records if r.status == "abstained"
+    } == {
+        ("discovery", "requires_regular_varying_series"),
+        ("identification", "irregular_temporal_support"),
+    }
+    assert not any(r.kind == "total" for r in report.records)
+
+
+def test_compound_budgets_are_enforced_before_scientific_work() -> None:
+    graphs = [_graph(f"g{i}", "zx zy xm xy my") for i in range(4)]
+    with pytest.raises(ValidationError, match="refit budget"):
+        _plan(graphs=graphs, scales=[1, 2], resamples=256)
+    with pytest.raises(ValidationError, match="refit budget"):
+        _plan(graphs=graphs, resamples=256, max_samples=8192)
+    dense = [
+        _graph(
+            f"model{i}",
+            "ab ac ad ae ax ay bc bd be bx by cd ce cx cy de dx dy ex xy",
+        )
+        for i in range(4)
+    ]
+    with pytest.raises(ValidationError, match="evidence budget"):
+        _plan(
+            graphs=dense,
+            scales=[1, 2, 3],
+            variables=[
+                {"name": n, "feature": f"sensor.{n}"} for n in "abcdexy"
+            ],
+        )
+
+
+def test_reject_inconsistent_persisted_evidence() -> None:
+    from amarth.experiment import Record
+
+    original = investigate(_plan(graphs=[]), _window(24))
+    (refusal,) = (r for r in original.records if r.status == "abstained")
+    invalid = refusal.model_dump()
+    invalid["value"] = 0.0
+    with pytest.raises(ValidationError, match="abstention"):
+        Record.model_validate(invalid)
+    (scope,) = (r for r in original.records if r.kind == "scope")
+    invalid = scope.model_dump()
+    invalid.update({"lower": 2.0, "upper": 1.0})
+    with pytest.raises(ValidationError, match="interval"):
+        Record.model_validate(invalid)
+    with pytest.raises(ValueError, match="composition"):
+        investigate(_plan(), _window(32), methods=())
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        pytest.main(
+            [
+                __file__,
+                "--import-mode=importlib",
+                "--capture=no",
+                f"--rootdir={Path(__file__).parent}",
+            ]
+        )
+    )
