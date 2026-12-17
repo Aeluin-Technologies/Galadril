@@ -995,6 +995,15 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "process_intelligence_test",
+    src = "test_process_intelligence.py",
+    intake = True,
+    vision = True,
+    data = ["dashboard/process-live.spec.ts", "dashboard/package-lock.json", "dashboard/package.json", "dashboard/wire.ts"],
+    deps = _PARTITION_DEPS + [":e2e_authentication", ":e2e_browser", ":gol_authoring"],
+)
+
+pipeline_e2e_test(
     name = "partition_forecast_test",
     src = "test_partition_forecast.py",
     intake = True,
