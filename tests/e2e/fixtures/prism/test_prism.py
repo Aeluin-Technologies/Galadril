@@ -3,6 +3,7 @@
 import pytest
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime.registry import PluginExecutionError
+from galadril_plugin_sdk import FrontendAnalytics
 from galadril_plugin_sdk.instances import InstanceProposal
 from prism_host import (
     CAPABILITY,
@@ -37,6 +38,18 @@ def test_discovery_and_isolated_proposal(
     assert descriptor["business_context"] == business_context().model_dump(
         mode="json", exclude_defaults=True
     )
+    templates = FrontendAnalytics.model_validate(descriptor["analytics"])
+    assert templates.visualizations == ("pivot",)
+    (dashboard,) = templates.dashboards
+    assert dashboard.id == "sample-pairs"
+    (source,) = dashboard.definition.sources
+    assert source.input.model_dump(mode="json") == {
+        "kind": "instances",
+        "fields": ["pair_id=@id", "left=@role.first", "right=@role.second"],
+    }
+    (widget,) = dashboard.definition.widgets
+    assert widget.rows == ("left",)
+    assert widget.measures == ("observations",)
     document = "b" * 32
     result = propose(
         {"code": "A", "title": "  Blue   sample  ", "document": document},

@@ -990,7 +990,8 @@ pipeline_e2e_test(
     src = "test_discovery.py",
     intake = True,
     vision = True,
-    deps = _PARTITION_DEPS + ["@pip//psycopg"],
+    data = ["dashboard/analytics-live.spec.ts", "dashboard/package-lock.json", "dashboard/package.json", "dashboard/wire.ts"],
+    deps = _PARTITION_DEPS + [":e2e_authentication", ":e2e_browser", "@pip//psycopg"],
 )
 
 pipeline_e2e_test(

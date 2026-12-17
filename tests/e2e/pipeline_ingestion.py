@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import datetime
 
 import pytest
 from assertions import (
     complete_tempo_trace,
     eventually,
+    require_json_object,
     require_mapping,
     require_sequence,
     require_tempo_native_spans,
     tempo_service_names,
 )
 from clients import (
+    ONTOLOGY_ID,
     OUTSIDER_ID,
     TENANT_ID,
     UPLOADER_ID,
     DerivedPipelineState,
     GatewayClient,
+    GraphQLOperationError,
     PipelineExecutionError,
     authenticated_token,
     canonical_spicedb_object_id,
@@ -298,6 +302,143 @@ async def assert_ingestion_access(
         {"query": "' OR 1=1 --"},
     )
     assert injection_probe.get("searchEntities") == []
+
+
+def _observation_dashboard(event: str, entity: str, instant: int) -> str:
+    columns = [
+        ("events", "eventKey", "text"),
+        ("events", "eventKind", "text"),
+        ("states", "origin", "text"),
+        ("states", "observed", "timestamp"),
+        ("states", "score", "decimal"),
+    ]
+    return json.dumps(
+        {
+            "version": 1,
+            "title": "Ingested observations",
+            "sources": [
+                {
+                    "id": "events",
+                    "label": "Events",
+                    "grain": "event",
+                    "input": {
+                        "kind": "events",
+                        "ids": [event],
+                        "symbol": f"{ONTOLOGY_ID}::E2EObservation",
+                        "start_ms": 0,
+                        "end_ms": 4102444800000,
+                        "fields": ["eventKey=@id", "eventKind=kind"],
+                    },
+                },
+                {
+                    "id": "states",
+                    "label": "Historical states",
+                    "grain": "state",
+                    "input": {
+                        "kind": "history",
+                        "ids": [entity],
+                        "symbol": f"{ONTOLOGY_ID}::ObservationState",
+                        "start_ms": instant,
+                        "end_ms": instant + 1,
+                        "fields": [
+                            "origin=event_id",
+                            "observed=@event_ms",
+                            "score=confidence",
+                        ],
+                    },
+                },
+            ],
+            "fields": [
+                {"id": field, "label": field, "source": source, "kind": kind}
+                for source, field, kind in columns
+            ],
+            "relations": [
+                {
+                    "id": "observation",
+                    "from": "origin",
+                    "to": "eventKey",
+                    "cardinality": "manyToOne",
+                }
+            ],
+            "measures": [
+                {
+                    "id": "meanScore",
+                    "source": "states",
+                    "label": "Mean confidence",
+                    "field": "score",
+                    "op": "mean",
+                }
+            ],
+            "widgets": [
+                {
+                    "id": "byEvent",
+                    "title": "Confidence by event",
+                    "kind": "pivot",
+                    "rows": ["eventKind"],
+                    "columns": ["observed"],
+                    "measures": ["meanScore"],
+                }
+            ],
+        }
+    )
+
+
+async def assert_analytical_access(
+    scenario: GatewayScenario, state: DerivedPipelineState
+) -> None:
+    """Bind the signed state to its event without disclosing adjacent fields."""
+    signed = require_mapping(
+        state.state_value.get("gol_state_value"), "signed state"
+    )
+    event = require_nonempty_string_field(signed, "event_id")
+    observed = datetime.fromisoformat(
+        require_nonempty_string_field(signed, "event_time")
+    )
+    instant = int(observed.timestamp()) * 1000 + observed.microsecond // 1000
+    query = """query Observations($definition:String!, $known:String) {
+        analyticalSnapshot(definition:$definition, known:$known)
+    }"""
+    definition = _observation_dashboard(event, state.entity_id, instant)
+    args = {"definition": definition}
+    data = await scenario.gateway.execute(scenario.uploader_token, query, args)
+    snapshot = require_json_object(
+        require_nonempty_string_field(data, "analyticalSnapshot"),
+        "observations",
+    )
+    sources = require_mapping(snapshot["sources"], "projections")
+    events = require_mapping(sources["events"], "events")
+    states = require_mapping(sources["states"], "states")
+    assert events["ids"] == [event]
+    assert events["rows"] == [{"eventKey": event, "eventKind": "Observation"}]
+    assert states["ids"] == [state.entity_id]
+    assert states["rows"] == [
+        {
+            "origin": event,
+            "observed": str(instant),
+            "score": str(signed["confidence"]),
+        }
+    ]
+    assert states["generation"] == events["generation"]
+    assert states["revision"] == events["revision"]
+    args["known"] = json.dumps(
+        {"events": events["snapshot"], "states": states["snapshot"]}
+    )
+    for token in (
+        scenario.outsider_token,
+        authenticated_token(UPLOADER_ID, tenant_id="isolated_e2e_tenant"),
+    ):
+        with pytest.raises(GraphQLOperationError) as denial:
+            await scenario.gateway.execute(token, query, args)
+        denial.value.require_forbidden(("analyticalSnapshot",))
+
+    # The event remains authorized while the history lies outside the window.
+    # A missing second input must invalidate the entire result, even on refresh.
+    args["definition"] = _observation_dashboard(
+        event, state.entity_id, instant + 1
+    )
+    with pytest.raises(GraphQLOperationError) as incomplete:
+        await scenario.gateway.execute(scenario.uploader_token, query, args)
+    incomplete.value.require_forbidden(("analyticalSnapshot",))
 
 
 async def assert_ingestion_lineage(state: DerivedPipelineState) -> None:
