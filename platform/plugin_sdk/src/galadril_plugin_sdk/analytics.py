@@ -1,0 +1,333 @@
+"""Inert analytics templates. Only the host can supply observation selectors."""
+
+from __future__ import annotations
+
+import re
+from typing import Annotated, Literal
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+type Visualization = Literal[
+    "pivot", "chart", "map", "graph", "table", "slicer", "metric"
+]
+
+
+def _name(value: str) -> str:
+    if value in ("__proto__", "prototype", "constructor"):
+        raise ValueError("Reserved analytics name")
+    return value
+
+
+type Name = Annotated[
+    str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"), AfterValidator(_name)
+]
+
+
+def _label(value: str) -> str:
+    if not value.strip() or re.search(
+        r"[<>\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|://|javascript:|data:",
+        value,
+        re.I,
+    ):
+        raise ValueError("Invalid analytics label")
+    return value
+
+
+type Label = Annotated[str, Field(max_length=120), AfterValidator(_label)]
+type Unit = Annotated[str, Field(max_length=32), AfterValidator(_label)]
+
+
+class _Template(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        serialize_by_alias=True,
+    )
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _no_nulls(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Omit unused template fields")
+        return value
+
+
+class SourceProjection(_Template):
+    """Describe a source family and field aliases without selecting any data."""
+
+    kind: Literal["instances", "events", "history", "pipeline", "causal"]
+    fields: tuple[str, ...] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_aliases(self) -> SourceProjection:
+        """Reserve one projection name per local field."""
+        if any(
+            len(field) > 512
+            or not re.fullmatch(
+                r"(?:[A-Za-z_][A-Za-z0-9_]{0,62}=)?@?[A-Za-z0-9_.]+",
+                field,
+            )
+            for field in self.fields
+        ) or len(self.aliases()) != len(self.fields):
+            raise ValueError("Invalid analytics projection")
+        return self
+
+    def aliases(self) -> set[str]:
+        """Return the names produced after host projection."""
+        return {field.partition("=")[0] for field in self.fields}
+
+
+class _Named(_Template):
+    id: Name
+    label: Label
+
+
+class AnalyticalSource(_Named):
+    """Declare one unit of observation for a host-bound source."""
+
+    grain: Name
+    input: SourceProjection
+
+
+class AnalyticalField(_Named):
+    """A projected dimension or scalar associated with a source."""
+
+    source: Name
+    kind: Literal[
+        "text", "boolean", "decimal", "integer", "timestamp", "relation"
+    ]
+    unit: Unit | None = None
+    many: StrictBool | None = None
+    semantic: Name | None = None
+
+
+class AnalyticalMeasure(_Named):
+    """Aggregate a field within its declared grain."""
+
+    source: Name
+    field: Name
+    op: Literal[
+        "count", "distinct", "sum", "mean", "ratio", "min", "max", "median"
+    ]
+    denominator: Name | None = None
+    unit: Unit | None = None
+    role: (
+        Literal["observed", "forecast", "lower", "upper", "discovery", "causal"]
+        | None
+    ) = None
+    non_additive: tuple[Name, ...] | None = Field(
+        default=None, alias="nonAdditive", max_length=96
+    )
+
+    def validate_operands(self, fields: dict[str, AnalyticalField]) -> None:
+        """Check source, units and denominator against the local field graph."""
+        field = fields.get(self.field)
+        dimensions = self.non_additive or ()
+        if (
+            not field
+            or field.source != self.source
+            or len(set(dimensions)) != len(dimensions)
+            or not set(dimensions) <= fields.keys()
+            or (self.op == "ratio") != (self.denominator is not None)
+        ):
+            raise ValueError("Invalid analytics measure")
+        if self.op in ("count", "distinct"):
+            if self.unit not in (None, "count") or self.role in (
+                "lower",
+                "upper",
+            ):
+                raise ValueError("Invalid analytics count")
+            return
+        numeric = {"decimal", "integer"}
+        if field.kind not in numeric:
+            raise ValueError("Expected numeric analytics operand")
+        if self.denominator is not None:
+            other = fields.get(self.denominator)
+            if (
+                not other
+                or other.source != self.source
+                or other.kind not in numeric
+                or other.unit != field.unit
+                or self.unit not in (None, "1")
+            ):
+                raise ValueError("Incompatible analytics denominator")
+        elif self.unit is not None and field.unit != self.unit:
+            raise ValueError("Incompatible analytics unit")
+
+
+class AnalyticalHierarchy(_Named):
+    """An ordered drill path within a single source."""
+
+    levels: tuple[Name, ...] = Field(min_length=2, max_length=8)
+
+
+class AnalyticalRelation(_Template):
+    """Declare the cardinality of a cross-source relationship."""
+
+    id: Name
+    origin: Name = Field(alias="from")
+    to: Name
+    cardinality: Literal["oneToOne", "manyToOne", "manyToMany"]
+
+
+class AnalyticalWidget(_Template):
+    """Describe a visualization implemented and rendered by the host."""
+
+    id: Name
+    title: Label
+    kind: Visualization
+    rows: tuple[Name, ...] = Field(max_length=8)
+    columns: tuple[Name, ...] = Field(max_length=8)
+    measures: tuple[Name, ...] = Field(max_length=32)
+    group: Name | None = None
+    mode: Literal["filter", "highlight", "scope", "independent"] | None = None
+    width: StrictInt | None = Field(default=None, ge=1, le=12)
+
+    @model_validator(mode="after")
+    def validate_shape(self) -> AnalyticalWidget:
+        """Validate the axis and measure requirements of the chosen renderer."""
+        if (
+            self.kind in ("chart", "pivot", "metric")
+            and not self.measures
+            or self.kind == "chart"
+            and not self.rows
+            or self.kind == "metric"
+            and (self.rows or self.columns)
+            or self.kind == "slicer"
+            and len(self.rows) != 1
+            or self.kind in ("graph", "map")
+            and len(self.rows) < 2
+        ):
+            raise ValueError("Invalid analytics layout")
+        return self
+
+
+class DashboardTemplate(_Template):
+    """A versioned analytical definition without state or storage coordinates."""
+
+    version: StrictInt = Field(ge=1, le=1)
+    title: Label
+    group: Name | None = None
+    sources: tuple[AnalyticalSource, ...] = Field(min_length=1, max_length=8)
+    fields: tuple[AnalyticalField, ...] = Field(min_length=1, max_length=96)
+    measures: tuple[AnalyticalMeasure, ...] = Field(min_length=1, max_length=32)
+    hierarchies: tuple[AnalyticalHierarchy, ...] | None = Field(
+        default=None, max_length=12
+    )
+    relations: tuple[AnalyticalRelation, ...] | None = Field(
+        default=None, max_length=12
+    )
+    widgets: tuple[AnalyticalWidget, ...] = Field(min_length=1, max_length=24)
+
+    @model_validator(mode="after")
+    def validate_graph(self) -> DashboardTemplate:
+        """Resolve local aliases and reject foreign or ambiguous references."""
+        fields = {field.id: field for field in self.fields}
+        sources = {source.id for source in self.sources}
+        measures = {measure.id for measure in self.measures}
+        for items in (
+            self.sources,
+            self.fields,
+            self.measures,
+            self.widgets,
+            self.relations or (),
+            self.hierarchies or (),
+        ):
+            if len({item.id for item in items}) != len(items):
+                raise ValueError("Duplicate analytics identifier")
+        if any(
+            field.source not in sources
+            or field.many
+            and field.kind != "relation"
+            for field in self.fields
+        ):
+            raise ValueError("Invalid analytics field")
+        for source in self.sources:
+            semantics = [
+                f.semantic
+                for f in self.fields
+                if f.source == source.id and f.semantic is not None
+            ]
+            if len(set(semantics)) != len(semantics):
+                raise ValueError("Ambiguous analytical field")
+            if source.input.aliases() != {
+                f.id for f in self.fields if f.source == source.id
+            }:
+                raise ValueError("Unbound analytics field")
+        for measure in self.measures:
+            measure.validate_operands(fields)
+        for hierarchy in self.hierarchies or ():
+            levels = hierarchy.levels
+            if (
+                len(set(levels)) != len(levels)
+                or not set(levels) <= fields.keys()
+                or len({fields[k].source for k in levels}) != 1
+            ):
+                raise ValueError("Invalid analytics hierarchy")
+        for relation in self.relations or ():
+            left, right = fields.get(relation.origin), fields.get(relation.to)
+            if (
+                not left
+                or not right
+                or left.source == right.source
+                or left.unit != right.unit
+                or left.kind != right.kind
+                and {left.kind, right.kind} != {"text", "relation"}
+                or relation.cardinality != "manyToMany"
+                and (left.many or right.many)
+            ):
+                raise ValueError("Invalid analytics relation")
+        for widget in self.widgets:
+            axes = widget.rows + widget.columns
+            if (
+                not set(axes) <= fields.keys()
+                or not set(widget.measures) <= measures
+                or len(set(axes)) != len(axes)
+                or len(set(widget.measures)) != len(widget.measures)
+            ):
+                raise ValueError("Invalid analytics widget")
+        return self
+
+
+class AnalyticalDashboard(_Template):
+    """A named dashboard scoped to one approved capability release."""
+
+    id: str
+    definition: DashboardTemplate
+
+
+class FrontendAnalytics(_Template):
+    """Bounded catalogue of inert dashboards and their host visualization kinds."""
+
+    visualizations: tuple[Visualization, ...] = Field(
+        min_length=1, max_length=7
+    )
+    dashboards: tuple[AnalyticalDashboard, ...] = Field(
+        min_length=1, max_length=8
+    )
+
+    @model_validator(mode="after")
+    def validate_catalogue(self) -> FrontendAnalytics:
+        """Every widget must use one of the declared visualizations."""
+        if (
+            len(set(self.visualizations)) != len(self.visualizations)
+            or len({item.id for item in self.dashboards})
+            != len(self.dashboards)
+            or any(
+                widget.kind not in self.visualizations
+                for item in self.dashboards
+                for widget in item.definition.widgets
+            )
+        ):
+            raise ValueError("Invalid analytics catalogue")
+        return self
