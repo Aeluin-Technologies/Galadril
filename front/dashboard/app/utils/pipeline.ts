@@ -815,6 +815,70 @@ export function primaryPipelineAction(
   return "publish";
 }
 
+function studyName(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(value)
+  );
+}
+
+function studyVariables(variables: readonly unknown[]) {
+  const names = new Map<string, string>();
+  for (const variable of variables) {
+    if (
+      !record(variable) ||
+      !studyName(variable.name) ||
+      typeof variable.feature !== "string" ||
+      variable.feature.length > 256 ||
+      !/^[a-zA-Z0-9_:-]+\.[a-zA-Z0-9_.:-]+$/.test(variable.feature) ||
+      names.has(variable.name)
+    )
+      throw new Error("INVALID_VARIABLE");
+    names.set(variable.name, variable.feature);
+  }
+  return names;
+}
+
+/** Latent nodes are private to a hypothesis and cannot shadow observed variables. */
+function studyEdges(
+  graph: Record<string, unknown>,
+  observed: ReadonlyMap<string, string>,
+) {
+  const latent: unknown = graph.latent === undefined ? [] : graph.latent;
+  if (
+    !Array.isArray(latent) ||
+    latent.length > 8 ||
+    !Array.isArray(graph.edges) ||
+    !graph.edges.length ||
+    graph.edges.length > 20
+  )
+    throw new Error("INVALID_MODEL");
+  const nodes = new Set(observed.keys());
+  const unused = new Set<string>();
+  for (const name of latent) {
+    if (!studyName(name) || nodes.has(name)) throw new Error("INVALID_LATENT");
+    nodes.add(name);
+    unused.add(name);
+  }
+  const pairs = new Set<string>();
+  for (const edge of graph.edges) {
+    if (
+      !record(edge) ||
+      !studyName(edge.source) ||
+      !studyName(edge.target) ||
+      !nodes.has(edge.source) ||
+      !nodes.has(edge.target) ||
+      edge.source === edge.target
+    )
+      throw new Error("INVALID_EDGE");
+    const pair = edge.source + ":" + edge.target;
+    if (pairs.has(pair)) throw new Error("DUPLICATE_EDGE");
+    pairs.add(pair);
+    unused.delete(edge.source);
+    unused.delete(edge.target);
+  }
+  if (unused.size) throw new Error("UNUSED_LATENT");
+}
+
 /** Bind the outcome to a declared feature. The scientific implementation validates assumptions and budgets. */
 export const parseInvestigation = (raw: string) => {
   const plan: unknown = JSON.parse(raw);
@@ -837,39 +901,16 @@ export const parseInvestigation = (raw: string) => {
         !/^[a-f0-9]{64}$/.test(plan.previous_run)))
   )
     throw new Error("INVALID_INVESTIGATION");
-  const names = new Map<string, string>();
-  for (const variable of plan.variables) {
-    if (
-      !record(variable) ||
-      typeof variable.name !== "string" ||
-      !variable.name.trim() ||
-      typeof variable.feature !== "string" ||
-      !variable.feature.trim() ||
-      names.has(variable.name)
-    )
-      throw new Error("INVALID_VARIABLE");
-    names.set(variable.name, variable.feature);
-  }
+  const names = studyVariables(plan.variables);
   const outcome = names.get(plan.outcome);
   if (!outcome || !names.has(plan.treatment))
     throw new Error("INVALID_CONTRAST");
+  const graphs = new Set<string>();
   for (const graph of plan.graphs) {
-    if (!record(graph) || !Array.isArray(graph.edges))
+    if (!record(graph) || !studyName(graph.name) || graphs.has(graph.name))
       throw new Error("INVALID_MODEL");
-    const nodes = new Set(names.keys());
-    if (Array.isArray(graph.latent))
-      for (const name of graph.latent)
-        if (typeof name === "string") nodes.add(name);
-    for (const edge of graph.edges) {
-      if (
-        !record(edge) ||
-        typeof edge.source !== "string" ||
-        typeof edge.target !== "string" ||
-        !nodes.has(edge.source) ||
-        !nodes.has(edge.target)
-      )
-        throw new Error("INVALID_EDGE");
-    }
+    studyEdges(graph, names);
+    graphs.add(graph.name);
   }
   return { investigation: plan, amarth_target_outcome: outcome };
 };
