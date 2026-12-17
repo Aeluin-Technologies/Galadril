@@ -37,6 +37,7 @@ py_library(
 
 _CPU_MODEL_DEPS = [
     "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",  # keep: model discovery
+    "//machine-learning/galadril-inference/src/galadril_inference/models:process",  # keep: model discovery
     "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",  # keep: model discovery
     "//machine-learning/galadril-inference/src/galadril_inference/models/temporal",  # keep: model discovery
     ":worker_lib",
@@ -152,6 +153,7 @@ py_test(
         "//machine-learning/galadril-inference/src/galadril_inference/loading",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
         "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",  # keep: model discovery
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",  # keep: model discovery
         "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",  # keep: model discovery
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "//machine-learning/galadril-inference/src/galadril_inference/storage",
