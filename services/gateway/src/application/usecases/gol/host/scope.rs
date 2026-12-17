@@ -88,6 +88,32 @@ impl Manifest {
     }
 }
 
+/// Enforces the same replay envelope at staging and execution. Only the
+/// latter can resolve the signed revision and reauthorize the pinned run.
+pub(crate) fn validate_scenario_replay(body: &str) -> Result<()> {
+    ensure!(body.len() <= MAX_MANIFEST, "Oversized replay control");
+    let value: Value =
+        serde_json::from_str(body).context("Invalid replay control")?;
+    let fields = value
+        .get("galadril_partition")
+        .context("Missing partition control")?;
+    let field = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .context("Missing replay coordinate")
+    };
+    let spec = Manifest::parse(
+        &value,
+        field("pipeline")?,
+        field("revision")?,
+        field("step")?,
+    )?;
+    ensure!(!spec.scenario.is_null(), "Missing scenario");
+    Ok(())
+}
+
 fn raw_group<'a>(tenant: &str, key: &'a str) -> Result<&'a str> {
     ensure!(
         key.len() <= 1024 &&
@@ -936,6 +962,28 @@ mod tests {
         }
         assert!(read(spoof, json!([0])).is_err());
         assert!(read(json!({"kind":"causal","ids":["e"],"fields":["v=causal_links"]}),json!([0])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_scenarios_require_bounded_pinned_controls() -> anyhow::Result<()>
+    {
+        let control = json!({"galadril_partition":{
+            "pipeline":"flow","revision":"a".repeat(64),"step":"infer",
+            "request_id":"4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+            "inputs":[{"kind":"replay","run_id":"b".repeat(64),"data_digest":"c".repeat(64)}],
+            "scenario":{"variants":[{"name":"alternative","changes":[{"variable":"x","value":2}]}]}
+        }}).to_string();
+        super::validate_scenario_replay(&control)?;
+        for body in [
+            "{}".to_owned(),
+            control.replace("replay", "raw"),
+            control.replace("scenario", "overrides"),
+            control.replace("alternative", &"d".repeat(super::MAX_MANIFEST)),
+            control.replace("infer", " "),
+        ] {
+            assert!(super::validate_scenario_replay(&body).is_err());
+        }
         Ok(())
     }
 

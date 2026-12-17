@@ -125,20 +125,15 @@ impl UploadService {
         }
     }
 
-    /// Creates a short-lived staging URL scoped to one tenant and principal.
-    /// Uses the selected group and a 15-minute presigning lifetime.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an invalid group, denied or unavailable identity
-    /// or ingest authorization, failed URL signing, or an audit append error.
-    pub async fn request_staging_upload(
+    /// Reserves a fresh owner-scoped key for either staging transport.
+    async fn begin_staging(
         &self,
         tenant_id: &str,
         user_id: &str,
         context: &QueryContext,
         group_id: Option<&str>,
-    ) -> Result<StagingUpload> {
+    ) -> Result<(String, crate::application::usecases::audit::AuditOperation)>
+    {
         let group_id = sanitize_upload_group(group_id)?;
         let staging_key = format!(
             "{tenant_id}/{}/{group_id}/{}",
@@ -154,6 +149,55 @@ impl UploadService {
                 &staging_key,
                 group_id,
             )
+            .await?;
+        Ok((staging_key, operation))
+    }
+
+    /// Stages one bounded, reference-only scenario command. The caller must
+    /// still complete the upload through the normal revision-bound admission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid commands, unauthorized ingestion and storage or audit
+    /// failures.
+    pub async fn stage_scenario_replay(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        group_id: Option<&str>,
+        control: String,
+    ) -> Result<String> {
+        self.admission
+            .validate_scenario_replay(&control)
+            .map_err(|_| anyhow::anyhow!("Invalid scenario replay"))?;
+        let (key, operation) = self
+            .begin_staging(tenant_id, user_id, context, group_id)
+            .await?;
+        if let Err(error) = self.store.stage_control(&key, control).await {
+            operation.failed("storage_staging_failed").await?;
+            return Err(error);
+        }
+        operation.succeeded().await?;
+        Ok(key)
+    }
+
+    /// Creates a short-lived staging URL scoped to one tenant and principal.
+    /// Uses the selected group and a 15-minute presigning lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid group, denied or unavailable identity
+    /// or ingest authorization, failed URL signing, or an audit append error.
+    pub async fn request_staging_upload(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        group_id: Option<&str>,
+    ) -> Result<StagingUpload> {
+        let (staging_key, operation) = self
+            .begin_staging(tenant_id, user_id, context, group_id)
             .await?;
         let upload_url = match self
             .store
@@ -408,6 +452,7 @@ mod tests {
 
     #[derive(Default)]
     struct MemoryUploadStore {
+        controls: Mutex<Vec<(String, String)>>,
         presigned_keys: Mutex<Vec<String>>,
         finalizations: Mutex<Vec<FinalizationRecord>>,
     }
@@ -415,6 +460,11 @@ mod tests {
     struct PermittedAdmission;
     #[async_trait::async_trait]
     impl UploadAdmission for PermittedAdmission {
+        fn validate_scenario_replay(&self, control: &str) -> Result<()> {
+            ensure!(control == "admitted-control");
+            Ok(())
+        }
+
         async fn issue_ingress(
             &self,
             _tenant: &str,
@@ -430,6 +480,18 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UploadStore for MemoryUploadStore {
+        async fn stage_control(
+            &self,
+            key: &str,
+            control: String,
+        ) -> Result<()> {
+            self.controls
+                .lock()
+                .map_err(|error| anyhow!("{error}"))?
+                .push((key.to_owned(), control));
+            Ok(())
+        }
+
         async fn staging_revision(&self, _key: &str) -> Result<String> {
             Ok("unit-test-etag".into())
         }
@@ -621,6 +683,38 @@ mod tests {
             .map_err(|error| anyhow!("audit test lock poisoned: {error}"))?;
         ensure!(events.len() == 2);
         ensure!(events.last().map(|event| event.outcome) == Some(crate::application::ports::audit_store::AuditOutcome::Denied));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scenario_staging_requires_validation_and_ingest() -> Result<()> {
+        let store = Arc::new(MemoryUploadStore::default());
+        let (audit, _) = audit();
+        let service = UploadService::new(
+            Arc::clone(&store) as _,
+            identity(true),
+            Arc::new(ScopedAuthorization),
+            audit,
+            Arc::new(PermittedAdmission),
+        );
+        let context = QueryContext::default();
+        let control = "admitted-control".to_owned();
+        let stage = |group, value| {
+            service.stage_scenario_replay(
+                "tenant_a",
+                "steward",
+                &context,
+                Some(group),
+                value,
+            )
+        };
+        ensure!(stage("returns", control.clone()).await.is_err());
+        ensure!(stage("sales", "unapproved".to_owned()).await.is_err());
+        let key = stage("sales", control.clone()).await?;
+        ensure!(key.starts_with("tenant_a/steward/sales/"));
+        let staged =
+            store.controls.lock().map_err(|error| anyhow!("{error}"))?;
+        ensure!(staged.as_slice() == [(key, control)]);
         Ok(())
     }
 

@@ -4403,6 +4403,25 @@ impl Mutation {
         })
     }
 
+    /// Stages a bounded replay without exposing a private storage endpoint.
+    async fn stage_scenario_replay(
+        #[graphql(context)] ctx: &AppContext,
+        group_id: Option<String>,
+        control: String,
+    ) -> FieldResult<String> {
+        ctx.verify_authentication()?;
+        Ok(ctx
+            .uploads
+            .stage_scenario_replay(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                &ctx.authz_context,
+                group_id.as_deref(),
+                control,
+            )
+            .await?)
+    }
+
     /// Finalizes an owner-only transfer from staging to production.
     async fn complete_upload(
         #[graphql(context)] ctx: &AppContext,

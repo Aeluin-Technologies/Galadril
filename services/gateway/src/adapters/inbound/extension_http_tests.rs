@@ -230,6 +230,10 @@ struct Storage {
 
 #[async_trait::async_trait]
 impl UploadStore for Storage {
+    async fn stage_control(&self, _: &str, _: String) -> Result<()> {
+        bail!("Unexpected inline control")
+    }
+
     async fn staging_revision(&self, _: &str) -> Result<String> {
         self.heads.fetch_add(1, Ordering::SeqCst);
         Ok("fixture-etag".into())
@@ -268,6 +272,10 @@ struct Admission;
 
 #[async_trait::async_trait]
 impl UploadAdmission for Admission {
+    fn validate_scenario_replay(&self, _: &str) -> Result<()> {
+        bail!("Unexpected scenario admission")
+    }
+
     async fn issue_ingress(
         &self,
         tenant: &str,
