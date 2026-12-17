@@ -22,6 +22,52 @@ fn ids(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn result_name(value: &str) -> bool {
+    (1..=128).contains(&value.len()) &&
+        value.bytes().enumerate().all(|(index, ch)| {
+            ch.is_ascii_alphabetic() ||
+                ch == b'_' ||
+                (index > 0 && ch.is_ascii_digit())
+        })
+}
+
+fn check_table(kind: &str, fields: &[Value]) -> Result<()> {
+    if !fields
+        .iter()
+        .any(|field| field.as_str().is_some_and(|s| s.contains("=@table.")))
+    {
+        return Ok(());
+    }
+    ensure!(kind == "pipeline", "Result tables require a pipeline");
+    let mut names = BTreeSet::new();
+    for field in fields {
+        let (_, column) = selector(field)?
+            .split_once('=')
+            .context("Expected table alias")?;
+        if matches!(column, "@observed_ms" | "@step" | "@id") {
+            continue;
+        }
+        let (table, key) = column
+            .strip_prefix("@table.")
+            .and_then(|path| path.rsplit_once('.'))
+            .context("Mixed result grains")?;
+        ensure!(
+            table.split_once('.').map_or_else(
+                || result_name(table),
+                |(node, name)| node.len() == 32 &&
+                    node.bytes()
+                        .all(|b| b.is_ascii_digit() ||
+                            (b'a'..=b'f').contains(&b)) &&
+                    result_name(name)
+            ) && result_name(key),
+            "Invalid table column"
+        );
+        names.insert(table);
+    }
+    ensure!(names.len() == 1, "Mixed result tables");
+    Ok(())
+}
+
 fn check_input(value: &Value, template: bool) -> Result<&[Value]> {
     let input = value.as_object().context("Expected source")?;
     let get = |key: &str| input.get(key).context("Missing selector");
@@ -35,6 +81,7 @@ fn check_input(value: &Value, template: bool) -> Result<&[Value]> {
     };
     let fields = get("fields")?.as_array().context("Missing columns")?;
     ensure!((1..=32).contains(&fields.len()), "Invalid projection width");
+    check_table(kind, fields)?;
     if template {
         ensure!(input.len() == 2, "Template selector");
         return Ok(fields);

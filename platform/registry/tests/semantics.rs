@@ -101,6 +101,30 @@ fn causal_inputs_pin_a_signed_node_under_an_ontology_binding() -> Result<()> {
         "tick_unit":"ms","alias":"upstream"
     });
     validate_pipeline(&graph(true, &input), &binding)?;
+    for (measurement, expected) in [
+        (json!({"table":"summary","columns":["total","units"]}), true),
+        (json!({"table":"summary","columns":[]}), false),
+        (
+            json!({"table":"summary","columns":["units","units"]}),
+            false,
+        ),
+        (json!({"table":"summary","columns":["total.score"]}), false),
+        (
+            json!({"table":"summary","columns":["total"],"sql":"*"}),
+            false,
+        ),
+        (json!({"table":"summary.bad","columns":["total"]}), false),
+    ] {
+        let mut selected = input.clone();
+        let Some(fields) = selected.as_object_mut() else {
+            bail!("Expected selector")
+        };
+        fields.insert("measurement".into(), measurement);
+        assert_eq!(
+            validate_pipeline(&graph(true, &selected), &binding).is_ok(),
+            expected
+        );
+    }
     for (history, expected) in [
         (json!([]), true),
         (
