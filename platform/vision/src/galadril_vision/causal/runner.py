@@ -1000,29 +1000,16 @@ class AmarthCausalRunner:
 
         bucket = _bucket_timedelta(effective_spec.bucket)
         bucket_seconds = bucket.total_seconds()
-        if execution_fence is not None and (
-            execution_fence.tenant_id != self._tenant_id or at is None
-        ):
-            raise ExecutionFenceLost()
-        now = at if at is not None else datetime.now(UTC)
-        if now.utcoffset() is None:
-            raise CausalJobError("Causal occurrence must include a UTC offset")
-        window_end = datetime.fromtimestamp(
-            int(now.timestamp() // bucket_seconds) * bucket_seconds,
-            tz=UTC,
+        window_end, generation_id = self._admit_occurrence(
+            at, execution_fence, bucket_seconds
         )
         window_start = window_end - effective_spec.lookback
-        lease = active_gol_lease()
-        if lease is None:
-            raise GolDenied("Causal analysis requires an admitted generation")
-        if lease.tenant_id != self._tenant_id:
-            raise GolDenied("Causal admission tenant does not match the runner")
         cache_payload: dict[str, object] = {
             "v": 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
-            "gol_generation": lease.generation_id,
+            "gol_generation": generation_id,
             "tenant_id": self._tenant_id,
             "target": effective_spec.target,
             "window_start": window_start.isoformat(),
@@ -1171,6 +1158,31 @@ class AmarthCausalRunner:
             execution_fence,
             graph_writes=graph_writes,
         )
+
+    def _admit_occurrence(
+        self,
+        at: datetime | None,
+        execution_fence: ExecutionFence | None,
+        bucket_seconds: float,
+    ) -> tuple[datetime, str]:
+        """Resolve the last closed bucket and admitted generation before any cache access."""
+        if execution_fence is not None and (
+            execution_fence.tenant_id != self._tenant_id or at is None
+        ):
+            raise ExecutionFenceLost()
+        now = at if at is not None else datetime.now(UTC)
+        if now.utcoffset() is None:
+            raise CausalJobError("Causal occurrence must include a UTC offset")
+        window_end = datetime.fromtimestamp(
+            int(now.timestamp() // bucket_seconds) * bucket_seconds,
+            tz=UTC,
+        )
+        lease = active_gol_lease()
+        if lease is None:
+            raise GolDenied("Causal analysis requires an admitted generation")
+        if lease.tenant_id != self._tenant_id:
+            raise GolDenied("Causal admission tenant does not match the runner")
+        return window_end, lease.generation_id
 
     async def _study_binding(
         self, study: Investigation, target: str, outcome: str
