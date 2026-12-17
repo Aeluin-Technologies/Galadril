@@ -474,9 +474,11 @@ impl super::GolService {
         &self,
         worker: &super::Worker,
         request: &ModelInput,
+        isolated: bool,
     ) -> Result<Vec<Value>> {
         let wire = &request.wire;
-        let admitted = self.stored_rows(worker, &request.source).await?;
+        let admitted =
+            self.stored_rows(worker, &request.source, isolated).await?;
         let actor = &worker.admission.actor;
         let projection = self
             .analytical_rows(

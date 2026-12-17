@@ -172,6 +172,12 @@ impl Expansion<'_> {
         let mut reachable = BTreeSet::new();
         if let Some((selected, _)) = entry {
             ensure!(
+                steps
+                    .iter()
+                    .all(|step| step.pointer("/params/scenario").is_none()),
+                "A simulation cannot receive a pipeline transfer"
+            );
+            ensure!(
                 sources
                     .iter()
                     .any(|source| source.get("id").and_then(Value::as_str) ==

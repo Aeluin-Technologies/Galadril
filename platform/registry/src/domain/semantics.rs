@@ -1,10 +1,12 @@
 //! Pipeline structure validation; ontology semantics belong to GOL.
 
 mod partition;
+mod scenario;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context, Result, ensure};
+pub use scenario::{validate_scenario_replay, validate_scenario_result};
 use serde_json::Value;
 
 /// Minimal immutable GOL binding required by pipeline validation.
@@ -96,6 +98,9 @@ fn validate_pipeline_internal(
             step.get("capability_id").and_then(Value::as_str).is_none()
         {
             issues.push(format!("missing_inference_model:{id}"));
+        }
+        if let Some(value) = step.pointer("/params/scenario") {
+            scenario::validate_graph(sources, steps, step, value)?;
         }
         if let Some(plan) = step.pointer("/params/partition") {
             ensure!(
