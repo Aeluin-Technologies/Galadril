@@ -284,10 +284,16 @@ async fn handle_delivery(
             .await
         {
             Ok(_) => return Ok(()),
-            Err(WorkerServiceError::Backpressure) => {
+            Err(error) if error.allows_local_redelivery() => {
                 let Some(delay) = waits.next() else {
-                    return Err(WorkerServiceError::Backpressure.into());
+                    return Err(error.into());
                 };
+                if !matches!(error, WorkerServiceError::Backpressure) {
+                    tracing::warn!(
+                        event.name = "vision.command.gol.redelivery",
+                        delay_ms = delay,
+                    );
+                }
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 if delivery.assignment_epoch() != assignment_epoch() {
                     return Ok(());

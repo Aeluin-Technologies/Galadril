@@ -61,6 +61,7 @@ struct State {
 struct Fixture {
     state: Mutex<State>,
     reject_result: AtomicBool,
+    unavailable_result_permit: AtomicBool,
     result_delivery_unconfirmed: AtomicBool,
     reject_lookup: AtomicBool,
     explicit_unverified_input: AtomicBool,
@@ -240,6 +241,12 @@ impl Fixture {
         if let Some(effects) = request.get("effects").and_then(Value::as_array)
         {
             assert!(!state.permit);
+            if state.completed.is_some() &&
+                self.unavailable_result_permit
+                    .swap(false, Ordering::Relaxed)
+            {
+                return Ok(Value::Null);
+            }
             state.permit = true;
             state.native_permit = request.get("nativeRunning").is_some();
             state.calls.push("begin");
@@ -839,8 +846,51 @@ impl CommandPublisher for &Fixture {
 #[tokio::test]
 async fn broker_rejection_replays_the_committed_result_without_redispatch()
 -> Result<(), TestError> {
+    check_committed_replay(false).await
+}
+
+#[test]
+fn local_redelivery_does_not_retry_denials_or_uncertain_broker_sends() {
+    use WorkerServiceError::{Authorization, Publish};
+
+    assert!(Authorization(GolError::Unavailable).allows_local_redelivery());
+    assert!(
+        Publish(GolPublishError::Completion(GolError::Unavailable))
+            .allows_local_redelivery()
+    );
+    for failure in [GolError::Denied, GolError::Invalid] {
+        assert!(!Authorization(failure).allows_local_redelivery());
+        assert!(
+            !Publish(GolPublishError::Authorization(failure))
+                .allows_local_redelivery()
+        );
+        assert!(
+            !Publish(GolPublishError::Completion(failure))
+                .allows_local_redelivery()
+        );
+    }
+    assert!(
+        !Publish(GolPublishError::Broker {
+            error: BrokerFailure::Unconfirmed,
+            completion: Some(GolError::Unavailable),
+        })
+        .allows_local_redelivery()
+    );
+    assert!(!WorkerServiceError::InProgress.allows_local_redelivery());
+}
+
+#[tokio::test]
+async fn unavailable_release_permit_allows_live_redelivery_after_commit()
+-> Result<(), TestError> {
+    check_committed_replay(true).await
+}
+
+async fn check_committed_replay(unavailable: bool) -> Result<(), TestError> {
     let fixture = Fixture::default();
-    fixture.reject_result.store(true, Ordering::Relaxed);
+    fixture
+        .unavailable_result_permit
+        .store(unavailable, Ordering::Relaxed);
+    fixture.reject_result.store(!unavailable, Ordering::Relaxed);
     with_test_gateway(&fixture, |gate| async {
         let catalogue = published_catalogue()
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -872,10 +922,21 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
         let rejected = service
             .handle(&catalogue, ResourceClass::Gpu, command, &binding)
             .await;
-        assert!(matches!(
-            rejected,
-            Err(WorkerServiceError::Publish(GolPublishError::Broker { .. }))
-        ));
+        let error = rejected.err().ok_or("expected failed publication")?;
+        assert_eq!(error.allows_local_redelivery(), unavailable);
+        if unavailable {
+            assert!(matches!(
+                error,
+                WorkerServiceError::Publish(GolPublishError::Authorization(
+                    GolError::Unavailable
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                WorkerServiceError::Publish(GolPublishError::Broker { .. })
+            ));
+        }
         let outcome = service
             .handle(&catalogue, ResourceClass::Gpu, replay, &binding)
             .await?;
@@ -885,6 +946,7 @@ async fn broker_rejection_replays_the_committed_result_without_redispatch()
         let denied = service
             .handle(&catalogue, ResourceClass::Gpu, revoked, &binding)
             .await;
+        assert!(denied.as_ref().is_err_and(|e| !e.allows_local_redelivery()));
         assert!(matches!(
             denied,
             Err(WorkerServiceError::Authorization(GolError::Denied))
