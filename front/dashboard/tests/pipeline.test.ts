@@ -1168,7 +1168,28 @@ test("causal investigation editor binds the declared outcome before publishing",
     investigation: draft,
     amarth_target_outcome: "Event.y",
   });
+  const edges = [
+    { source: "u", target: "x" },
+    { source: "u", target: "y" },
+    { source: "x", target: "y" },
+  ];
+  const hidden = { name: "hidden", latent: ["u"], edges };
+  assert.doesNotThrow(() =>
+    parseInvestigation(JSON.stringify({ ...draft, graphs: [hidden] })),
+  );
   for (const override of [
+    { graphs: [{ ...hidden, latent: ["u", "x"] }] },
+    { graphs: [{ ...hidden, latent: ["u", "u"] }] },
+    { graphs: [{ ...hidden, latent: ["u", "unused"] }] },
+    { graphs: [{ ...hidden, latent: ["u", 1] }] },
+    { graphs: [{ ...hidden, latent: "u" }] },
+    { graphs: [{ ...hidden, edges: [...edges, ...edges] }] },
+    { graphs: [hidden, hidden] },
+    { graphs: [{ name: "empty", edges: [] }] },
+    {
+      variables: [...draft.variables, { name: "bad name", feature: "Event.z" }],
+    },
+    { variables: [...draft.variables, { name: "extra", feature: "missing" }] },
     { version: 2 },
     { outcome: "z" },
     { treatment: "y" },
