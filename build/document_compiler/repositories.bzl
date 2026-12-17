@@ -10,8 +10,12 @@ def _native_sysroot_impl(ctx):
     for index, package_path in enumerate(ctx.attr.package_paths):
         directory = "package_{}".format(index)
         ctx.file(directory + "/.keep", "")
+        urls = [base + package_path for base in ctx.attr.archive_bases]
+        # Launchpad retains superseded binaries by basename when the live pool
+        # drops them. All mirrors must satisfy the same pinned package digest.
+        urls.insert(1, "https://launchpad.net/ubuntu/+archive/primary/+files/" + package_path.split("/")[-1])
         ctx.download(
-            [base + package_path for base in ctx.attr.archive_bases],
+            urls,
             output = directory + "/package.deb",
             sha256 = ctx.attr.sha256s[index],
         )
