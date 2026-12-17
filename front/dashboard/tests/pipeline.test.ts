@@ -746,6 +746,31 @@ test("refinement keeps ancestors reachable and discards stale descendant choices
       "s",
     ),
   );
+  const tables = { edges: [{ source: "A", target: "B", count: 2 }] };
+  const decode = (raw: unknown) =>
+    parseReport(JSON.stringify({ ...request, tables: raw }), "p", "s");
+  assert.deepEqual(decode(tables).tables, tables);
+  const local = parseReport(
+    JSON.stringify({
+      ...request,
+      tables,
+      nodes: request.nodes.map((node) =>
+        node.key === child ? { ...node, tables } : node,
+      ),
+    }),
+    "p",
+    "s",
+  );
+  assert.deepEqual(local.nodes[1]?.tables, tables);
+  for (const rows of [
+    [],
+    [{}, {}],
+    [{ x: null }],
+    [{ x: 1 }, { x: "2" }],
+    [{ x: 1 }, { z: 2 }],
+    Array.from({ length: 513 }, () => ({ x: 1 })),
+  ])
+    assert.throws(() => decode({ edges: rows }));
   const plan = refinePlan({}, report, child, "split");
   assert.deepEqual(plan.overrides, { [root]: "split", [child]: "split" });
   assert.deepEqual(refinePlan(plan, report, root, "merge").overrides, {

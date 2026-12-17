@@ -1,3 +1,4 @@
+import { resultTables } from "./result-tables.ts";
 import { parseDiscovery } from "./discovery.ts";
 import type { Json } from "./pipeline.ts";
 import { parseObject, record, records, text } from "../../shared/records.ts";
@@ -43,6 +44,7 @@ const partitionTree = (items: Record<string, unknown>[]) => {
       depth,
       decision,
       label: text(item.label),
+      tables: resultTables(item.tables),
       size: partitionCount(item.size),
       axis,
       ...partitionEstimate(estimate),
@@ -68,6 +70,7 @@ export const parseReport = (raw: unknown, pipeline: string, step: string) => {
   return {
     nodes,
     discovery: parseDiscovery(value.discovery, nodes),
+    tables: resultTables(value.tables),
     observed:
       value.observed_ms == null ? null : partitionNumber(value.observed_ms),
     event: value.event_id == null ? null : text(value.event_id),

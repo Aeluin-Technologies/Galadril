@@ -1,3 +1,4 @@
+import { parseProcess, type ProcessTemplate } from "./analytics/process.ts";
 import type { DashboardTemplate, Widget } from "./analytics/contract.ts";
 import { parseDashboardTemplate } from "./analytics/definition.ts";
 
@@ -132,7 +133,11 @@ export interface VaultSlot {
 /** Host-rendered blueprints with no storage coordinates or saved state. */
 export interface ExtensionAnalytics {
   visualizations: Widget["kind"][];
-  dashboards: { id: string; definition: DashboardTemplate }[];
+  dashboards: {
+    id: string;
+    definition: DashboardTemplate;
+    process?: ProcessTemplate;
+  }[];
 }
 
 export interface ExtensionRelease {
@@ -902,7 +907,7 @@ export const parseExtensionAnalytics = (
     contract.dashboards,
     8,
     (item) => {
-      const template = closed(item, ["id", "definition"]);
+      const template = closed(item, ["id", "definition", "process"]);
       if (!template || !validateId(template.id)) return;
       const definition = parseDashboardTemplate(template.definition);
       if (
@@ -913,6 +918,11 @@ export const parseExtensionAnalytics = (
         )
       )
         return;
+      if (template.process !== undefined) {
+        const process = parseProcess(template.process, definition);
+        if (!process) return;
+        return { id: template.id, definition, process };
+      }
       return { id: template.id, definition };
     },
     (item) => item.id,

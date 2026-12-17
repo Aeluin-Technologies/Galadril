@@ -198,6 +198,18 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
           {{ method.description }}
         </p>
       </details>
+      <PipelineProcessReport
+        v-if="Object.keys(report.tables).length"
+        :key="report.run || selected"
+        :report="report"
+        :reports="reports"
+        :pipeline="pipeline"
+        :step="step"
+        @denied="
+          clear();
+          status = 'failed';
+        "
+      />
       <PipelineForecast
         v-for="curve in report.forecasts"
         :key="curve.name"

@@ -194,6 +194,61 @@ test("analytics-only approved templates cannot carry selectors or executable con
   assert.ok(template);
   const [source] = template.definition.sources;
   assert.ok(source);
+  const spec = {
+    method: "detectors.Trace",
+    version: "1.0.0",
+    roles: [{ role: "activity", field: "name", optional: false }],
+    parameters: { limit: 2 },
+    transitions: [{ source: "A", target: "B" }],
+  };
+  const processRelease = (process: unknown, node = "", peer = node) =>
+    decode({
+      ...frontend,
+      analytics: {
+        ...analytics,
+        dashboards: [
+          {
+            ...template,
+            process,
+            definition: {
+              ...template.definition,
+              sources: [
+                {
+                  ...source,
+                  input: {
+                    kind: "pipeline",
+                    fields: [
+                      "region=@table." + node + "stats.region",
+                      "reading=@table." + peer + "stats.reading",
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+  assert.equal(
+    processRelease(spec)[0]?.frontend.analytics?.dashboards[0]?.process?.method,
+    "detectors.Trace",
+  );
+  const selected = "a".repeat(32) + ".";
+  assert.equal(
+    processRelease(spec, selected)[0]?.frontend.analytics?.dashboards[0]
+      ?.process?.method,
+    "detectors.Trace",
+  );
+  assert.deepEqual(processRelease(spec, selected, "b".repeat(32) + "."), []);
+  for (const override of [
+    { roles: [] },
+    { method: "https://bad.org" },
+    { parameters: { optional: "field" } },
+    { roles: [...spec.roles, ...spec.roles] },
+    { transitions: [{ source: "A", target: "B>C" }] },
+    { code: "source" },
+  ])
+    assert.deepEqual(processRelease({ ...spec, ...override }), []);
   for (const title of ["<script>", "https://example.test", "a\u202eb"]) {
     const dashboards: typeof analytics.dashboards = [
       { ...template, definition: { ...template.definition, title } },

@@ -52,12 +52,32 @@ const inputFields = (raw: unknown) => {
 };
 const inputKind = (raw: unknown) =>
   choice(raw, ["pipeline", "instances", "events", "history", "causal"]);
+const projected = (kind: StoredSource["kind"], value: unknown) => {
+  const fields = inputFields(value);
+  if (fields.some((field) => field.includes("=@table."))) {
+    ensure(kind === "pipeline");
+    const tables = new Set<string>();
+    for (const field of fields) {
+      const key = field.split("=")[1];
+      ensure(key);
+      if (["@step", "@observed_ms", "@id"].includes(key)) continue;
+      const table =
+        /^@table\.((?:[a-f0-9]{32}\.)?[a-zA-Z_]\w{0,127})\.[a-zA-Z_]\w{0,127}$/.exec(
+          key,
+        )?.[1];
+      ensure(table);
+      tables.add(table);
+    }
+    ensure(tables.size === 1);
+  }
+  return fields;
+};
 const stored = (value: unknown): StoredSource => {
   const x = object(value);
   const kind = inputKind(x.kind);
   const keys = ["kind", "fields", "symbol", "revision"];
   const common = {
-    fields: inputFields(x.fields),
+    fields: projected(kind, x.fields),
     ...(x.symbol === undefined ? {} : { symbol: selector(x.symbol) }),
     ...(x.revision === undefined ? {} : { revision: selector(x.revision) }),
   };
@@ -428,7 +448,8 @@ export const parseDashboardTemplate = (
     const x = object(raw, keys);
     const bindings = sources(x.sources, (value) => {
       const input = object(value, ["kind", "fields"]);
-      return { kind: inputKind(input.kind), fields: inputFields(input.fields) };
+      const kind = inputKind(input.kind);
+      return { kind, fields: projected(kind, input.fields) };
     });
     return { sources: bindings, ...base(x, bindings) };
   } catch {
