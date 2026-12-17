@@ -14,6 +14,7 @@
   - [Dashboard Builder](studio/dashboard-builder.md)
   - [Linked analytics](studio/linked-analytics.md)
   - [Process intelligence](studio/process-intelligence.md)
+  - [Causal investigations](studio/causal-investigations.md)
 
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)
