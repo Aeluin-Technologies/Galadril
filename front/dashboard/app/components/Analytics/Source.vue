@@ -66,6 +66,12 @@ const ids = computed({
 });
 const catalog = usePipelineCatalog();
 const reports = shallowRef<PartitionReport[]>([]);
+const selectedReport = computed(() => {
+  const current = input.value;
+  return current.kind === "pipeline"
+    ? reports.value.find((item) => item.run === current.run)
+    : undefined;
+});
 const status = ref("");
 let epoch = 0;
 watch(
@@ -153,15 +159,30 @@ const lookup = async () => {
           :label="t('pipeline.partition.input_run')"
           required
         />
-        <p class="text-sm text-muted break-all">
-          {{
-            reports
-              .find(
-                (item) => input.kind === "pipeline" && item.run === input.run,
-              )
-              ?.aggregate.map((item) => item.label)
-              .join(", ")
-          }}
+        <template v-if="selectedReport?.scenario">
+          <NuxtLink
+            class="underline"
+            :to="{
+              path: '/analytics',
+              query: {
+                pipeline: input.pipeline,
+                step: input.step,
+                run: input.run,
+              },
+            }"
+            >{{ t("scenario.title") }}</NuxtLink
+          >
+          <p
+            v-for="(rows, table) in selectedReport.scenario.tables"
+            :key="table"
+            class="text-sm text-muted break-all"
+          >
+            {{ "@table." + table }} ·
+            {{ Object.keys(rows[0] ?? {}).join(", ") }}
+          </p>
+        </template>
+        <p v-else class="text-sm text-muted break-all">
+          {{ selectedReport?.aggregate.map((item) => item.label).join(", ") }}
         </p>
       </template>
       <template v-else>

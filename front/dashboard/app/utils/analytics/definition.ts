@@ -52,6 +52,9 @@ const inputFields = (raw: unknown) => {
 };
 const inputKind = (raw: unknown) =>
   choice(raw, ["pipeline", "instances", "events", "history", "causal"]);
+/** Simulation grain applies to every measure of this projection, including metadata counts. */
+export const simulationProjection = (fields: readonly string[]) =>
+  fields.some((field) => field.includes("=@table.scenario_"));
 const projected = (kind: StoredSource["kind"], value: unknown) => {
   const fields = inputFields(value);
   if (fields.some((field) => field.includes("=@table."))) {
@@ -65,7 +68,7 @@ const projected = (kind: StoredSource["kind"], value: unknown) => {
         /^@table\.((?:[a-f0-9]{32}\.)?[a-zA-Z_]\w{0,127})\.[a-zA-Z_]\w{0,127}$/.exec(
           key,
         )?.[1];
-      ensure(table);
+      ensure(table && !/^[a-f0-9]{32}\.scenario_/.test(table));
       tables.add(table);
     }
     ensure(tables.size === 1);
@@ -246,6 +249,7 @@ const parseMeasure = (value: unknown, fields: Field[]): Measure => {
             "upper",
             "discovery",
             "causal",
+            "simulated",
           ]),
         }),
   };
@@ -408,6 +412,11 @@ const base = (
   const measures = identified(
     list(x.measures, 32, 1).map((value) => parseMeasure(value, fields)),
   );
+  for (const measure of measures) {
+    const source = byId(sources, measure.source);
+    const simulated = simulationProjection(source.input.fields);
+    if (measure.role) ensure(simulated === (measure.role === "simulated"));
+  }
   const widgets = identified(
     list(x.widgets, 24, 1).map((value) => parseWidget(value, fields, measures)),
   );

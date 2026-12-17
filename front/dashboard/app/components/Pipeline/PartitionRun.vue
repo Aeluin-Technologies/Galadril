@@ -6,6 +6,7 @@ import {
   sourceReference,
   type PartitionReport,
 } from "~/utils/partition";
+import type { scenarioControl } from "~/utils/scenario";
 import type { Json } from "~/utils/pipeline";
 const props = defineProps<{
   pipeline: string;
@@ -15,8 +16,9 @@ const props = defineProps<{
   pattern?: string;
   report?: PartitionReport;
   replayOnly?: boolean;
+  scenario?: ReturnType<typeof scenarioControl> | null;
 }>();
-const emit = defineEmits<{ received: [result: PartitionReport] }>();
+const emit = defineEmits<{ received: [result: PartitionReport]; denied: [] }>();
 const { t } = useI18n();
 const catalog = usePipelineCatalog();
 const details = useTemplateRef<HTMLDetailsElement>("details");
@@ -40,13 +42,17 @@ const targets = computed(
       })) ?? [],
 );
 const canReplay = computed(
-  () => !!props.report?.run && props.report.revision === props.revision,
+  () =>
+    !!props.report?.run &&
+    props.report.revision === props.revision &&
+    (!props.report.scenario || props.scenario !== undefined),
 );
 watch(
   () => props.report,
   () => {
     key.value = targets.value[0]?.value ?? "";
-    action.value = targets.value.length ? "split" : "repeat";
+    action.value =
+      props.scenario === undefined && targets.value.length ? "split" : "repeat";
     if (!props.replayOnly && kind.value === "replay" && !canReplay.value)
       kind.value = "raw";
   },
@@ -133,6 +139,13 @@ const poll = async (ticket: number, id: string, attempt: number) => {
       .map((raw) => parseReport(raw, props.pipeline, props.step))
       .find((row) => row.request === id && row.revision === props.revision);
     if (match) {
+      if (
+        props.scenario !== undefined &&
+        (!match.scenario ||
+          match.data !== props.report?.data ||
+          match.scenario.reference !== props.report?.scenario?.reference)
+      )
+        throw new Error("INVALID_REPLAY");
       state.value = "received";
       emit("received", match);
       return;
@@ -148,12 +161,15 @@ const poll = async (ticket: number, id: string, attempt: number) => {
       Math.min(10000, 1500 * attempt),
     );
   } catch {
-    if (ticket === epoch) state.value = "delayed";
+    if (ticket === epoch) {
+      if (props.scenario !== undefined) emit("denied");
+      else state.value = "delayed";
+    }
   }
 };
 
 const submit = async () => {
-  if (busy.value) return;
+  if (busy.value || props.scenario === null) return;
   const ticket = ++epoch;
   try {
     let overrides: Record<string, Json> = {};
@@ -163,6 +179,7 @@ const submit = async () => {
       const decision = action.value;
       if (
         !report ||
+        !canReplay.value ||
         !(
           decision === "repeat" ||
           decision === "split" ||
@@ -187,7 +204,7 @@ const submit = async () => {
         revision: props.revision,
         request_id: id,
         inputs: sources,
-        overrides,
+        ...(props.scenario ? { scenario: props.scenario } : { overrides }),
       },
     });
     state.value = "sending";
@@ -202,27 +219,45 @@ const submit = async () => {
 };
 </script>
 <template>
-  <details ref="details">
+  <details ref="details" :open="scenario !== undefined">
     <summary class="cursor-pointer">
-      {{ t("pipeline.partition.runNow") }}
+      {{
+        t(
+          scenario !== undefined
+            ? "scenario.edit"
+            : "pipeline.partition.runNow",
+        )
+      }}
     </summary>
     <fieldset class="mt-2 grid min-w-0 gap-3" :disabled="busy">
       <legend class="break-all text-xs">
         {{ t("pipeline.partition.deployHelp", { revision }) }}
       </legend>
+      <slot />
       <UiInput v-model="groupId" :label="t('pipeline.partition.group')" />
       <UiInput
         v-model="filename"
-        :label="t('pipeline.partition.filename')"
+        :label="
+          t(
+            scenario !== undefined
+              ? 'scenario.filename'
+              : 'pipeline.partition.filename',
+          )
+        "
         :help="t('pipeline.partition.match', { pattern: pattern || '—' })"
       />
       <UiSelect
-        v-if="!replayOnly"
+        v-if="!replayOnly && scenario === undefined"
         v-model="kind"
         :label="t('pipeline.partition.inputs')"
         :options="options"
       />
-      <template v-if="kind === 'replay'">
+      <template v-if="scenario !== undefined"
+        ><p class="break-all text-xs">
+          {{ t("pipeline.discovery.run") }} · {{ report?.run }}
+        </p></template
+      >
+      <template v-else-if="kind === 'replay'">
         <p class="break-all text-xs">
           {{ t("pipeline.discovery.run") }} · {{ report?.run }}
         </p>
@@ -274,9 +309,17 @@ const submit = async () => {
       </template>
       <UiButton
         variant="secondary"
-        :disabled="busy || (kind !== 'replay' && !inputs.length)"
+        :disabled="
+          busy || scenario === null || (kind !== 'replay' && !inputs.length)
+        "
         :action="submit"
-        >{{ t("pipeline.partition.submit") }}</UiButton
+        >{{
+          t(
+            scenario !== undefined
+              ? "scenario.run"
+              : "pipeline.partition.submit",
+          )
+        }}</UiButton
       >
     </fieldset>
     <p v-if="state !== 'idle'" role="status">
