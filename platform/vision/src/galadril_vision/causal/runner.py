@@ -928,8 +928,26 @@ def _study_identity(window: ObservationWindow) -> str:
     return digest.hexdigest()
 
 
+def _study_summary(report: Report) -> dict[str, object]:
+    """Keep hypotheses and simulations inside the signed study document."""
+    document = report.model_dump_json()
+    if len(document.encode()) > 1_048_576:
+        raise CausalJobError("Investigation exceeds evidence budget")
+    return {
+        "investigation": document,
+        "root_estimates": [],
+        "persisted_edges": 0,
+        "causal_links": 0,
+        "validated_effects": 0,
+        "counterfactual_ready": any(
+            row.kind == "counterfactual" and row.status == "simulated"
+            for row in report.records
+        ),
+    }
+
+
 class AmarthCausalRunner:
-    """Extracts tenant-scoped ESKG evidence and persists inferred CAUSES edges."""
+    """Analyze tenant-scoped evidence and publish one fenced CausalRun."""
 
     def __init__(
         self,
@@ -1025,20 +1043,11 @@ class AmarthCausalRunner:
         )
         study = effective_spec.investigation
         if study is not None:
-            if study.outcome_feature != effective_outcome:
-                raise CausalJobError("Mismatched investigation response")
-            cache_payload["investigation"] = study.model_dump(mode="json")
-            cache_payload["methods"] = [
-                contract.model_dump(mode="json")
-                for contract in method_identity(study)
-            ]
-            if study.previous_run:
-                cache_payload["predecessor"] = await _parent_fingerprint(
-                    self._pg,
-                    self._tenant_id,
-                    effective_spec.target,
-                    study.previous_run,
+            cache_payload.update(
+                await self._study_binding(
+                    study, effective_spec.target, effective_outcome
                 )
+            )
         cache_key = _make_cache_key(cache_payload)
         if study is None:
             cached = await _successful_run(
@@ -1127,89 +1136,24 @@ class AmarthCausalRunner:
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
+        graph_writes: list[CausalLinkWrite] = []
         if isinstance(result, Report):
-            document = result.model_dump_json()
-            if len(document.encode()) > 1_048_576:
-                raise CausalJobError("Investigation exceeds evidence budget")
-            return await self._write_run(
-                _CausalCacheWrite(
-                    cache_key,
-                    effective_spec.target,
-                    window_start,
-                    window_end,
-                    "success",
-                    {
-                        "investigation": document,
-                        "root_estimates": [],
-                        "persisted_edges": 0,
-                        "causal_links": 0,
-                        "validated_effects": 0,
-                        "entity_scope_size": entity_count,
-                        "event_scope_size": event_count,
-                        "observation_count": len(
-                            observation_window.observations
-                        ),
-                        "relationship_count": len(
-                            observation_window.relationships
-                        ),
-                        "counterfactual_ready": any(
-                            row.kind == "counterfactual"
-                            and row.status == "simulated"
-                            for row in result.records
-                        ),
-                    },
-                ),
-                {"status": "success", "cache_key": cache_key},
+            summary = _study_summary(result)
+        else:
+            summary, graph_writes = await self._link_summary(
+                result,
+                entity_id,
+                effective_spec.target,
+                cache_key,
+                observation_window,
                 execution_fence,
             )
-        links = result["causal_links"]
-        effects = result["causal_effects"]
-        metadata = result["metadata"]
-        effects_by_edge = {
-            (effect.treatment, effect.outcome): effect for effect in effects
-        }
-        graph_writes: list[CausalLinkWrite] = []
-        for link in links:
-            properties = self._causal_properties(
-                link=link,
-                effect=effects_by_edge.get(
-                    (link.source_feature, link.target_feature)
-                ),
-                inference_id=cache_key,
-                window_start=window_start,
-                window_end=window_end,
-                bucket=bucket,
-                target=effective_spec.target,
-                samples_processed=metadata["samples_processed"],
-            )
-            if execution_fence is None:
-                await self._graph.upsert_causal_link(
-                    source_feature=link.source_feature,
-                    target_feature=link.target_feature,
-                    properties=properties,
-                    tenant_id=self._tenant_id,
-                )
-            else:
-                graph_writes.append(
-                    prepare_causal_link(
-                        link.source_feature,
-                        link.target_feature,
-                        properties,
-                        self._tenant_id,
-                    )
-                )
-
-        summary: dict[str, object] = {
-            "root_estimates": _root_estimates(entity_id, links),
-            "persisted_edges": len(links),
-            "causal_links": len(links),
-            "validated_effects": len(effects),
-            "entity_scope_size": entity_count,
-            "event_scope_size": event_count,
-            "observation_count": len(observation_window.observations),
-            "relationship_count": len(observation_window.relationships),
-            "counterfactual_ready": metadata["counterfactual_ready"],
-        }
+        summary.update(
+            entity_scope_size=entity_count,
+            event_scope_size=event_count,
+            observation_count=len(observation_window.observations),
+            relationship_count=len(observation_window.relationships),
+        )
         output: dict[str, JsonValue] = {
             "status": "success",
             "cache_key": cache_key,
@@ -1227,6 +1171,83 @@ class AmarthCausalRunner:
             execution_fence,
             graph_writes=graph_writes,
         )
+
+    async def _study_binding(
+        self, study: Investigation, target: str, outcome: str
+    ) -> dict[str, object]:
+        """Authorize a revision and bind its scientific contracts before cache lookup."""
+        if study.outcome_feature != outcome:
+            raise CausalJobError("Mismatched investigation response")
+        binding: dict[str, object] = {
+            "investigation": study.model_dump(mode="json"),
+            "methods": [
+                method.model_dump(mode="json")
+                for method in method_identity(study)
+            ],
+        }
+        if study.previous_run:
+            binding["predecessor"] = await _parent_fingerprint(
+                self._pg,
+                self._tenant_id,
+                target,
+                study.previous_run,
+            )
+        return binding
+
+    async def _link_summary(
+        self,
+        result: AnalysisResult,
+        entity_id: str,
+        target: str,
+        cache_key: str,
+        window: ObservationWindow,
+        fence: ExecutionFence | None,
+    ) -> tuple[dict[str, object], list[CausalLinkWrite]]:
+        """Only legacy analyses can prepare graph writes and root estimates."""
+        links = result["causal_links"]
+        effects = result["causal_effects"]
+        metadata = result["metadata"]
+        effects_by_edge = {
+            (effect.treatment, effect.outcome): effect for effect in effects
+        }
+        graph_writes: list[CausalLinkWrite] = []
+        for link in links:
+            properties = self._causal_properties(
+                link=link,
+                effect=effects_by_edge.get(
+                    (link.source_feature, link.target_feature)
+                ),
+                inference_id=cache_key,
+                window_start=window.start,
+                window_end=window.end,
+                bucket=window.bucket,
+                target=target,
+                samples_processed=metadata["samples_processed"],
+            )
+            if fence is None:
+                await self._graph.upsert_causal_link(
+                    source_feature=link.source_feature,
+                    target_feature=link.target_feature,
+                    properties=properties,
+                    tenant_id=self._tenant_id,
+                )
+            else:
+                graph_writes.append(
+                    prepare_causal_link(
+                        link.source_feature,
+                        link.target_feature,
+                        properties,
+                        self._tenant_id,
+                    )
+                )
+
+        return {
+            "root_estimates": _root_estimates(entity_id, links),
+            "persisted_edges": len(links),
+            "causal_links": len(links),
+            "validated_effects": len(effects),
+            "counterfactual_ready": metadata["counterfactual_ready"],
+        }, graph_writes
 
     async def _collect_window(
         self,

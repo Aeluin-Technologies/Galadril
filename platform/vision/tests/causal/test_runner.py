@@ -2227,6 +2227,12 @@ async def test_causal_revision_checks_predecessor_before_writing(
         key in value["investigation"] and "abstained" in value["investigation"]
     )
     assert value["persisted_edges"] == "0"
+    assert value["validated_effects"] == value["causal_links"] == "0"
+    assert value["entity_scope_size"] == value["event_scope_size"] == "1"
+    assert value["observation_count"] == "1"
+    assert value["relationship_count"] == "0"
+    assert value["counterfactual_ready"] is False
+    assert value["effect_sizes"] == [] and value["counterfactual_flags"] == []
 
 
 def test_process_observations_drive_study_at_two_resolutions() -> None:
