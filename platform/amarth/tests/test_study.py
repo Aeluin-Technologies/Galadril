@@ -353,6 +353,68 @@ def test_calibration_under_measured_and_hidden_confounding() -> None:
         assert abs(mean(residuals)) < 0.025
 
 
+def test_independent_units_are_paired_within_one_record() -> None:
+    """Concurrent records and repeated columns must never be treated as time buckets."""
+    original = _window(160, interaction=True)
+    rows = original.observations
+    samples = tuple(
+        rows[i].model_copy(
+            update={
+                "observed_at": original.start,
+                "scalar_values": {
+                    f"{name}_u{j}": value
+                    for j, row in enumerate(rows[i : i + 5])
+                    for name, value in row.scalar_values.items()
+                    if name != "m"
+                },
+            }
+        )
+        for i in range(0, len(rows), 5)
+    )
+    keys = [f"u{i}" for i in range(5)]
+    options = dict(
+        graphs=[_graph("adjusted", "zx zy xy")],
+        variables=[{"name": n, "feature": f"sensor.{n}"} for n in "zxy"],
+        modifier="z",
+    )
+    baseline = investigate(_plan(**options), original)
+    plan = _plan(independent_units=keys, **options)
+    grouped = original.model_copy(update={"observations": samples})
+    report = investigate(plan, grouped)
+    assert report.records == baseline.records
+    assert _value(report, "heterogeneity") == _value(baseline, "heterogeneity")
+    limited = investigate(
+        _plan(independent_units=keys, max_samples=127, **options), grouped
+    )
+    assert any(
+        r.samples == 127 and r.status == "abstained" for r in limited.records
+    )
+    for invalid in (
+        {"independent_units": ["u", "u"]},
+        {"independent_units": keys, "discovery_lag": 1},
+        {"independent_units": keys, "scales": [1, 2]},
+        {"independent_units": keys, "block_size": 2},
+        {
+            "independent_units": keys,
+            "variables": [
+                {"name": "x", "feature": "sensor.x", "lag": 1},
+                {"name": "y", "feature": "sensor.y"},
+            ],
+            "graphs": [],
+        },
+        {
+            "independent_units": keys,
+            "variables": [
+                {"name": "x", "feature": "sensor.x"},
+                {"name": "y", "feature": "other.y"},
+            ],
+            "graphs": [],
+        },
+    ):
+        with pytest.raises(ValidationError):
+            _plan(**invalid)
+
+
 def test_warm_study_measurements() -> None:
     """Report repeatable one-worker timings beside the structural recovery oracle."""
     window = _window(500)

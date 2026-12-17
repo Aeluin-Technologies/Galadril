@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from hashlib import sha256
 from itertools import combinations
 from math import fsum, isfinite
@@ -47,10 +47,47 @@ def _object_key(node: str) -> str:
     return "sha256:" + sha256(node.encode()).hexdigest()
 
 
+def _independent_grid(
+    plan: Investigation, window: ObservationWindow
+) -> pd.DataFrame:
+    """Unpivot complete measurement tuples within one signed observation at a time."""
+    first = plan.variables[0]
+    kind = first.feature.partition(".")[0]
+    fields = {
+        unit: {
+            v.name: f"{v.feature.partition('.')[2]}_{unit}"
+            for v in plan.variables
+        }
+        for unit in plan.independent_units
+    }
+    rows: deque[dict[str, float]] = deque(maxlen=plan.max_samples)
+    for observation in window.observations:
+        if observation.observation_type != kind or (
+            first.node is not None
+            and first.node
+            not in (
+                observation.graph_node_id,
+                _object_key(observation.graph_node_id),
+            )
+        ):
+            continue
+        scalars = observation.scalar_values
+        for binding in fields.values():
+            if all(key in scalars for key in binding.values()):
+                rows.append(
+                    {name: scalars[key] for name, key in binding.items()}
+                )
+    return pd.DataFrame(
+        list(rows), columns=[v.name for v in plan.variables], dtype=float
+    )
+
+
 def _grid(
     plan: Investigation, window: ObservationWindow, scale: int
 ) -> pd.DataFrame:
     """Aggregate only selected features without filling missing time or allocating empty buckets."""
+    if plan.independent_units:
+        return _independent_grid(plan, window)
     width = window.bucket * scale
     cells: dict[str, dict[int, list[float]]] = {
         v.name: defaultdict(list) for v in plan.variables

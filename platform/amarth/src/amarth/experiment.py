@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
+from operator import not_
 from typing import Annotated, Literal, Protocol, Self
 
 import pandas as pd
@@ -119,6 +120,9 @@ class Investigation(_Contract):
     scales: Annotated[tuple[Scale, ...], Field(min_length=1, max_length=3)] = (
         1,
     )
+    independent_units: tuple[Name, ...] = Field(
+        default=(), max_length=16, exclude_if=not_
+    )
     discovery_lag: Annotated[StrictInt, Field(ge=0, le=6)] = 0
     resamples: Annotated[StrictInt, Field(ge=32, le=256)] = 64
     block_size: Annotated[StrictInt, Field(ge=1, le=96)] = 1
@@ -143,6 +147,8 @@ class Investigation(_Contract):
             or self.intervention == self.control
         ):
             raise ValueError("Invalid contrast")
+        if self.independent_units:
+            self._validate_units()
         if self.modifier and (
             self.modifier not in lags
             or self.modifier in (self.treatment, self.outcome)
@@ -170,6 +176,24 @@ class Investigation(_Contract):
         if rows * len(self.scales) > 512:
             raise ValueError("Investigation exceeds evidence budget")
         return self
+
+    def _validate_units(self) -> None:
+        """A simultaneous panel defines independent rows, never ordered time steps."""
+        units = self.independent_units
+        scopes = {(v.feature.partition(".")[0], v.node) for v in self.variables}
+        columns = {
+            f"{v.feature}_{unit}" for v in self.variables for unit in units
+        }
+        if (
+            len(units) != len(set(units))
+            or len(columns) != len(units) * len(self.variables)
+            or len(scopes) != 1
+            or any(v.lag for v in self.variables)
+            or self.scales != (1,)
+            or self.discovery_lag
+            or self.block_size != 1
+        ):
+            raise ValueError("Invalid independent sampling units")
 
     @property
     def outcome_feature(self) -> str:
