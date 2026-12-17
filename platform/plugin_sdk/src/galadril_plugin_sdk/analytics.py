@@ -11,6 +11,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     field_validator,
     model_validator,
@@ -80,7 +81,31 @@ class SourceProjection(_Template):
             for field in self.fields
         ) or len(self.aliases()) != len(self.fields):
             raise ValueError("Invalid analytics projection")
+        if self.uses_table():
+            self._check_table()
         return self
+
+    def uses_table(self) -> bool:
+        """Return whether this source projects an analytical report table."""
+        return any("=@table." in field for field in self.fields)
+
+    def _check_table(self) -> None:
+        if self.kind != "pipeline":
+            raise ValueError("Result tables require a pipeline")
+        tables: set[str] = set()
+        for field in self.fields:
+            key = field.partition("=")[2]
+            if key in {"@step", "@observed_ms", "@id"}:
+                continue
+            match = re.fullmatch(
+                r"@table[.]((?:[0-9a-f]{32}[.])?[a-zA-Z_][a-zA-Z0-9_]{0,127})[.][a-zA-Z_][a-zA-Z0-9_]{0,127}",
+                key,
+            )
+            if match is None:
+                raise ValueError("Expected one result table per source")
+            tables.add(match[1])
+        if len(tables) != 1:
+            raise ValueError("Incompatible result table grains")
 
     def aliases(self) -> set[str]:
         """Return the names produced after host projection."""
@@ -313,11 +338,110 @@ class DashboardTemplate(_Template):
         return self
 
 
+type ProcessParameter = (
+    StrictBool
+    | Annotated[StrictInt, Field(ge=-9007199254740991, le=9007199254740991)]
+    | Annotated[
+        StrictFloat,
+        Field(ge=-9007199254740991, le=9007199254740991, allow_inf_nan=False),
+    ]
+    | Annotated[str, Field(max_length=128), AfterValidator(_label)]
+)
+
+
+class ProcessRole(_Template):
+    """Bind one ordered method argument to a GOL field name."""
+
+    role: Name
+    field: Name
+    optional: StrictBool
+
+
+class ProcessTransition(_Template):
+    """One permitted directly-following pair in the expected process."""
+
+    source: Label
+    target: Label
+
+    @model_validator(mode="after")
+    def check_labels(self) -> ProcessTransition:
+        """Reserve the transition list delimiter and reject ambiguous labels."""
+        if any("," in x or x.strip() != x for x in (self.source, self.target)):
+            raise ValueError("Invalid process transition")
+        return self
+
+
+class ProcessTemplate(_Template):
+    """Reviewable analysis settings. Model installation and data admission belong to the host."""
+
+    method: Annotated[str, Field(max_length=128)]
+    version: Annotated[
+        str, Field(pattern=r"^[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}$")
+    ]
+    roles: tuple[ProcessRole, ...] = Field(min_length=1, max_length=32)
+    parameters: dict[Name, ProcessParameter] = Field(max_length=16)
+    transitions: tuple[ProcessTransition, ...] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def check_method(self) -> ProcessTemplate:
+        """Check model identity and ordered field bindings before approval."""
+        parts = self.method.split(".")
+        if len(parts) < 2 or any(
+            not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,62}", _name(part))
+            for part in parts
+        ):
+            raise ValueError("Invalid process method")
+        flags = tuple(item.optional for item in self.roles)
+        if (
+            all(flags)
+            or tuple(sorted(flags)) != flags
+            or len({item.role for item in self.roles}) != len(self.roles)
+            or len(set(self.features())) != len(self.roles)
+            or len(set(self.transitions)) != len(self.transitions)
+        ):
+            raise ValueError("Ambiguous process bindings")
+        self.discovery_parameters()
+        return self
+
+    def features(self) -> tuple[str, ...]:
+        """Return feature names in the method's declared order."""
+        return tuple(item.field for item in self.roles)
+
+    def discovery_parameters(self) -> dict[str, ProcessParameter]:
+        """Render discovery settings without choosing a source, scope or action."""
+        if self.parameters.keys() & {"optional", "expected"}:
+            raise ValueError("Reserved process parameter")
+        result = dict(self.parameters)
+        if optional := ",".join(
+            item.role for item in self.roles if item.optional
+        ):
+            result["optional"] = optional
+        if self.transitions:
+            result["expected"] = ",".join(
+                f"{item.source}>{item.target}" for item in self.transitions
+            )
+        if len(result) > 16 or any(
+            isinstance(v, str) and len(v) > 128 for v in result.values()
+        ):
+            raise ValueError("Process settings exceed discovery limits")
+        return result
+
+
 class AnalyticalDashboard(_Template):
     """A named dashboard scoped to one approved capability release."""
 
     id: str
     definition: DashboardTemplate
+    process: ProcessTemplate | None = None
+
+    @model_validator(mode="after")
+    def check_result(self) -> AnalyticalDashboard:
+        """Require a typed process result projection when a method is proposed."""
+        if self.process and not any(
+            s.input.uses_table() for s in self.definition.sources
+        ):
+            raise ValueError("Missing process result contract")
+        return self
 
 
 class FrontendAnalytics(_Template):
