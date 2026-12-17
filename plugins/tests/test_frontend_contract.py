@@ -69,6 +69,315 @@ def _descriptor(**entry: object) -> dict[str, object]:
     }
 
 
+def _analytics(**overrides: object) -> dict[str, object]:
+    definition = {
+        "version": 1,
+        "title": "Analysis",
+        "sources": [
+            {
+                "id": "sample",
+                "label": "Samples",
+                "grain": "observation",
+                "input": {"kind": "events", "fields": ["category", "amount"]},
+            }
+        ],
+        "fields": [
+            {
+                "id": "category",
+                "label": "Category",
+                "source": "sample",
+                "kind": "text",
+            },
+            {
+                "id": "amount",
+                "label": "Amount",
+                "source": "sample",
+                "kind": "integer",
+            },
+        ],
+        "measures": [
+            {
+                "id": "total",
+                "label": "Total",
+                "source": "sample",
+                "field": "amount",
+                "op": "sum",
+            }
+        ],
+        "widgets": [
+            {
+                "id": "overview",
+                "title": "Overview",
+                "kind": "chart",
+                "rows": ["category"],
+                "columns": [],
+                "measures": ["total"],
+            }
+        ],
+        **overrides,
+    }
+    return {
+        "version": 1,
+        "permission": "view",
+        "actions": [],
+        "entries": [],
+        "analytics": {
+            "visualizations": ["chart"],
+            "dashboards": [{"id": "analysis", "definition": definition}],
+        },
+    }
+
+
+def test_analytics_only_release_roundtrips_without_an_action() -> None:
+    source = _analytics()
+    manifest = PluginManifest.model_validate(_manifest({_CAPABILITY: source}))
+    declared = package_frontend(manifest, _CAPABILITY)
+    assert declared.model_dump(mode="json", exclude_none=True) == source
+    assert not declared.actions
+    assert not declared.entries
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate({**source, "analytics": None})
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        {"fields": []},
+        {"measures": []},
+        {
+            "widgets": [
+                {
+                    "id": "a",
+                    "kind": "chart",
+                    "title": "Test",
+                    "rows": ["category"],
+                    "columns": [],
+                    "measures": ["absent"],
+                }
+            ]
+        },
+        {
+            "widgets": [
+                {
+                    "id": "a",
+                    "kind": "table",
+                    "title": "Test",
+                    "rows": ["category"],
+                    "columns": [],
+                    "measures": ["total"],
+                }
+            ]
+        },
+        {
+            "sources": [
+                {
+                    "id": "sample",
+                    "label": "Samples",
+                    "grain": "observation",
+                    "input": {
+                        "kind": "events",
+                        "fields": ["category", "amount"],
+                        "ids": ["a"],
+                    },
+                }
+            ]
+        },
+        {"state": {}},
+        {"title": "<script>"},
+        {"component": "custom"},
+        {"query": "select 1"},
+        {"url": "https://example.test"},
+        {"tenant_id": "tenant"},
+        {"action": "execute"},
+    ],
+)
+def test_analytics_rejects_unbound_or_executable_panels(
+    panel: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(_analytics(**panel))
+
+
+@pytest.mark.parametrize(
+    ("op", "overrides"),
+    [
+        ("sum", {"field": "category"}),
+        ("count", {"unit": "kg"}),
+        ("distinct", {"role": "lower"}),
+        ("mean", {"denominator": "amount"}),
+        ("median", {"unit": "seconds"}),
+        ("min", {"field": "absent"}),
+        ("max", {"source": "other"}),
+        ("ratio", {}),
+        ("ratio", {"denominator": "category"}),
+        ("ratio", {"denominator": "absent"}),
+        ("ratio", {"denominator": "amount", "unit": "kg"}),
+        ("sum", {"nonAdditive": ["category", "category"]}),
+        ("mean", {"nonAdditive": ["absent"]}),
+    ],
+)
+def test_analytics_rejects_incompatible_operands(
+    op: str, overrides: dict[str, object]
+) -> None:
+    base = {
+        "id": "total",
+        "label": "Total",
+        "source": "sample",
+        "field": "amount",
+    }
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(
+            _analytics(measures=[{**base, "op": op, **overrides}])
+        )
+
+
+def test_plugin_ratios_use_compatible_units_at_the_same_grain() -> None:
+    projection = {
+        "id": "sample",
+        "grain": "event",
+        "label": "Samples",
+        "input": {"kind": "events", "fields": ["category", "amount", "base"]},
+    }
+    value = {
+        "id": "amount",
+        "label": "Amount",
+        "source": "sample",
+        "kind": "decimal",
+        "unit": "m",
+    }
+    category = {
+        "id": "category",
+        "label": "Group",
+        "source": "sample",
+        "kind": "text",
+    }
+    ratio = {
+        "id": "total",
+        "label": "Share",
+        "source": "sample",
+        "field": "amount",
+        "op": "ratio",
+        "denominator": "base",
+        "unit": "1",
+        "nonAdditive": ["category"],
+    }
+
+    def template(unit: str) -> dict[str, object]:
+        return _analytics(
+            sources=[projection],
+            fields=[category, value, {**value, "id": "base", "unit": unit}],
+            measures=[ratio],
+        )
+
+    FrontendDescriptor.model_validate(template("m"))
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(template("kg"))
+
+
+def test_plugin_dimensions_and_drill_levels_are_unambiguous() -> None:
+    level = {"id": "geo", "label": "Geography"}
+    FrontendDescriptor.model_validate(
+        _analytics(hierarchies=[{**level, "levels": ["category", "amount"]}])
+    )
+    for levels in (["category", "category"], ["category", "unknown"]):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(
+                _analytics(hierarchies=[{**level, "levels": levels}])
+            )
+    field = {
+        "id": "category",
+        "source": "sample",
+        "kind": "text",
+        "label": "A",
+        "semantic": "origin",
+    }
+    for second in (field, {**field, "id": "amount", "kind": "integer"}):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(
+                _analytics(fields=[field, second])
+            )
+
+
+def test_only_semi_joins_may_start_from_a_multivalued_role() -> None:
+    sources = [
+        {
+            "id": "sample",
+            "label": "Samples",
+            "grain": "pair",
+            "input": {
+                "kind": "instances",
+                "fields": ["category=@role.first", "amount"],
+            },
+        },
+        {
+            "id": "sites",
+            "label": "Sites",
+            "grain": "site",
+            "input": {"kind": "instances", "fields": ["site=@id"]},
+        },
+    ]
+    fields = [
+        {
+            "id": "category",
+            "label": "Category",
+            "source": "sample",
+            "kind": "relation",
+            "many": True,
+        },
+        {
+            "id": "amount",
+            "label": "Amount",
+            "source": "sample",
+            "kind": "integer",
+        },
+        {"id": "site", "label": "Site", "source": "sites", "kind": "relation"},
+    ]
+    relation = {
+        "id": "tags",
+        "from": "category",
+        "to": "site",
+        "cardinality": "manyToMany",
+    }
+    FrontendDescriptor.model_validate(
+        _analytics(sources=sources, fields=fields, relations=[relation])
+    )
+    for kind in ("manyToOne", "oneToOne"):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(
+                _analytics(
+                    sources=sources,
+                    fields=fields,
+                    relations=[{**relation, "cardinality": kind}],
+                )
+            )
+
+
+def test_source_projection_aliases_must_be_a_bijection() -> None:
+    for candidate in ("category", "category=type", "category=@id"):
+        for output in ("amount", "absent", "__proto__", "category"):
+            source = {
+                "id": "sample",
+                "label": "Samples",
+                "grain": "observation",
+                "input": {
+                    "kind": "events",
+                    "fields": [candidate, f"{output}=value"],
+                },
+            }
+            descriptor = _analytics(sources=[source])
+            if output == "amount":
+                model = FrontendDescriptor.model_validate(descriptor)
+                assert (
+                    FrontendDescriptor.model_validate_json(
+                        model.model_dump_json(exclude_none=True)
+                    )
+                    == model
+                )
+            else:
+                with pytest.raises(ValidationError):
+                    FrontendDescriptor.model_validate(descriptor)
+
+
 def test_local_route_survives_roundtrip() -> None:
     random = Random(82)
     alphabet = string.ascii_lowercase + string.digits + "_-"
