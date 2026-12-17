@@ -879,6 +879,44 @@ def test_process_release_rejects_ambiguous_or_executable_contracts(
         FrontendDescriptor.model_validate(_process(**invalid))
 
 
+def test_scenario_release_selects_one_simulated_grain() -> None:
+    def definition(table: str, role: str = "simulated") -> dict[str, object]:
+        return _analytics(
+            measures=[
+                {
+                    "id": "total",
+                    "label": "Mean",
+                    "source": "sample",
+                    "field": "amount",
+                    "op": "mean",
+                    "role": role,
+                }
+            ],
+            sources=[
+                {
+                    "id": "sample",
+                    "label": "Outcomes",
+                    "grain": "scenario",
+                    "input": {
+                        "kind": "pipeline",
+                        "fields": [
+                            "category=@table.scenario_outcomes.scenario",
+                            f"amount=@table.{table}.mean",
+                        ],
+                    },
+                }
+            ],
+        )
+
+    FrontendDescriptor.model_validate(definition("scenario_outcomes"))
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(
+            definition("scenario_outcomes", "observed")
+        )
+    with pytest.raises(ValidationError):
+        FrontendDescriptor.model_validate(definition("scenario_trajectory"))
+
+
 def test_analysis_template_pins_a_single_node() -> None:
     key = "a" * 32
     for peer in (key, "b" * 32):
