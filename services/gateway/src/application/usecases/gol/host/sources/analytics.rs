@@ -257,6 +257,9 @@ impl Projection {
                     );
                     "Option<F64>"
                 },
+                _ if selector.starts_with("@table.") && value.is_i64() => {
+                    "I64"
+                },
                 _ if value.is_boolean() => "Bool",
                 _ if value.is_number() => "F64",
                 _ if value.is_string() => "String",

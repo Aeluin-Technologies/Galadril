@@ -107,6 +107,31 @@ fn project(row: &Value, fields: &[String]) -> Result<Value> {
     Ok(Value::Object(output))
 }
 
+/// A stored coordinate is pinned by admission, never taken from an event
+/// property.
+fn approved_row(value: &Value, fields: &[String], id: &str) -> Result<Value> {
+    let selected = fields
+        .iter()
+        .filter(|f| column(f).1 != "@id")
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut row = project(value, &selected)?;
+    for field in fields {
+        let (alias, selector) = column(field);
+        if selector == "@id" {
+            let output = row.as_object_mut().context("Missing row")?;
+            ensure!(
+                !alias.is_empty() &&
+                    alias.len() <= 128 &&
+                    !output.contains_key(alias),
+                "Duplicate or invalid target"
+            );
+            output.insert(alias.into(), Value::String(id.into()));
+        }
+    }
+    Ok(row)
+}
+
 fn text<'a>(row: &'a Value, field: &str) -> Result<&'a str> {
     row.get(field)
         .and_then(Value::as_str)
@@ -439,9 +464,14 @@ impl GolService {
                 },
                 _ => anyhow::bail!("Mismatched observation kind"),
             };
-            ensure!(ids.contains(id), "Wrong selection");
+            ensure!(
+                ids.contains(id) &&
+                    (start..end).contains(&row.time_us.div_euclid(1000)),
+                "Wrong selection"
+            );
             found.insert(id);
             let mut reads = read_fields(fields);
+            reads.retain(|field| field != "@id");
             if row.entity.is_some() {
                 reads.extend(
                     [
@@ -455,7 +485,7 @@ impl GolService {
                 );
             }
             self.include_observation(worker, &evidence, &reads, pins)?;
-            rows.push(project(evidence.value, fields)?);
+            rows.push(approved_row(evidence.value, fields, id)?);
         }
         ensure!(found.len() == ids.len(), "Incomplete observation selection");
         self.recheck_dependencies(worker, &mut BTreeMap::new(), None)
@@ -510,7 +540,24 @@ impl GolService {
                 validate_selection(std::slice::from_ref(run), fields)?;
                 let (_, report, _) =
                     self.admitted_report(worker, pipeline, step, run).await?;
-                super::result_rows::result_rows(&report, fields)
+                let mut rows =
+                    super::result_rows::result_rows(&report, fields)?;
+                // GOL integer properties cross the model boundary as exact
+                // decimal strings.
+                for field in fields {
+                    let (alias, selector) = column(field);
+                    if selector.starts_with("@table.") {
+                        for row in &mut rows {
+                            let value = row
+                                .get_mut(alias)
+                                .context("Missing table column")?;
+                            if let Some(number) = value.as_i64() {
+                                *value = Value::String(number.to_string());
+                            }
+                        }
+                    }
+                }
+                Ok(rows)
             },
             StoredSource::Instances {
                 installation,
@@ -593,6 +640,33 @@ mod tests {
         Evidence, StoredObservation, StoredSource, instance_digest, project,
         validate_selection,
     };
+
+    #[test]
+    fn observation_ids_use_only_the_admitted_resource_coordinate() -> Result<()>
+    {
+        let signed = json!({"id":"spoof","kind":"review","event_time":"1970-01-01T00:00:01Z"});
+        let fields = ["event=@id", "activity=kind", "tick=@event_ms"]
+            .map(str::to_owned);
+        assert_eq!(
+            super::approved_row(&signed, &fields, "admitted")?,
+            json!({"event":"admitted","activity":"review","tick":"1000"})
+        );
+        for fields in [
+            ["id=kind", "id=@id"],
+            ["id=@id", "id=@id"],
+            ["=kind", "key=@id"],
+        ] {
+            assert!(
+                super::approved_row(
+                    &signed,
+                    &fields.map(str::to_owned),
+                    "admitted"
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn history_rejects_relabelled_events_and_untrusted_state_columns()
