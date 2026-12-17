@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   partitionEventTarget,
+  parseInvestigation,
   canInvestigate,
   primaryPipelineAction,
   copyConfig,
@@ -1148,4 +1149,36 @@ test("investigation needs a streaming transfer sink and an independent streaming
   ])
     assert.equal(canInvestigate("report", children), false);
   assert.equal(canInvestigate("another", [sink, consumer]), false);
+});
+
+test("causal investigation editor binds the declared outcome before publishing", () => {
+  const draft = {
+    version: 1,
+    variables: [
+      { name: "x", feature: "Event.x" },
+      { name: "y", feature: "Event.y" },
+    ],
+    treatment: "x",
+    outcome: "y",
+    control: 0,
+    intervention: 1,
+    graphs: [{ name: "base", edges: [{ source: "x", target: "y" }] }],
+  };
+  assert.deepEqual(parseInvestigation(JSON.stringify(draft)), {
+    investigation: draft,
+    amarth_target_outcome: "Event.y",
+  });
+  for (const override of [
+    { version: 2 },
+    { outcome: "z" },
+    { treatment: "y" },
+    { control: 1 },
+    { intervention: null },
+    { variables: [...draft.variables, ...draft.variables] },
+    { previous_run: "stale" },
+    { graphs: [{ name: "a", edges: [{ source: "x", target: "missing" }] }] },
+  ])
+    assert.throws(() =>
+      parseInvestigation(JSON.stringify({ ...draft, ...override })),
+    );
 });

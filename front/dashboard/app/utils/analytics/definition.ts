@@ -114,8 +114,11 @@ const stored = (value: unknown): StoredSource => {
     };
   }
   if (kind === "causal") {
-    object(value, keys);
-    return { ...common, ids, kind };
+    object(value, [...keys, "run"]);
+    if (x.run === undefined) return { ...common, ids, kind };
+    const run = selector(x.run);
+    ensure(ids.length === 1 && /^[a-f0-9]{64}$/.test(run));
+    return { ...common, ids, kind, run };
   }
   object(value, [...keys, "start_ms", "end_ms"]);
   const start_ms = integer(
