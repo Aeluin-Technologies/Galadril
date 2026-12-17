@@ -105,6 +105,72 @@ class DeleteTenantResponse(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class AnalyticArtifact(_message.Message):
+    __slots__ = ("artifact_id", "owner_id", "shared", "definition_json", "head_revision_id", "previous_revision_id", "updated_at_ms")
+    ARTIFACT_ID_FIELD_NUMBER: _ClassVar[int]
+    OWNER_ID_FIELD_NUMBER: _ClassVar[int]
+    SHARED_FIELD_NUMBER: _ClassVar[int]
+    DEFINITION_JSON_FIELD_NUMBER: _ClassVar[int]
+    HEAD_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    artifact_id: str
+    owner_id: str
+    shared: bool
+    definition_json: bytes
+    head_revision_id: str
+    previous_revision_id: str
+    updated_at_ms: int
+    def __init__(self, artifact_id: _Optional[str] = ..., owner_id: _Optional[str] = ..., shared: bool = ..., definition_json: _Optional[bytes] = ..., head_revision_id: _Optional[str] = ..., previous_revision_id: _Optional[str] = ..., updated_at_ms: _Optional[int] = ...) -> None: ...
+
+class PutAnalyticArtifactRequest(_message.Message):
+    __slots__ = ("tenant_id", "actor_id", "artifact_id", "definition_json", "shared", "expected_revision_id")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    ARTIFACT_ID_FIELD_NUMBER: _ClassVar[int]
+    DEFINITION_JSON_FIELD_NUMBER: _ClassVar[int]
+    SHARED_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    actor_id: str
+    artifact_id: str
+    definition_json: bytes
+    shared: bool
+    expected_revision_id: str
+    def __init__(self, tenant_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., artifact_id: _Optional[str] = ..., definition_json: _Optional[bytes] = ..., shared: bool = ..., expected_revision_id: _Optional[str] = ...) -> None: ...
+
+class GetAnalyticArtifactRequest(_message.Message):
+    __slots__ = ("tenant_id", "actor_id", "artifact_id", "revision_id")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    ARTIFACT_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    actor_id: str
+    artifact_id: str
+    revision_id: str
+    def __init__(self, tenant_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., artifact_id: _Optional[str] = ..., revision_id: _Optional[str] = ...) -> None: ...
+
+class ListAnalyticArtifactsRequest(_message.Message):
+    __slots__ = ("tenant_id", "actor_id", "limit", "after_id")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    ACTOR_ID_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    AFTER_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    actor_id: str
+    limit: int
+    after_id: str
+    def __init__(self, tenant_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., limit: _Optional[int] = ..., after_id: _Optional[str] = ...) -> None: ...
+
+class ListAnalyticArtifactsResponse(_message.Message):
+    __slots__ = ("artifacts", "next_after_id")
+    ARTIFACTS_FIELD_NUMBER: _ClassVar[int]
+    NEXT_AFTER_ID_FIELD_NUMBER: _ClassVar[int]
+    artifacts: _containers.RepeatedCompositeFieldContainer[AnalyticArtifact]
+    next_after_id: str
+    def __init__(self, artifacts: _Optional[_Iterable[_Union[AnalyticArtifact, _Mapping]]] = ..., next_after_id: _Optional[str] = ...) -> None: ...
+
 class Pipeline(_message.Message):
     __slots__ = ("pipeline_id", "name", "owner_id", "head_revision_id", "published_revision_id", "definition_json", "author_id", "message", "created_at_ms", "updated_at_ms", "deleted_at_ms", "previous_revision_id", "authoring_json")
     PIPELINE_ID_FIELD_NUMBER: _ClassVar[int]

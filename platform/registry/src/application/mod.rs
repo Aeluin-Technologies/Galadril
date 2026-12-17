@@ -1,5 +1,6 @@
 //! Registry use cases and ports for versioned state and GOL publications.
 
+pub(crate) mod analytics;
 mod authoring;
 pub(crate) mod capabilities;
 pub mod gol;

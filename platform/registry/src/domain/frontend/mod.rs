@@ -1,5 +1,6 @@
 //! Versioned declarative frontend metadata for an operator-approved release.
 
+mod analytics;
 mod business_context;
 mod descriptor;
 mod vocabulary;

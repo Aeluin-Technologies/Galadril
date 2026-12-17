@@ -1696,3 +1696,303 @@ async fn installation_parameters_and_version_replacement_are_fenced()
     assert_eq!(store.load("tenant_a", None).await?.revision_id, before);
     Ok(())
 }
+
+fn dashboard(
+    id: &str,
+    title: &str,
+) -> Result<proto::PutAnalyticArtifactRequest> {
+    let definition = serde_json::json!({
+        "version":1,"title":title,
+        "sources":[{"id":"obs","label":"Events","grain":"observation","input":{
+            "kind":"events","ids":["event"],"start_ms":0,"end_ms":1000,"fields":["region","reading"]
+        }}],
+        "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+            {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+        "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+        "widgets":[{"id":"pivot","title":"By region","kind":"pivot","rows":["region"],"columns":[],"measures":["avg"]}]
+    });
+    Ok(proto::PutAnalyticArtifactRequest {
+        tenant_id: "tenant_a".into(),
+        actor_id: "alice".into(),
+        artifact_id: id.into(),
+        shared: false,
+        expected_revision_id: None,
+        definition_json: serde_json::to_vec(&definition)?,
+    })
+}
+
+fn dashboard_read(
+    actor: &str,
+    revision: Option<&str>,
+) -> proto::GetAnalyticArtifactRequest {
+    proto::GetAnalyticArtifactRequest {
+        tenant_id: "tenant_a".into(),
+        actor_id: actor.into(),
+        artifact_id: "analysis".into(),
+        revision_id: revision.map(str::to_owned),
+    }
+}
+
+fn dashboard_list(actor: &str) -> proto::ListAnalyticArtifactsRequest {
+    proto::ListAnalyticArtifactsRequest {
+        tenant_id: "tenant_a".into(),
+        actor_id: actor.into(),
+        after_id: None,
+        limit: 1,
+    }
+}
+
+#[tokio::test]
+async fn dashboard_rpcs_require_gateway_before_reading_any_definition()
+-> Result<()> {
+    let registry = Arc::new(Registry::new(memory::MemoryStore::default()));
+    let grpc = RegistryGrpc::new(registry).with_gateway_key(&[7; 32])?;
+    for status in [
+        grpc.put_analytic_artifact(Request::new(dashboard(
+            "analysis", "Readings",
+        )?))
+        .await
+        .err(),
+        grpc.get_analytic_artifact(Request::new(dashboard_read(
+            "alice", None,
+        )))
+        .await
+        .err(),
+        grpc.list_analytic_artifacts(Request::new(dashboard_list("alice")))
+            .await
+            .err(),
+    ] {
+        assert_eq!(status.map(|s| s.code()), Some(Code::PermissionDenied));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_restore_is_an_owner_write_with_a_fresh_revision()
+-> Result<()> {
+    let store = memory::MemoryStore::default();
+    store.ensure_tenant("tenant_a").await?;
+    store.ensure_tenant("tenant_b").await?;
+    let grpc = RegistryGrpc::new(Arc::new(Registry::new(store)))
+        .with_gateway_key(&[7; 32])?;
+    let first = grpc
+        .put_analytic_artifact(gateway_request(dashboard(
+            "analysis", "Readings",
+        )?)?)
+        .await?
+        .into_inner();
+    assert!(first.previous_revision_id.is_none());
+    grpc.put_analytic_artifact(gateway_request(dashboard(
+        "other", "Another",
+    )?)?)
+    .await?;
+    let mut edit = dashboard("analysis", "Shared")?;
+    edit.shared = true;
+    edit.expected_revision_id = Some(first.head_revision_id.clone());
+    let shared = grpc
+        .put_analytic_artifact(gateway_request(edit.clone())?)
+        .await?
+        .into_inner();
+    assert_eq!(
+        shared.previous_revision_id.as_ref(),
+        Some(&first.head_revision_id)
+    );
+    let stale = grpc
+        .put_analytic_artifact(gateway_request(edit.clone())?)
+        .await;
+    assert_eq!(stale.err().map(|s| s.code()), Some(Code::Aborted));
+    let visible = grpc
+        .get_analytic_artifact(gateway_request(dashboard_read("bob", None))?)
+        .await?
+        .into_inner();
+    assert_eq!(visible, shared);
+    assert!(
+        grpc.get_analytic_artifact(gateway_request(dashboard_read(
+            "bob",
+            Some(&first.head_revision_id)
+        ))?)
+        .await
+        .is_err()
+    );
+    let mut foreign = dashboard_read("alice", None);
+    foreign.tenant_id = "tenant_b".into();
+    assert!(
+        grpc.get_analytic_artifact(gateway_request(foreign)?)
+            .await
+            .is_err()
+    );
+    edit.actor_id = "bob".into();
+    edit.expected_revision_id = Some(shared.head_revision_id.clone());
+    assert!(
+        grpc.put_analytic_artifact(gateway_request(edit.clone())?)
+            .await
+            .is_err()
+    );
+    let old = grpc
+        .get_analytic_artifact(gateway_request(dashboard_read(
+            "alice",
+            Some(&first.head_revision_id),
+        ))?)
+        .await?
+        .into_inner();
+    assert_eq!(old, first);
+    edit.actor_id = "alice".into();
+    edit.shared = false;
+    edit.definition_json = old.definition_json;
+    let restored = grpc
+        .put_analytic_artifact(gateway_request(edit)?)
+        .await?
+        .into_inner();
+    assert_ne!(restored.head_revision_id, first.head_revision_id);
+    assert_eq!(restored.definition_json, first.definition_json);
+    assert_eq!(
+        restored.previous_revision_id.as_ref(),
+        Some(&shared.head_revision_id)
+    );
+    assert!(
+        grpc.get_analytic_artifact(gateway_request(dashboard_read(
+            "bob",
+            Some(&shared.head_revision_id)
+        ))?)
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_persists_pinned_coordinates_and_rejects_embedded_values()
+-> Result<()> {
+    let store = memory::MemoryStore::default();
+    store.ensure_tenant("tenant_a").await?;
+    let grpc = RegistryGrpc::new(Arc::new(Registry::new(store)))
+        .with_gateway_key(&[7; 32])?;
+    let mut request = dashboard("analysis", "Pinned")?;
+    let mut definition: serde_json::Value =
+        serde_json::from_slice(&request.definition_json)?;
+    definition.as_object_mut().context("dashboard")?.insert(
+        "state".into(),
+        serde_json::json!({
+            "pins":{"obs":"f".repeat(64)},
+            "selections":[{"origin":"pivot","mode":"filter","source":"obs","field":"region","indices":[0]}],
+            "collections":[]
+        }),
+    );
+    request.definition_json = serde_json::to_vec(&definition)?;
+    let saved = grpc
+        .put_analytic_artifact(gateway_request(request.clone())?)
+        .await?
+        .into_inner();
+    assert_eq!(saved.definition_json, request.definition_json);
+    for id in ["__proto__", "constructor", "prototype", "1bad", "a/b"] {
+        let invalid = dashboard(id, "Invalid name")?;
+        let result =
+            grpc.put_analytic_artifact(gateway_request(invalid)?).await;
+        assert_eq!(
+            result.err().map(|s| s.code()),
+            Some(Code::InvalidArgument)
+        );
+    }
+    definition
+        .pointer_mut("/state/selections/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("selection")?
+        .insert("values".into(), serde_json::json!(["restricted"]));
+    request.definition_json = serde_json::to_vec(&definition)?;
+    request.expected_revision_id = Some(saved.head_revision_id.clone());
+    let result = grpc.put_analytic_artifact(gateway_request(request)?).await;
+    assert_eq!(result.err().map(|s| s.code()), Some(Code::InvalidArgument));
+    let current = grpc
+        .get_analytic_artifact(gateway_request(dashboard_read("alice", None))?)
+        .await?
+        .into_inner();
+    assert_eq!(saved, current);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_listing_is_bounded_and_invalid_edits_leave_it_unchanged()
+-> Result<()> {
+    let store = memory::MemoryStore::default();
+    store.ensure_tenant("tenant_a").await?;
+    let grpc = RegistryGrpc::new(Arc::new(Registry::new(store)))
+        .with_gateway_key(&[7; 32])?;
+    for id in ["analysis", "other"] {
+        grpc.put_analytic_artifact(gateway_request(dashboard(id, "Sample")?)?)
+            .await?;
+    }
+    let mut invalid = dashboard("third", "Unsafe")?;
+    invalid.definition_json = br#"{"state":{"token":"secret"}}"#.to_vec();
+    let rejected = grpc.put_analytic_artifact(gateway_request(invalid)?).await;
+    assert_eq!(
+        rejected.err().map(|s| s.code()),
+        Some(Code::InvalidArgument)
+    );
+    let page = grpc
+        .list_analytic_artifacts(gateway_request(dashboard_list("alice"))?)
+        .await?
+        .into_inner();
+    assert_eq!(page.artifacts.len(), 1);
+    let first = page.artifacts.first().context("missing dashboard")?;
+    assert_eq!(first.artifact_id, "analysis");
+    let cursor = page.next_after_id.context("missing cursor")?;
+    assert_eq!(cursor, first.head_revision_id);
+    assert_eq!(cursor.len(), 32);
+    assert!(
+        cursor
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let mut next = dashboard_list("alice");
+    next.after_id = Some(cursor.clone());
+    let last = grpc
+        .list_analytic_artifacts(gateway_request(next)?)
+        .await?
+        .into_inner();
+    assert_eq!(last.artifacts.len(), 1);
+    assert_eq!(
+        last.artifacts
+            .first()
+            .context("missing next dashboard")?
+            .artifact_id,
+        "other"
+    );
+    assert!(last.next_after_id.is_none());
+    for (actor, value) in [
+        ("bob", cursor.clone()),
+        ("alice", "analysis".into()),
+        ("alice", "A".repeat(32)),
+    ] {
+        let mut stale = dashboard_list(actor);
+        stale.after_id = Some(value);
+        let rejected =
+            grpc.list_analytic_artifacts(gateway_request(stale)?).await;
+        assert_eq!(
+            rejected.err().map(|s| s.code()),
+            Some(Code::InvalidArgument)
+        );
+    }
+    let mut edit = dashboard("analysis", "Changed")?;
+    edit.expected_revision_id = Some(cursor.clone());
+    grpc.put_analytic_artifact(gateway_request(edit)?).await?;
+    let mut stale = dashboard_list("alice");
+    stale.after_id = Some(cursor);
+    let rejected = grpc.list_analytic_artifacts(gateway_request(stale)?).await;
+    assert_eq!(
+        rejected.err().map(|s| s.code()),
+        Some(Code::InvalidArgument)
+    );
+    let hidden = grpc
+        .list_analytic_artifacts(gateway_request(dashboard_list("bob"))?)
+        .await?
+        .into_inner();
+    assert!(hidden.artifacts.is_empty() && hidden.next_after_id.is_none());
+    let mut oversized = dashboard_list("alice");
+    oversized.limit = 101;
+    assert!(
+        grpc.list_analytic_artifacts(gateway_request(oversized)?)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
