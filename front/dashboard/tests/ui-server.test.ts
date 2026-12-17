@@ -24,3 +24,19 @@ test("an explicitly supplied origin keeps ownership of its server", () => {
   assert.equal(config.use?.baseURL, "https://localhost:8080");
   assert.equal(config.use?.ignoreHTTPSErrors, true);
 });
+
+test("only managed production coverage splits files across workers", () => {
+  const local = { GALADRIL_UI_TEST_PORT: "32187" };
+  const coverage = { ...local, COVERAGE_DIR: "/reports" };
+  assert.equal(configuration(coverage).workers, 2);
+  assert.equal(configuration(local).workers, 1);
+  assert.equal(
+    configuration({ ...coverage, GALADRIL_UI_TEST_DEV: "1" }).workers,
+    1,
+  );
+  assert.equal(
+    configuration({ ...coverage, GALADRIL_UI_TEST_ORIGIN: "https://localhost" })
+      .workers,
+    1,
+  );
+});

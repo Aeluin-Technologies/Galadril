@@ -27,7 +27,10 @@ export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
         },
       },
     ],
-    workers: 1,
+    // Coverage remaps V8 profiles per page. Only the staged production server
+    // has immutable chunks and isolated browser contexts for concurrent files.
+    workers:
+      env.COVERAGE_DIR && !origin && env.GALADRIL_UI_TEST_DEV !== "1" ? 2 : 1,
     retries: 0,
     timeout: 90_000,
     expect: { timeout: 15_000 },
