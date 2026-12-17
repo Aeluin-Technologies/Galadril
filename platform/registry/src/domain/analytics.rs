@@ -83,6 +83,7 @@ enum Operation {
 #[serde(rename_all = "camelCase")]
 enum Role {
     Observed,
+    Simulated,
     Forecast,
     Lower,
     Upper,

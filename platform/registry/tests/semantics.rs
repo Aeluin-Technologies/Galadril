@@ -484,3 +484,117 @@ fn study_requires_native_binding_and_declared_response() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
+    use galadril_registry::semantics::validate_pipeline_structure;
+    let graph = |connector: &str, mutable: bool| {
+        json!({
+            "sources":[{"id":"samples","parser":"text"}],
+            "pipeline":[
+                {"type":"inference","step":"simulate","model":"estimator","input_from":["samples"],"ontology_required":true,
+                 "params":{"partition":{"features":["x"],"version":"1","axes":[{"kind":"category","field":"tag"}]},
+                    "gol_symbol_key":"analysis::Input","gol_transfer_symbol_key":"analysis::Result",
+                    "scenario":{"version":1,"seed":7,"workers":1,"budget":64,"replications":2,"horizon":2,
+                        "variables":[{"name":"x","field":"x","mutable":mutable,"min":0,"max":10}],
+                        "observe":["x"],
+                        "stages":[{"id":"next","method":"model","version":"1","inputs":{"x":"x"},"outputs":{"result":"x"},"options":{}}],
+                        "variants":[{"name":"stress","changes":[{"variable":"x","value":4}]}]}}},
+                {"type":"sink","step":"archive","connector":connector,"input_from":["simulate"],"ontology_required":true,
+                 "params":{"gol_event_symbol_key":"analysis::Result","gol_symbol_key":"analysis::Result","gol_transfer_symbol_key":"analysis::Result"}}
+            ]
+        })
+    };
+    let valid = graph("postgres", true);
+    validate_pipeline_structure(&valid)?;
+    let parent = json!({"sources":[{"id":"live"}],"pipeline":[{"step":"send","type":"pipeline","input_from":["live"],"pipeline_ref":{"pipeline_id":"child","revision_id":"a".repeat(32),"input_source":"samples"}}]});
+    let linked = std::collections::BTreeMap::from([(
+        ("child".to_owned(), "a".repeat(32)),
+        valid.clone(),
+    )]);
+    assert!(
+        galadril_registry::composition::compile(
+            "root",
+            &"b".repeat(32),
+            &parent,
+            &linked
+        )
+        .is_err()
+    );
+    let plan = valid
+        .pointer("/pipeline/0/params/scenario")
+        .ok_or_else(|| anyhow::anyhow!("missing plan"))?;
+    let mut executed = plan.clone();
+    executed
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("object"))?
+        .insert("levels".into(), json!([0]));
+    *executed
+        .pointer_mut("/variables/0/min")
+        .ok_or_else(|| anyhow::anyhow!("min"))? = json!(0.0);
+    *executed
+        .pointer_mut("/variants/0/changes/0/value")
+        .ok_or_else(|| anyhow::anyhow!("change"))? = json!(6.0);
+    galadril_registry::semantics::validate_scenario_result(plan, &executed)?;
+    for (path, value) in [
+        ("/stages/0/method", json!("unpublished")),
+        ("/variables/0/min", json!(-1)),
+        ("/seed", json!(8)),
+        ("/variants/0/changes/0/value", json!(12)),
+    ] {
+        let mut tampered = executed.clone();
+        *tampered
+            .pointer_mut(path)
+            .ok_or_else(|| anyhow::anyhow!("path"))? = value;
+        assert!(
+            galadril_registry::semantics::validate_scenario_result(
+                plan, &tampered
+            )
+            .is_err()
+        );
+    }
+    let check = |changes: serde_json::Value| {
+        galadril_registry::semantics::validate_scenario_replay(
+            plan,
+            &json!({"variants":[{"name":"branch","changes":changes}]}),
+        )
+    };
+    check(
+        json!([{"variable":"x","value":2,"until":1},{"variable":"x","value":4,"at":2}]),
+    )?;
+    for changes in [
+        json!([{"variable":"other","value":1}]),
+        json!([{"variable":"x","value":11}]),
+        json!([{"variable":"x","value":1,"method":"changed"}]),
+        json!([{"variable":"x","value":1,"at":3}]),
+        json!([{"variable":"x","value":1,"when":{"variable":"x","op":"other","threshold":2}}]),
+        json!([{"variable":"x","value":1},{"variable":"x","value":2,"until":1}]),
+    ] {
+        assert!(check(changes).is_err());
+    }
+    assert!(validate_pipeline_structure(&graph("webhook", true)).is_err());
+    assert!(validate_pipeline_structure(&graph("postgres", false)).is_err());
+    for path in ["/pipeline/0", "/pipeline/1"] {
+        let mut bad = graph("postgres", true);
+        let Some(node) = bad
+            .pointer_mut(path)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            bail!("missing block")
+        };
+        node.insert("capability_id".into(), json!("external"));
+        assert!(validate_pipeline_structure(&bad).is_err());
+    }
+    let mut fanout = graph("postgres", true);
+    let Some(steps) = fanout
+        .get_mut("pipeline")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        bail!("missing steps")
+    };
+    steps.push(
+        json!({"step":"resolve","type":"resolve","input_from":["simulate"]}),
+    );
+    assert!(validate_pipeline_structure(&fanout).is_err());
+    Ok(())
+}

@@ -104,6 +104,27 @@ fn finding_rows(report: &Value, fields: &[String]) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+/// Read scenario metadata only after the enclosing report is authenticated.
+pub(super) fn scenario_record(report: &Value) -> Result<&Value> {
+    let record = report.get("scenario").context("Missing scenario")?;
+    check_scenario(record)?;
+    Ok(record)
+}
+
+pub(super) fn check_scenario(record: &Value) -> Result<()> {
+    ensure!(
+        record.get("version").and_then(Value::as_u64) == Some(1) &&
+            record.get("reference").and_then(Value::as_str).is_some_and(
+                |s| s.len() == 64 &&
+                    s.bytes()
+                        .all(|b| b.is_ascii_hexdigit() &&
+                            !b.is_ascii_uppercase())
+            ),
+        "Invalid scenario reference"
+    );
+    Ok(())
+}
+
 pub(super) fn result_rows(
     report: &Value,
     fields: &[String],
@@ -113,8 +134,16 @@ pub(super) fn result_rows(
             .split_once('=')
             .and_then(|(_, selector)| selector.strip_prefix("@table."))
     }) {
+        ensure!(
+            report.get("scenario").is_none() || path.starts_with("scenario_"),
+            "Expected simulation table"
+        );
         return tables::project(report, path, fields);
     }
+    ensure!(
+        report.get("scenario").is_none(),
+        "Expected simulation table"
+    );
     if fields.iter().any(|field| {
         field
             .split_once('=')
@@ -309,6 +338,37 @@ mod table_tests {
 
     use super::result_rows;
 
+    #[test]
+    fn scenario_tables_require_versioned_provenance_and_a_single_grain()
+    -> anyhow::Result<()> {
+        let fields = ["amount=@table.scenario_outcomes.mean".to_owned()];
+        let simulated = json!({"scenario":{"version":1,"reference":"b".repeat(64)},"aggregate":{"amount":10.0}});
+        assert!(result_rows(&simulated, &["amount".into()]).is_err());
+        let tables = json!({"scenario_outcomes":[{"mean":4.25}]});
+        let report = json!({"scenario":{"version":1,"reference":"b".repeat(64),"tables":tables}});
+        assert_eq!(
+            result_rows(&report, &fields)?,
+            vec![json!({"amount":4.25})]
+        );
+        for bad in [
+            json!({"tables":tables}),
+            json!({"scenario":{"version":2,"reference":"b".repeat(64),"tables":tables}}),
+            json!({"scenario":{"version":1,"tables":tables}}),
+        ] {
+            assert!(result_rows(&bad, &fields).is_err());
+        }
+        assert!(
+            result_rows(
+                &report,
+                &[
+                    "amount=@table.scenario_outcomes.mean".into(),
+                    "mixed=@table.steps.mean".into()
+                ]
+            )
+            .is_err()
+        );
+        Ok(())
+    }
     #[test]
     fn tables_preserve_row_identity_and_reject_implicit_joins()
     -> anyhow::Result<()> {

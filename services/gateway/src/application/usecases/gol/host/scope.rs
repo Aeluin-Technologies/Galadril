@@ -39,6 +39,8 @@ struct Manifest {
     inputs: Inputs,
     #[serde(default)]
     overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    scenario: Value,
 }
 
 fn hexadecimal(value: &str, size: usize) -> bool {
@@ -68,6 +70,20 @@ impl Manifest {
                     matches!(v.as_str(), "split" | "merge" | "keep")),
             "Invalid partition control"
         );
+        if value.pointer("/galadril_partition/scenario").is_some() {
+            ensure!(
+                spec.overrides.is_empty() &&
+                    matches!(&spec.inputs, Inputs::Replay(branches) if branches.len() == 1) &&
+                    spec.scenario
+                        .as_object()
+                        .is_some_and(|obj| obj.len() == 1) &&
+                    spec.scenario
+                        .get("variants")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arms| (1..=8).contains(&arms.len())),
+                "Scenario changes require exactly one pinned replay"
+            );
+        }
         Ok(spec)
     }
 }
@@ -206,6 +222,10 @@ impl Selection {
     /// Project only the pinned observation after verifying the complete signed
     /// report.
     fn project(&self, report: &mut Value) -> Result<()> {
+        ensure!(
+            report.get("scenario").is_none(),
+            "Simulation cannot be used as an observation"
+        );
         let nodes = report
             .get("nodes")
             .and_then(Value::as_array)
@@ -337,7 +357,14 @@ impl GolService {
                     .params
                     .pointer("/partition/discovery")
                     .is_some_and(Value::is_object);
-                self.resolve_manifest(&worker, &lease, owner, scan).await?
+                self.resolve_manifest(
+                    &worker,
+                    &lease,
+                    owner,
+                    scan,
+                    step.params.get("scenario"),
+                )
+                .await?
             },
             PartitionRead::Result => {
                 let selected: Selection = serde_json::from_value(
@@ -442,6 +469,16 @@ impl GolService {
         );
         let graph: Published =
             serde_json::from_slice(&publication.definition_json)?;
+        if graph
+            .pipeline
+            .iter()
+            .any(|step| step.params.get("scenario").is_some())
+        {
+            // Older releases may predate the isolation rule.
+            galadril_registry::semantics::validate_pipeline_structure(
+                &serde_json::from_slice(&publication.definition_json)?,
+            )?;
+        }
         Ok(graph)
     }
 
@@ -524,6 +561,7 @@ impl GolService {
         &self,
         worker: &Worker,
         inputs: Vec<Source>,
+        isolated: bool,
     ) -> Result<Rows> {
         let mut seen = BTreeSet::new();
         let mut rows = Rows::default();
@@ -545,10 +583,11 @@ impl GolService {
                     }
                 },
                 Source::Analytical(input) => {
-                    self.selected_analytical_rows(worker, &input).await?
+                    self.selected_analytical_rows(worker, &input, isolated)
+                        .await?
                 },
                 Source::Stored(source) => {
-                    self.stored_rows(worker, &source).await?
+                    self.stored_rows(worker, &source, isolated).await?
                 },
             };
             rows.extend(values)?;
@@ -562,6 +601,7 @@ impl GolService {
         lease: &Lease,
         owner: &str,
         scan: bool,
+        scenario: Option<&Value>,
     ) -> Result<Value> {
         let admission = &worker.admission;
         let source = admission
@@ -600,12 +640,21 @@ impl GolService {
             &lease.revision,
             owner,
         )?;
+        let isolated = scenario.is_some() && owner == lease.block;
+        if !manifest.scenario.is_null() {
+            ensure!(isolated, "Scenario replay outside isolated step");
+            galadril_registry::semantics::validate_scenario_replay(
+                scenario.context("Missing scenario")?,
+                &manifest.scenario,
+            )?;
+        }
         let (rows, mut priors) = match manifest.inputs {
-            Inputs::Sources(sources) => {
-                (self.load_inputs(worker, sources).await?, Vec::new())
-            },
+            Inputs::Sources(sources) => (
+                self.load_inputs(worker, sources, isolated).await?,
+                Vec::new(),
+            ),
             Inputs::Replay(branches) => {
-                self.restore_branches(worker, lease, owner, branches)
+                self.restore_branches(worker, lease, owner, branches, isolated)
                     .await?
             },
         };
@@ -620,10 +669,17 @@ impl GolService {
         } else {
             Some(priors.remove(0))
         };
-        Ok(json!({
+        let mut response = json!({
             "rows":rows.values, "prior":prior, "branches":priors,
             "request_id":manifest.request_id, "overrides":manifest.overrides
-        }))
+        });
+        if !manifest.scenario.is_null() {
+            response
+                .as_object_mut()
+                .context("Expected scope")?
+                .insert("scenario".to_owned(), manifest.scenario);
+        }
+        Ok(response)
     }
 
     async fn restore_branches(
@@ -632,6 +688,7 @@ impl GolService {
         lease: &Lease,
         owner: &str,
         branches: Vec<Branch>,
+        isolated: bool,
     ) -> Result<(Rows, Vec<Value>)> {
         let mut priors = Vec::with_capacity(branches.len());
         let mut initial = None;
@@ -645,6 +702,13 @@ impl GolService {
                     &branch.data_digest,
                 )
                 .await?;
+            ensure!(
+                report.get("scenario").is_some() == isolated,
+                "Replay scope mismatch"
+            );
+            if isolated {
+                super::result_rows::scenario_record(&report)?;
+            }
             if report.get("base_run").is_none() {
                 initial = Some(origin);
             }
@@ -683,7 +747,7 @@ impl GolService {
             let Inputs::Sources(sources) = base.inputs else {
                 anyhow::bail!("Nested replay");
             };
-            self.load_inputs(worker, sources).await?
+            self.load_inputs(worker, sources, isolated).await?
         };
         Ok((rows, priors))
     }
@@ -875,6 +939,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn scenario_overrides_require_single_replay_and_only_variants()
+    -> anyhow::Result<()> {
+        let replay = json!({"kind":"replay","run_id":"a".repeat(64),"data_digest":"b".repeat(64)});
+        let variants = json!({"variants":[{"name":"high","changes":[{"variable":"x","value":3}]}]});
+        let read = |inputs, scenario| {
+            Manifest::parse(
+                &json!({"galadril_partition":{
+                    "pipeline":"p","revision":"r","step":"s",
+                    "request_id":"4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+                    "inputs": inputs,"scenario":scenario
+                }}),
+                "p",
+                "r",
+                "s",
+            )
+        };
+        read(json!([replay]), variants.clone())?;
+        assert!(read(json!([replay, replay]), variants.clone()).is_err());
+        assert!(read(json!([{"kind":"raw","key":"key"}]), variants).is_err());
+        assert!(
+            read(json!([replay]), json!({"variants":[],"method":"other"}))
+                .is_err()
+        );
+        Ok(())
+    }
     #[test]
     fn manifest_is_bounded_and_revision_owned() -> anyhow::Result<()> {
         let control = |inputs: serde_json::Value| {

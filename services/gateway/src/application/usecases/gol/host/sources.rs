@@ -499,6 +499,7 @@ impl GolService {
         &self,
         worker: &Worker,
         source: &StoredSource,
+        isolated: bool,
     ) -> Result<Vec<Value>> {
         match source {
             StoredSource::Events {
@@ -540,6 +541,10 @@ impl GolService {
                 validate_selection(std::slice::from_ref(run), fields)?;
                 let (_, report, _) =
                     self.admitted_report(worker, pipeline, step, run).await?;
+                ensure!(
+                    isolated || report.get("scenario").is_none(),
+                    "Simulation input requires an isolated scenario"
+                );
                 let mut rows =
                     super::result_rows::result_rows(&report, fields)?;
                 // GOL integer properties cross the model boundary as exact

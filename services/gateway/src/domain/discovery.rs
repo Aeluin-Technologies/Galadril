@@ -20,6 +20,7 @@ pub(crate) struct ReleasedReport {
 struct Report {
     revision: String,
     parent_run: Option<String>,
+    scenario: Option<serde::de::IgnoredAny>,
     run_id: String,
     observed_ms: i64,
     nodes: Vec<Node>,
@@ -139,6 +140,7 @@ impl Report {
             report.nodes.iter().map(|node| node.key.as_str()).collect();
         let mut keys = BTreeSet::new();
         if report.parent_run.is_some() ||
+            report.scenario.is_some() ||
             !hex(&report.run_id, 64) ||
             report.observed_ms.unsigned_abs() > 9_007_199_254_740_991 ||
             !report.discovery.valid() ||
@@ -305,6 +307,16 @@ mod tests {
             item.encoded = item.encoded.replace(old, new);
             assert!(history(vec![item])?.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn simulation_is_not_an_observed_incident() -> Result<()> {
+        let mut item = observed(1, 1, Some(true));
+        item.encoded =
+            item.encoded
+                .replacen('{', r#"{"scenario":{"version":1},"#, 1);
+        assert!(history(vec![item])?.is_empty());
         Ok(())
     }
 
