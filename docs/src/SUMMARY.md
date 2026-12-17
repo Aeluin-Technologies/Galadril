@@ -13,6 +13,7 @@
 - [Studio](studio/overview.md)
   - [Dashboard Builder](studio/dashboard-builder.md)
   - [Linked analytics](studio/linked-analytics.md)
+  - [Process intelligence](studio/process-intelligence.md)
 
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)
