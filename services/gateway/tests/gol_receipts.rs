@@ -1123,3 +1123,86 @@ fn study_provenance_preserves_independent_observation_histories() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn repeated_fields_cannot_bypass_the_live_dependency_budget() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("CausalRun".parse()?)
+            .into();
+    let mut dependencies = std::collections::BTreeSet::new();
+    for i in 0..160 {
+        let nonce = Uuid::from_slice(
+            Sha256::digest(format!("nonce-{i}"))
+                .get(..16)
+                .ok_or_else(|| anyhow::anyhow!("Short hash"))?,
+        )?;
+        let raw = format!("raw:tenant_a/raw/default/{nonce}/sample-{i}.txt");
+        let source = Sha256::digest(raw.as_bytes());
+        let revision =
+            format!("{:x}", Sha256::digest(format!("revision-{i}")));
+        dependencies.insert(Dependency {
+            ontology: String::new(),
+            target: String::new(),
+            instance_id: raw,
+            revision: revision.clone(),
+            operation: Operation::Read,
+        });
+        for (role, fields) in [
+            ("Event", 4),
+            ("Edge", 10),
+            ("State", 34),
+            ("Embedding", 14),
+            ("Identity", 8),
+        ] {
+            let local = Sha256::digest(format!("{role}-{i}"));
+            for field in 0..fields {
+                dependencies.insert(Dependency {
+                    ontology: "e2e.lifecycle".into(),
+                    target: format!("e2e.lifecycle::{role}.field_{field}"),
+                    instance_id: format!("gol:{source:x}:{local:x}"),
+                    revision: revision.clone(),
+                    operation: Operation::Read,
+                });
+            }
+        }
+    }
+    let issue = |deps: &std::collections::BTreeSet<Dependency>| {
+        signer.issue(
+            &ReceiptScope {
+                tenant: "tenant_a",
+                target: &target,
+                instance_id: "study_1",
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: "0123456789abcdef0123456789abcdef",
+                dependencies: deps,
+                lineage: None,
+            },
+            &Flow::new(Classification::Restricted),
+            &json!({"status":"success"}),
+        )
+    };
+    assert_eq!(dependencies.len(), 11360);
+    assert!(issue(&dependencies).is_err());
+    let mut over_limit = dependencies
+        .into_iter()
+        .take(4097)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(issue(&over_limit).is_err());
+    over_limit
+        .pop_last()
+        .ok_or_else(|| anyhow::anyhow!("Missing boundary"))?;
+    assert_eq!(over_limit.len(), 4096);
+    let token = issue(&over_limit)?;
+    let verified = signer.verify(
+        &token,
+        "tenant_a",
+        "study_1",
+        &json!({"status":"success"}),
+    )?;
+    assert!(verified.dependencies == over_limit);
+    Ok(())
+}
