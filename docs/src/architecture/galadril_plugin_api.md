@@ -82,6 +82,7 @@ publisher, including Galadril. Studio owns navigation and rendering.
 | `actions` | Explicit operation names the host can send to the approved extension service. |
 | `permission` | Live tenant permission required for disclosure and invocation. Use `view`, `ingest` or `manage`. |
 | `business_context` | Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release. |
+| `analytics` | Optional analytical templates with unbound source projections, dimensions, measures and host visualization kinds. |
 
 Entry kinds cover pages, settings, navigation, widgets, modals, resources,
 actions, selectors, parameter editors, forms and components. The descriptor
@@ -139,6 +140,52 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.
+
+### Declaring analytical templates
+
+Set `frontend[capability_id].analytics` on an owned release. A contribution
+with only analytical templates uses empty `entries` and `actions`. The plugin
+SDK exports `FrontendAnalytics`, `AnalyticalDashboard` and
+`DashboardTemplate`. The following complete descriptor declares a mean per
+region over a property projected from authorized events.
+
+```json
+{
+    "version":1,"permission":"view","actions":[],"entries":[],
+    "analytics":{"visualizations":["chart"],"dashboards":[{
+        "id":"analysis",
+        "definition":{
+            "version":1,"title":"Readings",
+            "sources":[{"id":"obs","label":"Events","grain":"observation",
+                "input":{"kind":"events","fields":["region","reading"]}}],
+            "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+                      {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+            "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+            "widgets":[{"id":"by_region","title":"By region","kind":"chart","rows":["region"],"columns":[],"measures":["avg"]}]
+        }
+    }]}
+}
+```
+
+Declare one to eight dashboards with distinct local frontend IDs. List the
+required host renderers once in `visualizations`. Supported kinds are
+`pivot`, `chart`, `map`, `graph`, `table`, `slicer` and `metric`. All
+widgets reference local field and measure IDs. Each source supplies a grain,
+a kind from `events`, `history`, `instances`, `pipeline` or `causal`, and
+one to 32 projected field names. Use `alias=property` to rename a field.
+Use `fields` as dimensions, optional `hierarchies` for drill paths and
+`relations` for declared cross-source joins. Measures support `count`,
+`distinct`, `sum`, `mean`, `ratio`, `min`, `max` and `median`. A ratio
+uses two numeric fields of the same unit within one source.
+
+The approval digest covers the complete descriptor. Registry validates
+the template before approval. Gateway projects it through `extensionUi`
+only for an active release and a permitted actor. Studio binds the
+source coordinates separately before requesting `analyticalSnapshot`.
+The template cannot provide IDs for stored records, installation pins,
+time windows, saved selections or executable rendering logic. Each
+snapshot requires fresh source authorization, including requests carrying
+a known snapshot hash.
 
 ### Declaring a business context
 
