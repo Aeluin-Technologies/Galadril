@@ -978,12 +978,8 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
     data = "d".repeat(64),
     node = "1".repeat(32);
   let uploaded: Record<string, unknown> | undefined;
-  await page.route("**/analytical-upload", (route) => {
-    uploaded = record(
-      parseObject(route.request().postData()).galadril_partition,
-    );
-    return route.fulfill({ status: 200, body: "" });
-  });
+  const stages: string[] = [];
+  let staged: Record<string, unknown> | undefined;
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
     const reply = (name: string, value: unknown) =>
@@ -1009,13 +1005,26 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
         }),
       );
     }
-    if (query.includes("requestStagingUpload"))
-      return reply("requestStagingUpload", {
-        uploadUrl: "/analytical-upload",
-        stagingKey: "staging/1",
+    expect(query).not.toContain("requestStagingUpload");
+    if (query.includes("stageScenarioReplay")) {
+      stages.push("stage");
+      expect(variables.group).toBe("default");
+      staged = record(parseObject(variables.body).galadril_partition);
+      return reply(
+        "stageScenarioReplay",
+        stages.length === 1 ? "" : "staging/replay",
+      );
+    }
+    if (query.includes("completeUpload")) {
+      stages.push("complete");
+      expect(variables).toEqual({
+        group: "default",
+        key: "staging/replay",
+        name: "scenario-report.txt",
       });
-    if (query.includes("completeUpload"))
-      return reply("completeUpload", "tenant/raw/default/partition.txt");
+      uploaded = staged;
+      return reply("completeUpload", "tenant/raw/default/scenario-report.txt");
+    }
     if (!query.includes("partitionReports")) return route.fallback();
     const name = uploaded ? "alternative" : "stress";
     const outcomes = ["reference", name].map((scenario, index) => ({
@@ -1156,7 +1165,37 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
       }),
     ]);
   });
-  await page.goto("/analytics?pipeline=analysis&step=infer&run=" + run);
+  await page.goto("/analytics");
+  const search = page
+    .locator("details")
+    .filter({ has: page.getByText("Scenario Lab", { exact: true }) });
+  await search.locator("summary").click();
+  await search.getByLabel("Source pipeline ID").fill("analysis");
+  await search.getByLabel("Source block ID").fill("infer");
+  const pin = search.getByLabel("Run ID (optional)");
+  const find = search.getByRole("button", { name: "Find scenarios" });
+  await pin.fill("broken");
+  await expect(find).toBeDisabled();
+  await pin.fill("f".repeat(64));
+  await find.click();
+  await expect(
+    search
+      .getByRole("status")
+      .filter({ hasText: "No readable result for this model and block." }),
+  ).toBeVisible();
+  await expect(search.getByRole("link")).toHaveCount(0);
+  await pin.fill("");
+  await find.click();
+  const link = search.getByRole("link", { name: /stress/ });
+  await expect(link).toHaveAttribute(
+    "href",
+    "/analytics?pipeline=analysis&step=infer&run=" + run,
+  );
+  await pin.fill(run);
+  await expect(link).toHaveCount(0);
+  await find.click();
+  await link.click();
+  await page.waitForURL((url) => url.searchParams.get("run") === run);
   const lab = page.locator("[data-scenario-lab]");
   const results = lab.locator("[data-scenario-results]");
   await expect(results).toContainText("stress");
@@ -1178,8 +1217,19 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
   await expect(submit).toBeDisabled();
   await input.fill("4");
   await expect(results).toContainText("stress");
+  await lab
+    .getByLabel("Replay filename", { exact: true })
+    .fill("scenario-report.txt");
+  await submit.click();
+  await expect(
+    lab.getByRole("status").filter({
+      hasText: "Unavailable. Check your permissions and the saved revision.",
+    }),
+  ).toBeVisible();
+  expect(stages).toEqual(["stage"]);
   await submit.click();
   await expect(results).toContainText("alternative");
+  expect(stages).toEqual(["stage", "stage", "complete"]);
   expect(uploaded?.inputs).toEqual([
     { kind: "replay", run_id: run, data_digest: data },
   ]);
