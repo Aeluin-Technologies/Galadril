@@ -13,9 +13,41 @@ const emit = defineEmits<{ denied: [] }>();
 const { t, te } = useI18n();
 const api = useAnalyticalApi();
 const table = ref("scenario_outcomes");
+const rows = computed(
+  () =>
+    props.report.decision?.evaluation?.predictions.map(
+      ({
+        node,
+        depth,
+        arm,
+        count,
+        mean,
+        forecast,
+        bias,
+        mae,
+        rmse,
+        frequency,
+      }) => ({
+        node,
+        depth,
+        arm,
+        count,
+        mean,
+        forecast,
+        bias,
+        mae,
+        rmse,
+        frequency,
+      }),
+    ) ?? [],
+);
+const tables = computed<ResultTables>(() => ({
+  ...props.tables,
+  decision_metrics: rows.value,
+}));
 const options = computed(() =>
-  [...scenarioAxes.keys()]
-    .filter((name) => props.tables[name]?.length)
+  [...scenarioAxes.keys(), "decision_metrics"]
+    .filter((name) => tables.value[name]?.length)
     .map((value) => ({ value, label: t("scenario." + value) })),
 );
 const saved = shallowRef<Dashboard>();
@@ -35,7 +67,7 @@ const save = async () => {
     const definition = reportDashboard(
       { pipeline: props.pipeline, step: props.step, revision, run },
       table.value,
-      props.tables[table.value] ?? [],
+      tables.value[table.value] ?? [],
       t("scenario." + table.value) + " · " + run.slice(0, 8),
       (key) =>
         key === "depth"

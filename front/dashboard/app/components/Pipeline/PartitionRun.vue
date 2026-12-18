@@ -16,6 +16,7 @@ const props = defineProps<{
   pattern?: string;
   report?: PartitionReport;
   replayOnly?: boolean;
+  decision?: Record<string, unknown> | null;
   scenario?: ReturnType<typeof scenarioControl> | null;
 }>();
 const emit = defineEmits<{ received: [result: PartitionReport]; denied: [] }>();
@@ -23,7 +24,11 @@ const { t } = useI18n();
 const catalog = usePipelineCatalog();
 const details = useTemplateRef<HTMLDetailsElement>("details");
 const groupId = ref(props.group || "default");
-const filename = ref("partition.txt");
+const isDecision = computed(() => props.decision !== undefined);
+const isolated = computed(
+  () => isDecision.value || props.scenario !== undefined,
+);
+const filename = ref(isDecision.value ? "decision.txt" : "partition.txt");
 const kind = ref(props.replayOnly ? "replay" : "raw");
 const inputs = ref<Record<string, Json>[]>([]);
 const fields = ref<Record<string, string>>({});
@@ -45,14 +50,13 @@ const canReplay = computed(
   () =>
     !!props.report?.run &&
     props.report.revision === props.revision &&
-    (!props.report.scenario || props.scenario !== undefined),
+    (!props.report.scenario || isolated.value),
 );
 watch(
   () => props.report,
   () => {
     key.value = targets.value[0]?.value ?? "";
-    action.value =
-      props.scenario === undefined && targets.value.length ? "split" : "repeat";
+    action.value = !isolated.value && targets.value.length ? "split" : "repeat";
     if (!props.replayOnly && kind.value === "replay" && !canReplay.value)
       kind.value = "raw";
   },
@@ -140,8 +144,10 @@ const poll = async (ticket: number, id: string, attempt: number) => {
       .find((row) => row.request === id && row.revision === props.revision);
     if (match) {
       if (
-        props.scenario !== undefined &&
+        isolated.value &&
         (!match.scenario ||
+          !!match.decision !== isDecision.value ||
+          (isDecision.value && match.parent !== props.report?.run) ||
           match.data !== props.report?.data ||
           match.scenario.reference !== props.report?.scenario?.reference)
       )
@@ -162,14 +168,20 @@ const poll = async (ticket: number, id: string, attempt: number) => {
     );
   } catch {
     if (ticket === epoch) {
-      if (props.scenario !== undefined) emit("denied");
+      if (isolated.value) emit("denied");
       else state.value = "delayed";
     }
   }
 };
 
 const submit = async () => {
-  if (busy.value || props.scenario === null) return;
+  if (
+    busy.value ||
+    props.scenario === null ||
+    props.decision === null ||
+    (isDecision.value && (!props.replayOnly || props.scenario !== undefined))
+  )
+    return;
   const ticket = ++epoch;
   try {
     let overrides: Record<string, Json> = {};
@@ -204,15 +216,21 @@ const submit = async () => {
         revision: props.revision,
         request_id: id,
         inputs: sources,
-        ...(props.scenario ? { scenario: props.scenario } : { overrides }),
+        ...(props.decision
+          ? { decision: props.decision }
+          : props.scenario
+            ? { scenario: props.scenario }
+            : { overrides }),
       },
     });
+    if (isolated.value && new TextEncoder().encode(body).length > 32768)
+      throw new Error("INVALID_INPUT");
     state.value = "sending";
     await catalog.submitPartition(
       name,
       group,
       body,
-      props.scenario ? "scenario" : "partition",
+      isolated.value ? "scenario" : "partition",
     );
     if (ticket !== epoch) return;
     state.value = "waiting";
@@ -224,13 +242,19 @@ const submit = async () => {
 };
 </script>
 <template>
-  <details ref="details" :open="scenario !== undefined">
+  <details
+    ref="details"
+    :data-decision-entry="isDecision || undefined"
+    :open="scenario !== undefined"
+  >
     <summary class="cursor-pointer">
       {{
         t(
-          scenario !== undefined
-            ? "scenario.edit"
-            : "pipeline.partition.runNow",
+          isDecision
+            ? "decision.entry"
+            : scenario !== undefined
+              ? "scenario.edit"
+              : "pipeline.partition.runNow",
         )
       }}
     </summary>
@@ -244,20 +268,22 @@ const submit = async () => {
         v-model="filename"
         :label="
           t(
-            scenario !== undefined
-              ? 'scenario.filename'
-              : 'pipeline.partition.filename',
+            isDecision
+              ? 'decision.filename'
+              : scenario !== undefined
+                ? 'scenario.filename'
+                : 'pipeline.partition.filename',
           )
         "
         :help="t('pipeline.partition.match', { pattern: pattern || '—' })"
       />
       <UiSelect
-        v-if="!replayOnly && scenario === undefined"
+        v-if="!replayOnly && !isolated"
         v-model="kind"
         :label="t('pipeline.partition.inputs')"
         :options="options"
       />
-      <template v-if="scenario !== undefined"
+      <template v-if="isolated"
         ><p class="break-all text-xs">
           {{ t("pipeline.discovery.run") }} · {{ report?.run }}
         </p></template
@@ -315,14 +341,19 @@ const submit = async () => {
       <UiButton
         variant="secondary"
         :disabled="
-          busy || scenario === null || (kind !== 'replay' && !inputs.length)
+          busy ||
+          decision === null ||
+          scenario === null ||
+          (kind !== 'replay' && !inputs.length)
         "
         :action="submit"
         >{{
           t(
-            scenario !== undefined
-              ? "scenario.run"
-              : "pipeline.partition.submit",
+            isDecision
+              ? "decision.submit"
+              : scenario !== undefined
+                ? "scenario.run"
+                : "pipeline.partition.submit",
           )
         }}</UiButton
       >

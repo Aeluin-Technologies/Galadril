@@ -1020,7 +1020,7 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
       expect(variables).toEqual({
         group: "default",
         key: "staging/replay",
-        name: "scenario-report.txt",
+        name: staged?.decision ? "decision.txt" : "scenario-report.txt",
       });
       uploaded = staged;
       return reply("completeUpload", "tenant/raw/default/scenario-report.txt");
@@ -1111,7 +1111,48 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
         revision,
         generation: revision,
         request_id: uploaded?.request_id,
-        run_id: uploaded ? "c".repeat(64) : run,
+        run_id: uploaded?.decision
+          ? "9".repeat(64)
+          : uploaded
+            ? "c".repeat(64)
+            : run,
+        ...(uploaded?.decision
+          ? {
+              observed_ms: 1,
+              parent_run: "c".repeat(64),
+              decision: {
+                version: 1,
+                proof,
+                origin: "c".repeat(64),
+                phase: "registered",
+                sequence: 1,
+                samples: [],
+                protocol: record(uploaded.decision).protocol,
+                forecasts: [
+                  {
+                    node,
+                    depth: 0,
+                    candidate: "c0",
+                    mean: 0,
+                    probability: null,
+                    cost: 0,
+                    origin: "validation",
+                  },
+                ],
+                history: [
+                  {
+                    kind: "register",
+                    run: "c".repeat(64),
+                    request_id: uploaded.request_id,
+                    at_ms: 1,
+                    count: 0,
+                    source: "control",
+                    digest: "5".repeat(64),
+                  },
+                ],
+              },
+            }
+          : {}),
         data_digest: data,
         aggregate: { n: 1 },
         nodes: [
@@ -1296,6 +1337,12 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
   const results = lab.locator("[data-scenario-results]");
   const studio = lab.locator("[data-optimization-studio]");
   await expect(studio).toContainText("Approximate result");
+  const decisions = lab.locator("[data-decision-explorer]");
+  await expect(decisions).toContainText("Decision Explorer");
+  await decisions.locator("[data-decision-evidence] > summary").click();
+  await expect(decisions.locator("[data-decision-evidence]")).toContainText(
+    "e".repeat(64),
+  );
   await expect(studio.locator("[data-frontier] svg")).toBeVisible();
   await expect(studio.locator("[data-candidate=c0]")).toContainText(
     "supply = 0",
@@ -1352,6 +1399,44 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
       },
     ],
   });
+  const entry = decisions.locator("[data-decision-entry]");
+  await decisions.locator("[data-decision-entry] > summary").click();
+  const register = entry.getByRole("button", { name: "Record decision event" });
+  await expect(register).toBeDisabled();
+  await entry.getByLabel("Population ID").fill("cohort");
+  await entry.getByLabel("Success threshold").fill("2");
+  await entry.locator("label").filter({ hasText: /Scope/ }).click();
+  await entry.getByLabel("Decision filename").fill("decision.txt");
+  await expect(register).toBeEnabled();
+  await entry
+    .getByText("Link a causal study (optional)", { exact: true })
+    .click();
+  const entity = entry.getByLabel("Study entity");
+  await entity.fill("entity-1");
+  await expect(register).toBeDisabled();
+  await entity.clear();
+  await expect(register).toBeEnabled();
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "registered");
+  expect(uploaded?.inputs).toEqual([
+    { kind: "replay", run_id: "c".repeat(64), data_digest: data },
+  ]);
+  expect(uploaded).not.toHaveProperty("scenario");
+  expect(uploaded).not.toHaveProperty("overrides");
+  expect(uploaded?.decision).not.toHaveProperty("study");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "register",
+    version: 1,
+    protocol: {
+      population: "cohort",
+      indicator: "stock",
+      threshold: 2,
+      nodes: [node],
+      design: "observational",
+      assumptions: [],
+    },
+  });
+  await expect(submit).toHaveCount(0);
   await page.evaluate(() =>
     window.dispatchEvent(new Event("pengolo-access-invalidated")),
   );
