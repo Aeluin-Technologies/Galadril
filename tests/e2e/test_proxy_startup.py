@@ -1,5 +1,6 @@
 """Exercises the shipped E2E proxy mounts against the actual Docker runtime."""
 
+import asyncio
 import ssl
 import tempfile
 import unittest
@@ -27,8 +28,65 @@ def _loopback_address(output: str) -> str:
     return address
 
 
+async def _probe_proxy(
+    client: httpx.AsyncClient, address: str
+) -> httpx.Response:
+    """Wait for the first TLS response within the original request budget."""
+    # Compose --wait observes a running container before Envoy binds its
+    # listener. Docker can close the forwarded socket during start_tls.
+    async with asyncio.timeout(5.0):
+        while True:
+            try:
+                return await client.post(
+                    f"https://{address}/graphql",
+                    json={"query": "{ __typename }"},
+                )
+            except httpx.ConnectError as error:
+                if str(error) or isinstance(error.__cause__, ssl.SSLError):
+                    raise
+                await asyncio.sleep(0.1)
+
+
 class ProxyStartupTest(unittest.IsolatedAsyncioTestCase):
     """Keeps proxy startup independent of the expensive application image build."""
+
+    async def test_listener_can_start_after_port_publication(self) -> None:
+        attempts = 0
+
+        def connecting(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ConnectError("", request=request)
+            return httpx.Response(401)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(connecting)
+        ) as client:
+            response = await _probe_proxy(client, "127.0.0.1:49153")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(attempts, 2)
+
+    async def test_tls_and_http_errors_are_final(self) -> None:
+        attempts = 0
+
+        def rejected(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ConnectError(
+                    "certificate verify failed", request=request
+                ) from ssl.SSLCertVerificationError()
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(rejected)
+        ) as client:
+            with self.assertRaises(httpx.ConnectError):
+                await _probe_proxy(client, "127.0.0.1:49153")
+            response = await _probe_proxy(client, "127.0.0.1:49153")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(attempts, 2)
 
     async def test_readonly_configuration_supports_proxy_startup(
         self,
@@ -57,10 +115,7 @@ class ProxyStartupTest(unittest.IsolatedAsyncioTestCase):
                 async with httpx.AsyncClient(
                     verify=trust, timeout=5.0, trust_env=False
                 ) as client:
-                    response = await client.post(
-                        f"https://{address}/graphql",
-                        json={"query": "{ __typename }"},
-                    )
+                    response = await _probe_proxy(client, address)
             self.assertEqual(response.status_code, 401)
         except Exception as error:
             try:
