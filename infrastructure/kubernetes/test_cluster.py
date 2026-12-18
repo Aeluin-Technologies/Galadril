@@ -62,6 +62,7 @@ class ClusterLifecycleTest(unittest.TestCase):
         create, _, _ = run.commands[0]
         delete, check, _ = run.commands[-1]
         self.assertIn("--no-rollback", create)
+        self.assertIn("--disable=servicelb@server:*", create)
         self.assertEqual(delete[1:], ["cluster", "delete", create[3]])
         self.assertTrue(check)
         self.assertEqual(

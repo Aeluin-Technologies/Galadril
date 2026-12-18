@@ -86,6 +86,43 @@ def kubectl(*args: str, payload: str | None = None, check: bool = True) -> str:
     return result.stdout
 
 
+def apply_mesh(documents: list[dict[str, object]]) -> None:
+    """Start ingress with a programmed waypoint and ready upstream pods."""
+    ingress = next(
+        item
+        for item in documents
+        if item["kind"] == "Gateway"
+        and mapping(item["metadata"])["name"] == "public-gateway"
+    )
+    # The isolated cluster exposes TLS exclusively through port-forward.
+    metadata = mapping(ingress["metadata"])
+    annotations = mapping(metadata.setdefault("annotations", {}))
+    annotations["networking.istio.io/service-type"] = "ClusterIP"
+    upstreams = [item for item in documents if item is not ingress]
+    kubectl("apply", "-f", "-", payload=yaml.safe_dump_all(upstreams))
+    deadline = time.monotonic() + 180
+
+    def wait(condition: str, *resources: str) -> None:
+        remaining = int(deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError(
+                f"Mesh readiness deadline expired for {resources}"
+            )
+        kubectl(
+            "wait",
+            "--namespace",
+            "galadril",
+            f"--for=condition={condition}",
+            *resources,
+            f"--timeout={remaining}s",
+        )
+
+    wait("Programmed", "gateways.gateway.networking.k8s.io/api-waypoint")
+    wait("Ready", "pods", "--all")
+    kubectl("apply", "-f", "-", payload=yaml.safe_dump(ingress))
+    wait("Programmed", "gateways.gateway.networking.k8s.io/public-gateway")
+
+
 class AmbientIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -272,16 +309,7 @@ class AmbientIntegrationTest(unittest.TestCase):
         cls.addClassCleanup(
             kubectl, "delete", "namespace", "galadril-plaintext", "--wait=false"
         )
-        kubectl("apply", "-f", "-", payload=yaml.safe_dump_all(documents))
-        kubectl(
-            "wait",
-            "--namespace",
-            "galadril",
-            "--for=condition=Ready",
-            "pods",
-            "--all",
-            "--timeout=180s",
-        )
+        apply_mesh(documents)
         cls.directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.directory.cleanup)
         cls.log = open(Path(cls.directory.name) / "port-forward.log", "w+")
