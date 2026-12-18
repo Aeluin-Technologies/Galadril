@@ -1,0 +1,8 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "linked_test",
+    srcs = ["linked.py"],
+    main = "linked.py",
+    deps = ["//platform/plugin_sdk"],
+)
