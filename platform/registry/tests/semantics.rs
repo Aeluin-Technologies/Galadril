@@ -485,27 +485,28 @@ fn study_requires_native_binding_and_declared_response() -> Result<()> {
     Ok(())
 }
 
+fn scenario_graph(connector: &str, mutable: bool) -> serde_json::Value {
+    json!({
+        "sources":[{"id":"samples","parser":"text"}],
+        "pipeline":[
+            {"type":"inference","step":"simulate","model":"estimator","input_from":["samples"],"ontology_required":true,
+             "params":{"partition":{"features":["x"],"version":"1","axes":[{"kind":"category","field":"tag"}]},
+                "gol_symbol_key":"analysis::Input","gol_transfer_symbol_key":"analysis::Result",
+                "scenario":{"version":1,"seed":7,"workers":1,"budget":64,"replications":2,"horizon":2,
+                    "variables":[{"name":"x","field":"x","mutable":mutable,"min":0,"max":10}],
+                    "observe":["x"],
+                    "stages":[{"id":"next","method":"model","version":"1","inputs":{"x":"x"},"outputs":{"result":"x"},"options":{}}],
+                    "variants":[{"name":"stress","changes":[{"variable":"x","value":4}]}]}}},
+            {"type":"sink","step":"archive","connector":connector,"input_from":["simulate"],"ontology_required":true,
+             "params":{"gol_event_symbol_key":"analysis::Result","gol_symbol_key":"analysis::Result","gol_transfer_symbol_key":"analysis::Result"}}
+        ]
+    })
+}
+
 #[test]
 fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
     use galadril_registry::semantics::validate_pipeline_structure;
-    let graph = |connector: &str, mutable: bool| {
-        json!({
-            "sources":[{"id":"samples","parser":"text"}],
-            "pipeline":[
-                {"type":"inference","step":"simulate","model":"estimator","input_from":["samples"],"ontology_required":true,
-                 "params":{"partition":{"features":["x"],"version":"1","axes":[{"kind":"category","field":"tag"}]},
-                    "gol_symbol_key":"analysis::Input","gol_transfer_symbol_key":"analysis::Result",
-                    "scenario":{"version":1,"seed":7,"workers":1,"budget":64,"replications":2,"horizon":2,
-                        "variables":[{"name":"x","field":"x","mutable":mutable,"min":0,"max":10}],
-                        "observe":["x"],
-                        "stages":[{"id":"next","method":"model","version":"1","inputs":{"x":"x"},"outputs":{"result":"x"},"options":{}}],
-                        "variants":[{"name":"stress","changes":[{"variable":"x","value":4}]}]}}},
-                {"type":"sink","step":"archive","connector":connector,"input_from":["simulate"],"ontology_required":true,
-                 "params":{"gol_event_symbol_key":"analysis::Result","gol_symbol_key":"analysis::Result","gol_transfer_symbol_key":"analysis::Result"}}
-            ]
-        })
-    };
-    let valid = graph("postgres", true);
+    let valid = scenario_graph("postgres", true);
     validate_pipeline_structure(&valid)?;
     let parent = json!({"sources":[{"id":"live"}],"pipeline":[{"step":"send","type":"pipeline","input_from":["live"],"pipeline_ref":{"pipeline_id":"child","revision_id":"a".repeat(32),"input_source":"samples"}}]});
     let linked = std::collections::BTreeMap::from([(
@@ -593,10 +594,15 @@ fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
     ] {
         assert!(check(changes).is_err());
     }
-    assert!(validate_pipeline_structure(&graph("webhook", true)).is_err());
-    assert!(validate_pipeline_structure(&graph("postgres", false)).is_err());
+    assert!(
+        validate_pipeline_structure(&scenario_graph("webhook", true)).is_err()
+    );
+    assert!(
+        validate_pipeline_structure(&scenario_graph("postgres", false))
+            .is_err()
+    );
     for path in ["/pipeline/0", "/pipeline/1"] {
-        let mut bad = graph("postgres", true);
+        let mut bad = scenario_graph("postgres", true);
         let Some(node) = bad
             .pointer_mut(path)
             .and_then(serde_json::Value::as_object_mut)
@@ -606,7 +612,7 @@ fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
         node.insert("capability_id".into(), json!("external"));
         assert!(validate_pipeline_structure(&bad).is_err());
     }
-    let mut fanout = graph("postgres", true);
+    let mut fanout = scenario_graph("postgres", true);
     let Some(steps) = fanout
         .get_mut("pipeline")
         .and_then(serde_json::Value::as_array_mut)
@@ -617,5 +623,134 @@ fn scenarios_require_an_isolated_bound_reporting_graph() -> Result<()> {
         json!({"step":"resolve","type":"resolve","input_from":["simulate"]}),
     );
     assert!(validate_pipeline_structure(&fanout).is_err());
+    Ok(())
+}
+
+#[test]
+fn optimization_requires_bound_levers_and_sealed_objectives() -> Result<()> {
+    use galadril_registry::semantics::{
+        validate_pipeline_structure, validate_scenario_replay,
+        validate_scenario_result,
+    };
+    let mut graph = scenario_graph("postgres", true);
+    let plan = graph
+        .pointer_mut("/pipeline/0/params/scenario")
+        .ok_or_else(|| anyhow::anyhow!("missing plan"))?;
+    let problem = json!({
+        "version":1,"solver":"custom","evaluations":3,"validation":4,"batch":4,
+        "decisions":[{"name":"load","variable":"x","values":[0,3,7],"costs":[2,1,0]}],
+        "objectives":[{"name":"price","direction":"min","measure":{"metric":"cost"}}],
+        "constraints":[{"name":"risk","op":"ge","threshold":0.95,"measure":{
+            "metric":"x","level":0,"statistic":"success","success":{"op":"le","threshold":4}
+        }}]
+    });
+    plan.as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("object"))?
+        .insert("optimization".into(), problem.clone());
+    let published = plan.clone();
+    validate_pipeline_structure(&graph)?;
+    let arms =
+        json!([{"name":"stress","changes":[{"variable":"x","value":2}]}]);
+    validate_scenario_replay(&published, &json!({"variants":arms}))?;
+    assert!(
+        validate_scenario_replay(
+            &published,
+            &json!({"variants":arms,"optimization":problem})
+        )
+        .is_err()
+    );
+    let mut executed = published.clone();
+    executed
+        .pointer_mut("/optimization")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("problem"))?
+        .remove("batch");
+    validate_scenario_result(&published, &executed)?;
+    for (path, value) in [
+        ("/solver", json!("different")),
+        ("/constraints/0/threshold", json!(0.1)),
+        ("/decisions/0/values", json!([1, 2, 3])),
+    ] {
+        let mut changed = executed.clone();
+        *changed
+            .pointer_mut(&format!("/optimization{path}"))
+            .ok_or_else(|| anyhow::anyhow!("path"))? = value;
+        assert!(validate_scenario_result(&published, &changed).is_err());
+    }
+    for (path, value) in [
+        ("/version", json!(2)),
+        ("/evaluations", json!(65)),
+        ("/validation", json!(1025)),
+        ("/batch", json!(0)),
+        ("/solver", json!("module.solver")),
+        ("/constraints/0/measure/level", json!(1)),
+        ("/constraints/0/measure/statistic", json!("mean")),
+        ("/objectives/0/measure/metric", json!("unknown")),
+        ("/objectives/0/measure", json!({"metric":"cost","tick":1})),
+        ("/objectives/0/direction", json!("unknown")),
+        (
+            "/objectives/0",
+            json!({"name":"goal","direction":"max","target":4,"measure":{"metric":"x"}}),
+        ),
+        ("/decisions/0/variable", json!("unbound")),
+        ("/decisions/0/values", json!([1, 1, 3])),
+        ("/decisions/0/values", json!([1, 11, 3])),
+        ("/decisions/0/costs", json!([1, 2])),
+        ("/decisions/0/costs", json!([1, -1, 0])),
+        (
+            "/decisions",
+            json!([{"name":"a","variable":"x","values":[1]},{"name":"b","variable":"x","values":[2]}]),
+        ),
+    ] {
+        let mut invalid = graph.clone();
+        *invalid
+            .pointer_mut(&format!(
+                "/pipeline/0/params/scenario/optimization{path}"
+            ))
+            .ok_or_else(|| anyhow::anyhow!("path"))? = value;
+        assert!(validate_pipeline_structure(&invalid).is_err(), "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_optimization_binds_solver_and_validated_choice() -> Result<()> {
+    use galadril_registry::semantics::validate_scenario_record;
+    let mut graph = scenario_graph("postgres", true);
+    let plan = graph
+        .pointer_mut("/pipeline/0/params/scenario")
+        .ok_or_else(|| anyhow::anyhow!("missing plan"))?;
+    let problem = json!({
+        "version":1,"validation":4,"decisions":[{"name":"load","variable":"x","values":[0,1]}],
+        "objectives":[{"name":"output","measure":{"metric":"x"},"direction":"min"}]
+    });
+    plan.as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("object"))?
+        .insert("optimization".into(), problem);
+    let record = json!({"plan":plan,"optimization":{
+        "version":1,"solver":{"name":"enumerate","version":"1"},
+        "problem":"a".repeat(64),"proof":"b".repeat(64),
+        "cardinality":2,"evaluated":2,"work":24,"stochastic":true,
+        "candidates":[{"id":"c0","feasible":true},{"id":"c1","feasible":false}],
+        "selected":"c0","frontier":["c0"],"validation":{"id":"c0","feasible":true}
+    }});
+    validate_scenario_record(plan, &record)?;
+    assert!(validate_scenario_record(plan, &json!({"plan":plan})).is_err());
+    for (path, value) in [
+        ("/solver/name", json!("different")),
+        ("/evaluated", json!(3)),
+        ("/work", json!(65)),
+        ("/proof", json!("invalid")),
+        ("/selected", json!("c1")),
+        ("/validation", json!(null)),
+        ("/validation/id", json!("c1")),
+        ("/validation/feasible", json!(false)),
+    ] {
+        let mut invalid = record.clone();
+        *invalid
+            .pointer_mut(&format!("/optimization{path}"))
+            .ok_or_else(|| anyhow::anyhow!("path"))? = value;
+        assert!(validate_scenario_record(plan, &invalid).is_err(), "{path}");
+    }
     Ok(())
 }

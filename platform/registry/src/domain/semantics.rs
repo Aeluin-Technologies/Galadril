@@ -6,7 +6,10 @@ mod scenario;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context, Result, ensure};
-pub use scenario::{validate_scenario_replay, validate_scenario_result};
+pub use scenario::{
+    validate_scenario_record, validate_scenario_replay,
+    validate_scenario_result,
+};
 use serde_json::Value;
 
 /// Minimal immutable GOL binding required by pipeline validation.
