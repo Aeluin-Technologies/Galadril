@@ -42,7 +42,11 @@ from galadril_vision.causal.partition import (
     check_grid,
     project_result,
 )
-from galadril_vision.common.exceptions import GaladrilVisionError
+from galadril_vision.causal.study_evidence import (
+    CausalJobError,
+    study_identity,
+    study_summary,
+)
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.fence import (
@@ -93,10 +97,6 @@ class _CausalEffect(Protocol):
     outcome: str
     ate: float
     refutation_passed: bool
-
-
-class CausalJobError(GaladrilVisionError):
-    """Raised when a causal job fails."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -909,43 +909,6 @@ async def _parent_fingerprint(
     return hashlib.sha256(previous.encode()).hexdigest()
 
 
-def _study_identity(window: ObservationWindow) -> str:
-    """Bind the cache to the admitted scalar evidence, not just to a time range."""
-    digest = hashlib.sha256()
-    for row in window.observations:
-        digest.update(
-            orjson.dumps(
-                (
-                    row.observation_id,
-                    row.graph_node_id,
-                    row.observed_at,
-                    row.observation_type,
-                    row.scalar_values,
-                ),
-                option=orjson.OPT_SORT_KEYS,
-            )
-        )
-    return digest.hexdigest()
-
-
-def _study_summary(report: Report) -> dict[str, object]:
-    """Keep hypotheses and simulations inside the signed study document."""
-    document = report.model_dump_json()
-    if len(document.encode()) > 1_048_576:
-        raise CausalJobError("Investigation exceeds evidence budget")
-    return {
-        "investigation": document,
-        "root_estimates": [],
-        "persisted_edges": 0,
-        "causal_links": 0,
-        "validated_effects": 0,
-        "counterfactual_ready": any(
-            row.kind == "counterfactual" and row.status == "simulated"
-            for row in report.records
-        ),
-    }
-
-
 class AmarthCausalRunner:
     """Analyze tenant-scoped evidence and publish one fenced CausalRun."""
 
@@ -1082,7 +1045,7 @@ class AmarthCausalRunner:
 
         if study is not None:
             cache_payload["observations"] = await asyncio.to_thread(
-                _study_identity, observation_window
+                study_identity, observation_window
             )
             cache_key = _make_cache_key(cache_payload)
             cached = await _successful_run(
@@ -1125,7 +1088,7 @@ class AmarthCausalRunner:
 
         graph_writes: list[CausalLinkWrite] = []
         if isinstance(result, Report):
-            summary = _study_summary(result)
+            summary = study_summary(result)
         else:
             summary, graph_writes = await self._link_summary(
                 result,

@@ -1,1 +1,9 @@
 # gazelle:exclude *.py
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "identification_test",
+    srcs = ["identification.py"],
+    main = "identification.py",
+    deps = ["//platform/amarth/src/amarth"],
+)

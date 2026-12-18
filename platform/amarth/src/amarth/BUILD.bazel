@@ -4,6 +4,9 @@ py_library(
     name = "amarth",
     srcs = [
         "__init__.py",
+        "causal/__init__.py",
+        "causal/alignment.py",
+        "causal/search.py",
         "experiment.py",
         "observations.py",
         "router.py",
