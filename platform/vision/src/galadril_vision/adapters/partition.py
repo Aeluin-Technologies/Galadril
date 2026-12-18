@@ -264,6 +264,91 @@ def _simulate(
     )
 
 
+async def _predict_partition(
+    engine: InferenceEngine, model: str, job: Job
+) -> Report:
+    """Bind the prediction to the exact model and discovery plan before publication."""
+    plan = job.plan
+    with trace.get_tracer(__name__).start_as_current_span(
+        "vision.inference.partition",
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        prediction = await predict_with_admission(
+            engine,
+            PredictionRequest(
+                model_name=model, features={"partition_job": job}
+            ),
+        )
+        report = Report.model_validate(prediction.prediction.get("partition"))
+        if report.model != model or report.version != plan.version:
+            raise ValueError("Model identity mismatch")
+        span.set_attribute("partition.count", len(report.nodes))
+        span.set_attribute("partition.reused", job.memo.hits if job.memo else 0)
+        discovery = report.discovery
+        if (plan.discovery is None) != (discovery is None):
+            raise ValueError("Unexpected discovery report")
+        if discovery is not None:
+            if (
+                plan.discovery is None
+                or discovery.series != plan.discovery.series
+                or discovery.axes != plan.axes
+                or discovery.alpha != plan.discovery.alpha
+            ):
+                raise ValueError("Unbound discovery report")
+            span.set_attribute("discovery.family_size", discovery.family_size)
+            span.set_attribute("discovery.truncated", discovery.truncated)
+            span.set_attribute("discovery.comparisons", len(discovery.findings))
+    return report
+
+
+async def _scenario_result(
+    model: str,
+    published: object,
+    control: _Scope | None,
+    scenario_model: PartitionModel,
+    job: Job,
+    report: Report,
+    identity: tuple[str | None, ...],
+) -> dict[str, JsonValue]:
+    """Run an isolated scenario with cancellation and an authorized reference."""
+    stop = Event()
+    previous = (
+        control.prior["scenario"]
+        if control and control.prior and "scenario" in control.prior
+        else None
+    )
+    if control and control.prior is not None and not previous:
+        raise ValueError("Missing authorized reference")
+    with trace.get_tracer(__name__).start_as_current_span(
+        "vision.inference.scenario",
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        result = await run_admitted(
+            model,
+            partial(
+                _simulate,
+                published,
+                control.scenario if control else None,
+                previous,
+                scenario_model,
+                job,
+                report,
+                identity,
+                stop,
+            ),
+            cancel=stop,
+        )
+        span.set_attribute("scenario.replicas", result.plan.replications)
+        span.set_attribute("scenario.reused", len(result.reused))
+        span.set_attribute("scenario.variants", len(result.plan.variants))
+        return _OBJECT.validate_python(
+            result.model_dump(mode="json", exclude_none=True),
+            strict=True,
+        )
+
+
 async def run_partition(
     command: PipelineCommand,
     step: PipelineStep,
@@ -349,42 +434,8 @@ async def run_partition(
             else None
         )
         job = Job(plan, rows, spatial, memo, scope, prior=prior)
-        with trace.get_tracer(__name__).start_as_current_span(
-            "vision.inference.partition",
-            record_exception=False,
-            set_status_on_exception=False,
-        ) as span:
-            prediction = await predict_with_admission(
-                engine,
-                PredictionRequest(
-                    model_name=model, features={"partition_job": job}
-                ),
-            )
-            report = Report.model_validate(
-                prediction.prediction.get("partition")
-            )
-            if report.model != model or report.version != plan.version:
-                raise ValueError("Model identity mismatch")
-            span.set_attribute("partition.count", len(report.nodes))
-            span.set_attribute("partition.reused", memo.hits)
-            discovery = report.discovery
-            if (plan.discovery is None) != (discovery is None):
-                raise ValueError("Unexpected discovery report")
-            if discovery is not None:
-                if (
-                    plan.discovery is None
-                    or discovery.series != plan.discovery.series
-                    or discovery.axes != plan.axes
-                    or discovery.alpha != plan.discovery.alpha
-                ):
-                    raise ValueError("Unbound discovery report")
-                span.set_attribute(
-                    "discovery.family_size", discovery.family_size
-                )
-                span.set_attribute("discovery.truncated", discovery.truncated)
-                span.set_attribute(
-                    "discovery.comparisons", len(discovery.findings)
-                )
+        report = await _predict_partition(engine, model, job)
+        discovery = report.discovery
         full = _OBJECT.validate_python(
             {
                 **report.model_dump(mode="json"),
@@ -404,53 +455,23 @@ async def run_partition(
             strict=True,
         )
         if scenario_model is not None:
-            stop = Event()
-            previous = (
-                control.prior["scenario"]
-                if control and control.prior and "scenario" in control.prior
-                else None
+            full["scenario"] = await _scenario_result(
+                model,
+                params["scenario"],
+                control,
+                scenario_model,
+                job,
+                report,
+                (
+                    command.tenant_id,
+                    config.runtime_pipeline_id,
+                    config.runtime_revision_id,
+                    step.step,
+                    lease.generation_id,
+                    lease.source_revision,
+                    selector,
+                ),
             )
-            if control and control.prior is not None and not previous:
-                raise ValueError("Missing authorized reference")
-            with trace.get_tracer(__name__).start_as_current_span(
-                "vision.inference.scenario",
-                record_exception=False,
-                set_status_on_exception=False,
-            ) as span:
-                result = await run_admitted(
-                    model,
-                    partial(
-                        _simulate,
-                        params["scenario"],
-                        control.scenario if control else None,
-                        previous,
-                        scenario_model,
-                        job,
-                        report,
-                        (
-                            command.tenant_id,
-                            config.runtime_pipeline_id,
-                            config.runtime_revision_id,
-                            step.step,
-                            lease.generation_id,
-                            lease.source_revision,
-                            selector,
-                        ),
-                        stop,
-                    ),
-                    cancel=stop,
-                )
-                span.set_attribute(
-                    "scenario.replicas", result.plan.replications
-                )
-                span.set_attribute("scenario.reused", len(result.reused))
-                span.set_attribute(
-                    "scenario.variants", len(result.plan.variants)
-                )
-                full["scenario"] = _OBJECT.validate_python(
-                    result.model_dump(mode="json", exclude_none=True),
-                    strict=True,
-                )
         if discovery is not None:
             investigate = params.get("investigate", False)
             if not isinstance(investigate, bool):

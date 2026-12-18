@@ -7,3 +7,10 @@ py_test(
     main = "identification.py",
     deps = ["//platform/amarth/src/amarth"],
 )
+
+py_test(
+    name = "paired_simulation_test",
+    srcs = ["paired_simulation.py"],
+    main = "paired_simulation.py",
+    deps = ["//platform/amarth/src/amarth"],
+)
