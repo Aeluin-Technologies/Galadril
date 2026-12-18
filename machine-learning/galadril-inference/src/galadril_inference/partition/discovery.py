@@ -2,7 +2,6 @@
 
 import json
 from abc import abstractmethod
-from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
@@ -37,8 +36,10 @@ from .contracts import (
     Values,
     Work,
 )
-from .execution import PartitionModel, digest
-from .grouping import SpatialIndex, groups
+from .discovery_family import Family, Slice
+from .execution import PartitionModel
+from .grouping import SpatialIndex
+from .replay import digest
 
 
 class Detector(Contract):
@@ -156,87 +157,6 @@ class DiscoveryModel(PartitionModel):
         raise ValueError("Detector requires a discovery request")
 
 
-@dataclass(frozen=True, slots=True)
-class _Slice:
-    key: str
-    parent: str | None
-    label: str
-    members: tuple[int, ...]
-    path: tuple[int, ...]
-
-
-@dataclass(slots=True)
-class _Family:
-    """Enumerate eligible comparisons before exposing a single outcome to ranking."""
-
-    root: _Slice
-    size: int
-    children: dict[str, dict[int, list[_Slice]]] = field(default_factory=dict)
-    truncated: bool = False
-    remaining: int = 262144
-    slots: int = 4095
-
-    def enumerate_paths(
-        self,
-        plan: Plan,
-        request: DiscoveryRequest,
-        snapshot: Snapshot,
-        spatial: SpatialIndex | None,
-        floor: int,
-        reference: int,
-    ) -> None:
-        axes = sorted(
-            range(len(plan.axes)),
-            key=lambda i: digest(plan.axes[i].model_dump()),
-        )
-        queue = deque([self.root])
-        while queue:
-            parent = queue.popleft()
-            if len(parent.path) >= request.max_depth:
-                continue
-            for index in axes:
-                if index in parent.path:
-                    continue
-                if self.slots == 0 or self.remaining < len(parent.members):
-                    self.truncated = True
-                    return
-                axis = plan.axes[index]
-                parts = groups(
-                    snapshot,
-                    parent.members,
-                    axis,
-                    spatial,
-                    self.remaining,
-                    self.slots,
-                )
-                if parts is None:
-                    self.truncated = True
-                    # A failed grouping can still consume membership work. Charge
-                    # the maximum expansion allowed by the corresponding axis.
-                    factor = {"relation": 32, "time": 16}.get(axis.kind, 1)
-                    self.remaining -= factor * len(parent.members)
-                    continue
-                self.remaining -= sum(len(members) for _, members in parts)
-                for bucket, members in parts:
-                    if len(members) < floor or len(parent.members) - len(
-                        members
-                    ) < max(1, reference):
-                        continue
-                    child = _Slice(
-                        digest([parent.key, axis.model_dump(), bucket])[:32],
-                        parent.key,
-                        str(bucket),
-                        members,
-                        parent.path + (index,),
-                    )
-                    self.children.setdefault(parent.key, {}).setdefault(
-                        index, []
-                    ).append(child)
-                    self.size += 1
-                    self.slots -= 1
-                    queue.append(child)
-
-
 def _cost(value: Contract) -> int:
     return (
         len(json.dumps(value.model_dump_json(), ensure_ascii=False).encode())
@@ -251,17 +171,17 @@ class _Search:
     request: DiscoveryRequest
     detector: Detector
     parameters: Mapping[str, Parameter]
-    family: _Family
+    family: Family
     features: tuple[Mapping[str, Cell], ...]
     byte_budget: int
     identity: str
     nodes: list[Node] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     visited: set[str] = field(default_factory=set)
-    pending: list[tuple[float, int, _Slice]] = field(default_factory=list)
+    pending: list[tuple[float, int, Slice]] = field(default_factory=list)
     work_remaining: int = 262144
 
-    def _work(self, part: _Slice) -> Work:
+    def _work(self, part: Slice) -> Work:
         return Work(
             part.key,
             self.plan.features,
@@ -293,7 +213,7 @@ class _Search:
             probability=signal.probability,
         )
 
-    def _visit(self, part: _Slice, parent: _Slice | None) -> bool:
+    def _visit(self, part: Slice, parent: Slice | None) -> bool:
         values: Values = {"support": float(len(part.members))}
         priority = 0.0
         finding = None
@@ -357,7 +277,7 @@ class _Search:
         self.nodes.append(node)
         return True
 
-    def _rank(self, part: _Slice) -> list[int]:
+    def _rank(self, part: Slice) -> list[int]:
         work = self._work(part)
         positions = {i: j for j, i in enumerate(part.members)}
         scores: list[tuple[float, str, int]] = []
@@ -451,10 +371,10 @@ def scan(
     ):
         raise ValueError("Discovery requires independent comparisons")
     floor = max(plan.policy.min_samples, detector.min_rows, limits.min_rows)
-    root = _Slice(
+    root = Slice(
         digest([])[:32], None, "", tuple(range(len(snapshot.root))), ()
     )
-    family = _Family(
+    family = Family(
         root, int(detector.min_reference == 0 and len(root.members) >= floor)
     )
     if len(root.members) >= floor:

@@ -30,7 +30,8 @@ const metrics = (value: unknown) => {
   });
 };
 
-const finite = (value: unknown): number => {
+/** Reject malformed or non-finite numeric report fields. */
+export const partitionNumber = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isFinite(value))
     throw new Error("INVALID_VALUE");
   return value;
@@ -38,12 +39,12 @@ const finite = (value: unknown): number => {
 const series = (value: unknown): number[] => {
   if (!Array.isArray(value) || !value.length || value.length > 512)
     throw new Error("INVALID_SERIES");
-  return value.map(finite);
+  return value.map(partitionNumber);
 };
 
 const predictionSeries = (name: string, raw: Record<string, unknown>) => {
-  const origin = finite(raw.origin);
-  const step = finite(raw.step);
+  const origin = partitionNumber(raw.origin);
+  const step = partitionNumber(raw.step);
   const point = series(raw.point);
   if (
     !Number.isSafeInteger(origin) ||
@@ -57,7 +58,7 @@ const predictionSeries = (name: string, raw: Record<string, unknown>) => {
   )
     throw new Error("INVALID_FORECAST");
   const quantiles = records(raw.quantiles).map((q) => ({
-    probability: finite(q.probability),
+    probability: partitionNumber(q.probability),
     values: series(q.values),
   }));
   for (const [index, q] of quantiles.entries()) {
@@ -97,9 +98,9 @@ export const partitionOutput = (value: unknown) => {
 const interval = (value: unknown) => {
   if (value == null) return null;
   const item = record(value);
-  const lower = finite(item.lower),
-    upper = finite(item.upper),
-    level = finite(item.level),
+  const lower = partitionNumber(item.lower),
+    upper = partitionNumber(item.upper),
+    level = partitionNumber(item.level),
     samples = partitionCount(item.samples);
   if (
     lower > upper ||

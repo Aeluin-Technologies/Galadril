@@ -5,6 +5,7 @@ import { parseObject, record, records, text } from "../../shared/records.ts";
 import {
   partitionCount,
   partitionEstimate,
+  partitionNumber,
   partitionOutput,
 } from "./partition-estimates.ts";
 export type { PredictionSeries } from "./partition-estimates.ts";
@@ -67,7 +68,8 @@ export const parseReport = (raw: unknown, pipeline: string, step: string) => {
   return {
     nodes,
     discovery: parseDiscovery(value.discovery, nodes),
-    observed: value.observed_ms == null ? null : finite(value.observed_ms),
+    observed:
+      value.observed_ms == null ? null : partitionNumber(value.observed_ms),
     event: value.event_id == null ? null : text(value.event_id),
     model: text(value.model),
     version: text(value.version),
