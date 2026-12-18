@@ -69,6 +69,47 @@ class _Scope(BaseModel):
     scenario: dict[str, JsonValue] | None = None
     decision: dict[str, JsonValue] | None = None
 
+    def validate_mode(self, isolated: bool) -> None:
+        """Keep scenario replay isolated and prevent truncating decision history."""
+        if (self.scenario is not None and not isolated) or (
+            isolated and (self.branches or self.overrides)
+        ):
+            raise ValueError("Invalid scenario request")
+        if self.decision is None and self.prior and "decision" in self.prior:
+            raise ValueError("Cannot drop decision lineage")
+
+    async def apply_decision(
+        self,
+        model: str,
+        scenario_model: PartitionModel | None,
+        rows: Snapshot,
+        occurred_at: datetime,
+    ) -> dict[str, JsonValue]:
+        """Append to one admitted optimization under the model's execution budget."""
+        if (
+            scenario_model is None
+            or self.scenario is not None
+            or not self.request_id
+            or not self.prior
+            or self.decision is None
+        ):
+            raise ValueError("Decision requires one pinned optimization")
+        from galadril_vision.adapters.decisions import append_decision
+
+        return await run_admitted(
+            model,
+            partial(
+                append_decision,
+                scenario_model,
+                rows,
+                self.prior,
+                self.decision,
+                self.request_id,
+                (occurred_at - datetime(1970, 1, 1, tzinfo=UTC))
+                // timedelta(milliseconds=1),
+            ),
+        )
+
     def replay(
         self, lease: GolLease, config: VisionConfig, step: PipelineStep
     ) -> tuple[Report, ...] | None:
@@ -414,42 +455,19 @@ async def run_partition(
                 step,
             ),
         )
-        if control and (
-            control.scenario is not None
-            and scenario_model is None
-            or scenario_model is not None
-            and (control.branches or control.overrides)
-        ):
-            raise ValueError("Invalid scenario request")
-        if control and control.decision is not None:
-            if (
-                scenario_model is None
-                or control.scenario is not None
-                or not control.request_id
-                or not control.prior
-                or not prior
-            ):
-                raise ValueError("Decision requires one pinned optimization")
-            from galadril_vision.adapters.decisions import append_decision
-
-            full = await run_admitted(
-                model,
-                partial(
-                    append_decision,
-                    scenario_model,
-                    rows,
-                    control.prior,
-                    control.decision,
-                    control.request_id,
-                    (command.occurred_at - datetime(1970, 1, 1, tzinfo=UTC))
-                    // timedelta(milliseconds=1),
-                ),
-            )
-            return _publish(
-                command, source, record, config, step, prior[0], full
-            )
-        if control and control.prior and "decision" in control.prior:
-            raise ValueError("Cannot drop decision lineage")
+        if control:
+            control.validate_mode(scenario_model is not None)
+            if control.decision is not None:
+                if not prior:
+                    raise ValueError(
+                        "Decision requires one pinned optimization"
+                    )
+                full = await control.apply_decision(
+                    model, scenario_model, rows, command.occurred_at
+                )
+                return _publish(
+                    command, source, record, config, step, prior[0], full
+                )
         scope = digest(
             [
                 command.tenant_id,

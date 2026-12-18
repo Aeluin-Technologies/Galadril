@@ -9,6 +9,31 @@ use serde_json::Value;
 
 use super::scope::hexadecimal;
 
+/// A registration starts from an optimization. Subsequent commands must
+/// preserve its decision lineage, and ordinary replays cannot discard it.
+pub(super) fn check_predecessor(
+    decision: &Value,
+    report: &Value,
+) -> Result<()> {
+    if !decision.is_null() {
+        let register =
+            decision.get("kind").and_then(Value::as_str) == Some("register");
+        ensure!(
+            report
+                .pointer("/scenario/optimization")
+                .is_some_and(Value::is_object) &&
+                register != report.get("decision").is_some(),
+            "Wrong decision predecessor"
+        );
+    } else {
+        ensure!(
+            report.get("decision").is_none(),
+            "Expected decision command"
+        );
+    }
+    Ok(())
+}
+
 fn name(value: &str) -> bool {
     (1..=63).contains(&value.len()) &&
         value
@@ -292,7 +317,25 @@ pub(super) fn record(report: &Value) -> Result<&Value> {
 mod tests {
     use serde_json::json;
 
-    use super::{check_rows, validate};
+    use super::{check_predecessor, check_rows, validate};
+
+    #[test]
+    fn registration_opens_a_lineage_that_cannot_be_reset_or_dropped()
+    -> anyhow::Result<()> {
+        let start = json!({"kind":"register"});
+        let next = json!({"kind":"approve"});
+        let empty = json!(null);
+        let optimized = json!({"scenario":{"optimization":{}}});
+        let registered = json!({"scenario":{"optimization":{}},"decision":{}});
+        check_predecessor(&empty, &optimized)?;
+        check_predecessor(&start, &optimized)?;
+        check_predecessor(&next, &registered)?;
+        assert!(check_predecessor(&start, &registered).is_err());
+        assert!(check_predecessor(&next, &optimized).is_err());
+        assert!(check_predecessor(&empty, &registered).is_err());
+        assert!(check_predecessor(&start, &json!({"scenario":{}})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn bounded_outcomes_preserve_missing_values_and_unit_identity()

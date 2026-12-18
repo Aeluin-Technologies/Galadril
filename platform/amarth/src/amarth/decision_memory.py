@@ -22,14 +22,10 @@ from amarth.decision_contract import (
     Revision,
 )
 from amarth.intervention import Contract, Digest, Name, Scalar
-from amarth.optimization_contract import (
-    Candidate,
-    Decision,
-    Problem,
-    Score,
-    Search,
-)
-from amarth.scenario_contract import Plan, Result
+from amarth.learning.forecasts import feasible, forecasts
+from amarth.learning.proposal import warm_start
+from amarth.optimization_contract import Problem, Search
+from amarth.scenario_contract import Result
 
 type Instant = Annotated[StrictInt, Field(gt=0, le=2**53 - 1)]
 type Phase = Literal[
@@ -174,90 +170,6 @@ def _entry(action: Action, parent: str, request_id: str, at_ms: int) -> Entry:
     )
 
 
-def _probability(
-    plan: Plan, score: Score, protocol: DecisionProtocol, node: str
-) -> float | None:
-    """Never use a pooled success fraction as a forecast for an individual scope."""
-    problem = plan.optimization
-    if not problem:
-        return None
-    for goal in (*problem.objectives, *problem.constraints):
-        m = goal.measure
-        if (
-            not m.success
-            or m.metric != protocol.indicator
-            or m.tick not in (None, plan.horizon)
-        ):
-            continue
-        if (
-            m.success.op != ("le" if protocol.objective == "min" else "ge")
-            or m.success.threshold != protocol.threshold
-        ):
-            continue
-        scopes = [
-            o.node
-            for o in score.outcomes
-            if o.metric == m.metric
-            and m.node in (None, o.node)
-            and m.level in (None, o.depth)
-        ]
-        if scopes == [node]:
-            if goal in problem.objectives:
-                return score.success[goal.name]
-            return score.constraints[goal.name]
-    return None
-
-
-def _feasible(search: Search) -> tuple[Candidate, ...]:
-    if search.stochastic:
-        holdout = search.validation
-        if not holdout or not holdout.feasible or holdout.id != search.selected:
-            raise ValueError("No independently validated recommendation")
-        return (holdout,)
-    return tuple(c for c in search.candidates if c.feasible)
-
-
-def _forecasts(
-    plan: Plan, search: Search, protocol: DecisionProtocol
-) -> tuple[Forecast, ...]:
-    choices = _feasible(search)
-    if not choices or not (search.selected or search.exhaustive):
-        raise ValueError("No admissible alternative")
-    baseline = (
-        search.validation_baseline if search.stochastic else search.baseline
-    )
-    if not baseline:
-        raise ValueError("Missing validation reference")
-    records: list[Forecast] = []
-    arms: list[tuple[str, Score]] = [("reference", baseline)]
-    arms.extend((c.id, c) for c in choices)
-    for candidate, score in arms:
-        outcomes = [
-            o
-            for o in score.outcomes
-            if o.metric == protocol.indicator and o.node in protocol.nodes
-        ]
-        if {o.node for o in outcomes} != set(protocol.nodes):
-            raise ValueError("Unbound protocol population")
-        for outcome in outcomes:
-            records.append(
-                Forecast(
-                    node=outcome.node,
-                    depth=outcome.depth,
-                    candidate=candidate,
-                    mean=outcome.value,
-                    probability=_probability(
-                        plan, score, protocol, outcome.node
-                    )
-                    if search.stochastic
-                    else None,
-                    cost=score.cost,
-                    origin="validation" if search.stochastic else "search",
-                )
-            )
-    return tuple(records)
-
-
 def _next(
     memory: Memory, entry: Entry, phase: Phase, **fields: object
 ) -> Memory:
@@ -299,47 +211,6 @@ def _admit(
     if len(seen) > 128:
         raise ValueError("Observation quota exhausted")
     return tuple(incoming)
-
-
-def _warm_start(
-    result: Result, search: Search, choice: Choice, revision: Revision
-) -> Problem | None:
-    """Prioritize evaluated choices on the same finite grid for explicit review.
-
-    A reference can seed the search only when its constant belongs to the
-    published domain. Never introduce a value or detach its original cost.
-    """
-    problem = result.plan.optimization
-    if not problem:
-        return None
-    values = next(
-        c.values for c in search.candidates if c.id == choice.candidate
-    )
-    reference = {v.name: v.value for v in result.plan.variables}
-    decisions: list[Decision] = []
-    for decision in problem.decisions:
-        preferred = [
-            reference.get(decision.variable)
-            if rule.arm == "reference"
-            else values[decision.name]
-            for rule in revision.rules
-            if decision.node in (None, rule.node)
-        ]
-        order = sorted(
-            range(len(decision.values)),
-            key=lambda i: -preferred.count(decision.values[i]),
-        )
-        decisions.append(
-            decision.model_copy(
-                update={
-                    "values": tuple(decision.values[i] for i in order),
-                    "costs": tuple(decision.costs[i] for i in order)
-                    if decision.costs
-                    else (),
-                }
-            )
-        )
-    return Problem.model_validate({**dict(problem), "decisions": decisions})
 
 
 def _observe(
@@ -384,7 +255,7 @@ def _observe(
     ]
     proposal = None
     if memory.revision and evaluation.review == "improved":
-        proposal = _warm_start(result, search, choice, memory.revision)
+        proposal = warm_start(result, search, choice.candidate, memory.revision)
     return _next(
         memory,
         entry,
@@ -431,7 +302,7 @@ def advance(
             method=bind_method(protocol, extensions).contract,
             history=(entry,),
             sequence=1,
-            forecasts=_forecasts(result.plan, search, protocol),
+            forecasts=forecasts(result.plan, search, protocol),
         )
     memory = Memory.model_validate(previous)
     if (
@@ -447,7 +318,7 @@ def advance(
         raise ValueError("Invalid decision lineage")
     if isinstance(action, Approval) and memory.phase == "registered":
         if not action.reason.strip() or not any(
-            c.id == action.candidate for c in _feasible(search)
+            c.id == action.candidate for c in feasible(search)
         ):
             raise ValueError("Ineligible decision")
         return _next(
