@@ -879,6 +879,46 @@ def test_process_release_rejects_ambiguous_or_executable_contracts(
         FrontendDescriptor.model_validate(_process(**invalid))
 
 
+def test_decision_measure_keeps_its_evaluated_role() -> None:
+    def definition(
+        role: str, table: str = "decision_metrics"
+    ) -> dict[str, object]:
+        return _analytics(
+            measures=[
+                {
+                    "id": "total",
+                    "label": "Prediction error",
+                    "source": "sample",
+                    "field": "amount",
+                    "op": "mean",
+                    "role": role,
+                }
+            ],
+            sources=[
+                {
+                    "id": "sample",
+                    "label": "Evaluation",
+                    "grain": "unit",
+                    "input": {
+                        "kind": "pipeline",
+                        "fields": [
+                            f"category=@table.{table}.arm",
+                            f"amount=@table.{table}.mae",
+                        ],
+                    },
+                }
+            ],
+        )
+
+    FrontendDescriptor.model_validate(definition("evaluated"))
+    for role in ("observed", "simulated", "causal"):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(definition(role))
+    for table in ("edges", "a" * 32 + ".decision_metrics"):
+        with pytest.raises(ValidationError):
+            FrontendDescriptor.model_validate(definition("evaluated", table))
+
+
 def test_scenario_release_selects_one_simulated_grain() -> None:
     def definition(table: str, role: str = "simulated") -> dict[str, object]:
         return _analytics(
