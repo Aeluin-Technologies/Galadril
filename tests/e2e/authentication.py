@@ -62,6 +62,34 @@ def _trusted_target(origin: str, address: str) -> str:
     return target
 
 
+async def _follow_login_redirect(
+    client: httpx.AsyncClient, target: str
+) -> httpx.Response:
+    """Let Envoy resolve a single-use redirect without repeating the exchange."""
+    # The public Studio route in infrastructure/envoy/local.yaml allows 15s.
+    # A token exchange alone can consume the client's default 10s read budget.
+    timeout = httpx.Timeout(10.0, read=15.0)
+    try:
+        return await client.get(target, timeout=timeout)
+    except httpx.ReadTimeout as error:
+        path = urlsplit(target).path
+        phase = (
+            path
+            if path
+            in {
+                "/auth/login",
+                "/auth/local/callback",
+                "/auth/consent",
+                "/auth/callback",
+                "/oauth2/auth",
+                "/identity/self-service/login/browser",
+            }
+            else "other"
+        )
+        error.add_note(f"Authentication redirect timed out at {phase}")
+        raise
+
+
 def password_form(
     origin: str, flow: str, body: bytes
 ) -> tuple[str, dict[str, str]]:
@@ -406,5 +434,5 @@ class AuthenticationSessions:
                     ]
                     return _BrowserLogin(token, cookies)
                 else:
-                    response = await client.get(target)
+                    response = await _follow_login_redirect(client, target)
         raise AssertionError("Login exceeded its redirect budget")
