@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use galadril_registry::proto::GetRuntimePipelineRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use self::inputs::{Branch, Inputs, Source};
@@ -41,9 +42,11 @@ struct Manifest {
     overrides: BTreeMap<String, String>,
     #[serde(default)]
     scenario: Value,
+    #[serde(default)]
+    decision: Value,
 }
 
-fn hexadecimal(value: &str, size: usize) -> bool {
+pub(super) fn hexadecimal(value: &str, size: usize) -> bool {
     value.len() == size &&
         value
             .bytes()
@@ -70,13 +73,22 @@ impl Manifest {
                     matches!(v.as_str(), "split" | "merge" | "keep")),
             "Invalid partition control"
         );
-        if value.pointer("/galadril_partition/scenario").is_some() {
+        let scenario = value.pointer("/galadril_partition/scenario").is_some();
+        let decision = value.pointer("/galadril_partition/decision").is_some();
+        if scenario || decision {
             ensure!(
                 spec.overrides.is_empty() &&
                     matches!(&spec.inputs, Inputs::Replay(branches) if branches.len() == 1) &&
-                    spec.scenario
-                        .as_object()
-                        .is_some_and(|obj| obj.len() == 1) &&
+                    scenario != decision,
+                "Expected one pinned replay and one command"
+            );
+        }
+        if decision {
+            super::decision::validate(&spec.decision)?;
+        }
+        if scenario {
+            ensure!(
+                spec.scenario.as_object().is_some_and(|obj| obj.len() == 1) &&
                     spec.scenario
                         .get("variants")
                         .and_then(Value::as_array)
@@ -110,7 +122,10 @@ pub(crate) fn validate_scenario_replay(body: &str) -> Result<()> {
         field("revision")?,
         field("step")?,
     )?;
-    ensure!(!spec.scenario.is_null(), "Missing scenario");
+    ensure!(
+        !spec.scenario.is_null() || !spec.decision.is_null(),
+        "Missing replay control"
+    );
     Ok(())
 }
 
@@ -513,6 +528,7 @@ impl GolService {
         worker: &Worker,
         key: &str,
         pin: Option<&str>,
+        expected_digest: Option<&str>,
         limit: usize,
     ) -> Result<Value> {
         let actor = &worker.admission.actor;
@@ -568,6 +584,12 @@ impl GolService {
         );
         let data = object.body.collect().await?.into_bytes();
         ensure!(data.len() <= limit, "Input exceeds quota");
+        if let Some(expected) = expected_digest {
+            ensure!(
+                format!("{:x}", Sha256::digest(&data)) == expected,
+                "Observation digest mismatch"
+            );
+        }
         let mut deps = worker
             .dependencies
             .lock()
@@ -599,6 +621,7 @@ impl GolService {
                         .read_raw_rows(
                             worker,
                             &key,
+                            None,
                             None,
                             MAX_OBJECT - rows.bytes,
                         )
@@ -640,6 +663,7 @@ impl GolService {
                 worker,
                 source,
                 Some(&admission.input.revision),
+                None,
                 if scan || owner != lease.block {
                     MAX_OBJECT
                 } else {
@@ -674,14 +698,31 @@ impl GolService {
                 &manifest.scenario,
             )?;
         }
+        let learning = !manifest.decision.is_null();
+        if learning {
+            ensure!(
+                isolated &&
+                    scenario
+                        .and_then(|plan| plan.get("optimization"))
+                        .is_some_and(Value::is_object),
+                "Decision requires published optimization"
+            );
+        }
         let (rows, mut priors) = match manifest.inputs {
             Inputs::Sources(sources) => (
                 self.load_inputs(worker, sources, isolated).await?,
                 Vec::new(),
             ),
             Inputs::Replay(branches) => {
-                self.restore_branches(worker, lease, owner, branches, isolated)
-                    .await?
+                self.restore_branches(
+                    worker,
+                    lease,
+                    owner,
+                    branches,
+                    isolated,
+                    &manifest.decision,
+                )
+                .await?
             },
         };
         if owner != lease.block {
@@ -705,6 +746,37 @@ impl GolService {
                 .context("Expected scope")?
                 .insert("scenario".to_owned(), manifest.scenario);
         }
+        if learning {
+            let mut decision = manifest.decision;
+            if let Some(link) = decision.get_mut("study") {
+                self.bind_decision_study(worker, link).await?;
+            }
+            if let Some(key) = decision.get("key").and_then(Value::as_str) {
+                let digest = decision
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .context("Missing digest")?;
+                let rows = self
+                    .read_raw_rows(
+                        worker,
+                        key,
+                        None,
+                        Some(digest),
+                        MAX_MANIFEST,
+                    )
+                    .await?;
+                super::decision::check_rows(&rows)?;
+                let fields = decision
+                    .as_object_mut()
+                    .context("Missing decision fields")?;
+                fields.remove("key");
+                fields.insert("rows".to_owned(), rows);
+            }
+            response
+                .as_object_mut()
+                .context("Expected scope")?
+                .insert("decision".to_owned(), decision);
+        }
         Ok(response)
     }
 
@@ -715,6 +787,7 @@ impl GolService {
         owner: &str,
         branches: Vec<Branch>,
         isolated: bool,
+        decision: &Value,
     ) -> Result<(Rows, Vec<Value>)> {
         let mut priors = Vec::with_capacity(branches.len());
         let mut initial = None;
@@ -734,6 +807,22 @@ impl GolService {
             );
             if isolated {
                 super::result_rows::scenario_record(&report)?;
+            }
+            if !decision.is_null() {
+                let register = decision.get("kind").and_then(Value::as_str) ==
+                    Some("register");
+                ensure!(
+                    report
+                        .pointer("/scenario/optimization")
+                        .is_some_and(Value::is_object) &&
+                        register != report.get("decision").is_some(),
+                    "Wrong decision predecessor"
+                );
+            } else {
+                ensure!(
+                    report.get("decision").is_none(),
+                    "Expected decision command"
+                );
             }
             if report.get("base_run").is_none() {
                 initial = Some(origin);
@@ -983,6 +1072,51 @@ mod tests {
             control.replace("infer", " "),
         ] {
             assert!(super::validate_scenario_replay(&body).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decision_staging_requires_one_immutable_parent() -> anyhow::Result<()> {
+        let replay = json!({"kind":"replay","run_id":"a".repeat(64),"data_digest":"b".repeat(64)});
+        let approve = json!({"version":1,"kind":"approve","candidate":"c2","reason":"lower cost"});
+        let raw = json!({"version":1,"kind":"observe","key":"org/raw/group/events.json","sha256":"c".repeat(64)});
+        let check = |decision: &serde_json::Value,
+                     extra: serde_json::Value| {
+            let mut manifest = json!({
+                "pipeline":"p","revision":"r","step":"s",
+                "request_id":"4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+                "inputs":[replay],"decision":decision
+            });
+            if let (Some(fields), Some(more)) =
+                (manifest.as_object_mut(), extra.as_object())
+            {
+                fields.extend(more.clone());
+            }
+            super::validate_scenario_replay(
+                &json!({"galadril_partition":manifest}).to_string(),
+            )
+        };
+        check(&approve, json!({}))?;
+        check(&raw, json!({}))?;
+        for extra in [
+            json!({"scenario":{"variants":[{}]}}),
+            json!({"inputs":[replay,replay]}),
+            json!({"overrides":{("a".repeat(32)):"split"}}),
+            json!({"inputs":[{"kind":"raw","key":"org/raw/g/events"}]}),
+        ] {
+            assert!(check(&approve, extra).is_err());
+        }
+        for invalid in [
+            json!(null),
+            json!({"version":1,"kind":"freeze","policy":"fake"}),
+            json!({"version":1,"kind":"approve","candidate":"c2","reason":" "}),
+            json!({"version":1,"kind":"execute","fraction":1.1,"receipt":"id"}),
+            json!({"version":1,"kind":"observe","key":"org/raw/g/events"}),
+            json!({"version":1,"kind":"observe","rows":[{"scenario":"reference"}]}),
+            json!({"version":1,"kind":"observe","key":"org/raw/g/events","sha256":"a".repeat(64),"rows":[{}]}),
+        ] {
+            assert!(check(&invalid, json!({})).is_err());
         }
         Ok(())
     }

@@ -2,6 +2,7 @@
 
 mod business;
 mod checkpoint;
+mod decision;
 pub(super) mod document_delivery;
 mod embedding;
 mod native_authorization;
