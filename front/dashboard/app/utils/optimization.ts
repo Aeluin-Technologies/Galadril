@@ -330,6 +330,142 @@ const score = (
     uncertainty,
   };
 };
+const candidate = (
+  c: Row,
+  draft: ProblemDraft,
+  depths: ReadonlyMap<string, number>,
+  cardinality: number,
+) => {
+  const ordinal = count(c.ordinal, cardinality - 1);
+  const values = numbers(c.values, draft.decisions);
+  // Version 1 enumerates a Cartesian product with the last decision varying fastest.
+  let index = ordinal;
+  for (const decision of [...draft.decisions].reverse()) {
+    const domain = decision.values.split(",").map(decimal);
+    check(domain[index % domain.length] === values[decision.name]);
+    index = Math.floor(index / domain.length);
+  }
+  return {
+    ...score(c, draft, depths),
+    id: name(c.id),
+    ordinal,
+    gain: number(c.gain),
+    values,
+  };
+};
+type Candidate = ReturnType<typeof candidate>;
+
+const checkProjection = (
+  rows: readonly Readonly<Row>[],
+  ids: ReadonlyMap<string, Candidate>,
+  frontier: ReadonlySet<string>,
+  selected: string | null,
+) => {
+  check(
+    rows.length === ids.size &&
+      new Set(rows.map((row) => row.scenario)).size === rows.length,
+  );
+  for (const row of rows) {
+    const c = ids.get(text(row.scenario));
+    if (!c) throw new Error("UNKNOWN_CANDIDATE");
+    check(
+      c.ordinal === row.ordinal &&
+        Object.entries(c.objectives).every(
+          ([k, v]) => v === row["objective_" + k],
+        ) &&
+        Object.entries(c.values).every(([k, v]) => v === row["decision_" + k]),
+    );
+    check(
+      c.utility === row.utility &&
+        c.cost === row.cost &&
+        row.selected === Number(selected === c.id) &&
+        row.frontier === Number(frontier.has(c.id)) &&
+        row.feasible === Number(c.feasible),
+    );
+  }
+};
+
+const searchRounds = (
+  raw: unknown,
+  ids: ReadonlyMap<string, Candidate>,
+  cardinality: number,
+  evaluated: number,
+  batch: number,
+) => {
+  const ordinal = (n: unknown) => count(n, cardinality - 1);
+  const admitted = new Set(Array.from(ids.values(), (c) => c.ordinal));
+  check(admitted.size === ids.size);
+  const seen = new Set<number>();
+  const rounds = records(array(raw)).map((r) => {
+    const start = count(r.start, 64);
+    const ordinals = array(r.ordinals).map(ordinal);
+    const rejected = array(r.rejected).map(ordinal);
+    check(
+      start === seen.size && ordinals.length > 0 && ordinals.length <= batch,
+    );
+    check(
+      new Set(rejected).size === rejected.length &&
+        rejected.every((item) => ordinals.includes(item)),
+    );
+    for (const item of ordinals) {
+      check(!seen.has(item) && rejected.includes(item) !== admitted.has(item));
+      seen.add(item);
+    }
+    const best = r.best == null ? null : name(r.best);
+    if (best) {
+      const leader = ids.get(best);
+      check(!!leader?.feasible && seen.has(leader.ordinal));
+    }
+    return { start, ordinals, rejected, best };
+  });
+  check(
+    seen.size === evaluated && [...admitted].every((item) => seen.has(item)),
+  );
+  return rounds;
+};
+
+const searchStatus = (
+  exhaustive: boolean,
+  stochastic: boolean,
+  selected: string | null,
+  objectives: number,
+) => {
+  if (!exhaustive || stochastic)
+    return selected ? "approximate" : "indeterminate";
+  if (!selected) return "infeasible";
+  return objectives === 1 ? "optimal" : "pareto";
+};
+
+const validationEvidence = (
+  r: Row,
+  draft: ProblemDraft,
+  depths: ReadonlyMap<string, number>,
+  cardinality: number,
+  evaluated: number,
+  leader: Candidate | null,
+) => {
+  // Amarth reserves one disjoint 1024-draw block per checkpoint after search.
+  const validationStart = count(r.validation_start, Number.MAX_SAFE_INTEGER);
+  check(validationStart === 1024 * (1 + evaluated));
+  if (!leader || !Number(draft.validation)) {
+    check(r.validation == null && r.validation_baseline == null);
+    return { validationStart, validation: null, validationBaseline: null };
+  }
+  const validation = candidate(
+    record(r.validation),
+    draft,
+    depths,
+    cardinality,
+  );
+  check(leader.id === validation.id && leader.ordinal === validation.ordinal);
+  const validationBaseline = score(
+    record(r.validation_baseline),
+    draft,
+    depths,
+  );
+  return { validationStart, validation, validationBaseline };
+};
+
 /** Bind the checkpoint, validation arm and projection to one authenticated search. */
 export const parseSearch = (
   raw: unknown,
@@ -351,107 +487,55 @@ export const parseSearch = (
   const cardinality = count(r.cardinality, 1e9, 1),
     evaluated = count(r.evaluated, Math.min(cardinality, 64));
   check(cardinality === space(draft.decisions));
-  const candidate = (c: Row) => ({
-    ...score(c, draft, depths),
-    id: name(c.id),
-    ordinal: count(c.ordinal, cardinality - 1),
-    gain: number(c.gain),
-    values: numbers(c.values, draft.decisions),
-  });
-  const candidates = records(array(r.candidates)).map(candidate);
-  const frontier = array(r.frontier).map(name),
-    selected = r.selected == null ? null : name(r.selected);
+  const candidates = records(array(r.candidates)).map((c) =>
+    candidate(c, draft, depths, cardinality),
+  );
   const ids = new Map(candidates.map((c) => [c.id, c]));
+  check(candidates.length === ids.size && candidates.length <= evaluated);
+  const frontier = array(r.frontier).map(name);
+  const boundary = new Set(frontier);
   check(
-    candidates.length === ids.size &&
-      candidates.length === rows.length &&
-      candidates.length <= evaluated,
+    boundary.size === frontier.length &&
+      frontier.every((id) => !!ids.get(id)?.feasible),
   );
-  check(
-    frontier.every((id) => !!ids.get(id)?.feasible) &&
-      (!selected || frontier.includes(selected)),
+  const rounds = searchRounds(
+    r.rounds,
+    ids,
+    cardinality,
+    evaluated,
+    Number(draft.batch),
   );
-  const validation =
-    r.validation == null ? null : candidate(record(r.validation));
-  const validationBaseline =
-    r.validation_baseline == null
-      ? null
-      : score(record(r.validation_baseline), draft, depths);
+  const best = rounds.at(-1)?.best;
+  const leader = best ? (ids.get(best) ?? null) : null;
+  check(leader ? boundary.has(leader.id) : boundary.size === 0);
   const stochastic = flag(r.stochastic),
     exhaustive = flag(r.exhaustive);
-  const status = choice(r.status, [
-    "optimal",
-    "infeasible",
-    "approximate",
-    "indeterminate",
-    "pareto",
-  ]);
-  check(status !== "optimal" || (exhaustive && !stochastic && !!selected));
   check(exhaustive === (evaluated === cardinality));
-  check(!!validation === !!validationBaseline);
-  if (validation) {
-    const search = ids.get(validation.id);
-    check(
-      !!search &&
-        search.ordinal === validation.ordinal &&
-        Object.entries(search.values).every(
-          ([k, v]) => v === validation.values[k],
-        ),
-    );
-  }
-  check(!selected || !Number(draft.validation) || !!validation);
-  check(new Set(rows.map((row) => row.scenario)).size === rows.length);
-  if (selected && (stochastic || validation))
-    check(validation?.id === selected && validation.feasible);
-  for (const row of rows) {
-    const c = ids.get(text(row.scenario));
-    if (!c) throw new Error("UNKNOWN_CANDIDATE");
-    check(
-      c.ordinal === row.ordinal &&
-        Object.entries(c.objectives).every(
-          ([k, v]) => v === row["objective_" + k],
-        ) &&
-        Object.entries(c.values).every(([k, v]) => v === row["decision_" + k]),
-    );
-    check(
-      c.utility === row.utility &&
-        c.cost === row.cost &&
-        row.selected === Number(selected === c.id) &&
-        row.frontier === Number(frontier.includes(c.id)) &&
-        row.feasible === Number(c.feasible),
-    );
-  }
-  const rounds = records(array(r.rounds)).map((b) => ({
-    start: count(b.start, 64),
-    best: b.best == null ? null : name(b.best),
-    ordinals: array(b.ordinals).map((n) => count(n, cardinality - 1)),
-    rejected: array(b.rejected).map((n) => count(n, cardinality - 1)),
-  }));
-  const seen = new Set<number>();
-  for (const b of rounds) {
-    check(
-      b.start === seen.size &&
-        b.ordinals.length > 0 &&
-        b.ordinals.length <= Number(draft.batch) &&
-        b.rejected.every((item) => b.ordinals.includes(item)),
-    );
-    for (const ordinal of b.ordinals) {
-      check(
-        !seen.has(ordinal) &&
-          b.rejected.includes(ordinal) !==
-            candidates.some((c) => c.ordinal === ordinal),
-      );
-      seen.add(ordinal);
-    }
-  }
-  check(
-    seen.size === evaluated &&
-      new Set(candidates.map((c) => c.ordinal)).size === candidates.length &&
-      candidates.every((c) => seen.has(c.ordinal)),
+  check(!stochastic || Number(draft.validation) > 0);
+  const evidence = validationEvidence(
+    r,
+    draft,
+    depths,
+    cardinality,
+    evaluated,
+    leader,
   );
+  const selected = r.selected == null ? null : name(r.selected);
+  check(
+    selected ===
+      (evidence.validation?.feasible === false ? null : (leader?.id ?? null)),
+  );
+  const status = searchStatus(
+    exhaustive,
+    stochastic,
+    selected,
+    draft.objectives.length,
+  );
+  check(r.status === status);
+  checkProjection(rows, ids, boundary, selected);
   return {
     draft,
-    validationStart: count(r.validation_start, Number.MAX_SAFE_INTEGER),
+    ...evidence,
     problem: digest(r.problem),
     proof: digest(r.proof),
     solver: {
@@ -473,8 +557,6 @@ export const parseSearch = (
     status,
     stochastic,
     exhaustive,
-    validation,
-    validationBaseline,
     baseline: score(record(r.baseline), draft, depths),
     opportunities: opportunities(r.opportunities, depths),
   };
