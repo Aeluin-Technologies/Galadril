@@ -1436,8 +1436,12 @@ def test_published_discovery(
 @pytest.mark.parametrize(
     "terminal", ["absent", "fanout", "event", "scheduled", "redirect"]
 )
+@pytest.mark.parametrize("optimize", [False, True])
 def test_scenario_only_emits_isolated_signed_results(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal: str,
+    optimize: bool,
 ) -> None:
     """The live worker must refuse any graph that might publish an operational action."""
     from galadril_inference.storage.local import LocalLoader
@@ -1516,6 +1520,28 @@ def test_scenario_only_emits_isolated_signed_results(
             },
         )
     ]
+    if optimize:
+        scenario = _JSON_OBJECT.validate_python(
+            config.pipeline[0].params["scenario"]
+        )
+        scenario.update(
+            budget=16384,
+            optimization={
+                "version": 1,
+                "validation": 8,
+                "decisions": [
+                    {"name": "amount", "variable": "reading", "values": [4, 9]}
+                ],
+                "objectives": [
+                    {
+                        "name": "offset",
+                        "direction": "min",
+                        "measure": {"metric": "balance", "level": 2},
+                    }
+                ],
+            },
+        )
+        config.pipeline[0].params["scenario"] = scenario
     if terminal != "absent":
         config.pipeline.append(
             PipelineStepConfig(
@@ -1573,6 +1599,19 @@ def test_scenario_only_emits_isolated_signed_results(
         assert report["aggregate"] == {"location": 7}
         outcome = _JSON_OBJECT.validate_python(report["scenario"])
         tables = _JSON_OBJECT.validate_python(outcome["tables"])
+        if optimize:
+            proof = _JSON_OBJECT.validate_python(outcome["optimization"])
+            assert proof["evaluated"] == 2
+            assert proof["selected"] is not None
+            solutions = tables["scenario_solutions"]
+            assert isinstance(solutions, list)
+            assert [
+                (row["decision_amount"], row["objective_offset"])
+                for row in solutions
+                if isinstance(row, dict) and row["selected"] == 1
+            ] == [(4, -3)]
+        else:
+            assert "optimization" not in outcome
         rows = tables["scenario_outcomes"]
         assert isinstance(rows, list)
         assert [row["delta"] for row in rows if isinstance(row, dict)] == [
