@@ -1,199 +1,19 @@
 """Bounded ask/evaluate/tell loop over a pinned Scenario Engine reference."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from fractions import Fraction
-from hashlib import sha256
-from json import dumps
-from threading import Event
-
-from amarth.intervention import Change
 from amarth.optimization_contract import (
-    Candidate,
     Opportunity,
     Problem,
-    Progress,
-    Round,
-    Score,
     Search,
     Solver,
     Status,
 )
-from amarth.optimization_scores import Samples, frontier, score
-from amarth.optimization_solvers import assignment, bind_solver, preference
-from amarth.scenario_contract import Method, Plan, Scope
+from amarth.optimization_scores import Samples, frontier
+from amarth.optimization_solvers import bind_solver, preference
+from amarth.scenario_contract import Method
+from amarth.search.experiment import Batch, Evaluate, Experiment
+from amarth.search.ledger import digest, proof, resume
 
-type Batch = tuple[tuple[str, tuple[Change, ...]], ...]
-type Evaluate = Callable[[Batch, int, int], Samples]
-
-
-def _digest(value: object) -> str:
-    return sha256(
-        dumps(
-            value, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-    ).hexdigest()
-
-
-def _proof(record: Search) -> str:
-    return _digest(record.model_dump(mode="json", exclude={"proof"}))
-
-
-@dataclass(frozen=True, slots=True)
-class Experiment:
-    """Numerical access only. The enclosing scenario owns the kernels and workers."""
-
-    plan: Plan
-    scopes: tuple[Scope, ...]
-    problem: Problem
-    evaluate: Evaluate
-    unit: int
-    stochastic: bool
-    cancel: Event
-
-    def trial(self, ordinal: int) -> tuple[str, tuple[Change, ...]]:
-        """Only published domain entries can become interventions."""
-        values, _ = assignment(self.problem, ordinal)
-        return "c" + str(ordinal), tuple(
-            d.assignment(values[d.name]) for d in self.problem.decisions
-        )
-
-    def measure(
-        self, samples: Samples, ordinal: int, baseline: Score
-    ) -> Candidate:
-        """Always subtract the corresponding cohort reference."""
-        values, cost = assignment(self.problem, ordinal)
-        name = "c" + str(ordinal)
-        result = score(
-            self.problem, self.plan, self.scopes, samples, name, cost
-        )
-        return Candidate(
-            id=name,
-            ordinal=ordinal,
-            values=values,
-            gain=result.utility - baseline.utility,
-            cost=result.cost,
-            utility=result.utility,
-            objectives=result.objectives,
-            constraints=result.constraints,
-            feasible=result.feasible,
-            violations=result.violations,
-            uncertainty=result.uncertainty,
-            success=result.success,
-            outcomes=result.outcomes,
-        )
-
-    def validate(
-        self, choice: Candidate, start: int
-    ) -> tuple[Candidate, Score]:
-        """Fresh paired draws for exactly one frozen finalist, with no second choice."""
-        samples = self.evaluate(
-            (("reference", ()), self.trial(choice.ordinal)),
-            start,
-            self.problem.validation,
-        )
-        baseline = score(
-            self.problem,
-            self.plan,
-            self.scopes,
-            samples,
-            "reference",
-            Fraction(),
-        )
-        return self.measure(samples, choice.ordinal, baseline), baseline
-
-
-def _coordinate_check(
-    problem: Problem, seen: frozenset[int], wave: tuple[int, ...], limit: int
-) -> None:
-    if (
-        not 1 <= len(wave) <= limit
-        or any(
-            type(i) is not int or i < 0 or i >= problem.cardinality or i in seen
-            for i in wave
-        )
-        or len(set(wave)) != len(wave)
-    ):
-        raise ValueError("Invalid solver batch")
-
-
-@dataclass(slots=True)
-class _Ledger:
-    rounds: list[Round]
-    candidates: list[Candidate]
-    seen: set[int]
-    baseline: Score
-    work: int = 0
-
-    def advance(self, run: Experiment, solver: Solver, limit: int) -> None:
-        """Audit all proposals, including rejected commitments, before simulation."""
-        if run.cancel.is_set():
-            raise InterruptedError("Cancelled optimization")
-        problem = run.problem
-        progress = Progress(
-            frozenset(self.seen),
-            tuple(c.model_copy(deep=True) for c in self.candidates),
-            run.stochastic,
-        )
-        wave = solver.propose(problem, progress, limit)
-        _coordinate_check(problem, progress.seen, wave, limit)
-        cap = (
-            Fraction(str(problem.cost_limit))
-            if problem.cost_limit is not None
-            else None
-        )
-        rejected = tuple(
-            i
-            for i in wave
-            if cap is not None and assignment(problem, i)[1] > cap
-        )
-        accepted = tuple(i for i in wave if i not in rejected)
-        if accepted:
-            samples = run.evaluate(
-                tuple(run.trial(i) for i in accepted), 0, run.plan.replications
-            )
-            self.work += len(accepted) * run.plan.replications * run.unit
-            self.candidates.extend(
-                run.measure(samples, i, self.baseline) for i in accepted
-            )
-        leader = min(
-            frontier(problem, self.candidates), key=preference, default=None
-        )
-        self.rounds.append(
-            Round(
-                start=len(self.seen),
-                ordinals=wave,
-                rejected=rejected,
-                best=leader.id if leader else None,
-            )
-        )
-        self.seen.update(wave)
-
-
-def _resume(
-    run: Experiment, previous: Search | None, identity: str, samples: Samples
-) -> _Ledger:
-    if previous is None:
-        baseline = score(
-            run.problem, run.plan, run.scopes, samples, "reference", Fraction()
-        )
-        return _Ledger([], [], set(), baseline)
-    if previous.problem != identity or _proof(previous) != previous.proof:
-        raise ValueError("Optimization checkpoint mismatch")
-    seen: set[int] = set()
-    for wave in previous.rounds:
-        _coordinate_check(
-            run.problem, frozenset(seen), wave.ordinals, run.problem.batch
-        )
-        seen.update(wave.ordinals)
-    if len(seen) != previous.evaluated:
-        raise ValueError("Incomplete checkpoint")
-    return _Ledger(
-        list(previous.rounds),
-        list(previous.candidates),
-        seen,
-        previous.baseline,
-    )
+__all__ = ["Batch", "Evaluate", "Experiment", "optimize"]
 
 
 def _status(
@@ -228,7 +48,7 @@ def optimize(
     if run.stochastic and not problem.validation:
         raise ValueError("Independent validation required")
     solver = bind_solver(problem, run.stochastic, extensions)
-    identity = _digest(
+    identity = digest(
         [
             reference,
             problem.model_dump(mode="json"),
@@ -237,7 +57,7 @@ def optimize(
             run.stochastic,
         ]
     )
-    ledger = _resume(run, previous, identity, samples)
+    ledger = resume(run, previous, identity, samples)
     reused = len(ledger.seen)
     reserve = 2 * run.unit * problem.validation
     stop = min(problem.cardinality, reused + problem.evaluations, 64)
@@ -302,4 +122,4 @@ def optimize(
         rounds=tuple(ledger.rounds),
         proof="0" * 64,
     )
-    return record.model_copy(update={"proof": _proof(record)})
+    return record.model_copy(update={"proof": proof(record)})

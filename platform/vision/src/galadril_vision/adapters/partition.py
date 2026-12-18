@@ -345,17 +345,13 @@ async def _scenario_result(
         span.set_attribute("scenario.variants", len(result.plan.variants))
         record_data = result.model_dump(mode="json", exclude_none=True)
         if search := result.optimization:
-            span.set_attribute(
-                "optimization.evaluated", search.evaluated
-            )
+            span.set_attribute("optimization.evaluated", search.evaluated)
             span.set_attribute("optimization.reused", search.reused)
             span.set_attribute("optimization.work", search.work)
             span.set_attribute("optimization.status", search.status)
             # Preserve explicit nulls for indeterminate and infeasible proofs.
             record_data["optimization"] = search.model_dump(mode="json")
-        return _OBJECT.validate_python(
-            record_data, strict=True
-        )
+        return _OBJECT.validate_python(record_data, strict=True)
 
 
 async def run_partition(
