@@ -737,6 +737,13 @@ test("refinement keeps ancestors reachable and discards stale descendant choices
     ],
   };
   const report = parseReport(JSON.stringify(request), "p", "s");
+  assert.throws(() =>
+    parseReport(
+      JSON.stringify({ ...request, decision: { version: 1 } }),
+      "p",
+      "s",
+    ),
+  );
   assert.equal(report.aggregate[1]?.score, "ok");
   assert.equal(report.aggregate[2]?.score, "0.2, 0.8");
   assert.throws(() => parseReport(JSON.stringify(request), "other", "s"));
@@ -1593,6 +1600,268 @@ test("signed scenarios require complete outcomes and valid probabilities on the 
     tables: { ...data.tables, scenario_solutions: [projection] },
   };
   assert.equal(parseScenario(checkpoint, known)?.optimization?.selected, "c0");
+  const { parseDecision } = await import("../app/utils/decision.ts");
+  const scenario = required(parseScenario(checkpoint, known));
+  const origin = "d".repeat(64);
+  const event = {
+    run: origin,
+    request_id: "73ebbccb-e46f-4efb-8773-1d79544e3de3",
+    at_ms: 10,
+    kind: "register",
+    source: "control",
+    digest: "1".repeat(64),
+    count: 0,
+  };
+  const protocol = {
+    population: "All",
+    indicator: "stock",
+    nodes: [node],
+    objective: "max",
+    threshold: 2,
+    design: "observational",
+    assumptions: [],
+    horizon_ms: 1000,
+    grace_ms: 0,
+    cost_weight: 0,
+    method: "paired_policy",
+    method_version: "1",
+  };
+  const memory = {
+    version: 1,
+    origin,
+    proof: optimization.proof,
+    phase: "registered",
+    sequence: 1,
+    history: [event],
+    protocol,
+    samples: [],
+    forecasts: [
+      {
+        node,
+        depth: 0,
+        candidate: "c0",
+        mean: 1,
+        cost: 0,
+        probability: null,
+        origin: "search",
+      },
+    ],
+  };
+  const readDecision = (decision: unknown) =>
+    parseDecision(
+      {
+        parent_run: origin,
+        request_id: event.request_id,
+        observed_ms: event.at_ms,
+        decision,
+      },
+      scenario.optimization,
+      scenario.plan,
+      known,
+    );
+  assert.equal(readDecision(memory)?.phase, "registered");
+  const study = { entity: "entity-1", run: origin, graph: "adjusted" };
+  assert.equal(
+    readDecision({ ...memory, study: { ...study, digest: memory.proof } })
+      ?.study?.graph,
+    "adjusted",
+  );
+  assert.throws(() => readDecision({ ...memory, study }));
+  assert.throws(() =>
+    readDecision({
+      ...memory,
+      study: { ...study, entity: "../other", digest: memory.proof },
+    }),
+  );
+  for (const patch of [
+    { proof: "e".repeat(64) },
+    { sequence: 2 },
+    { phase: "learning" },
+    { protocol: { ...protocol, nodes: ["0".repeat(32)] } },
+    { history: [{ ...event, kind: "approve" }] },
+    { history: [{ ...event, at_ms: 11 }] },
+    { history: [{ ...event, request_id: "other" }] },
+    { forecasts: [{ ...required(memory.forecasts[0]), probability: 2 }] },
+    { proposal: problem },
+  ])
+    assert.throws(() => readDecision({ ...memory, ...patch }));
+  const history = [
+    event,
+    ...["approve", "execute", "observe", "freeze", "observe"].map(
+      (kind, i) => ({
+        ...event,
+        kind,
+        at_ms: 20 + 10 * i,
+        run: String(i).repeat(64),
+        count: kind === "observe" ? (i === 2 ? 4 : 1) : 0,
+        source: kind === "observe" ? "attested" : "control",
+        request_id: event.request_id.slice(0, -1) + String(i + 4),
+      }),
+    ),
+  ];
+  const last = required(history.at(-1));
+  const method = {
+    name: protocol.method,
+    version: "1",
+    requirements: [],
+    capabilities: [],
+    assumptions: [],
+    evaluation: [],
+    learning: [],
+    revision: [],
+  };
+  const revision = {
+    version: 1,
+    method: protocol.method,
+    method_version: "1",
+    rules: [{ node, arm: "chosen", context: "A", effect: 1 }],
+    corrections: [{ node, arm: "chosen", mean: 2, probability: 0.9 }],
+  };
+  const prediction = {
+    node,
+    arm: "chosen",
+    depth: 0,
+    count: 1,
+    mean: 0,
+    forecast: 1,
+    bias: 1,
+    mae: 1,
+    rmse: 1,
+    frequency: 0,
+    calibration: {
+      forecast: 0.9,
+      frequency: 0,
+      brier: 0.81,
+      lower: 0,
+      upper: 0.79,
+      miscalibrated: true,
+    },
+  };
+  const assessment = {
+    stage: "validation",
+    method,
+    review: "inconclusive",
+    count: 1,
+    missing: 0,
+    late: 0,
+    status: "abstained",
+    reasons: ["missing_control"],
+    failures: ["calibration"],
+    revisions: ["experiment"],
+    predictions: [prediction],
+    policies: [],
+    effects: [],
+    experiment: {
+      design: "randomized",
+      assumptions: [],
+      propensity: 0.5,
+      minimum_per_arm: 2,
+      gaps: ["missing_control"],
+    },
+  };
+  const samples = [35, 36, 37, 38, 55].map((at_ms) => ({
+    unit: "u" + at_ms,
+    node,
+    context: "A",
+    arm: at_ms === 37 || at_ms === 38 ? "reference" : "chosen",
+    at_ms,
+    value: 0,
+    propensity: 0.5,
+    late: false,
+  }));
+  const final = {
+    ...memory,
+    protocol: {
+      ...protocol,
+      design: "randomized",
+      assumptions: [
+        "random_assignment",
+        "no_interference",
+        "consistency",
+        "positive_support",
+      ],
+    },
+    sequence: history.length,
+    history,
+    phase: "evaluated",
+    approved: { candidate: "c0", reason: "approved" },
+    execution: { fraction: 1, receipt: "receipt" },
+    samples,
+    revision,
+    learning: {
+      ...assessment,
+      stage: "learning",
+      count: 4,
+      proposal: revision,
+      status: "estimated",
+      review: "pending",
+      reasons: [],
+      effects: [
+        {
+          node,
+          context: "A",
+          count: 1,
+          chosen: 2,
+          reference: 1,
+          effect: 1,
+          se: 1,
+          gain: 1,
+          preferred: "chosen",
+        },
+      ],
+      policies: [{ name: "chosen", gain: 0, se: 0, value: 1, regret: 0 }],
+    },
+    evaluation: assessment,
+  };
+  const validate = (decision: unknown) =>
+    parseDecision(
+      {
+        parent_run: last.run,
+        request_id: last.request_id,
+        observed_ms: last.at_ms,
+        decision,
+      },
+      scenario.optimization,
+      scenario.plan,
+      known,
+    );
+  const read = required(validate(final));
+  assert.equal(read.evaluation?.predictions[0]?.calibration?.drift, true);
+  assert.equal(read.evaluation?.effect, null);
+  assert.equal(read.learning?.effects[0]?.effect, 1);
+  for (const patch of [
+    { evaluation: { ...assessment, stage: "learning" } },
+    { evaluation: { ...assessment, proposal: revision } },
+    {
+      evaluation: {
+        ...assessment,
+        predictions: [{ ...prediction, frequency: 3 }],
+      },
+    },
+    { evaluation: null },
+    { learning: null },
+    { execution: null },
+    { approved: { candidate: "missing", reason: "x" } },
+    { samples: [samples[0], samples[0]] },
+    { proposal: problem },
+  ])
+    assert.throws(() => validate({ ...final, ...patch }));
+  const promoted = {
+    ...final,
+    proposal: problem,
+    evaluation: { ...assessment, review: "improved", status: "estimated" },
+  };
+  assert.equal(validate(promoted)?.proposal, JSON.stringify(problem, null, 2));
+  assert.throws(() =>
+    validate({ ...promoted, proposal: { ...problem, cost_limit: 5 } }),
+  );
+  assert.throws(() =>
+    validate({
+      ...final,
+      samples: [...samples.slice(0, 4), { ...samples[4], at_ms: 45 }],
+    }),
+  );
+
   assert.throws(() =>
     parseScenario(
       { ...checkpoint, optimization: { ...optimization, stochastic: true } },
