@@ -6,6 +6,7 @@ py_library(
         "__init__.py",
         "contracts.py",
         "discovery.py",
+        "discovery_family.py",
         "execution.py",
         "grouping.py",
         "refinement.py",

@@ -45,3 +45,11 @@ to pin a backend. `GALADRIL_ONNX_INTRA_OP_THREADS` and
 `GALADRIL_ONNX_INTER_OP_THREADS` cap ONNX worker threads for latency-sensitive
 services. Install `legacy-torch` only for models that do not yet have a
 reliable ONNX equivalent, such as GLM-OCR and GeoCLIP.
+
+## Discovery with a custom detector
+
+Run `bazel test --config=remote //machine-learning/galadril-inference/examples:discovery_test --test_output=all`.
+Eight independent synthetic units give event rates of 3/4 and 1/4. The detector
+compares each group with the other four units. Only the +0.5 contrast reaches
+the directional threshold. The two comparisons share observations and provide
+descriptive scores, without a significance or causal interpretation.
