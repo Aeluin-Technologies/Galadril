@@ -3503,8 +3503,14 @@ def test_authentication_readiness_rejects_an_unexpected_public_health_response(
     assert asyncio.run(ComposeEnvironment().authentication_ready()) is None
 
 
+@pytest.mark.parametrize(
+    ("public_keys", "expected"),
+    [({}, None), ({"keys": []}, None), ({"keys": [{"kid": "visible"}]}, True)],
+)
 def test_authentication_readiness_accepts_the_complete_route(
     monkeypatch: pytest.MonkeyPatch,
+    public_keys: Mapping[str, object],
+    expected: bool | None,
 ) -> None:
     calls: list[str] = []
 
@@ -3516,17 +3522,20 @@ def test_authentication_readiness_accepts_the_complete_route(
     ) -> Mapping[str, object]:
         assert method == "GET" and _body is None
         calls.append(url)
+        if url.endswith("/.well-known/jwks.json"):
+            return public_keys
         return {"status": "ok"}
 
     monkeypatch.setattr(
         ComposeEnvironment, "identity_request", identity_request
     )
-    assert asyncio.run(ComposeEnvironment().authentication_ready()) is True
+    assert asyncio.run(ComposeEnvironment().authentication_ready()) is expected
     assert calls == [
         "http://127.0.0.1:8081/healthz",
         "http://127.0.0.1:4434/health/ready",
         "http://127.0.0.1:4445/health/ready",
         "https://127.0.0.1:8080/healthz",
+        "https://127.0.0.1:8080/.well-known/jwks.json",
     ]
 
 
