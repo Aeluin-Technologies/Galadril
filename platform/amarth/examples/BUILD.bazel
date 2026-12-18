@@ -21,3 +21,14 @@ py_test(
     main = "pareto.py",
     deps = ["//platform/amarth/src/amarth"],
 )
+
+py_test(
+    name = "learning_pipeline_test",
+    srcs = [
+        "learning_pipeline.py",
+        "pareto.py",
+    ],
+    imports = ["."],
+    main = "learning_pipeline.py",
+    deps = ["//platform/amarth/src/amarth"],
+)
