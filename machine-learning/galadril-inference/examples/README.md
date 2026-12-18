@@ -53,3 +53,11 @@ Eight independent synthetic units give event rates of 3/4 and 1/4. The detector
 compares each group with the other four units. Only the +0.5 contrast reaches
 the directional threshold. The two comparisons share observations and provide
 descriptive scores, without a significance or causal interpretation.
+
+## object traces
+
+Run `bazel test --config=remote //machine-learning/galadril-inference/examples:object_traces_test --test_output=all`.
+Three synthetic events cost 30 cents in total. Both objects open and close
+together. Only one undergoes review, so the other has a direct open-to-close
+edge. Times are exact, non-overlapping milliseconds. These observed transitions
+do not establish causality or whether review was required.

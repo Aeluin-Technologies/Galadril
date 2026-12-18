@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 
 from galadril_inference.partition.contracts import ResultRow
 
-from .process_events import Event, Policy, integer
+from .process_events import Event
+from .process_policy import Policy, integer
 
 
 @dataclass(slots=True)

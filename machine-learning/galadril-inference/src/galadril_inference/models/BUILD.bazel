@@ -118,6 +118,7 @@ py_library(
         "process.py",
         "process_events.py",
         "process_metrics.py",
+        "process_policy.py",
         "process_report.py",
         "process_traces.py",
     ],
