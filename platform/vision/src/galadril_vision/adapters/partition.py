@@ -67,6 +67,7 @@ class _Scope(BaseModel):
     ]
     request_id: UUID | None
     scenario: dict[str, JsonValue] | None = None
+    decision: dict[str, JsonValue] | None = None
 
     def replay(
         self, lease: GolLease, config: VisionConfig, step: PipelineStep
@@ -420,6 +421,35 @@ async def run_partition(
             and (control.branches or control.overrides)
         ):
             raise ValueError("Invalid scenario request")
+        if control and control.decision is not None:
+            if (
+                scenario_model is None
+                or control.scenario is not None
+                or not control.request_id
+                or not control.prior
+                or not prior
+            ):
+                raise ValueError("Decision requires one pinned optimization")
+            from galadril_vision.adapters.decisions import append_decision
+
+            full = await run_admitted(
+                model,
+                partial(
+                    append_decision,
+                    scenario_model,
+                    rows,
+                    control.prior,
+                    control.decision,
+                    control.request_id,
+                    (command.occurred_at - datetime(1970, 1, 1, tzinfo=UTC))
+                    // timedelta(milliseconds=1),
+                ),
+            )
+            return _publish(
+                command, source, record, config, step, prior[0], full
+            )
+        if control and control.prior and "decision" in control.prior:
+            raise ValueError("Cannot drop decision lineage")
         scope = digest(
             [
                 command.tenant_id,
@@ -493,11 +523,24 @@ async def run_partition(
                     full["branch_runs"] = [
                         branch.get("run_id") for branch in control.branches
                     ]
-        full["run_id"] = digest(
-            [command.tenant_id, source, record.get("record_id"), full]
-        )
     except (ValueError, ValidationError, OverflowError, RecursionError):
         raise CommandProcessingError("Invalid partition inference") from None
+    return _publish(command, source, record, config, step, report, full)
+
+
+def _publish(
+    command: PipelineCommand,
+    source: str,
+    record: dict[str, JsonValue],
+    config: VisionConfig,
+    step: PipelineStep,
+    report: Report,
+    full: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    """Reuse the same signed event, identity and byte quota for all run types."""
+    full["run_id"] = digest(
+        [command.tenant_id, source, record.get("record_id"), full]
+    )
     encoded = orjson.dumps(full).decode()
     proposal: dict[str, JsonValue] = {
         "pipeline_id": config.runtime_pipeline_id,
