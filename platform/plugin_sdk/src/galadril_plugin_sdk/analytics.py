@@ -170,6 +170,16 @@ class AnalyticalHierarchy(_Named):
 
     levels: tuple[Name, ...] = Field(min_length=2, max_length=8)
 
+    def validate_levels(self, fields: dict[str, AnalyticalField]) -> None:
+        """Resolve every level at the same grain."""
+        levels = self.levels
+        if (
+            len(set(levels)) != len(levels)
+            or not set(levels) <= fields.keys()
+            or len({fields[k].source for k in levels}) != 1
+        ):
+            raise ValueError("Invalid analytics hierarchy")
+
 
 class AnalyticalRelation(_Template):
     """Declare the cardinality of a cross-source relationship."""
@@ -178,6 +188,21 @@ class AnalyticalRelation(_Template):
     origin: Name = Field(alias="from")
     to: Name
     cardinality: Literal["oneToOne", "manyToOne", "manyToMany"]
+
+    def validate_join(self, fields: dict[str, AnalyticalField]) -> None:
+        """Require compatible endpoints, units and cardinality."""
+        left, right = fields.get(self.origin), fields.get(self.to)
+        if (
+            not left
+            or not right
+            or left.source == right.source
+            or left.unit != right.unit
+            or left.kind != right.kind
+            and {left.kind, right.kind} != {"text", "relation"}
+            or self.cardinality != "manyToMany"
+            and (left.many or right.many)
+        ):
+            raise ValueError("Invalid analytics relation")
 
 
 class AnalyticalWidget(_Template):
@@ -210,6 +235,19 @@ class AnalyticalWidget(_Template):
         ):
             raise ValueError("Invalid analytics layout")
         return self
+
+    def validate_bindings(
+        self, fields: dict[str, AnalyticalField], measures: set[str]
+    ) -> None:
+        """Resolve display axes and measures against the catalogue."""
+        axes = self.rows + self.columns
+        if (
+            not set(axes) <= fields.keys()
+            or not set(self.measures) <= measures
+            or len(set(axes)) != len(axes)
+            or len(set(self.measures)) != len(self.measures)
+        ):
+            raise ValueError("Invalid analytics widget")
 
 
 class DashboardTemplate(_Template):
@@ -267,35 +305,11 @@ class DashboardTemplate(_Template):
         for measure in self.measures:
             measure.validate_operands(fields)
         for hierarchy in self.hierarchies or ():
-            levels = hierarchy.levels
-            if (
-                len(set(levels)) != len(levels)
-                or not set(levels) <= fields.keys()
-                or len({fields[k].source for k in levels}) != 1
-            ):
-                raise ValueError("Invalid analytics hierarchy")
+            hierarchy.validate_levels(fields)
         for relation in self.relations or ():
-            left, right = fields.get(relation.origin), fields.get(relation.to)
-            if (
-                not left
-                or not right
-                or left.source == right.source
-                or left.unit != right.unit
-                or left.kind != right.kind
-                and {left.kind, right.kind} != {"text", "relation"}
-                or relation.cardinality != "manyToMany"
-                and (left.many or right.many)
-            ):
-                raise ValueError("Invalid analytics relation")
+            relation.validate_join(fields)
         for widget in self.widgets:
-            axes = widget.rows + widget.columns
-            if (
-                not set(axes) <= fields.keys()
-                or not set(widget.measures) <= measures
-                or len(set(axes)) != len(axes)
-                or len(set(widget.measures)) != len(widget.measures)
-            ):
-                raise ValueError("Invalid analytics widget")
+            widget.validate_bindings(fields, measures)
         return self
 
 

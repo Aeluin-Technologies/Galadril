@@ -2,6 +2,7 @@
 //! operations before persistence. Only Gateway can bind them to live data.
 
 mod bindings;
+mod paths;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -341,49 +342,15 @@ impl Definition {
         for widget in &self.widgets {
             widget.check(self)?;
         }
-        self.check_paths()?;
+        for hierarchy in &self.hierarchies {
+            hierarchy.check(self)?;
+        }
+        for relation in &self.relations {
+            relation.check(self)?;
+        }
         if let Some(state) = &self.state {
             ensure!(!template, "Templates cannot include selections");
             state.check(self)?;
-        }
-        Ok(())
-    }
-
-    fn check_paths(&self) -> Result<()> {
-        for h in &self.hierarchies {
-            ensure!(
-                plain(&h.label, 120) &&
-                    (2..=8).contains(&h.levels.len()) &&
-                    distinct(h.levels.iter()),
-                "Invalid hierarchy"
-            );
-            let root =
-                self.field(h.levels.first().context("Missing root")?)?;
-            for id in &h.levels {
-                ensure!(
-                    self.field(id)?.source == root.source,
-                    "Mixed hierarchy grains"
-                );
-            }
-        }
-        for r in &self.relations {
-            let from = self.field(&r.from)?;
-            let to = self.field(&r.to)?;
-            let reference = matches!(
-                (&from.kind, &to.kind),
-                (Kind::Text, Kind::Relation) | (Kind::Relation, Kind::Text)
-            );
-            ensure!(
-                from.source != to.source &&
-                    (from.kind == to.kind || reference) &&
-                    from.unit == to.unit,
-                "Incompatible join"
-            );
-            ensure!(
-                r.cardinality == Cardinality::ManyToMany ||
-                    (!to.many && !from.many),
-                "Invalid join cardinality"
-            );
         }
         Ok(())
     }
