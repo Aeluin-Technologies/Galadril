@@ -78,6 +78,7 @@ js_test(
         "app/utils/partition.ts",
         "app/utils/partition-estimates.ts",
         "app/utils/scenario.ts",
+        "app/utils/decision.ts",
         "app/utils/optimization.ts",
         "app/utils/result-tables.ts",
         "app/utils/discovery.ts",

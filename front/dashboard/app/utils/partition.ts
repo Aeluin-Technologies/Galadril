@@ -1,3 +1,4 @@
+import { parseDecision } from "./decision.ts";
 import { parseScenario } from "./scenario.ts";
 import { resultTables } from "./result-tables.ts";
 import { parseDiscovery } from "./discovery.ts";
@@ -68,9 +69,17 @@ export const parseReport = (raw: unknown, pipeline: string, step: string) => {
   const { nodes, depths } = partitionTree(items);
   const aggregate = partitionOutput(value.aggregate);
   const methods = record(value.methods);
+  const scenario = parseScenario(value.scenario, depths);
   return {
     nodes,
-    scenario: parseScenario(value.scenario, depths),
+    scenario,
+    parent: value.parent_run == null ? "" : text(value.parent_run),
+    decision: parseDecision(
+      value,
+      scenario?.optimization,
+      scenario?.plan,
+      depths,
+    ),
     discovery: parseDiscovery(value.discovery, nodes),
     tables: resultTables(value.tables),
     observed:
