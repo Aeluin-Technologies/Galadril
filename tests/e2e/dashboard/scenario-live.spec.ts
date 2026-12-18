@@ -25,6 +25,28 @@ test("replay an intervention from the signed reference", async ({
   const results = lab.locator("[data-scenario-results]");
   await expect(lab).toHaveAttribute("data-run", run, { timeout: 30000 });
   const studio = lab.locator("[data-optimization-studio]");
+  if (fixture.decision === true) {
+    const explorer = lab.locator("[data-decision-explorer]");
+    await expect(explorer).toHaveAttribute("data-phase", "evaluated");
+    await expect(explorer).toHaveAttribute("data-sequence", "6");
+    const evaluation = explorer.locator("[data-decision-evaluation]");
+    await expect(evaluation).toHaveAttribute("data-stage", "validation");
+    await expect(evaluation).toHaveAttribute("data-review", "improved");
+    await expect(
+      evaluation
+        .locator('[data-decision-calibration][data-drift="true"]')
+        .first(),
+    ).toBeVisible();
+    await expect(
+      evaluation.locator('[data-decision-policy="contextual"]'),
+    ).toBeVisible();
+    await explorer.locator("[data-decision-evidence] > summary").click();
+    await expect(explorer.locator("[data-decision-proof]")).toHaveText(
+      stringField(fixture.proof),
+    );
+    await expect(explorer.locator("[data-decision-threshold]")).toHaveText("2");
+    return;
+  }
   await expect(studio).toHaveAttribute("data-evaluated", "2");
   await expect(studio).toHaveAttribute("data-selected", "");
   const evidence = studio.locator("details[data-optimization-proof]");
@@ -63,7 +85,7 @@ test("replay an intervention from the signed reference", async ({
   ).toHaveCount(3);
   await expect(studio.locator("[data-frontier] svg")).toBeVisible();
   const replay = stringField(await lab.getAttribute("data-run"));
-  const pin = lab.locator("a[href*='run=" + replay + "']");
+  const pin = lab.locator("header a[href*='run=" + replay + "']");
   await expect(pin).toHaveAttribute("href", /^\/analytics\?/);
   await pin.click();
   await page.waitForURL((url) => url.searchParams.get("run") === replay);

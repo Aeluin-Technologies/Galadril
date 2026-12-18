@@ -2,6 +2,7 @@
 
 import json
 import re
+from uuid import uuid4
 
 import psycopg
 from assertions import (
@@ -64,11 +65,11 @@ async def deploy(
     plan: dict[str, object],
     experiment: dict[str, object],
     rows: list[dict[str, object]],
+    *,
+    model: str = "galadril_inference.models.statistics.RobustLocation",
 ) -> tuple[str, dict[str, object]]:
     """Publish the experiment, admit original observations and wait for the signed result."""
-    graph = definition(
-        "galadril_inference.models.statistics.RobustLocation", plan
-    )
+    graph = definition(model, plan)
     infer, sink = require_sequence(graph["pipeline"], "scenario pipeline")
     params = require_mapping(
         require_mapping(infer, "infer")["params"], "settings"
@@ -126,3 +127,147 @@ def scalar(row: dict[str, object], field: str) -> float:
     value = row[field]
     assert isinstance(value, (int, float)) and not isinstance(value, bool)
     return value
+
+
+def decision(report: dict[str, object]) -> dict[str, object]:
+    """Require the embedded decision record to reference the immutable search."""
+    memory = require_mapping(report["decision"], "decision")
+    assert memory["version"] == 1
+    assert memory["proof"] == optimization(report)["proof"]
+    return memory
+
+
+async def advance(
+    host: GatewayScenario,
+    prior: dict[str, object],
+    count: int,
+    phase: str,
+    kind: str,
+    **payload: object,
+) -> dict[str, object]:
+    """Publish an attested event and verify its authorized signed parent."""
+    request = str(uuid4())
+    control = {
+        "galadril_partition": {
+            "request_id": request,
+            "pipeline": PIPELINE_ID,
+            "revision": prior["revision"],
+            "step": "infer",
+            "inputs": [
+                {
+                    "kind": "replay",
+                    "run_id": prior["run_id"],
+                    "data_digest": prior["data_digest"],
+                }
+            ],
+            "decision": {"version": 1, "kind": kind, **payload},
+        }
+    }
+    staged = await host.gateway.execute(
+        host.uploader_token,
+        """mutation Stage($control:String!){
+          stageScenarioReplay(groupId:"default",control:$control)
+        }""",
+        {"control": json.dumps(control)},
+    )
+    key = require_nonempty_string_field(staged, "stageScenarioReplay")
+    await host.gateway.execute(
+        host.uploader_token,
+        """mutation Complete($key:String!,$name:String!){
+          completeUpload(stagingKey:$key,targetName:$name)
+        }""",
+        {"key": key, "name": f"e2e-record-{count:03}.txt"},
+    )
+    await assert_isolated(count)
+    current = await reports(host, host.uploader_token)
+    (report,) = (r for r in current.values() if r.get("request_id") == request)
+    assert report["parent_run"] == prior["run_id"]
+    assert current[str(prior["run_id"])] == prior
+    assert report["scenario"] == prior["scenario"]
+    memory = decision(report)
+    assert memory["phase"] == phase
+    history = require_sequence(memory["history"], "history")
+    assert memory["sequence"] == len(history)
+    event = require_mapping(history[-1], "event")
+    assert event["kind"] == kind
+    assert event["run"] == prior["run_id"]
+    assert event["request_id"] == request
+    if "decision" in prior:
+        previous = decision(prior)
+        assert memory["protocol"] == previous["protocol"]
+        assert memory["origin"] == previous["origin"]
+        assert history[:-1] == previous["history"]
+    else:
+        assert memory["origin"] == prior["run_id"]
+        assert len(history) == 1
+    return report
+
+
+async def rollout(
+    host: GatewayScenario,
+    prior: dict[str, object],
+    count: int,
+    indicator: str,
+    threshold: float,
+    nodes: list[str],
+    *,
+    fraction: float = 1.0,
+    alternative: str | None = None,
+) -> dict[str, object]:
+    """Register before approval and execution, without granting an operational effect."""
+    protocol = {
+        "indicator": indicator,
+        "population": "cohort",
+        "nodes": nodes,
+        "objective": "min",
+        "threshold": threshold,
+        "horizon_ms": 3600000,
+        "grace_ms": 60000,
+        "design": "randomized",
+        "assumptions": [
+            "random_assignment",
+            "no_interference",
+            "consistency",
+            "positive_support",
+        ],
+        "cost_weight": 0,
+        "method": "paired_policy",
+        "method_version": "1",
+    }
+    registered = await advance(
+        host, prior, count + 1, "registered", "register", protocol=protocol
+    )
+    assert decision(registered)["approved"] is None
+    candidate = alternative or require_nonempty_string_field(
+        optimization(prior), "selected"
+    )
+    approved = await advance(
+        host,
+        registered,
+        count + 2,
+        "approved",
+        "approve",
+        candidate=candidate,
+        reason="Measured pilot",
+    )
+    assert (
+        require_mapping(decision(approved)["approved"], "approval")["candidate"]
+        == candidate
+    )
+    assert decision(approved)["execution"] is None
+    executed = await advance(
+        host,
+        approved,
+        count + 3,
+        "executed",
+        "execute",
+        fraction=fraction,
+        receipt="pilot_receipt",
+    )
+    memory = decision(executed)
+    assert (
+        require_mapping(memory["execution"], "execution")["fraction"]
+        == fraction
+    )
+    assert not memory["samples"] and memory["evaluation"] is None
+    return executed

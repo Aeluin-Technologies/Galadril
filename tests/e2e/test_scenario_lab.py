@@ -24,10 +24,13 @@ from gateway_scenario import (
 from partition_scenario import source
 from pipeline_ingestion import upload_fixture_text
 from scenario_engine import (
+    advance,
     assert_isolated,
+    decision,
     deploy,
     optimization,
     reports,
+    rollout,
     scalar,
     table,
 )
@@ -109,6 +112,17 @@ def _experiment() -> dict[str, object]:
             ],
             "constraints": [
                 {
+                    "name": "within",
+                    "measure": {
+                        "metric": "stock",
+                        "level": 0,
+                        "statistic": "success",
+                        "success": {"op": "le", "threshold": 2},
+                    },
+                    "op": "ge",
+                    "threshold": 0.9,
+                },
+                {
                     "name": "reliability",
                     "measure": {
                         "metric": "stock",
@@ -119,7 +133,7 @@ def _experiment() -> dict[str, object]:
                     },
                     "op": "ge",
                     "threshold": 0.9,
-                }
+                },
             ],
         },
         "variants": [
@@ -133,7 +147,9 @@ def _experiment() -> dict[str, object]:
     }
 
 
-def _dashboard(report: dict[str, object], *, solutions: bool = False) -> str:
+def _dashboard(
+    report: dict[str, object], *, solutions: bool = False, metrics: bool = False
+) -> str:
     fields = (
         [
             "arm=@table.scenario_solutions.scenario",
@@ -147,14 +163,22 @@ def _dashboard(report: dict[str, object], *, solutions: bool = False) -> str:
             "amount=@table.scenario_outcomes.mean",
         ]
     )
+    if metrics:
+        fields = [
+            "arm=@table.decision_metrics.arm",
+            "node=@table.decision_metrics.node",
+            "amount=@table.decision_metrics.mean",
+        ]
     return json.dumps(
         {
             "version": 1,
-            "title": "Simulated stock",
+            "title": "Observed stock" if metrics else "Simulated stock",
             "sources": [
                 {
                     "id": "runs",
-                    "label": "Simulated outcomes",
+                    "label": "Observed outcomes"
+                    if metrics
+                    else "Simulated outcomes",
                     "grain": "arm",
                     "input": {
                         "kind": "pipeline",
@@ -177,6 +201,7 @@ def _dashboard(report: dict[str, object], *, solutions: bool = False) -> str:
             "measures": [
                 {
                     "id": "stock",
+                    "role": "evaluated" if metrics else "simulated",
                     "source": "runs",
                     "field": "amount",
                     "op": "max",
@@ -252,6 +277,7 @@ async def _compare(
     dashboard: str,
     *,
     solutions: bool = False,
+    metrics: bool = False,
 ) -> None:
     result = await host.gateway.execute(
         host.uploader_token, _SNAPSHOT, {"definition": dashboard}
@@ -266,6 +292,19 @@ async def _compare(
         require_mapping(row, "arm")
         for row in require_sequence(runs["rows"], "rows")
     ]
+    if metrics:
+        tables = require_mapping(decision(report)["tables"], "tables")
+        expected_metrics = [
+            require_mapping(r, "metric")
+            for r in require_sequence(tables["decision_metrics"], "metrics")
+        ]
+        assert len(rows) == len(expected_metrics) == 2
+        assert {
+            (r["arm"], r["node"], float(str(r["amount"]))) for r in rows
+        } == {
+            (r["arm"], r["node"], scalar(r, "mean")) for r in expected_metrics
+        }
+        return
     if solutions:
         expected_rows = table(report, "solutions")
         assert len(rows) == len(expected_rows)
@@ -335,8 +374,30 @@ async def _reject_relaxed_budget(
     assert denial["message"] == "Invalid scenario replay"
 
 
-async def _compose(host: GatewayScenario, prior: dict[str, object]) -> str:
-    """Feed all ticks of an authorized simulated trajectory to a new isolated experiment."""
+async def _compose(
+    host: GatewayScenario, prior: dict[str, object], *, evaluated: bool = False
+) -> str:
+    """Feed one signed evidence grain into a new isolated experiment."""
+    if evaluated:
+        fields = [
+            "region=@table.decision_metrics.arm",
+            "tick=@table.decision_metrics.depth",
+            "reading=@table.decision_metrics.mae",
+        ]
+        evaluation = require_mapping(decision(prior)["evaluation"], "holdout")
+        readings = [
+            scalar(require_mapping(p, "prediction"), "mae")
+            for p in require_sequence(evaluation["predictions"], "predictions")
+        ]
+        count = 11
+    else:
+        fields = [
+            "region=@table.scenario_trajectory.scenario",
+            "tick=@table.scenario_trajectory.tick",
+            "reading=@table.scenario_trajectory.mean",
+        ]
+        readings = [scalar(row, "mean") for row in table(prior, "trajectory")]
+        count = 4
     request = str(uuid4())
     control: dict[str, object] = {
         "galadril_partition": {
@@ -351,19 +412,15 @@ async def _compose(host: GatewayScenario, prior: dict[str, object]) -> str:
                     "pipeline": PIPELINE_ID,
                     "step": "infer",
                     "run": prior["run_id"],
-                    "fields": [
-                        "region=@table.scenario_trajectory.scenario",
-                        "tick=@table.scenario_trajectory.tick",
-                        "reading=@table.scenario_trajectory.mean",
-                    ],
+                    "fields": fields,
                 }
             ],
         }
     }
     await upload_fixture_text(
-        host, json.dumps(control).encode(), "e2e-record-04.txt"
+        host, json.dumps(control).encode(), f"e2e-record-{count:02}.txt"
     )
-    await assert_isolated(4)
+    await assert_isolated(count)
     current = await reports(host, host.uploader_token)
     (derived,) = (
         report
@@ -374,9 +431,7 @@ async def _compose(host: GatewayScenario, prior: dict[str, object]) -> str:
     assert "parent_run" not in derived
     assert require_mapping(derived["aggregate"], "aggregate")[
         "location"
-    ] == pytest.approx(
-        median(scalar(row, "mean") for row in table(prior, "trajectory"))
-    )
+    ] == pytest.approx(median(readings))
     return _dashboard(derived)
 
 
@@ -431,7 +486,7 @@ def _check_search(
 
 async def _check_replays(
     host: GatewayScenario, first: dict[str, object]
-) -> str:
+) -> tuple[str, dict[str, object]]:
     await assert_isolated(3)
     current = await reports(host, host.uploader_token)
     run = require_nonempty_string_field(first, "run_id")
@@ -466,7 +521,122 @@ async def _check_replays(
     await _compare(host, second, _dashboard(second))
     dashboard = _dashboard(third)
     await _compare(host, third, dashboard)
-    return await _compose(host, third)
+    return await _compose(host, third), third
+
+
+def _pilot_rows(
+    previous: dict[str, object], node: str, cohort: str
+) -> list[dict[str, object]]:
+    """Balanced prospective pilot with a reversal between two operating contexts."""
+    return [
+        {
+            "unit": f"{cohort}_{context}_{arm}_{index}",
+            "context": context,
+            "arm": arm,
+            "node": node,
+            "at_ms": int(scalar(previous, "observed_ms")) + 1,
+            "value": level if arm == "chosen" else 8,
+            "propensity": 0.5,
+        }
+        for context, level in (("normal", 4), ("congested", 12))
+        for arm in ("chosen", "reference")
+        for index in range(4)
+    ]
+
+
+def _check_validation(report: dict[str, object]) -> None:
+    """Check independent policy gain and calibration against the pilot oracle."""
+    memory = decision(report)
+    validation = require_mapping(memory["evaluation"], "evaluation")
+    assert validation["stage"] == "validation"
+    assert validation["count"] == 16 and validation["status"] == "estimated"
+    assert validation["review"] == "improved"
+    assert scalar(validation, "effect") == pytest.approx(0)
+    assert scalar(validation, "voi") == pytest.approx(2)
+    assert scalar(validation, "brier_gain") > 0
+    predictions = [
+        require_mapping(item, "prediction")
+        for item in require_sequence(validation["predictions"], "predictions")
+    ]
+    (chosen,) = (row for row in predictions if row["arm"] == "chosen")
+    assert chosen["mean"] == 8 and chosen["frequency"] == 0
+    calibration = require_mapping(chosen["calibration"], "calibration")
+    assert calibration["miscalibrated"] is True
+    assert scalar(calibration, "forecast") >= 0.9
+    assert scalar(calibration, "brier") == pytest.approx(
+        scalar(calibration, "forecast") ** 2
+    )
+    effects = [
+        require_mapping(item, "effect")
+        for item in require_sequence(validation["effects"], "effects")
+    ]
+    assert {str(row["context"]): row["effect"] for row in effects} == {
+        "normal": -4,
+        "congested": 4,
+    }
+    policies = [
+        require_mapping(item, "policy")
+        for item in require_sequence(validation["policies"], "policies")
+    ]
+    (contextual,) = (row for row in policies if row["name"] == "contextual")
+    assert scalar(contextual, "gain") == pytest.approx(2)
+    assert scalar(contextual, "regret") == pytest.approx(0)
+
+
+async def _learn(
+    host: GatewayScenario, prior: dict[str, object]
+) -> tuple[str, str]:
+    (root,) = {
+        str(row["node"])
+        for row in table(prior, "outcomes")
+        if row["depth"] == 0
+    }
+    executed = await rollout(host, prior, 4, "stock", 2, [root])
+    learned = await advance(
+        host,
+        executed,
+        8,
+        "learning",
+        "observe",
+        rows=_pilot_rows(executed, root, "learning"),
+    )
+    evaluation = require_mapping(decision(learned)["evaluation"], "evaluation")
+    assert evaluation["stage"] == "learning"
+    proposal = require_mapping(evaluation["proposal"], "proposal")
+    frozen = await advance(host, learned, 9, "frozen", "freeze")
+    assert decision(frozen)["revision"] == proposal
+    final = await advance(
+        host,
+        frozen,
+        10,
+        "evaluated",
+        "observe",
+        rows=_pilot_rows(frozen, root, "holdout"),
+    )
+    memory = decision(final)
+    assert memory["revision"] == proposal
+    assert memory["learning"] == evaluation
+    warm_start = require_mapping(memory["proposal"], "reviewable proposal")
+    (control,) = require_sequence(warm_start["decisions"], "controls")
+    grid = require_mapping(control, "drain")
+    assert grid["values"] == [2, 3, 1, 4]
+    assert grid["costs"] == [1, 2, 0, 3]
+    assert warm_start["cost_limit"] == 2
+    _check_validation(final)
+    dashboard = _dashboard(final, metrics=True)
+    await _compare(host, final, dashboard, metrics=True)
+    await _denied(host, host.outsider_token, dashboard)
+    await run_browser_suite(
+        "scenario-live.spec.ts",
+        {
+            "cookies": browser_cookie_snapshot(UPLOADER_ID, TENANT_ID),
+            "pipeline": PIPELINE_ID,
+            "run": final["run_id"],
+            "proof": memory["proof"],
+            "decision": True,
+        },
+    )
+    return dashboard, await _compose(host, final, evaluated=True)
 
 
 @pytest.mark.anyio
@@ -505,10 +675,13 @@ async def test_live_scenario_lab() -> None:
                 "proof": optimization(first)["proof"],
             },
         )
-        latest = await _check_replays(host, first)
+        latest, completed = await _check_replays(host, first)
+        metrics, derived = await _learn(host, completed)
         await host.spicedb.delete(
             RelationshipSpec("raw", raw, "parent", "tenant", TENANT_ID)
         )
+        await _denied(host, host.uploader_token, metrics)
+        await _denied(host, host.uploader_token, derived)
         await _denied(host, host.uploader_token, latest)
         await _denied(host, host.uploader_token, solutions)
 
