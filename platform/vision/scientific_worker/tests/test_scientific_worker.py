@@ -1573,10 +1573,24 @@ def test_scenario_only_emits_isolated_signed_results(
         config.pipeline[0].params.update(trigger="cron", cron="* * * * *")
     if terminal == "redirect":
         config.pipeline[-1].params["url"] = "https://example.invalid"
-    worker = PublishedWorker(_PROFILE, config, _PartitionGateway())
+    control: dict[str, JsonValue] = {}
+
+    class Reader(_PartitionGateway):
+        async def partition_read(
+            self,
+            request: GolRequest,
+            selected: GolLease,
+            admission: str,
+            operation: str,
+        ) -> dict[str, JsonValue]:
+            assert operation == "scope"
+            return control
+
+    worker = PublishedWorker(_PROFILE, config, Reader())
     try:
         worker.load(model)
         command = _command(record_id="observation")
+        command["occurred_at"] = "2025-01-01T00:00:00Z"
         payload = command["payload"]
         assert isinstance(payload, dict)
         record = payload["record"]
@@ -1610,6 +1624,70 @@ def test_scenario_only_emits_isolated_signed_results(
                 for row in solutions
                 if isinstance(row, dict) and row["selected"] == 1
             ] == [(4, -3)]
+            nodes = report["nodes"]
+            assert isinstance(nodes, list) and isinstance(nodes[0], dict)
+            content = _JSON_OBJECT.validate_python(record["raw_payload"])[
+                "content"
+            ]
+            assert isinstance(content, str)
+            control.update(
+                request_id=str(uuid4()),
+                overrides={},
+                rows=TypeAdapter(list[JsonValue]).validate_json(content),
+                prior=report,
+                decision={
+                    "version": 1,
+                    "kind": "register",
+                    "protocol": {
+                        "indicator": "balance",
+                        "nodes": [nodes[0]["key"]],
+                        "population": "jobs",
+                        "objective": "min",
+                        "threshold": 2,
+                        "horizon_ms": 100,
+                        "grace_ms": 0,
+                        "cost_weight": 0,
+                        "design": "observational",
+                        "assumptions": [],
+                        "method": "paired_policy",
+                        "method_version": "1",
+                    },
+                },
+            )
+            record["raw_payload"] = {"content": "{}"}
+            command["occurred_at"] = "2025-01-02T00:00:00Z"
+            registered = worker.execute("embed", command)
+            assert registered["type"] == "completed", registered
+            event_output = _JSON_OBJECT.validate_python(registered["output"])
+            stored = _JSON_OBJECT.validate_python(
+                _JSON_OBJECT.validate_python(event_output["record"])[
+                    "gol_value"
+                ]
+            )
+            retained = stored["partition_report"]
+            assert isinstance(retained, str)
+            linked = _JSON_OBJECT.validate_json(retained)
+            assert linked["scenario"] == outcome
+            assert linked["parent_run"] == report["run_id"]
+            memory = _JSON_OBJECT.validate_python(linked["decision"])
+            assert (
+                memory["origin"] == report["run_id"]
+                and memory["proof"] == proof["proof"]
+            )
+            assert memory["phase"] == "registered"
+            invalid_inputs: tuple[dict[str, JsonValue], ...] = (
+                {"scenario": {}},
+                {"overrides": {"a" * 32: "keep"}},
+                {"prior": None},
+                {"prior": {**report, "data_digest": "a" * 64}},
+                {"prior": linked, "decision": None},
+            )
+            for invalid in invalid_inputs:
+                saved = control.copy()
+                control.update(_JSON_OBJECT.validate_python(invalid))
+                assert worker.execute("embed", command)["type"] == "failed"
+                control.clear()
+                control.update(saved)
         else:
             assert "optimization" not in outcome
         rows = tables["scenario_outcomes"]
