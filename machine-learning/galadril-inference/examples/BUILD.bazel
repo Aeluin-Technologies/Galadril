@@ -98,3 +98,13 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "multiresolution_test",
+    srcs = ["multiresolution.py"],
+    main = "multiresolution.py",
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+    ],
+)

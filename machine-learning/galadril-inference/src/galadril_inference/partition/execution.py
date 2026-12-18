@@ -7,7 +7,6 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
-from hashlib import sha256
 from itertools import batched
 from types import MappingProxyType
 
@@ -31,22 +30,16 @@ from .contracts import (
     Values,
     Work,
 )
-from .grouping import SpatialIndex, groups
+from .grouping import SpatialIndex
+from .refinement import Refinement, Task
+from .replay import Cut, ReplayIdentity, restore_cut
+from .replay import digest as digest
 
 
 def _tick(value: Cell) -> int:
     if type(value) is not int or abs(value) >= 2**53:
         raise ValueError("Unsafe forecast tick")
     return value
-
-
-def digest(value: object) -> str:
-    """Hash canonical JSON, preserving input order and scalar identity."""
-    return sha256(
-        json.dumps(
-            value, allow_nan=False, sort_keys=True, separators=(",", ":")
-        ).encode()
-    ).hexdigest()
 
 
 @dataclass(slots=True)
@@ -142,64 +135,23 @@ class PartitionModel(BaseModel):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _Task:
-    key: str
-    parent: str | None
-    depth: int
-    label: str
-    members: tuple[int, ...]
-    context: Estimate | None = None
-    axis_index: int = -1
-
-
-def _replay_index(
-    report: Report, limits: Capabilities, plan: Plan
-) -> dict[str, tuple[Node, Estimate | None]]:
-    """Reconstruct incoming dependencies for host-verified, pre-reconciliation estimates."""
-    if not limits.reusable or limits.reconcile:
-        return {}
-    indexed: dict[str, tuple[Node, Estimate | None]] = {}
-    previous: dict[str, Estimate] = {}
-    root = report.nodes[0]
-    for node in report.nodes:
-        context = None
-        if node.key in indexed:
-            raise ValueError("Duplicate prior node")
-        if node.parent is not None:
-            if node.parent not in indexed:
-                raise ValueError("Missing prior parent")
-            if limits.context == "parent":
-                context = indexed[node.parent][0].estimate
-            elif limits.context == "shared":
-                context = root.estimate
-            elif limits.context == "previous" and node.depth == len(plan.axes):
-                context = previous.get(node.parent)
-                previous[node.parent] = node.estimate
-        indexed[node.key] = (node, context)
-    return indexed
-
-
 @dataclass(slots=True)
 class _Run:
     model: PartitionModel
     plan: Plan
-    snapshot: Snapshot
-    spatial: SpatialIndex | None
+    refinement: Refinement
     limits: Capabilities
     namespace: str
     features: tuple[Mapping[str, Cell], ...]
     serialized_rows: tuple[dict[str, Cell], ...]
     prior: Mapping[str, bytes] | None
     node_bytes: int
-    replay: dict[str, tuple[Node, Estimate | None]]
+    replay: Cut
     staged: Memo = field(default_factory=Memo)
-    remaining: int = 262144
     staging_bytes: int = 8 * 1024 * 1024
-    visited: set[str] = field(default_factory=set)
 
     def evaluate(
-        self, tasks: list[_Task], pool: ThreadPoolExecutor
+        self, tasks: list[Task], pool: ThreadPoolExecutor
     ) -> list[Node]:
         """Skip unchanged inputs, bound queued batches and restore canonical order."""
         if (
@@ -208,11 +160,11 @@ class _Run:
             or tasks[0].depth != len(self.plan.axes)
         ):
             return self._parallel(tasks, pool)
-        streams: dict[str | None, deque[_Task]] = {}
+        streams: dict[str | None, deque[Task]] = {}
         for task in tasks:
-            streams.setdefault(task.parent, deque[_Task]()).append(task)
+            streams.setdefault(task.parent, deque[Task]()).append(task)
         completed: dict[str, Node] = {}
-        ready: list[_Task] = [stream.popleft() for stream in streams.values()]
+        ready: list[Task] = [stream.popleft() for stream in streams.values()]
         while ready:
             wave = self._parallel(ready, pool)
             ready = []
@@ -224,7 +176,7 @@ class _Run:
                     )
         return [completed[task.key] for task in tasks]
 
-    def _lookup(self, task: _Task, signatures: dict[str, str]) -> bytes | None:
+    def _lookup(self, task: Task, signatures: dict[str, str]) -> bytes | None:
         if self.prior is not None:
             signature = digest(
                 [
@@ -263,7 +215,7 @@ class _Run:
             self.staged.entries[signature] = encoded
 
     def _parallel(
-        self, tasks: list[_Task], pool: ThreadPoolExecutor
+        self, tasks: list[Task], pool: ThreadPoolExecutor
     ) -> list[Node]:
         results: dict[str, Estimate] = {}
         signatures: dict[str, str] = {}
@@ -312,7 +264,7 @@ class _Run:
             )
         return nodes
 
-    def _validate_output(self, task: _Task, estimate: Estimate) -> None:
+    def _validate_output(self, task: Task, estimate: Estimate) -> None:
         interval = estimate.statistical
         if interval and (
             interval.samples > len(task.members)
@@ -353,65 +305,6 @@ class _Run:
                 for batch, future in zip(wave, futures, strict=True):
                     yield batch, future.result()
 
-    def expand(
-        self, task: _Task, node: Node, root: Node, capacity: int
-    ) -> tuple[Node, list[_Task]]:
-        """Choose a complete refinement, or retain the parent with a reason."""
-        action: str | None = self.plan.overrides.get(task.key)
-        if action:
-            self.visited.add(task.key)
-        start = task.axis_index + 1
-        if start == len(self.plan.axes):
-            if action == "split":
-                raise ValueError("No deeper axis")
-            return node, []
-        if action is None:
-            action = self.model.refine(node, self.plan.policy)
-        if action in {"keep", "merge"}:
-            return node.model_copy(update={"decision": action}), []
-        if action != "split":
-            raise ValueError("Unsupported refinement decision")
-
-        floor = max(self.limits.min_rows, self.plan.policy.min_samples)
-        context = {"parent": node.estimate, "shared": root.estimate}.get(
-            self.limits.context
-        )
-        stop = len(self.plan.axes) if self.plan.crossed else start + 1
-        children: list[_Task] = []
-        remaining = self.remaining
-        for index in range(start, stop):
-            axis = self.plan.axes[index]
-            parts = groups(
-                self.snapshot,
-                task.members,
-                axis,
-                self.spatial,
-                remaining,
-                capacity - len(children),
-            )
-            if parts is None:
-                return node.model_copy(update={"decision": "budget"}), []
-            if any(len(indices) < floor for _, indices in parts):
-                return node.model_copy(update={"decision": "merge"}), []
-            remaining -= sum(len(indices) for _, indices in parts)
-            for key, indices in parts:
-                identity: list[object] = [task.key, axis.model_dump(), key]
-                if self.plan.crossed:
-                    identity.append(index)
-                children.append(
-                    _Task(
-                        digest(identity)[:32],
-                        task.key,
-                        task.depth + 1,
-                        str(key),
-                        indices,
-                        context,
-                        index,
-                    )
-                )
-        self.remaining = remaining
-        return node.model_copy(update={"decision": "split"}), children
-
     def _reserve(self, nodes: list[Node]) -> bool:
         """Reserve a complete sibling set in the JSON string transfer envelope."""
         size = sum(
@@ -438,10 +331,8 @@ class _Run:
         ]
 
     def tree(self, pool: ThreadPoolExecutor) -> tuple[Node, ...]:
-        tasks: list[_Task] = [
-            _Task(
-                digest([])[:32], None, 0, "", tuple(range(len(self.features)))
-            )
+        tasks: list[Task] = [
+            Task(digest([])[:32], None, 0, "", tuple(range(len(self.features))))
         ]
         nodes: list[Node] = self.evaluate(tasks, pool)
         output: list[Node] = []
@@ -450,11 +341,15 @@ class _Run:
             raise ValueError("Root estimate exceeds transfer budget")
         available = min(self.plan.budget, self.limits.max_nodes) - 1
         while nodes:
-            following: list[_Task] = []
+            following: list[Task] = []
             parents: list[tuple[int, int, int]] = []
             for task, node in zip(tasks, nodes, strict=True):
-                resolved, children = self.expand(
-                    task, node, root, available - len(following)
+                resolved, children = self.refinement.expand(
+                    task,
+                    node,
+                    root,
+                    available - len(following),
+                    self.model.refine,
                 )
                 output.append(resolved)
                 if children:
@@ -480,8 +375,7 @@ class _Run:
                     output[index] = parent.model_copy(
                         update={"decision": "budget"}
                     )
-        if self.visited != self.plan.overrides.keys():
-            raise ValueError("Unreachable partition override")
+        self.refinement.verify_overrides()
         return tuple(output)
 
 
@@ -509,54 +403,8 @@ def execute(
     fields = plan.fields
     if any(not fields <= row.keys() for row in snapshot.root):
         raise ValueError("Missing observation field")
-    namespace = digest(
-        [
-            scope,
-            meta.name,
-            meta.version,
-            meta.tags,
-            plan.features,
-            plan.forecast.model_dump() if plan.forecast else None,
-            plan.crossed,
-            limits.model_dump(mode="json", exclude={"kinds", "required"}),
-            sorted(limits.kinds),
-            sorted(limits.required),
-        ]
-    )
-    data_digest = digest(snapshot.root)
-    replay_digest = digest(
-        [
-            meta.name,
-            meta.tags,
-            plan.model_dump(exclude={"overrides"}),
-            limits.model_dump(mode="json", exclude={"kinds", "required"}),
-            sorted(limits.kinds),
-            sorted(limits.required),
-        ]
-    )
-    branches = (prior,) if isinstance(prior, Report) else prior
-    if branches is not None and not 1 <= len(branches) <= 4:
-        raise ValueError("Invalid branch count")
-    replay: dict[str, tuple[Node, Estimate | None]] = {}
-    for branch in branches or ():
-        if (
-            branch.model != meta.name
-            or branch.version != meta.version
-            or branch.data_digest != data_digest
-            or branch.methods != limits.methods()
-            or branch.node_bytes != node_bytes
-            or branch.replay_digest != replay_digest
-            or len(branch.nodes) > min(plan.budget, limits.max_nodes)
-            or len(branch.model_dump_json().encode()) > 524288
-        ):
-            raise ValueError("Incompatible prior report")
-        for key, (node, context) in _replay_index(branch, limits, plan).items():
-            # The worker may have taken a different cut at the same node.
-            # Decisions are recomputed by the receiving scheduler.
-            canonical = node.model_copy(update={"decision": "leaf"})
-            candidate = (canonical, context)
-            if replay.setdefault(key, candidate) != candidate:
-                raise ValueError("Conflicting branch estimates")
+    identity = ReplayIdentity.bind(meta, limits, plan, snapshot, scope)
+    replay = restore_cut(prior, identity, plan, limits, node_bytes)
     columns = plan.features
     if plan.forecast:
         tick = plan.forecast.tick
@@ -571,10 +419,9 @@ def execute(
     run = _Run(
         model,
         plan,
-        snapshot,
-        spatial,
+        Refinement(plan, snapshot, spatial, limits),
         limits,
-        namespace,
+        identity.namespace,
         tuple(MappingProxyType(row) for row in projected),
         projected,
         memo.entries if memo and limits.reusable else None,
@@ -594,8 +441,8 @@ def execute(
         methods=limits.methods(),
         plan_digest=digest(plan.model_dump()),
         node_bytes=node_bytes,
-        data_digest=data_digest,
-        replay_digest=replay_digest,
+        data_digest=identity.data_digest,
+        replay_digest=identity.replay_digest,
         nodes=nodes,
         aggregate=total,
     )

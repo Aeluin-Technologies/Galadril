@@ -1,10 +1,9 @@
 """Adapt an admitted raw observation array to a GOL-bound scientific job."""
 
-from abc import abstractmethod
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal
 from uuid import UUID
 
 import orjson
@@ -21,7 +20,6 @@ from galadril_ontology import (
 )
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
-from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -30,13 +28,11 @@ from galadril_vision.adapters.inference import (
     predict_with_admission,
     run_admitted,
 )
+from galadril_vision.adapters.partition_projection import project_snapshot
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import VisionConfig
 from galadril_vision.identity.licorne import H3Projection
 
-_ROWS = TypeAdapter(
-    Annotated[list[dict[str, JsonValue]], Field(min_length=1, max_length=16384)]
-)
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
@@ -97,70 +93,6 @@ def _is_manifest(data: object) -> bool:
     return isinstance(data, bytes) and data.lstrip().startswith(b"{")
 
 
-class _RowValidator(Protocol):
-    @abstractmethod
-    def validate(self, instance: object, /) -> None:
-        """Raise a schema validation error for an inadmissible GOL row."""
-
-
-def _validator(schema: dict[str, JsonValue]) -> _RowValidator:
-    return Draft202012Validator(schema)
-
-
-def _cell(value: JsonValue, field: JsonValue) -> JsonValue:
-    """Decode only identities and exact numbers already checked by GOL's schema."""
-    kind = field.get("type") if isinstance(field, dict) else None
-    if not isinstance(kind, str):
-        raise ValueError("Missing GOL field type")
-    if kind.startswith("Option<"):
-        kind = kind[7:-1]
-    if isinstance(value, str) and kind in (
-        "I8",
-        "I16",
-        "I32",
-        "I64",
-        "I128",
-        "U8",
-        "U16",
-        "U32",
-        "U64",
-        "U128",
-    ):
-        return int(value)
-    if kind.startswith("Ref<") and isinstance(value, dict):
-        return value.get("id")
-    if kind.startswith("List<Ref<") and isinstance(value, list):
-        return [
-            item.get("id") if isinstance(item, dict) else None for item in value
-        ]
-    return value
-
-
-def _snapshot(
-    data: object, plan: Plan, lease: GolLease, selector: str
-) -> Snapshot:
-    symbol = lease.symbol(selector)
-    schema = lease.schemas.get(selector)
-    if not symbol or not schema or not plan.fields <= symbol.properties.keys():
-        raise ValueError("Missing GOL projection")
-    if isinstance(data, str):
-        data = data.encode()
-    if not isinstance(data, bytes) or len(data) > 4_194_304:
-        raise ValueError("Invalid source size")
-    rows = _ROWS.validate_json(data, strict=True)
-    validator = _validator(schema)
-    fields = sorted(plan.fields)
-    for index, row in enumerate(rows):
-        if not row.keys() <= symbol.properties.keys():
-            raise ValueError("Unauthorized property")
-        validator.validate(row)
-        rows[index] = {
-            name: _cell(row.get(name), symbol.properties[name])
-            for name in fields
-        }
-    return Snapshot.model_validate(rows)
-
-
 def _prepare_input(
     data: object,
     manifest: dict[str, JsonValue] | None,
@@ -181,7 +113,7 @@ def _prepare_input(
                 {**plan.model_dump(), "overrides": control.overrides}
             )
         data = orjson.dumps(control.rows)
-    return plan, _snapshot(data, plan, lease, selector), control, prior
+    return plan, project_snapshot(data, plan, lease, selector), control, prior
 
 
 async def run_partition(

@@ -1,6 +1,8 @@
 //! Resolve a bounded manifest inside the original admission and IFC boundary.
 //! No worker-selected paths, principals or queries are accepted on this RPC.
 
+mod inputs;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
@@ -10,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use self::inputs::{Branch, Inputs, Source};
 use super::super::runtime::{PartitionRead, PartitionRequest};
 use super::sources::StoredSource;
 use super::{
@@ -33,23 +36,9 @@ struct Manifest {
     revision: String,
     step: String,
     request_id: Uuid,
-    inputs: Vec<Input>,
+    inputs: Inputs,
     #[serde(default)]
     overrides: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Input {
-    Object(Reference),
-    Stored(StoredSource),
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Reference {
-    Raw { key: String },
-    Replay { run_id: String, data_digest: String },
 }
 
 fn hexadecimal(value: &str, size: usize) -> bool {
@@ -74,7 +63,6 @@ impl Manifest {
                 spec.revision == revision &&
                 spec.step == step &&
                 !spec.request_id.is_nil() &&
-                (1..=16).contains(&spec.inputs.len()) &&
                 spec.overrides.len() <= 128 &&
                 spec.overrides.iter().all(|(k, v)| hexadecimal(k, 32) &&
                     matches!(v.as_str(), "split" | "merge" | "keep")),
@@ -354,13 +342,13 @@ impl GolService {
     async fn load_inputs(
         &self,
         worker: &Worker,
-        inputs: Vec<Input>,
+        inputs: Vec<Source>,
     ) -> Result<Rows> {
         let mut seen = BTreeSet::new();
         let mut rows = Rows::default();
         for input in inputs {
             let values = match input {
-                Input::Object(Reference::Raw { key }) => {
+                Source::Raw(key) => {
                     ensure!(seen.insert(key.clone()), "Duplicate object");
                     let raw = self
                         .read_raw_rows(
@@ -375,11 +363,8 @@ impl GolService {
                         value => vec![value],
                     }
                 },
-                Input::Stored(source) => {
+                Source::Stored(source) => {
                     self.stored_rows(worker, &source).await?
-                },
-                Input::Object(Reference::Replay { .. }) => {
-                    anyhow::bail!("Nested replay")
                 },
             };
             rows.extend(values)?;
@@ -412,63 +397,13 @@ impl GolService {
             &lease.revision,
             &lease.block,
         )?;
-        let mut priors = Vec::new();
-        let rows = if matches!(
-            manifest.inputs.first(),
-            Some(Input::Object(Reference::Replay { .. }))
-        ) {
-            ensure!(manifest.inputs.len() <= 4, "Replay branch quota");
-            let mut seen = BTreeSet::new();
-            let mut initial = None;
-            for input in &manifest.inputs {
-                let Input::Object(Reference::Replay {
-                    run_id,
-                    data_digest,
-                }) = input
-                else {
-                    anyhow::bail!("Cannot mix replay and input sources")
-                };
-                ensure!(seen.insert(run_id), "Duplicate branch");
-                let (report, origin) = self
-                    .replay_report(worker, lease, run_id, data_digest)
-                    .await?;
-                if report.get("base_run").is_none() {
-                    initial = Some(origin);
-                }
-                priors.push(report);
-            }
-            let (base, digest) = common_base(&priors)?;
-            let origin = if let Some(origin) = initial {
-                origin
-            } else {
-                self.replay_report(worker, lease, base, digest).await?.1
-            };
-            let original = self
-                .read_raw_rows(
-                    worker,
-                    origin
-                        .source_object_id
-                        .strip_prefix("raw:")
-                        .context("Missing origin")?,
-                    Some(&origin.source_revision),
-                    MAX_OBJECT,
-                )
-                .await?;
-            if let Value::Array(values) = original {
-                let mut rows = Rows::default();
-                rows.extend(values)?;
-                rows
-            } else {
-                let base = Manifest::parse(
-                    &original,
-                    &lease.pipeline,
-                    &lease.revision,
-                    &lease.block,
-                )?;
-                self.load_inputs(worker, base.inputs).await?
-            }
-        } else {
-            self.load_inputs(worker, manifest.inputs).await?
+        let (rows, mut priors) = match manifest.inputs {
+            Inputs::Sources(sources) => {
+                (self.load_inputs(worker, sources).await?, Vec::new())
+            },
+            Inputs::Replay(branches) => {
+                self.restore_branches(worker, lease, branches).await?
+            },
         };
         let prior = if priors.is_empty() {
             None
@@ -479,6 +414,64 @@ impl GolService {
             "rows":rows.values, "prior":prior, "branches":priors,
             "request_id":manifest.request_id, "overrides":manifest.overrides
         }))
+    }
+
+    async fn restore_branches(
+        &self,
+        worker: &Worker,
+        lease: &Lease,
+        branches: Vec<Branch>,
+    ) -> Result<(Rows, Vec<Value>)> {
+        let mut priors = Vec::with_capacity(branches.len());
+        let mut initial = None;
+        for branch in branches {
+            let (report, origin) = self
+                .replay_report(
+                    worker,
+                    lease,
+                    &branch.run_id,
+                    &branch.data_digest,
+                )
+                .await?;
+            if report.get("base_run").is_none() {
+                initial = Some(origin);
+            }
+            priors.push(report);
+        }
+        let (base, digest) = common_base(&priors)?;
+        let origin = if let Some(origin) = initial {
+            origin
+        } else {
+            self.replay_report(worker, lease, base, digest).await?.1
+        };
+        let original = self
+            .read_raw_rows(
+                worker,
+                origin
+                    .source_object_id
+                    .strip_prefix("raw:")
+                    .context("Missing origin")?,
+                Some(&origin.source_revision),
+                MAX_OBJECT,
+            )
+            .await?;
+        let rows = if let Value::Array(values) = original {
+            let mut rows = Rows::default();
+            rows.extend(values)?;
+            rows
+        } else {
+            let base = Manifest::parse(
+                &original,
+                &lease.pipeline,
+                &lease.revision,
+                &lease.block,
+            )?;
+            let Inputs::Sources(sources) = base.inputs else {
+                anyhow::bail!("Nested replay");
+            };
+            self.load_inputs(worker, sources).await?
+        };
+        Ok((rows, priors))
     }
 
     async fn replay_report(
@@ -566,6 +559,25 @@ mod tests {
         );
         assert!(read(&spoof).is_err());
         assert!(read(&control(json!([]))).is_err());
+        let replay = |id: &str| json!({"kind":"replay","run_id":id.repeat(64),"data_digest":"a".repeat(64)});
+        let raw = json!({"kind":"raw","key":"t/raw/g/data.json"});
+        read(&control(json!([replay("a"), replay("b")])))?;
+        for invalid in [
+            json!([raw, replay("a")]),
+            json!([replay("a"), raw]),
+            json!([replay("a"), replay("a")]),
+            json!([replay("A")]),
+            json!([
+                replay("a"),
+                replay("b"),
+                replay("c"),
+                replay("d"),
+                replay("e")
+            ]),
+        ] {
+            assert!(read(&control(invalid)).is_err());
+        }
+
         Ok(())
     }
 

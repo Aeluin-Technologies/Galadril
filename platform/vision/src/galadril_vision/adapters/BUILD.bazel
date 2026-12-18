@@ -7,6 +7,7 @@ py_library(
         "builtin.py",
         "inference.py",
         "partition.py",
+        "partition_projection.py",
     ],
     imports = ["../.."],
     visibility = [

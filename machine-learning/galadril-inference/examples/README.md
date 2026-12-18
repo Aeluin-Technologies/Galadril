@@ -2,6 +2,29 @@
 
 These examples are not layered. Each one illustrates the use of a single model.
 
+## Adaptive multiresolution inference
+
+Run the [range detector](multiresolution.py) from the repository root with
+the authenticated BuildBuddy configuration. The example uses the public
+partition SDK and six synthetic readings. It needs no model download.
+
+```sh
+bazel test --config=ci --config=ci-push --test_output=all \
+  //machine-learning/galadril-inference/examples:multiresolution_test
+```
+
+The detector keeps the median estimator and changes its refinement rule.
+A range of at least five triggers splitting. The quiet site stays whole.
+The variable site splits into four overlapping windows of sizes 1, 2, 2
+and 1. The root median uses the six original readings exactly once.
+Expect `median 4.0 reused 7` followed by the replay fingerprint. The
+example checks both JSON restoration and in-memory reuse.
+
+The range is sensitive to outliers and the threshold is illustrative.
+Overlapping windows share observations and cannot be treated as independent
+replications. Both replays use the same local inputs. A service must
+authenticate the report and reauthorize the snapshot before reuse.
+
 ## Runtime installation
 
 Install only the backends required by the deployment. ONNX is the default for
