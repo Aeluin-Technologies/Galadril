@@ -1650,6 +1650,15 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
     .getByRole("button", { name: "Start from the first numeric feature" })
     .click();
   await panel.getByLabel("Scenario name", { exact: true }).fill("alternative");
+  await panel.getByRole("button", { name: "Configure optimization" }).click();
+  const values = panel.getByLabel("Allowed values", { exact: true });
+  await values.fill("0,0");
+  await expect(
+    panel.getByRole("button", { name: "Apply to draft", exact: true }),
+  ).toBeDisabled();
+  await values.fill("1,2,3");
+  await panel.getByRole("button", { name: "Add constraint" }).click();
+  await panel.getByLabel("Constraint limit", { exact: true }).fill("9");
   await panel.getByLabel("Intervention value", { exact: true }).fill("4");
   await panel
     .getByRole("button", { name: "Apply to draft", exact: true })

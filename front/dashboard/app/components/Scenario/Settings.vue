@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { encodeProblem, type ProblemDraft } from "~/utils/optimization";
 import { json, type NodeConfig } from "~/utils/pipeline";
 import {
   parseScenarioPlan,
@@ -69,10 +70,12 @@ const parsed = computed(() => {
   }
   return undefined;
 });
+const optimization = ref<ProblemDraft | null>(null);
 const variants = ref<ScenarioVariant[]>([]);
 watch(
   parsed,
   (value) => {
+    optimization.value = value?.plan.optimization ?? null;
     variants.value =
       value?.plan.variants.map((variant) => ({
         ...variant,
@@ -85,8 +88,13 @@ const proposal = computed(() => {
   const current = parsed.value;
   if (!current) return;
   try {
+    const source = { ...current.source };
+    delete source.optimization;
     return {
-      ...current.source,
+      ...source,
+      ...(optimization.value
+        ? { optimization: encodeProblem(optimization.value, current.plan) }
+        : {}),
       ...scenarioControl(current.plan, variants.value),
     };
   } catch {
@@ -108,7 +116,10 @@ const update = (remove: boolean) => {
 </script>
 <template>
   <details>
-    <summary class="cursor-pointer">{{ t("scenario.configure") }}</summary>
+    <summary class="cursor-pointer">
+      <span>{{ t("scenario.configure") }}</span> ·
+      <span>{{ t("optimization.title") }}</span>
+    </summary>
     <div class="mt-3 grid min-w-0 gap-3">
       <p class="text-sm">{{ t("scenario.configureHelp") }}</p>
       <UiButton
@@ -124,6 +135,7 @@ const update = (remove: boolean) => {
       </details>
       <template v-if="parsed">
         <p>{{ t("scenario.help", { n: parsed.plan.horizon }) }}</p>
+        <OptimizationSettings v-model="optimization" :plan="parsed.plan" />
         <ScenarioEditor v-model="variants" :plan="parsed.plan" />
       </template>
       <UiAlert v-if="draft && !proposal" tone="danger">{{
