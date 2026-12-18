@@ -62,6 +62,20 @@ class _Worker:
                 }
             ],
             "observe": ["observed"],
+            "optimization": {
+                "version": 1,
+                "validation": 64,
+                "decisions": [
+                    {"name": "shift", "variable": "offset", "values": [0, 1, 2]}
+                ],
+                "objectives": [
+                    {
+                        "name": "signal",
+                        "measure": {"metric": "observed", "level": level},
+                        "direction": "max",
+                    }
+                ],
+            },
             "variants": [
                 {
                     "name": "test",
@@ -132,6 +146,11 @@ def test_real_actors_match_serial_at_each_resolution(
         expected = [
             Result.model_validate_json(local.run(level)[1]) for level in (0, 1)
         ]
+        for result in expected:
+            search = result.optimization
+            assert search and search.validation and search.stochastic
+            assert search.validation.values == {"shift": 2}
+            assert search.validation.gain == pytest.approx(2)
         for actors in ((a, b), (b, a)):
             results = runtime.get(
                 [actor.run.remote(i) for i, actor in enumerate(actors)],

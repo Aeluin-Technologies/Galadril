@@ -7,7 +7,21 @@ from random import Random
 from threading import Event
 
 import pytest
-from amarth.scenario_contract import Data, Kernel, Method, Simulator, Stage
+from amarth.optimization_contract import (
+    Problem,
+    Progress,
+    Solver,
+    SolverContract,
+)
+from amarth.scenario import Linear
+from amarth.scenario_contract import (
+    Data,
+    Kernel,
+    Method,
+    Result,
+    Simulator,
+    Stage,
+)
 from galadril_inference.models.process import ObjectCentricProcess
 from galadril_inference.partition.contracts import Plan, Snapshot
 from galadril_inference.partition.execution import Job, execute
@@ -206,6 +220,181 @@ def test_deployed_estimator_can_supply_its_own_methods() -> None:
             job,
             evidence,
             ("tenant", "v1"),
+            Event(),
+        )
+
+
+def test_review_process_opportunity_before_authorized_search() -> None:
+    job = _process()
+    model = ObjectCentricProcess()
+    evidence = execute(model, job.plan, job.snapshot)
+    plan = _experiment()
+    plan["target"] = {"variable": "balance", "op": "le", "threshold": 5}
+
+    def run(
+        revision: str,
+        prior: object = None,
+        replacement: object = None,
+    ) -> Result:
+        return run_scenario(
+            plan,
+            replacement,
+            prior,
+            model,
+            job,
+            evidence,
+            ("tenant", revision),
+            Event(),
+        )
+
+    draft = run("v1")
+    assert draft.optimization is None
+    assert draft.proposal is not None
+    assert [(d.name, d.variable) for d in draft.proposal.decisions] == [
+        ("factor", "factor")
+    ]
+    assert any(
+        item.source == "diagnostic"
+        and item.node == evidence.nodes[0].key
+        and item.metric == "work"
+        and item.value == 20
+        and item.levers == ("factor",)
+        for item in draft.opportunities
+    )
+    change = {"variants": plan["variants"]}
+    with pytest.raises(ValueError):
+        run(
+            "v1", draft.model_dump(), {**change, "optimization": draft.proposal}
+        )
+
+    plan["optimization"] = {
+        **draft.proposal.model_dump(),
+        "evaluations": 1,
+        "batch": 1,
+    }
+    result = run("v2")
+    search = result.optimization
+    assert search and search.evaluated == 1 and search.opportunities
+    parent = result.model_dump(mode="json")
+    continued = run("v2", parent, change).optimization
+    assert continued and continued.reused == 1 and continued.evaluated == 2
+    assert continued.candidates[0] == search.candidates[0]
+    with pytest.raises(ValueError):
+        run("v3", parent, change)
+    plan["budget"] = 2
+    with pytest.raises(ValueError):
+        run("v2")
+
+
+def test_only_the_terminal_causal_writer_can_attribute_a_mechanism() -> None:
+    class Response(Linear):
+        contract = Linear.contract.model_copy(
+            update={"name": "response", "semantics": "causal_intervention"}
+        )
+
+    class ExtendedProcess(ObjectCentricProcess):
+        def scenario_methods(self) -> tuple[Simulator, ...]:
+            return (Response(),)
+
+    model = ExtendedProcess()
+    job = _process()
+    evidence = execute(model, job.plan, job.snapshot)
+    plan = _experiment()
+    plan["target"] = {"variable": "balance", "op": "le", "threshold": -2}
+    response = {
+        "id": "response",
+        "method": "response",
+        "version": "1",
+        "inputs": {"x": "factor"},
+        "outputs": {"result": "balance"},
+        "options": {"weights": {"x": 1}},
+    }
+    overwrite = {**response, "id": "simulation", "method": "linear"}
+    for stages, source in (
+        ([response], "mechanism"),
+        ([response, overwrite], "sensitivity"),
+    ):
+        result = run_scenario(
+            {**plan, "stages": stages},
+            None,
+            None,
+            model,
+            job,
+            evidence,
+            ("tenant", "v1"),
+            Event(),
+        )
+        assert [
+            o.source
+            for o in result.opportunities
+            if o.source in {"sensitivity", "mechanism"}
+        ] == [source]
+
+
+def test_solver_is_bound_to_estimator_and_search_contract() -> None:
+    class Descending:
+        contract = SolverContract(
+            name="reverse",
+            version="2",
+            classes=("finite",),
+            capabilities=("discrete",),
+            requirements=("one_dimension",),
+            guarantees=("unique",),
+        )
+
+        def supports(self, problem: Problem, stochastic: bool) -> bool:
+            return len(problem.decisions) == 1
+
+        def propose(
+            self, problem: Problem, progress: Progress, limit: int
+        ) -> tuple[int, ...]:
+            return tuple(
+                i
+                for i in reversed(range(problem.cardinality))
+                if i not in progress.seen
+            )[:limit]
+
+    class Extension(ObjectCentricProcess):
+        def optimization_solvers(self) -> tuple[Solver, ...]:
+            return (Descending(),)
+
+    model = Extension()
+    job = _process()
+    evidence = execute(model, job.plan, job.snapshot)
+    plan = _experiment()
+    plan["optimization"] = {
+        "version": 1,
+        "solver": "reverse",
+        "solver_version": "2",
+        "evaluations": 1,
+        "batch": 1,
+        "validation": 8,
+        "decisions": [
+            {"name": "shift", "variable": "factor", "values": [-2, -1, 0]}
+        ],
+        "objectives": [
+            {
+                "name": "limit",
+                "direction": "min",
+                "measure": {"metric": "balance"},
+            }
+        ],
+    }
+    result = run_scenario(
+        plan, None, None, model, job, evidence, ("tenant", "v2"), Event()
+    )
+    search = result.optimization
+    assert search and search.solver == Descending.contract
+    assert search.candidates[0].ordinal == 2 and not search.exhaustive
+    with pytest.raises(ValueError):
+        run_scenario(
+            plan,
+            None,
+            None,
+            ObjectCentricProcess(),
+            job,
+            evidence,
+            ("tenant", "v2"),
             Event(),
         )
 

@@ -2,12 +2,14 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from math import isfinite
 from random import Random
 from statistics import fmean
 from threading import Event
 from typing import Protocol, runtime_checkable
 
+from amarth.optimization_contract import Solver
 from amarth.scenario import native_methods, simulate
 from amarth.scenario_contract import (
     Data,
@@ -33,6 +35,8 @@ from galadril_inference.partition.execution import (
     execute,
 )
 from galadril_inference.partition.grouping import groups
+
+from galadril_vision.adapters.opportunities import identify
 
 
 def _number(value: object) -> float:
@@ -203,6 +207,15 @@ class ScenarioProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class SolverProvider(Protocol):
+    """Expose trusted solver implementations without dynamically importing plan data."""
+
+    def optimization_solvers(self) -> tuple[Solver, ...]:
+        """Supply versioned candidate generators to Amarth."""
+        ...
+
+
 def run_scenario(
     published: object,
     replacement: object,
@@ -255,4 +268,10 @@ def run_scenario(
             *extensions,
         ),
         prior=previous,
+        identify=partial(identify, plan, report, scopes),
+        solvers=(
+            model.optimization_solvers()
+            if plan.optimization and isinstance(model, SolverProvider)
+            else ()
+        ),
     )
