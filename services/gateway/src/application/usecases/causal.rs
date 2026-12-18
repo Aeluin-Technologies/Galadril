@@ -207,7 +207,7 @@ impl AuthorizedAnalysis {
 
 enum Read<'a> {
     Summary(Option<CausalReplayKey<'a>>),
-    Study(Option<&'a str>),
+    Study(Option<&'a str>, Option<&'a str>),
 }
 
 pub struct CausalService {
@@ -292,9 +292,38 @@ impl CausalService {
         run: Option<&str>,
     ) -> Result<Option<(String, CausalEnvelope)>> {
         Ok(self
-            .admit(tenant_id, user_id, context, entity_id, Read::Study(run))
+            .admit(
+                tenant_id,
+                user_id,
+                context,
+                entity_id,
+                Read::Study(run, None),
+            )
             .await?
             .map(|(key, _, envelope)| (key, envelope)))
+    }
+
+    /// Re-authorize the exact receipt retained by a decision. A replacement
+    /// must fail before attempting to expand any of its dependencies.
+    pub(super) async fn study_visible(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        entity: &str,
+        run: &str,
+        receipt_hash: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .admit(
+                tenant,
+                user,
+                context,
+                entity,
+                Read::Study(Some(run), Some(receipt_hash)),
+            )
+            .await?
+            .is_some())
     }
 
     async fn admit(
@@ -311,9 +340,9 @@ impl CausalService {
                 key.map(|k| k.receipt_hash),
                 RELEASE_FIELDS,
             ),
-            Read::Study(key) => (
+            Read::Study(key, hash) => (
                 key,
-                None,
+                hash,
                 ["cache_key", "status", "target", "investigation"].as_slice(),
             ),
         };
@@ -654,6 +683,36 @@ mod tests {
             .latest("tenant_a", "owner", &context, "entity_a")
             .await?;
         assert!(!serde_json::to_string(&chat)?.contains("private_study"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn study_dependencies_recheck_the_current_reader_and_exact_receipt()
+    -> Result<()> {
+        let service = CausalService::with_release(
+            Arc::new(Runs),
+            Arc::new(Access),
+            Arc::new(Release),
+        );
+        let context = QueryContext::default();
+        let digest = format!("{:x}", Sha256::digest("evt_private"));
+        for (tenant, user, key, hash, allowed) in [
+            ("tenant_a", "study_reader", "run_a", digest.as_str(), true),
+            ("tenant_a", "study_reader", "run_a", "changed", false),
+            ("tenant_a", "study_reader", "run_b", digest.as_str(), false),
+            ("tenant_a", "root_reader", "run_a", digest.as_str(), false),
+            ("tenant_a", "owner", "run_a", digest.as_str(), false),
+            ("tenant_b", "study_reader", "run_a", digest.as_str(), false),
+        ] {
+            assert_eq!(
+                service
+                    .study_visible(
+                        tenant, user, &context, "entity_a", key, hash
+                    )
+                    .await?,
+                allowed
+            );
+        }
         Ok(())
     }
 

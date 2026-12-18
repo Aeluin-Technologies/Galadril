@@ -135,7 +135,9 @@ pub(super) fn result_rows(
             .and_then(|(_, selector)| selector.strip_prefix("@table."))
     }) {
         ensure!(
-            report.get("scenario").is_none() || path.starts_with("scenario_"),
+            report.get("scenario").is_none() ||
+                path.starts_with("scenario_") ||
+                path.starts_with("decision_"),
             "Expected simulation table"
         );
         return tables::project(report, path, fields);
@@ -337,6 +339,58 @@ mod table_tests {
     use serde_json::json;
 
     use super::result_rows;
+
+    #[test]
+    fn decision_metrics_require_the_bound_parent_and_search_proof()
+    -> anyhow::Result<()> {
+        let run = "a".repeat(64);
+        let request = "4f9a2c01-c30b-4be2-a9ef-89c27eae368c";
+        let proof = "b".repeat(64);
+        let fields = ["error=@table.decision_metrics.mae".to_owned()];
+        let tables = json!({"decision_metrics":[{"mae":2.5}]});
+        let mut report = json!({
+            "parent_run":run, "request_id":request,"observed_ms":800,
+            "scenario":{"version":1,"reference":"c".repeat(64),"optimization":{"proof":proof}},
+            "decision":{"version":1,"proof":proof,"origin":run,"sequence":6,
+                "history":[
+                    {"kind":"register","run":run},
+                    {"kind":"approve"},{"kind":"execute"},{"kind":"observe"},{"kind":"freeze"},
+                    {"kind":"observe","run":"d".repeat(64),"at_ms":800,"request_id":request}
+                ],"tables":tables}
+        });
+        assert!(result_rows(&report, &fields).is_err());
+        let properties = report
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("expected report"))?;
+        properties.insert("parent_run".into(), json!("d".repeat(64)));
+        assert_eq!(result_rows(&report, &fields)?, vec![json!({"error":2.5})]);
+        assert!(result_rows(&json!({"tables":tables}), &fields).is_err());
+        assert!(
+            result_rows(
+                &report,
+                &[
+                    "x=@table.decision_metrics.mae".into(),
+                    "y=@table.scenario_solutions.cost".into()
+                ]
+            )
+            .is_err()
+        );
+        for (path, value) in [
+            ("/decision/proof", json!("f".repeat(64))),
+            ("/decision/sequence", json!(5)),
+            ("/decision/origin", json!("c".repeat(64))),
+            ("/request_id", json!("other")),
+            ("/observed_ms", json!(1)),
+            ("/scenario", json!(null)),
+        ] {
+            let mut invalid = report.clone();
+            *invalid
+                .pointer_mut(path)
+                .ok_or_else(|| anyhow::anyhow!("missing field"))? = value;
+            assert!(result_rows(&invalid, &fields).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn scenario_tables_require_versioned_provenance_and_a_single_grain()
