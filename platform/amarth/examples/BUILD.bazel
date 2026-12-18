@@ -14,3 +14,10 @@ py_test(
     main = "paired_simulation.py",
     deps = ["//platform/amarth/src/amarth"],
 )
+
+py_test(
+    name = "pareto_test",
+    srcs = ["pareto.py"],
+    main = "pareto.py",
+    deps = ["//platform/amarth/src/amarth"],
+)
