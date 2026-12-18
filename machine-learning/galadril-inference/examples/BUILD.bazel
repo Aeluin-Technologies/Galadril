@@ -118,3 +118,13 @@ py_test(
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )
+
+py_test(
+    name = "object_traces_test",
+    srcs = ["object_traces.py"],
+    main = "object_traces.py",
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+    ],
+)

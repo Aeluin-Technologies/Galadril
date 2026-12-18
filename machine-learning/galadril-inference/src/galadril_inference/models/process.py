@@ -22,7 +22,8 @@ from galadril_inference.partition.discovery import (
     Signal,
 )
 
-from .process_events import Event, Policy
+from .process_events import Event
+from .process_policy import Policy
 from .process_report import Profile
 
 

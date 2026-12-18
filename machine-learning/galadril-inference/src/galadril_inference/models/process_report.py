@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 
 from galadril_inference.partition.contracts import ResultRow, Tables
 
-from .process_events import Event, Policy, integer
+from .process_events import Event
 from .process_metrics import Diagnostics, resources, totals
+from .process_policy import Policy, integer
 from .process_traces import Budget, Step, Trace, reconstruct
 
 

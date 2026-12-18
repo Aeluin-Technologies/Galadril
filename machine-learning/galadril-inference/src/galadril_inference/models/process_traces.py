@@ -8,7 +8,8 @@ from hashlib import sha256
 from heapq import heappop, heappush
 from itertools import groupby
 
-from .process_events import Event, integer
+from .process_events import Event
+from .process_policy import integer
 
 
 @dataclass(frozen=True, slots=True)
