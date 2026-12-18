@@ -1027,6 +1027,68 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
     }
     if (!query.includes("partitionReports")) return route.fallback();
     const name = uploaded ? "alternative" : "stress";
+    const baseline = {
+      cost: 0,
+      utility: -1,
+      objectives: { stock: 1 },
+      constraints: {},
+      feasible: true,
+      violations: [],
+      uncertainty: { stock: 0.1 },
+      success: {},
+      outcomes: [{ node, depth: 0, metric: "stock", value: 1 }],
+    };
+    const candidate = {
+      ...baseline,
+      id: "c0",
+      ordinal: 0,
+      values: { supply: 0 },
+      gain: 1,
+      utility: 0,
+      objectives: { stock: 0 },
+      outcomes: [{ node, depth: 0, metric: "stock", value: 0 }],
+    };
+    const proof = "e".repeat(64);
+    const optimization = {
+      version: 1,
+      problem: data,
+      proof,
+      baseline,
+      solver: {
+        name: "enumerate",
+        version: "1",
+        requirements: ["finite_domains"],
+        capabilities: ["batch"],
+        guarantees: ["unique"],
+        classes: ["stochastic"],
+      },
+      status: "approximate",
+      stochastic: true,
+      exhaustive: true,
+      cardinality: 2,
+      evaluated: 2,
+      candidates: [candidate],
+      frontier: ["c0"],
+      selected: "c0",
+      reused: uploaded ? 2 : 0,
+      work: uploaded ? 0 : 12,
+      opportunities: [
+        {
+          node,
+          depth: 0,
+          metric: "stock",
+          value: 1,
+          source: "risk",
+          priority: 1,
+          levers: ["inflow"],
+        },
+      ],
+      rounds: [{ start: 0, ordinals: [0, 1], rejected: [1], best: "c0" }],
+      validation: candidate,
+      validation_baseline: baseline,
+      validation_start: 3072,
+    };
+
     const outcomes = ["reference", name].map((scenario, index) => ({
       scenario,
       node,
@@ -1076,7 +1138,28 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
               work: 1,
             },
           ],
+          optimization,
           plan: {
+            optimization: {
+              version: 1,
+              validation: 4,
+              cost_limit: 0,
+              decisions: [
+                {
+                  name: "supply",
+                  variable: "inflow",
+                  values: [0, 1],
+                  costs: [0, 1],
+                },
+              ],
+              objectives: [
+                {
+                  name: "stock",
+                  direction: "min",
+                  measure: { metric: "stock" },
+                },
+              ],
+            },
             version: 1,
             seed: 7,
             horizon: 2,
@@ -1113,6 +1196,19 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
             ],
           },
           tables: {
+            scenario_solutions: [
+              {
+                scenario: "c0",
+                ordinal: 0,
+                cost: 0,
+                utility: 0,
+                feasible: 1,
+                frontier: 1,
+                selected: 1,
+                objective_stock: 0,
+                decision_supply: 0,
+              },
+            ],
             scenario_outcomes: outcomes,
             scenario_trajectory: outcomes.flatMap(
               ({ scenario, node, metric, depth, mean, p05, p95 }) =>
@@ -1198,6 +1294,20 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
   await page.waitForURL((url) => url.searchParams.get("run") === run);
   const lab = page.locator("[data-scenario-lab]");
   const results = lab.locator("[data-scenario-results]");
+  const studio = lab.locator("[data-optimization-studio]");
+  await expect(studio).toContainText("Approximate result");
+  await expect(studio.locator("[data-frontier] svg")).toBeVisible();
+  await expect(studio.locator("[data-candidate=c0]")).toContainText(
+    "supply = 0",
+  );
+  const evidence = studio.locator("details[data-optimization-proof]");
+  await evidence.locator("summary").click();
+  await expect(evidence).toContainText(
+    "Validation from index 3072 for 4 draws",
+  );
+  await expect(evidence.locator("[data-proof-digest]")).toHaveText(
+    "e".repeat(64),
+  );
   await expect(results).toContainText("stress");
   await expect(results).toContainText("75%");
   await expect(results).toContainText("inflow");
