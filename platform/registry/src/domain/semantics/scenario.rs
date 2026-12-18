@@ -2,6 +2,8 @@
 //! within the published variable domains. Scientific capabilities belong to
 //! the executing method, not to the Registry.
 
+mod optimization;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
@@ -159,6 +161,7 @@ struct Plan {
     levels: Vec<u8>,
     #[serde(default)]
     links: Vec<Link>,
+    optimization: Option<optimization::Problem>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -198,7 +201,7 @@ struct Stage {
     options: BTreeMap<String, Value>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Condition {
     variable: String,
@@ -363,6 +366,9 @@ impl Plan {
                     scalar(l.weight)),
             "invalid_scenario_scope"
         );
+        if let Some(problem) = &self.optimization {
+            problem.validate(self)?;
+        }
         Ok(())
     }
 
@@ -385,36 +391,38 @@ impl Plan {
                     (1..=16).contains(&arm.changes.len()),
                 "invalid_scenario_variant"
             );
-            for (i, change) in arm.changes.iter().enumerate() {
-                let at = change.at.unwrap_or(1);
-                let until = change.until.unwrap_or(self.horizon);
-                ensure!(
-                    at >= 1 &&
-                        until <= self.horizon &&
-                        at <= until &&
-                        change.node.as_deref().is_none_or(node) &&
-                        change
-                            .when
-                            .as_ref()
-                            .is_none_or(|c| self.condition(c)) &&
-                        self.variables
-                            .iter()
-                            .any(|v| v.name == change.variable &&
-                                v.mutable &&
-                                v.bounded(change.value)),
-                    "invalid_scenario_change"
-                );
-                ensure!(
-                    !arm.changes.iter().take(i).any(|other| other.variable ==
-                        change.variable &&
-                        (other.node.is_none() ||
-                            change.node.is_none() ||
-                            other.node == change.node) &&
-                        other.at.unwrap_or(1) <= until &&
-                        at <= other.until.unwrap_or(self.horizon)),
-                    "overlapping_scenario_change"
-                );
-            }
+            self.check_changes(&arm.changes)?;
+        }
+        Ok(())
+    }
+
+    fn check_changes(&self, changes: &[Change]) -> Result<()> {
+        for (i, change) in changes.iter().enumerate() {
+            let at = change.at.unwrap_or(1);
+            let until = change.until.unwrap_or(self.horizon);
+            ensure!(
+                at >= 1 &&
+                    until <= self.horizon &&
+                    at <= until &&
+                    change.node.as_deref().is_none_or(node) &&
+                    change.when.as_ref().is_none_or(|c| self.condition(c)) &&
+                    self.variables
+                        .iter()
+                        .any(|v| v.name == change.variable &&
+                            v.mutable &&
+                            v.bounded(change.value)),
+                "invalid_scenario_change"
+            );
+            ensure!(
+                !changes.iter().take(i).any(|other| other.variable ==
+                    change.variable &&
+                    (other.node.is_none() ||
+                        change.node.is_none() ||
+                        other.node == change.node) &&
+                    other.at.unwrap_or(1) <= until &&
+                    at <= other.until.unwrap_or(self.horizon)),
+                "overlapping_scenario_change"
+            );
         }
         Ok(())
     }
@@ -444,6 +452,30 @@ pub fn validate_scenario_replay(plan: &Value, replay: &Value) -> Result<()> {
 /// # Errors
 /// Rejects invalid interventions and any drift in the scientific program.
 pub fn validate_scenario_result(plan: &Value, executed: &Value) -> Result<()> {
+    check_program(plan, executed)?;
+    Ok(())
+}
+
+/// Bind a signed simulation and its optional search evidence to publication.
+///
+/// # Errors
+/// Rejects plan drift, missing or extraneous searches, malformed evidence
+/// coordinates and unvalidated stochastic recommendations.
+pub fn validate_scenario_record(plan: &Value, record: &Value) -> Result<()> {
+    let published = check_program(
+        plan,
+        record.get("plan").context("missing_scenario_plan")?,
+    )?;
+    match (published.optimization, record.get("optimization")) {
+        (None, None) => Ok(()),
+        (Some(problem), Some(value)) => {
+            problem.check_evidence(value, published.budget)
+        },
+        _ => anyhow::bail!("unbound_optimization"),
+    }
+}
+
+fn check_program(plan: &Value, executed: &Value) -> Result<Plan> {
     let mut published =
         Plan::deserialize(plan).context("missing_published_scenario")?;
     let mut actual =
@@ -452,5 +484,5 @@ pub fn validate_scenario_result(plan: &Value, executed: &Value) -> Result<()> {
     actual.variants.clear();
     published.variants.clear();
     ensure!(actual == published, "scenario_program_mismatch");
-    Ok(())
+    Ok(published)
 }
