@@ -84,6 +84,7 @@ enum Operation {
 enum Role {
     Observed,
     Simulated,
+    Evaluated,
     Forecast,
     Lower,
     Upper,

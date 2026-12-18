@@ -129,7 +129,11 @@ class SourceProjection(_Template):
                 r"@table[.]((?:[0-9a-f]{32}[.])?[a-zA-Z_][a-zA-Z0-9_]{0,127})[.][a-zA-Z_][a-zA-Z0-9_]{0,127}",
                 key,
             )
-            if match is None or ".scenario_" in match[1]:
+            if (
+                match is None
+                or ".scenario_" in match[1]
+                or ".decision_" in match[1]
+            ):
                 raise ValueError("Expected one result table per source")
             tables.add(match[1])
         if len(tables) != 1:
@@ -183,6 +187,7 @@ class AnalyticalMeasure(_Named):
             "discovery",
             "causal",
             "simulated",
+            "evaluated",
         ]
         | None
     ) = None
@@ -368,8 +373,17 @@ class DashboardTemplate(_Template):
             for s in self.sources
             if any("=@table.scenario_" in f for f in s.input.fields)
         }
+        evaluated = {
+            s.id
+            for s in self.sources
+            if any("=@table.decision_" in f for f in s.input.fields)
+        }
         for measure in self.measures:
             measure.validate_operands(fields)
+            if measure.role is not None and (measure.role == "evaluated") != (
+                measure.source in evaluated
+            ):
+                raise ValueError("Incompatible decision role")
             if measure.role is not None and (measure.role == "simulated") != (
                 measure.source in simulated
             ):
