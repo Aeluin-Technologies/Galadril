@@ -384,6 +384,74 @@ report, including search evidence, remains subject to the 128 KiB event
 limit. Reduce the number of retained alternatives, variables or scopes if
 the projection would exceed it.
 
+## Append a decision to an optimization run
+
+[Decision Learning](../../docs/src/studio/decision-learning.md) reuses the
+isolated pipeline, authenticated replay scope, GOL flow and ESKG event.
+Each command creates a new run with the previous run as parent. The worker
+checks the admitted data digest and original partition coordinates,
+preserves the simulation and its optimization proof, and evaluates only
+the observation cohort. Replaying a decision as a fresh simulation or
+replacing the plan in a decision command is forbidden.
+
+Use `stageScenarioReplay` followed by `completeUpload` as in Scenario Lab.
+Keep the exact pipeline, revision, step and one pinned replay input in
+`galadril_partition`. Supply a new UUID for each request. Set
+`galadril_partition.decision` to an object like the one below and omit
+`scenario` and partition overrides. Replace the sample node with the
+original terminal outcome's key.
+
+```json
+{
+  "version":1,"kind":"register",
+  "protocol":{
+    "indicator":"stock","population":"pilot",
+    "nodes":["0123456789abcdef0123456789abcdef"],
+    "objective":"min","threshold":2,"horizon_ms":86400000,"grace_ms":3600000,
+    "design":"randomized","cost_weight":0,
+    "assumptions":["random_assignment","no_interference","consistency","positive_support"],
+    "method":"paired_policy","method_version":"1"
+  }
+}
+```
+
+Registration optionally accepts a sibling `study` with `entity`, `run` and
+`graph`. Gateway pins the exact signed investigation receipt. Only leaf
+studies are eligible. Release requires live entity, field, dependency and
+receipt checks. A digest supplied by the caller is rejected.
+
+For each next request, set `inputs` to one `kind: "replay"` record with
+the parent `run_id` and `data_digest`. Retain `version: 1` on each command.
+
+| Kind | Additional fields | Result |
+|---|---|---|
+| `approve` | `candidate`, `reason` | Attested feasible choice |
+| `execute` | `receipt`, `fraction` | Attested implementation and start time |
+| `observe` | `rows` or `key` and `sha256` | Cumulative learning or the one independent forward evaluation |
+| `freeze` | None | Fixed revision, new time boundary and empty evaluation cohort |
+
+The raw object contains a JSON array, up to 32 KiB. Gateway resolves it
+under the admitted subject, checks the digest and retains the object
+revision as a dependency. Only observations and their digest enter the
+report. Limits are 32 events, 128 distinct units per branch, 64 rows per
+batch and 32 estimable node-context cells. Reserve space for the holdout
+and stay within the existing 128 KiB signed event and dependency limits.
+No historical event is modified. Input revocation also applies to dashboards
+and subsequent signed projections.
+
+Trusted models may expose `decision_methods() -> tuple[DecisionMethod, ...]`
+using the [Amarth port](../amarth/src/amarth/decision_contract.py).
+Name and version select a unique installed implementation. Its contract
+declares capabilities, requirements, assumptions, evaluation, learning
+and revision methods. The worker checks that the contract remains unchanged.
+A method receives the protocol, reference and approved forecasts, executed
+share, designated cohort and optional frozen revision. It cannot replace
+the original search or return another proposal during validation.
+The built-in method accepts binary assignments and scalar outcomes.
+A deployment is responsible for validating the science of extensions.
+Plugins may read authorized analytical projections without installing
+scientific code or obtaining operational authority.
+
 ## Verification and cost
 
 Run the following targets on BuildBuddy with the repository's CI credentials.
