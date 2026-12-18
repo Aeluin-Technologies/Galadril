@@ -979,6 +979,8 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
     node = "1".repeat(32);
   let uploaded: Record<string, unknown> | undefined;
   const stages: string[] = [];
+  const events: Record<string, unknown>[] = [];
+  const ids = ["c", "9", "8", "7"].map((digit) => digit.repeat(64));
   let staged: Record<string, unknown> | undefined;
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
@@ -1023,6 +1025,7 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
         name: staged?.decision ? "decision.txt" : "scenario-report.txt",
       });
       uploaded = staged;
+      if (uploaded?.decision) events.push(uploaded);
       return reply("completeUpload", "tenant/raw/default/scenario-report.txt");
     }
     if (!query.includes("partitionReports")) return route.fallback();
@@ -1112,22 +1115,26 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
         generation: revision,
         request_id: uploaded?.request_id,
         run_id: uploaded?.decision
-          ? "9".repeat(64)
+          ? ids[events.length]
           : uploaded
             ? "c".repeat(64)
             : run,
         ...(uploaded?.decision
           ? {
-              observed_ms: 1,
-              parent_run: "c".repeat(64),
+              observed_ms: events.length,
+              parent_run: ids[events.length - 1],
               decision: {
                 version: 1,
                 proof,
                 origin: "c".repeat(64),
-                phase: "registered",
-                sequence: 1,
+                phase: ["registered", "approved", "executed"][
+                  events.length - 1
+                ],
+                sequence: events.length,
                 samples: [],
-                protocol: record(uploaded.decision).protocol,
+                protocol: record(events[0]?.decision).protocol,
+                approved: events[1]?.decision,
+                execution: events[2]?.decision,
                 forecasts: [
                   {
                     node,
@@ -1139,17 +1146,15 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
                     origin: "validation",
                   },
                 ],
-                history: [
-                  {
-                    kind: "register",
-                    run: "c".repeat(64),
-                    request_id: uploaded.request_id,
-                    at_ms: 1,
-                    count: 0,
-                    source: "control",
-                    digest: "5".repeat(64),
-                  },
-                ],
+                history: events.map((e, i) => ({
+                  kind: record(e.decision).kind,
+                  run: ids[i],
+                  request_id: e.request_id,
+                  at_ms: i + 1,
+                  count: 0,
+                  source: "control",
+                  digest: "5".repeat(64),
+                })),
               },
             }
           : {}),
@@ -1437,6 +1442,69 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
     },
   });
   await expect(submit).toHaveCount(0);
+  const openEntry = async () => {
+    await decisions.locator("[data-decision-entry] > summary").click();
+    await entry.getByLabel("Decision filename").fill("decision.txt");
+    await expect(register).toBeDisabled();
+  };
+  await openEntry();
+  await entry
+    .getByRole("combobox", { name: "Record externally approved alternative" })
+    .click();
+  await page.getByRole("option", { name: /^c0/ }).click();
+  await entry.getByLabel("Reason for selection").fill("Pilot");
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "approved");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "approve",
+    candidate: "c0",
+    reason: "Pilot",
+  });
+  await openEntry();
+  const fraction = entry.getByLabel("Executed fraction");
+  await fraction.fill("1.2");
+  await entry.getByLabel("External execution reference").fill("pilot_receipt");
+  await expect(register).toBeDisabled();
+  await fraction.fill("1");
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "executed");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "execute",
+    fraction: 1,
+    receipt: "pilot_receipt",
+  });
+  await openEntry();
+  await entry.getByLabel("Pseudonymous unit ID").fill("u_1");
+  await entry.getByLabel("Pre-intervention context").fill("morning");
+  await entry.getByLabel("Observed value").fill("3.4");
+  const time = entry.getByLabel("Observation time");
+  await time.fill("1970-01-01T00:00:00.003Z");
+  await expect(register).toBeDisabled();
+  await time.fill("1970-01-01T00:00:00.004Z");
+  await expect(register).toBeEnabled();
+  const source = entry.getByRole("combobox", { name: "Source", exact: true });
+  await source.click();
+  await page.getByRole("option", { name: "Observation batch (JSON)" }).click();
+  const batch = entry.getByLabel("Observation batch (JSON)");
+  const row = {
+    node,
+    unit: "u_2",
+    context: "night",
+    value: null,
+    at_ms: 4,
+    arm: "chosen",
+    propensity: 0.5,
+  };
+  await batch.fill(JSON.stringify([row, row]));
+  await expect(register).toBeDisabled();
+  await batch.fill(JSON.stringify([row]));
+  await expect(register).toBeEnabled();
+  await source.click();
+  await page.getByRole("option", { name: "Authorized raw file" }).click();
+  await entry.getByLabel("Raw object key").fill("observations");
+  await expect(register).toBeDisabled();
+  await entry.getByLabel("SHA-256 of original bytes").fill("e".repeat(64));
+  await expect(register).toBeEnabled();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("pengolo-access-invalidated")),
   );
