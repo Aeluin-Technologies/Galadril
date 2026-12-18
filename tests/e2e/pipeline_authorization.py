@@ -105,6 +105,7 @@ _MUTATION_FIELDS = frozenset(
         "bindGolOntology",
         "publishPipeline",
         "requestStagingUpload",
+        "stageScenarioReplay",
         "updateConversation",
         "updateMessage",
         "updatePipeline",
@@ -754,6 +755,42 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
         """,
     )
     require_staging_denial(refused.status_code, refused.content)
+
+    # A well-formed pinned replay must still require live ingest permission.
+    control = {
+        "galadril_partition": {
+            "pipeline": PIPELINE_ID,
+            "revision": "a" * 64,
+            "step": "infer",
+            "request_id": "4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+            "inputs": [
+                {"kind": "replay", "run_id": "b" * 64, "data_digest": "c" * 64}
+            ],
+            "scenario": {
+                "variants": [
+                    {
+                        "name": "alternative",
+                        "changes": [{"variable": "x", "value": 2}],
+                    }
+                ]
+            },
+        }
+    }
+    replay = await gateway.request(
+        scenario.outsider_token,
+        """
+        mutation StageReplay($control: String!) {
+          stageScenarioReplay(groupId: "default", control: $control)
+        }
+        """,
+        {"control": json.dumps(control)},
+    )
+    assert replay.status_code == 200
+    _require_graphql_error(
+        replay.content,
+        path=("stageScenarioReplay",),
+        message="Authorization denied",
+    )
 
 
 async def exercise_extension_ui_activation(
