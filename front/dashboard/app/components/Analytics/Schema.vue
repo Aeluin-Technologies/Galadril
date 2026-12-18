@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Definition, Measure, Relation } from "~/utils/analytics/index";
-import { simulationProjection } from "~/utils/analytics/definition";
+import { evidenceRole } from "~/utils/analytics/definition";
 import { identifier } from "~/utils/boards/authoring";
 const draft = defineModel<Definition>({ required: true });
 const { t } = useI18n();
@@ -28,9 +28,10 @@ const roles: NonNullable<Measure["role"]>[] = [
   "discovery",
   "causal",
   "simulated",
+  "evaluated",
 ];
-const simulated = (id: string) =>
-  simulationProjection(
+const requiredRole = (id: string) =>
+  evidenceRole(
     draft.value.sources.find((source) => source.id === id)?.input.fields ?? [],
   );
 const cards: Relation["cardinality"][] = [
@@ -54,8 +55,10 @@ const assign = (item: Measure, id: string | undefined) => {
   if (field) {
     item.field = field.id;
     item.source = field.source;
-    if (simulated(field.source)) item.role = "simulated";
-    else if (item.role === "simulated") delete item.role;
+    const role = requiredRole(field.source);
+    if (role) item.role = role;
+    else if (item.role === "simulated" || item.role === "evaluated")
+      delete item.role;
     delete item.unit;
   }
 };
@@ -113,18 +116,18 @@ const changeLevels = (item: Measure, keys: string[] | undefined) => {
         v-model="item.role"
         :options="
           roles
-            .filter((role) => (role === 'simulated') === simulated(item.source))
+            .filter((role) =>
+              requiredRole(item.source)
+                ? role === requiredRole(item.source)
+                : role !== 'simulated' && role !== 'evaluated',
+            )
             .map((value) => ({
               value,
               label: t('analytics.visual.' + value),
             }))
         "
         :placeholder="
-          t(
-            simulated(item.source)
-              ? 'analytics.visual.simulated'
-              : 'analytics.visual.observed',
-          )
+          t('analytics.visual.' + (requiredRole(item.source) ?? 'observed'))
         "
         :label="t('analytics.role')"
       />
