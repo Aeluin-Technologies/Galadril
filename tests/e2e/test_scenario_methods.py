@@ -7,7 +7,15 @@ from assertions import require_mapping, require_sequence
 from clients import ONTOLOGY_ID
 from gateway_scenario import gateway_scenario
 from gol_authoring import gol_access
-from scenario_engine import deploy, optimization, scalar, table
+from scenario_engine import (
+    advance,
+    decision,
+    deploy,
+    optimization,
+    rollout,
+    scalar,
+    table,
+)
 
 
 @pytest.fixture
@@ -235,6 +243,52 @@ async def test_joint_do_and_two_station_line() -> None:
                 assert scalar(row, "delta") == pytest.approx(
                     value - baseline[metric]
                 )
+
+        # A partial pilot of a cheaper Pareto alternative cannot certify an effect.
+        (other,) = (
+            row for row in table(report, "solutions") if row["cost"] == 2
+        )
+        assert other["frontier"] == 1 and other["selected"] == 0
+        node = str(outcomes[0]["node"])
+        executed = await rollout(
+            host,
+            report,
+            1,
+            "makespan",
+            43,
+            [node],
+            fraction=0.5,
+            alternative=str(other["scenario"]),
+        )
+        recorded = await advance(
+            host,
+            executed,
+            5,
+            "learning",
+            "observe",
+            rows=[
+                {
+                    "unit": f"line{i}",
+                    "node": node,
+                    "at_ms": int(scalar(executed, "observed_ms")) + 1,
+                    "context": "day",
+                    "arm": "chosen" if i % 2 else "reference",
+                    "value": value,
+                    "propensity": 0.5,
+                }
+                for i, value in enumerate((82, 43, 82, None))
+            ],
+        )
+        evaluation = require_mapping(
+            decision(recorded)["evaluation"], "evaluation"
+        )
+        assert (
+            evaluation["status"] == "abstained" and evaluation["missing"] == 1
+        )
+        reasons = require_sequence(evaluation["reasons"], "abstention reasons")
+        assert "partial_execution" in reasons and "missing_outcome" in reasons
+        assert evaluation["effect"] is None and not evaluation["policies"]
+        assert evaluation["proposal"] is None
 
 
 if __name__ == "__main__":
