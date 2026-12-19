@@ -142,6 +142,7 @@ impl Identity {
     /// # Errors
     /// Rejects invalid encodings.
     pub fn report(&self, record: &Record) -> Result<Vec<u8>, Error> {
+        record.validate()?;
         self.sign(REPORT, record)
     }
 
@@ -161,7 +162,7 @@ impl Identity {
         commit: impl FnOnce(Target, &Record) -> Result<(), Error>,
     ) -> Result<Vec<u8>, Error> {
         let grant = self.public().assignment(assignment)?;
-        let record: Record = enrolled.key.verify(REPORT, signed)?;
+        let record = enrolled.key.observation(signed)?;
         if &grant.device != enrolled ||
             record.assignment != Target::new(assignment)? ||
             !(grant.valid_from..grant.execute_until)
@@ -202,6 +203,16 @@ impl PublicKey {
     /// Rejects malformed or unauthenticated assignments.
     pub fn assignment(&self, signed: &[u8]) -> Result<Grant, Error> {
         self.verify(ASSIGN, signed)
+    }
+
+    /// Verifies the original capture bytes before retransmission or intake.
+    ///
+    /// # Errors
+    /// Rejects corrupt reports and unset trace or span identifiers.
+    pub fn observation(&self, signed: &[u8]) -> Result<Record, Error> {
+        let record: Record = self.verify(REPORT, signed)?;
+        record.validate()?;
+        Ok(record)
     }
 
     /// Verifies the exact report before allowing outbox removal.

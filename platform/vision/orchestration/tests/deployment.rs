@@ -148,8 +148,17 @@ fn export_requires_a_bound_report_and_durable_acceptance() -> TestResult {
         score: 2,
         event: true,
         trace_id: [1; 16],
+        span_id: [9; 8],
+        duration_ns: 1500,
     };
     let signed = key.report(&record)?;
+    assert_eq!(key.public().observation(&signed)?, record);
+    let mut invalid = record.clone();
+    invalid.trace_id = [0; 16];
+    assert!(key.report(&invalid).is_err());
+    invalid.trace_id = [1; 16];
+    invalid.span_id = [0; 8];
+    assert!(key.report(&invalid).is_err());
     let receipt = director.receive(
         &grant.device,
         &assignment,

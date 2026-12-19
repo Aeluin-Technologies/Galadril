@@ -168,4 +168,17 @@ pub struct Record {
     pub event: bool,
     /// OpenTelemetry trace identifier.
     pub trace_id: [u8; 16],
+    /// Local evaluation span, without baggage or arbitrary attributes.
+    pub span_id: [u8; 8],
+    /// Measured evaluation duration, excluding persistence.
+    pub duration_ns: u64,
+}
+
+impl Record {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.trace_id == [0; 16] || self.span_id == [0; 8] {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
 }
