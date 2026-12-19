@@ -3,6 +3,7 @@
 mod analytics;
 mod business_context;
 mod descriptor;
+mod process;
 mod vocabulary;
 
 pub use business_context::{

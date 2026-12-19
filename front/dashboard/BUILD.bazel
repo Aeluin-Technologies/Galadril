@@ -58,6 +58,7 @@ js_test(
             "app/utils/analytics/**/*.ts",
             "app/utils/boards/**/*.ts",
             "app/utils/analyticsVisual.ts",
+            "app/utils/result-tables.ts",
         ]) + ["tests/support.ts", "shared/records.ts", "package.json"],
         entry_point = "tests/" + entry + ".test.ts",
     )
@@ -76,6 +77,7 @@ js_test(
         "tests/support.ts",
         "app/utils/partition.ts",
         "app/utils/partition-estimates.ts",
+        "app/utils/result-tables.ts",
         "app/utils/discovery.ts",
         "shared/records.ts",
         "app/utils/pipeline.ts",

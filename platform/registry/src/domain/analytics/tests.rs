@@ -173,3 +173,45 @@ fn live_selectors_require_all_coordinates_and_safe_integer_times() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn report_tables_bind_one_declared_grain() -> Result<()> {
+    for (kind, column, valid) in [
+        ("pipeline", "@table.steps.events", true),
+        ("pipeline", "@observed_ms", true),
+        ("events", "@table.steps.events", false),
+        ("pipeline", "@table.other.events", false),
+        ("pipeline", "@finding.value", false),
+        ("pipeline", "@table.steps.x.y", false),
+        ("pipeline", "@table.steps.3", false),
+        ("pipeline", "@table.steps", false),
+    ] {
+        let mut candidate = example();
+        *candidate
+            .pointer_mut("/sources/0/input")
+            .ok_or_else(|| anyhow::anyhow!("source"))? = json!({
+            "kind":kind,"fields":["region=@table.steps.activity",format!("reading={column}")]
+        });
+        assert_eq!(validate_template(&candidate).is_ok(), valid, "{column}");
+    }
+    Ok(())
+}
+
+#[test]
+fn one_selected_node_per_source() -> Result<()> {
+    let a = "a".repeat(32);
+    for (b, valid) in [
+        (a.clone(), true),
+        ("b".repeat(32), false),
+        ("x".repeat(32), false),
+    ] {
+        let mut candidate = example();
+        *candidate
+            .pointer_mut("/sources/0/input")
+            .ok_or_else(|| anyhow::anyhow!("source"))? = json!({
+           "kind":"pipeline","fields":[format!("region=@table.{a}.steps.activity"),format!("reading=@table.{b}.steps.events")]
+        });
+        assert_eq!(validate_template(&candidate).is_ok(), valid);
+    }
+    Ok(())
+}

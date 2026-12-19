@@ -1336,7 +1336,18 @@ sys.stdout.buffer.write(response.read(100_000))
         studio = await self.identity_request(
             "https://127.0.0.1:8080/healthz", None, "GET"
         )
-        return True if studio.get("status") == "ok" else None
+        if studio.get("status") != "ok":
+            return None
+
+        # Hydra's admin health bypasses the public proxy and signing key store.
+        jwks = await self.identity_request(
+            "https://127.0.0.1:8080/.well-known/jwks.json", None, "GET"
+        )
+        for key in iter_json_objects(jwks.get("keys")):
+            kid = key.get("kid")
+            if isinstance(kid, str) and kid:
+                return True
+        return None
 
     async def prepare_vision_database(self) -> None:
         """Apply the same technical PostgreSQL initialization used by Rust roles."""

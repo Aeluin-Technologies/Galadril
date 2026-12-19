@@ -7,7 +7,9 @@ from statistics import fmean
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     FiniteFloat,
@@ -58,6 +60,52 @@ class Contract(BaseModel):
 
 
 type Tick = Annotated[StrictInt, Field(ge=-(2**53 - 1), le=2**53 - 1)]
+
+
+def _safe_result_scalar(value: object) -> object:
+    """Reject integer precision loss before a union branch can convert to float."""
+    if isinstance(value, (int, float)) and abs(value) > 2**53 - 1:
+        raise ValueError("Result value exceeds the interoperable numeric range")
+    return value
+
+
+def _safe_result_name(value: object) -> object:
+    """Keep table identifiers safe in dictionary and browser projections."""
+    if value in ("__proto__", "prototype", "constructor"):
+        raise ValueError("Reserved result identifier")
+    return value
+
+
+type ResultName = Annotated[Name, BeforeValidator(_safe_result_name)]
+type ResultCell = Annotated[
+    Tick | Number | StrictBool | Label, BeforeValidator(_safe_result_scalar)
+]
+type ResultRow = Annotated[
+    dict[ResultName, ResultCell], Field(min_length=1, max_length=32)
+]
+
+
+def _consistent_rows(rows: tuple[ResultRow, ...]) -> tuple[ResultRow, ...]:
+    """A table has one stable column schema within its own observation grain."""
+    schema = {k: type(v) for k, v in rows[0].items()}
+    if any({k: type(v) for k, v in row.items()} != schema for row in rows):
+        raise ValueError("Inconsistent result columns")
+    return rows
+
+
+type Tables = Annotated[
+    dict[
+        ResultName,
+        Annotated[
+            tuple[ResultRow, ...],
+            Field(min_length=1, max_length=512),
+            AfterValidator(_consistent_rows),
+        ],
+    ],
+    Field(min_length=1, max_length=16),
+]
+
+
 type Step = Annotated[StrictInt, Field(gt=0, le=2**53)]
 type Probability = Annotated[Number, Field(gt=0, lt=1)]
 type Curve = Annotated[tuple[Number, ...], Field(min_length=1, max_length=512)]
@@ -529,6 +577,7 @@ class Node(Contract):
     axis_index: Annotated[StrictInt, Field(ge=0, le=11)] | None = None
     size: int
     estimate: Estimate
+    tables: Tables | None = Field(default=None, exclude_if=_absent)
     decision: Literal["split", "keep", "merge", "budget", "leaf"] = "leaf"
 
 
@@ -556,6 +605,7 @@ class Report(Contract):
     model: str
     version: str
     methods: Methods | None = None
+    tables: Tables | None = Field(default=None, exclude_if=_absent)
     discovery: DiscoveryReport | None = Field(default=None, exclude_if=_absent)
     replay_digest: Annotated[str, Field(pattern="^[a-f0-9]{64}$")] | None = None
     plan_digest: str
@@ -568,6 +618,16 @@ class Report(Contract):
     def bind_findings(self) -> Self:
         """Require one parent-first tree with metrics matching its discovery evidence."""
         discovery = self.discovery
+        if self.tables is not None:
+            if (
+                not discovery
+                or not discovery.findings
+                or not self.nodes
+                or discovery.findings[0].node != self.nodes[0].key
+            ):
+                raise ValueError("Tables require an evaluated discovery root")
+        elif any(node.tables is not None for node in self.nodes):
+            raise ValueError("Local tables require a root result")
         if discovery is None:
             return self
         totals = discovery.totals()
@@ -604,6 +664,8 @@ class Report(Contract):
                     raise ValueError("Invalid comparison parent")
             seen[node.key] = node
             finding = findings.pop(node.key, None)
+            if node.tables is not None and (not node.parent or finding is None):
+                raise ValueError("Local tables require an evaluated child")
             _bind_metrics(node, finding)
         if findings:
             raise ValueError("Unbound discovery finding")

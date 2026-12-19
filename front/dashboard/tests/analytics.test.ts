@@ -1,3 +1,8 @@
+import {
+  processDashboard,
+  compareRows,
+  flowGraph,
+} from "../app/utils/boards/process.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -830,4 +835,85 @@ test("dynamic comparisons retain the live predicate through an empty result with
       true,
     ),
   );
+});
+
+test("process diagrams preserve loops, direction and unmatched baselines", () => {
+  const edge = {
+    source: "A",
+    target: "B",
+    count: 2,
+    example: "id",
+    successor: "id2",
+  };
+  const reverse = { ...edge, source: "B", target: "A" };
+  const self = { ...edge, target: "A" };
+  const graph = flowGraph([edge, self, reverse]);
+  assert.deepEqual(
+    graph.nodes.map((n) => n.name),
+    ["A", "B"],
+  );
+  assert.equal(new Set(graph.edges.map((e) => e.path)).size, 3);
+  assert.throws(() => flowGraph([{ ...edge, count: 0 }]));
+  const paired = compareRows(
+    "edges",
+    [edge, self],
+    [reverse, { ...edge, count: 1 }],
+  );
+  assert.equal(paired[0]?.reference?.count, 1);
+  assert.equal(paired[1]?.reference, undefined);
+  assert.equal(paired[2]?.current, undefined);
+  const plan = processDashboard(
+    { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
+    "edges",
+    [edge, self],
+    "Transitions",
+    (v) => v,
+  );
+  assert.equal(plan.widgets[0]?.kind, "graph");
+  assert.ok(
+    plan.sources[0]?.input.fields.includes("source=@table.edges.source"),
+  );
+  assert.equal(plan.measures[0]?.op, "sum");
+  const scoped = processDashboard(
+    { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
+    "edges",
+    [edge],
+    "Transitions",
+    (v) => v,
+    "d".repeat(32),
+  );
+  assert.ok(
+    scoped.sources[0]?.input.fields.includes(
+      "source=@table." + "d".repeat(32) + ".edges.source",
+    ),
+  );
+  const metrics = processDashboard(
+    { pipeline: "p", step: "s", run: "c".repeat(64), revision: "d".repeat(64) },
+    "resources",
+    [{ resource: "R", utilization: 0.3 }],
+    "Utilization",
+    (v) => v,
+  );
+  assert.deepEqual(metrics.measures[0]?.nonAdditive, ["resource"]);
+});
+
+test("matching object roles preserve each participating type and qualifier", () => {
+  const a = {
+    activity: "Handoff",
+    object_type: "Batch",
+    qualifier: "sender",
+    count: 2,
+  };
+  const b = { ...a, qualifier: "receiver" };
+  const rows = compareRows("bindings", [a, b], [b, a]);
+  assert.equal(rows[0]?.reference?.qualifier, "sender");
+  assert.equal(rows[1]?.reference?.qualifier, "receiver");
+  const plan = processDashboard(
+    { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
+    "bindings",
+    [{ activity: "Handoff", object_type: "Batch", count: 2 }],
+    "Bindings",
+    (v) => v,
+  );
+  assert.deepEqual(plan.widgets[0]?.rows, ["activity", "object_type"]);
 });

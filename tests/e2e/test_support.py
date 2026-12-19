@@ -530,10 +530,13 @@ def test_authentication_budget_rejects_an_unbounded_server_reset_deadline() -> (
     assert budget.remaining_requests == 0
 
 
-@pytest.mark.parametrize("throttled", (False, True))
+@pytest.mark.parametrize(
+    "throttled,expired", [(False, False), (True, False), (False, True)]
+)
 def test_authentication_login_observes_every_auth_response_and_never_retries_429(
     monkeypatch: pytest.MonkeyPatch,
     throttled: bool,
+    expired: bool,
 ) -> None:
     """The transport hook accounts for the final session check as well as redirects."""
     requests: list[str] = []
@@ -564,6 +567,19 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
         if throttled:
             return httpx.Response(429, headers=headers)
         if request.url.path == "/auth/start":
+            assert (
+                request.extensions.get("timeout") == httpx.Timeout(10).as_dict()
+            )
+            return httpx.Response(
+                303, headers={**headers, "Location": "/auth/callback?code=once"}
+            )
+        if request.url.path == "/auth/callback":
+            assert (
+                request.extensions.get("timeout")
+                == httpx.Timeout(10, read=15).as_dict()
+            )
+            if expired:
+                raise httpx.ReadTimeout("upstream stalled", request=request)
             headers.update(
                 {
                     "Location": "/",
@@ -618,15 +634,26 @@ def test_authentication_login_observes_every_auth_response_and_never_retries_429
         if throttled:
             with pytest.raises(AssertionError, match="HTTP 429"):
                 await session.login("actor", "tenant")
+        elif expired:
+            with pytest.raises(httpx.ReadTimeout) as timeout:
+                await session.login("actor", "tenant")
+            assert timeout.value.__notes__ == [
+                "Authentication redirect timed out at /auth/callback"
+            ]
         else:
             login = await session.login("actor", "tenant")
             assert login.token == token
 
     asyncio.run(exercise())
-    assert requests == (
-        ["/auth/start"] if throttled else ["/auth/start", "/auth/session"]
+    expected = ["/auth/start"]
+    if not throttled:
+        expected.append("/auth/callback")
+        if not expired:
+            expected.append("/auth/session")
+    assert requests == expected
+    assert session.rate_budget.remaining_requests == 50 - (
+        len(requests) - int(expired)
     )
-    assert session.rate_budget.remaining_requests == 50 - len(requests)
 
 
 def test_pipeline_fixture_retains_the_production_hydra_contract() -> None:
@@ -3476,8 +3503,14 @@ def test_authentication_readiness_rejects_an_unexpected_public_health_response(
     assert asyncio.run(ComposeEnvironment().authentication_ready()) is None
 
 
+@pytest.mark.parametrize(
+    ("public_keys", "expected"),
+    [({}, None), ({"keys": []}, None), ({"keys": [{"kid": "visible"}]}, True)],
+)
 def test_authentication_readiness_accepts_the_complete_route(
     monkeypatch: pytest.MonkeyPatch,
+    public_keys: Mapping[str, object],
+    expected: bool | None,
 ) -> None:
     calls: list[str] = []
 
@@ -3489,17 +3522,20 @@ def test_authentication_readiness_accepts_the_complete_route(
     ) -> Mapping[str, object]:
         assert method == "GET" and _body is None
         calls.append(url)
+        if url.endswith("/.well-known/jwks.json"):
+            return public_keys
         return {"status": "ok"}
 
     monkeypatch.setattr(
         ComposeEnvironment, "identity_request", identity_request
     )
-    assert asyncio.run(ComposeEnvironment().authentication_ready()) is True
+    assert asyncio.run(ComposeEnvironment().authentication_ready()) is expected
     assert calls == [
         "http://127.0.0.1:8081/healthz",
         "http://127.0.0.1:4434/health/ready",
         "http://127.0.0.1:4445/health/ready",
         "https://127.0.0.1:8080/healthz",
+        "https://127.0.0.1:8080/.well-known/jwks.json",
     ]
 
 
