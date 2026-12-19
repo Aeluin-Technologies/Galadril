@@ -194,13 +194,16 @@ async def _exercise(root: Path, plans: list[ModelPlan]) -> None:
                     headers=authorized,
                 )
                 assert not crossed.is_success and not crossed.content
-                key.write_bytes(bytes.fromhex("a" * 64))
-                revoked = await client.post(
-                    url, json=operation, headers=authorized
-                )
-                assert revoked.status_code == 403
-                key.write_bytes(bytes.fromhex("b" * 64))
-                for _ in range(2):
+                initial_starts = pool.actor_starts
+                for attempt in range(2):
+                    if attempt:
+                        assert pool.resident_count > 0
+                        key.write_bytes(bytes.fromhex("a" * 64))
+                        revoked = await client.post(
+                            url, json=operation, headers=authorized
+                        )
+                        assert revoked.status_code == 403
+                        authorized["Authorization"] = "Bearer " + "a" * 64
                     authorized["x-galadril-model-deadline"] = str(
                         time_ns() // 1_000_000 + 120_000
                     )
@@ -210,6 +213,7 @@ async def _exercise(root: Path, plans: list[ModelPlan]) -> None:
                         headers=authorized,
                     )
                     response.raise_for_status()
+                    assert pool.actor_starts == initial_starts + 1
                     payload = _JSON.validate_json(response.content)
                     output = json.dumps(payload["output"])
                     if embedding:
@@ -244,6 +248,7 @@ async def _exercise(root: Path, plans: list[ModelPlan]) -> None:
                         assert len(ranking.scores) == 2
                         assert ranking.scores[0] > ranking.scores[1]
                         rankers.add(ranking.profile_id)
+                key.write_bytes(bytes.fromhex("b" * 64))
             assert len(rankers) == 2
             assert pool.resident_count == 2
     finally:

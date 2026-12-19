@@ -60,9 +60,15 @@ class ActorPool:
         self._root = root
         self._limit = limit
         self._timeout = timeout
+        self._actor_starts = 0
         self._residents: dict[ResidentIdentity, _Resident] = {}
         self._admission = asyncio.Lock()
         self._actor_class = ray.remote(ModelActor)
+
+    @property
+    def actor_starts(self) -> int:
+        """Count actor submissions, including replacements after eviction or failure."""
+        return self._actor_starts
 
     @property
     def resident_count(self) -> int:
@@ -136,6 +142,7 @@ class ActorPool:
             max_pending_calls=1,
         ).remote(str(scope))
         item = _Resident(handle, True, monotonic(), target.cpus, target.gpus)
+        self._actor_starts += 1
         self._residents[identity] = item
         return item
 
