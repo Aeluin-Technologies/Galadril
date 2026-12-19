@@ -37,3 +37,9 @@ filegroup(
     srcs = glob(["src/application/**/*.rs", "src/domain/**/*.rs"]),
     visibility = ["//platform/vision/rust:__pkg__"],
 )
+
+rust_test(
+    name = "deployment_test",
+    srcs = ["tests/deployment.rs"],
+    deps = [":orchestration"],
+)
