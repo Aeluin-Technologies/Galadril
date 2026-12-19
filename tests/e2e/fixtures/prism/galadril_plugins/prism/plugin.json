@@ -79,6 +79,47 @@
       "entries": [
         {"id": "prism-samples", "kind": "page", "title": "Samples", "route": "/extensions/prism"}
       ],
+      "analytics": {
+        "visualizations": ["pivot"],
+        "dashboards": [
+          {
+            "id": "sample-pairs",
+            "definition": {
+              "version": 1,
+              "title": "Sample pairs",
+              "sources": [
+                {
+                  "id": "pairs",
+                  "label": "Pairs",
+                  "grain": "pair",
+                  "input": {
+                    "kind": "instances",
+                    "fields": ["pair_id=@id", "left=@role.first", "right=@role.second"]
+                  }
+                }
+              ],
+              "fields": [
+                {"id": "pair_id", "label": "Pair", "source": "pairs", "kind": "text"},
+                {"id": "left", "label": "left", "source": "pairs", "kind": "relation", "many": true},
+                {"id": "right", "label": "right", "source": "pairs", "kind": "relation", "many": true}
+              ],
+              "measures": [
+                {"id": "observations", "label": "Pairs", "source": "pairs", "field": "pair_id", "op": "count"}
+              ],
+              "widgets": [
+                {
+                  "id": "pivot",
+                  "title": "Pairs by first sample",
+                  "kind": "pivot",
+                  "rows": ["left"],
+                  "columns": [],
+                  "measures": ["observations"]
+                }
+              ]
+            }
+          }
+        ]
+      },
       "business_context": {
         "version": 1,
         "ontology_id": "prism.samples",

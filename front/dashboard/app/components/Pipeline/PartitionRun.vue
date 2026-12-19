@@ -14,6 +14,7 @@ const props = defineProps<{
   group?: string;
   pattern?: string;
   report?: PartitionReport;
+  replayOnly?: boolean;
 }>();
 const emit = defineEmits<{ received: [result: PartitionReport] }>();
 const { t } = useI18n();
@@ -21,7 +22,7 @@ const catalog = usePipelineCatalog();
 const details = useTemplateRef<HTMLDetailsElement>("details");
 const groupId = ref(props.group || "default");
 const filename = ref("partition.txt");
-const kind = ref("raw");
+const kind = ref(props.replayOnly ? "replay" : "raw");
 const inputs = ref<Record<string, Json>[]>([]);
 const fields = ref<Record<string, string>>({});
 const key = ref("");
@@ -46,7 +47,8 @@ watch(
   () => {
     key.value = targets.value[0]?.value ?? "";
     action.value = targets.value.length ? "split" : "repeat";
-    if (kind.value === "replay" && !canReplay.value) kind.value = "raw";
+    if (!props.replayOnly && kind.value === "replay" && !canReplay.value)
+      kind.value = "raw";
   },
   { immediate: true },
 );
@@ -156,7 +158,6 @@ const submit = async () => {
   try {
     let overrides: Record<string, Json> = {};
     let sources = inputs.value;
-    action.value = targets.value.length ? "split" : "repeat";
     if (kind.value === "replay") {
       const report = props.report;
       const decision = action.value;
@@ -216,6 +217,7 @@ const submit = async () => {
         :help="t('pipeline.partition.match', { pattern: pattern || '—' })"
       />
       <UiSelect
+        v-if="!replayOnly"
         v-model="kind"
         :label="t('pipeline.partition.inputs')"
         :options="options"

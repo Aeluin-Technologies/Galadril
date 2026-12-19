@@ -1,7 +1,9 @@
 //! Re-admit stored values into an active calculation with revocable lineage.
 
+mod analytics;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) use analytics::ModelInput;
 use anyhow::{Context, Result, ensure};
 use galadril_ontology::Reference;
 use galadril_ontology::authorization::Operation;

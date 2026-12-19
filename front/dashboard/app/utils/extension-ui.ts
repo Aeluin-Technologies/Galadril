@@ -1,3 +1,6 @@
+import type { DashboardTemplate, Widget } from "./analytics/contract.ts";
+import { parseDashboardTemplate } from "./analytics/definition.ts";
+
 type EntryKind =
   | "page"
   | "settings"
@@ -126,6 +129,12 @@ export interface VaultSlot {
   retentionDays: number;
 }
 
+/** Host-rendered blueprints with no storage coordinates or saved state. */
+export interface ExtensionAnalytics {
+  visualizations: Widget["kind"][];
+  dashboards: { id: string; definition: DashboardTemplate }[];
+}
+
 export interface ExtensionRelease {
   capabilityId: string;
   version: string;
@@ -138,6 +147,7 @@ export interface ExtensionRelease {
     actions: string[];
     permission: ExtensionPermission;
     businessContext?: BusinessContext;
+    analytics?: ExtensionAnalytics;
   };
 }
 
@@ -852,6 +862,64 @@ const parseBusinessContext = (raw: unknown): BusinessContext | undefined => {
   };
 };
 
+const visualizationKinds: readonly Widget["kind"][] = [
+  "pivot",
+  "chart",
+  "map",
+  "graph",
+  "table",
+  "slicer",
+  "metric",
+];
+
+const inertLabels = (definition: DashboardTemplate) =>
+  [
+    definition.title,
+    ...definition.widgets.map(({ title }) => title),
+    ...definition.sources.map(({ label }) => label),
+    ...definition.fields.flatMap(({ label, unit }) => [label, unit]),
+    ...definition.measures.flatMap(({ label, unit }) => [label, unit]),
+    ...(definition.hierarchies ?? []).map(({ label }) => label),
+  ].every(
+    (text) =>
+      !text || !/[<>\p{Bidi_Control}]|:\/\/|javascript:|data:/iu.test(text),
+  );
+
+/** Decode the inert subset of approved Studio capabilities. */
+export const parseExtensionAnalytics = (
+  raw: unknown,
+): ExtensionAnalytics | undefined => {
+  const contract = closed(raw, ["visualizations", "dashboards"]);
+  if (!contract) return;
+  const visualizations = mapList(
+    contract.visualizations,
+    visualizationKinds.length,
+    (item) => member(visualizationKinds, item),
+    (kind) => kind,
+  );
+  if (!visualizations?.length) return;
+  const dashboards = mapList(
+    contract.dashboards,
+    8,
+    (item) => {
+      const template = closed(item, ["id", "definition"]);
+      if (!template || !validateId(template.id)) return;
+      const definition = parseDashboardTemplate(template.definition);
+      if (
+        !definition ||
+        !inertLabels(definition) ||
+        !definition.widgets.every((widget) =>
+          visualizations.includes(widget.kind),
+        )
+      )
+        return;
+      return { id: template.id, definition };
+    },
+    (item) => item.id,
+  );
+  if (dashboards?.length) return { visualizations, dashboards };
+};
+
 const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
   const release = closed(raw, [
     "capabilityId",
@@ -876,6 +944,7 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     "actions",
     "entries",
     "business_context",
+    "analytics",
   ]);
   if (!contract) return undefined;
   const permission = member(permissions, contract.permission);
@@ -903,7 +972,14 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
     (item) => parseEntry(item, actions),
     (entry) => entry.id,
   );
-  if (!entries?.length || !validateEntries(entries)) return undefined;
+  const analytics = parseExtensionAnalytics(contract.analytics);
+  if (contract.analytics !== undefined && !analytics) return;
+  if (
+    !entries ||
+    (!entries.length && (!analytics || actions.length)) ||
+    !validateEntries(entries)
+  )
+    return;
   if (
     new TextEncoder().encode(JSON.stringify(contract)).length >
     maximumDescriptorBytes
@@ -912,6 +988,7 @@ const parseRelease = (raw: unknown): ExtensionRelease | undefined => {
   const businessContext = parseBusinessContext(contract.business_context);
   if (contract.business_context !== undefined && !businessContext) return;
   const normalized = {
+    ...(analytics ? { analytics } : {}),
     ...(businessContext ? { businessContext } : {}),
     version: 1,
     entries,

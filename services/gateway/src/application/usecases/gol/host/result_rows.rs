@@ -83,7 +83,14 @@ fn finding_rows(report: &Value, fields: &[String]) -> Result<Vec<Value>> {
                 },
             };
             ensure!(
-                value.is_number() ||
+                (value.is_null() &&
+                    matches!(
+                        selector,
+                        "@finding.p_value" |
+                            "@finding.adjusted_p" |
+                            "@finding.probability"
+                    )) ||
+                    value.is_number() ||
                     value.is_boolean() ||
                     value.as_str().is_some_and(|s| s.len() <= 1024),
                 "Unsupported finding field"
@@ -201,6 +208,25 @@ mod tests {
     use serde_json::json;
 
     use super::result_rows;
+
+    #[test]
+    fn optional_statistics_distinguish_explicit_null_from_missing()
+    -> anyhow::Result<()> {
+        let report = json!({"discovery":{"findings":[{"p_value":null},{"p_value":0.1}]}});
+        assert_eq!(
+            result_rows(&report, &["p=@finding.p_value".to_owned()])?,
+            vec![json!({"p":null}), json!({"p":0.1})]
+        );
+        assert!(
+            result_rows(&report, &["p=@finding.probability".to_owned()])
+                .is_err()
+        );
+        let report = json!({"discovery":{"findings":[{"active":null}]}});
+        assert!(
+            result_rows(&report, &["a=@finding.active".to_owned()]).is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn finding_rows_bind_each_metric_to_its_own_comparison()

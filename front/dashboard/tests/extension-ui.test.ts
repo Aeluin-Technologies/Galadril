@@ -117,6 +117,108 @@ const neutral = {
   },
 };
 
+test("analytics-only approved templates cannot carry selectors or executable content", () => {
+  const frontend = {
+    version: 1,
+    permission: "view",
+    actions: [],
+    entries: [],
+    analytics: {
+      visualizations: ["chart"],
+      dashboards: [
+        {
+          id: "analysis",
+          definition: {
+            version: 1,
+            title: "Readings",
+            sources: [
+              {
+                id: "obs",
+                label: "Events",
+                grain: "observation",
+                input: { kind: "events", fields: ["region", "reading"] },
+              },
+            ],
+            fields: [
+              { id: "region", label: "Region", source: "obs", kind: "text" },
+              {
+                id: "reading",
+                label: "Reading",
+                source: "obs",
+                kind: "decimal",
+                unit: "m",
+              },
+            ],
+            measures: [
+              {
+                id: "avg",
+                source: "obs",
+                label: "Mean",
+                field: "reading",
+                op: "mean",
+                unit: "m",
+              },
+            ],
+            widgets: [
+              {
+                id: "by_region",
+                title: "By region",
+                kind: "chart",
+                rows: ["region"],
+                columns: [],
+                measures: ["avg"],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const decode = (candidate: unknown) =>
+    parseExtensionUi([{ ...neutral, frontend: candidate }]);
+  const [release] = decode(frontend);
+  assert.ok(release?.frontend.analytics);
+  assert.equal(
+    release.frontend.analytics.dashboards[0]?.definition.title,
+    "Readings",
+  );
+  assert.deepEqual(decode({ ...frontend, analytics: undefined }), []);
+  const { analytics } = frontend;
+  for (const visualizations of [["table"], ["chart", "chart"], ["custom"]]) {
+    assert.deepEqual(
+      decode({ ...frontend, analytics: { ...analytics, visualizations } }),
+      [],
+    );
+  }
+  const [template] = analytics.dashboards;
+  assert.ok(template);
+  const [source] = template.definition.sources;
+  assert.ok(source);
+  for (const title of ["<script>", "https://example.test", "a\u202eb"]) {
+    const dashboards: typeof analytics.dashboards = [
+      { ...template, definition: { ...template.definition, title } },
+    ];
+    assert.deepEqual(
+      decode({ ...frontend, analytics: { ...analytics, dashboards } }),
+      [],
+    );
+  }
+  for (const extra of [
+    { ids: ["event"] },
+    { query: "select 1" },
+    { script: "code" },
+  ]) {
+    const sources = [{ ...source, input: { ...source.input, ...extra } }];
+    const dashboards: typeof analytics.dashboards = [
+      { ...template, definition: { ...template.definition, sources } },
+    ];
+    assert.deepEqual(
+      decode({ ...frontend, analytics: { ...analytics, dashboards } }),
+      [],
+    );
+  }
+});
+
 const changedEntry = (change: Record<string, unknown>) => ({
   ...neutral,
   frontend: {

@@ -6,9 +6,7 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
     use galadril_registry::capabilities::ExecutableCapabilityCatalog;
     use galadril_registry::domain::PutPipeline;
     use galadril_registry::grpc::RegistryGrpc;
-    use galadril_registry::proto::registry_server::{
-        Registry as RegistryRpc, RegistryServer,
-    };
+    use galadril_registry::proto::registry_server::Registry as RegistryRpc;
     use galadril_registry::proto::{
         ExecutableCapabilityState, SetExecutableCapabilityActivationRequest,
     };
@@ -97,24 +95,11 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
     registry
         .publish_pipeline(TENANT, PIPELINE, &revision)
         .await?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let registry_endpoint = format!("http://{}", listener.local_addr()?);
-    let incoming = futures::stream::unfold(listener, |listener| async move {
-        let connection =
-            listener.accept().await.map(|(connection, _)| connection);
-        Some((connection, listener))
-    });
-    let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(RegistryServer::new(
-                RegistryGrpc::new(Arc::clone(&registry))
-                    .with_gateway_key(&KEY)?,
-            ))
-            .serve_with_incoming_shutdown(incoming, async {
-                drop(stopped.await);
-            }),
-    );
+    let RunningRegistry {
+        registry_endpoint,
+        shutdown,
+        server,
+    } = serve_registry(Arc::clone(&registry)).await?;
     let raw_key = SOURCE
         .strip_prefix("raw:")
         .context("Missing fixture raw scope")?;

@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from galadril_plugin_sdk.analytics import FrontendAnalytics
+
 type FrontendKind = Literal[
     "page",
     "settings",
@@ -617,10 +619,11 @@ class FrontendDescriptor(PresentationContract):
     """One capability's requested Studio contributions and action allowlist."""
 
     version: Literal[1]
-    entries: tuple[FrontendEntry, ...] = Field(min_length=1, max_length=64)
+    entries: tuple[FrontendEntry, ...] = Field(max_length=64)
     actions: tuple[FrontendIdentifier, ...] = Field(max_length=64)
     permission: FrontendPermission
     business_context: BusinessContext | None = None
+    analytics: FrontendAnalytics | None = None
 
     @field_validator("version", mode="before")
     @classmethod
@@ -635,6 +638,11 @@ class FrontendDescriptor(PresentationContract):
         """Resolve declared references, limits and actions as a closed graph."""
         actions = set(self.actions)
         entries = {entry.id: entry for entry in self.entries}
+        if not entries and (self.analytics is None or actions):
+            raise ValueError("Missing frontend entries")
+        if self.analytics:
+            for dashboard in self.analytics.dashboards:
+                _identifier(dashboard.id)
         if len(actions) != len(self.actions):
             raise ValueError("Repeated frontend action identifiers")
         if len(entries) != len(self.entries):

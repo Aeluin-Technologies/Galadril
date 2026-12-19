@@ -351,6 +351,7 @@ async fn live_service(
 ) -> Result<GolService> {
     Ok(GolService {
         partition_readers: std::sync::OnceLock::new(),
+        analytics_causal: std::sync::OnceLock::new(),
         registry: galadril_registry::grpc::registry_client_with_key(
             registry_endpoint,
             &KEY,
@@ -399,6 +400,43 @@ async fn live_service(
     })
 }
 
+struct RunningRegistry {
+    registry_endpoint: String,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+}
+
+async fn serve_registry(
+    registry: Arc<Registry<memory::MemoryStore>>,
+) -> Result<RunningRegistry> {
+    use galadril_registry::grpc::RegistryGrpc;
+    use galadril_registry::proto::registry_server::RegistryServer;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let registry_endpoint = format!("http://{}", listener.local_addr()?);
+    let incoming = futures::stream::unfold(listener, |listener| async move {
+        let connection =
+            listener.accept().await.map(|(connection, _)| connection);
+        Some((connection, listener))
+    });
+    let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(RegistryServer::new(
+                RegistryGrpc::new(registry).with_gateway_key(&KEY)?,
+            ))
+            .serve_with_incoming_shutdown(incoming, async {
+                drop(stopped.await);
+            }),
+    );
+    Ok(RunningRegistry {
+        registry_endpoint,
+        shutdown,
+        server,
+    })
+}
+
+mod analytics;
 mod attachments;
 mod revocation;
 mod transfer;

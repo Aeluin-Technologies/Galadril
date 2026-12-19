@@ -464,6 +464,15 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/PutAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
                             - url_path:
                                 path:
@@ -700,6 +709,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetGolBinding
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/PutAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetAnalyticArtifact
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
@@ -1324,6 +1342,14 @@ static_resources:
   - name: polis
     connect_timeout: 3s
     type: STATIC
+    # Retire idle upstream sockets before Node's five-second keep-alive.
+    typed_extension_protocol_options: &node_http_options
+      envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+        '@type': type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+        common_http_protocol_options:
+          idle_timeout: 4s
+        explicit_http_config:
+          http_protocol_options: {}
     load_assignment:
       cluster_name: polis
       endpoints:
@@ -1334,6 +1360,7 @@ static_resources:
   - name: studio
     connect_timeout: 3s
     type: STATIC
+    typed_extension_protocol_options: *node_http_options
     load_assignment:
       cluster_name: studio
       endpoints:

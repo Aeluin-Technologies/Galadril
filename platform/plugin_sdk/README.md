@@ -4,6 +4,12 @@ The [Plugin API](../../docs/src/architecture/galadril_plugin_api.md) describes r
 An approved `FrontendDescriptor.business_context` names a GOL package, local root entities, traversable relations, the document-link policy, a node bound and requested vault slots.
 The declaration narrows the available data. Gateway rechecks activation, ownership and authorization on each operation.
 
+Use `FrontendDescriptor.analytics` to contribute
+[analytical dashboard templates](../../docs/src/architecture/galadril_plugin_api.md#declaring-analytical-templates).
+Declare source field mappings, dimensions, measures and visualization kinds.
+Studio supplies data selectors under the current actor's authority.
+The package round-trip and validation tests run in `//plugins/tests:frontend_contract_test`.
+
 ## Host and worker boundaries
 
 A trusted application host builds `galadril_plugin_runtime.instances.GatewayInstances` with an operator-controlled HTTPS GraphQL endpoint, the authenticated tenant and actor, the activated capability ID, version, durable `installation_id` and live `activation_revision` from the [approved installation](../../docs/src/architecture/plugin-installation.md), the selected workspace UUID, and the approved `BusinessContext`. The host supplies a dedicated asynchronous HTTP client and a credential provider for that actor. The provider runs on every call. Keep the provider, client, headers, payloads and private projections out of worker processes, telemetry, caches and conversation history. The runtime exposes fixed operations and refuses redirects.

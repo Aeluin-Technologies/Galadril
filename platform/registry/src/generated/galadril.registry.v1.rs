@@ -59,6 +59,74 @@ pub struct DeleteTenantRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteTenantResponse {}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AnalyticArtifact {
+    #[prost(string, tag = "1")]
+    pub artifact_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub owner_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "3")]
+    pub shared: bool,
+    #[prost(bytes = "vec", tag = "4")]
+    pub definition_json: ::prost::alloc::vec::Vec<u8>,
+    #[prost(string, tag = "5")]
+    pub head_revision_id: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "6")]
+    pub previous_revision_id:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(int64, tag = "7")]
+    pub updated_at_ms: i64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PutAnalyticArtifactRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub actor_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub artifact_id: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub definition_json: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "5")]
+    pub shared: bool,
+    #[prost(string, optional, tag = "6")]
+    pub expected_revision_id:
+        ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetAnalyticArtifactRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub actor_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub artifact_id: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "4")]
+    pub revision_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListAnalyticArtifactsRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub actor_id: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub limit: u32,
+    /// Opaque next_after_id from the preceding page. Restart without a cursor
+    /// when the anchor revision changes or is no longer visible to this
+    /// actor.
+    #[prost(string, optional, tag = "4")]
+    pub after_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListAnalyticArtifactsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub artifacts: ::prost::alloc::vec::Vec<AnalyticArtifact>,
+    /// Random 32-character lowercase hexadecimal head revision of the last
+    /// Registry-visible item. Gateway may withhold the item and its name.
+    #[prost(string, optional, tag = "2")]
+    pub next_after_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Pipeline {
     #[prost(string, tag = "1")]
     pub pipeline_id: ::prost::alloc::string::String,
@@ -1058,6 +1126,81 @@ pub mod registry_client {
             self.inner.unary(req, path, codec).await
         }
 
+        pub async fn put_analytic_artifact(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutAnalyticArtifactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnalyticArtifact>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/PutAnalyticArtifact",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PutAnalyticArtifact",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        pub async fn get_analytic_artifact(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetAnalyticArtifactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnalyticArtifact>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/GetAnalyticArtifact",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetAnalyticArtifact",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        pub async fn list_analytic_artifacts(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListAnalyticArtifactsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListAnalyticArtifactsResponse>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ListAnalyticArtifacts",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ListAnalyticArtifacts",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
         pub async fn put_pipeline(
             &mut self,
             request: impl tonic::IntoRequest<super::PutPipelineRequest>,
@@ -1672,6 +1815,27 @@ pub mod registry_server {
             tonic::Response<super::DeleteTenantResponse>,
             tonic::Status,
         >;
+        async fn put_analytic_artifact(
+            &self,
+            request: tonic::Request<super::PutAnalyticArtifactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnalyticArtifact>,
+            tonic::Status,
+        >;
+        async fn get_analytic_artifact(
+            &self,
+            request: tonic::Request<super::GetAnalyticArtifactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AnalyticArtifact>,
+            tonic::Status,
+        >;
+        async fn list_analytic_artifacts(
+            &self,
+            request: tonic::Request<super::ListAnalyticArtifactsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListAnalyticArtifactsResponse>,
+            tonic::Status,
+        >;
         async fn put_pipeline(
             &self,
             request: tonic::Request<super::PutPipelineRequest>,
@@ -2170,6 +2334,174 @@ pub mod registry_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteTenantSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/PutAnalyticArtifact" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutAnalyticArtifactSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::PutAnalyticArtifactRequest,
+                        > for PutAnalyticArtifactSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::AnalyticArtifact;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::PutAnalyticArtifactRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::put_analytic_artifact(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutAnalyticArtifactSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/GetAnalyticArtifact" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetAnalyticArtifactSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::GetAnalyticArtifactRequest,
+                        > for GetAnalyticArtifactSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::AnalyticArtifact;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::GetAnalyticArtifactRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::get_analytic_artifact(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetAnalyticArtifactSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ListAnalyticArtifacts" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListAnalyticArtifactsSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::ListAnalyticArtifactsRequest,
+                        > for ListAnalyticArtifactsSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ListAnalyticArtifactsResponse;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ListAnalyticArtifactsRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::list_analytic_artifacts(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListAnalyticArtifactsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

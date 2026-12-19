@@ -2860,6 +2860,7 @@ mod tests {
             )?,
             workers: Workers::new()?,
             partition_readers: std::sync::OnceLock::new(),
+            analytics_causal: std::sync::OnceLock::new(),
             native_settlements: None,
         };
         let now = Instant::now();
@@ -3349,6 +3350,29 @@ mod tests {
         );
         assert!(entries.is_empty());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn analytic_reads_cannot_borrow_a_worker_admission() -> Result<()> {
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, token, _) = runtime_fixture(Arc::clone(&directory))?;
+        let mut source = serde_json::json!({"kind":"events","ids":["event"],"start_ms":0,"end_ms":8,"fields":["a"],"admission":token});
+        for expected in [0, 1] {
+            let result = service
+                .analytical_rows(
+                    (TENANT, "reader"),
+                    &QueryContext::default(),
+                    &source,
+                )
+                .await;
+            assert!(result.is_err());
+            assert_eq!(directory.calls.load(Ordering::Relaxed), expected);
+            source
+                .as_object_mut()
+                .context("Source")?
+                .remove("admission");
+        }
         Ok(())
     }
 

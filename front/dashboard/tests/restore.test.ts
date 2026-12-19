@@ -19,6 +19,7 @@ test("renewal shell allowlisting excludes API, assets and serialized page data",
   for (const path of [
     "/",
     "/builder",
+    "/analytics",
     "/pipeline/new",
     "/settings/sso",
     "/pengolo",

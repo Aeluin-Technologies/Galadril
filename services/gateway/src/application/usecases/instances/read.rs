@@ -36,6 +36,23 @@ pub(crate) struct LinkedDocuments {
 }
 
 impl InstanceService {
+    /// Admit the exact active record, its fields and each typed endpoint for
+    /// a browser projection. A model transfer requires separate admission.
+    pub(crate) async fn analytical_instance(
+        &self,
+        actor: &Principal<'_>,
+        installation: &Installation,
+        id: &str,
+    ) -> Result<Instance> {
+        let session = self.session(actor, installation).await?;
+        let row = session.load(id).await?;
+        ensure!(row.state == "active", "Inactive record");
+        session.read_checked(&row, InstanceOperation::Read).await?;
+        ensure!(session.load(id).await? == row, "Stale instance");
+        session.recheck_release().await?;
+        Ok(row)
+    }
+
     /// Restrict browser search to the live GOL neighborhood. An empty set
     /// would disable the Library's file filter, so it must never reach it.
     pub(crate) async fn linked_documents(

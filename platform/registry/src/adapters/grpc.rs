@@ -13,6 +13,7 @@ use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Response, Status};
 
+use crate::application::analytics::{MAX_DEFINITION_BYTES, SaveArtifact};
 use crate::application::capabilities::{
     ActivationConflict, ActivationTransition, Replacement,
     SetCapabilityActivation,
@@ -31,7 +32,7 @@ use crate::domain::activation::{
 use crate::domain::capabilities::{ExecutableBinding, ReleaseKind};
 use crate::domain::embedding::{EmbeddingCatalog, EmbeddingProfile};
 use crate::domain::gol::{GolDiagnostic, GolFile};
-use crate::domain::state::GolBindingRecord;
+use crate::domain::state::{AnalyticRecord, GolBindingRecord};
 use crate::proto;
 
 /// Cloneable generated client used by trusted internal services.
@@ -388,6 +389,78 @@ where
             .await
             .map_err(domain_status)?;
         Ok(Response::new(proto::DeleteTenantResponse {}))
+    }
+
+    async fn put_analytic_artifact(
+        &self,
+        request: Request<proto::PutAnalyticArtifactRequest>,
+    ) -> Result<Response<proto::AnalyticArtifact>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        if request.definition_json.len() > MAX_DEFINITION_BYTES {
+            return Err(Status::invalid_argument(
+                "Analytic definition too large",
+            ));
+        }
+        let definition = serde_json::from_slice(&request.definition_json)
+            .map_err(|_| {
+                Status::invalid_argument("Invalid analytic definition")
+            })?;
+        let record = self
+            .registry
+            .save_artifact(SaveArtifact {
+                tenant: &request.tenant_id,
+                actor: &request.actor_id,
+                id: &request.artifact_id,
+                definition,
+                shared: request.shared,
+                expected: request.expected_revision_id.as_deref(),
+            })
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(analytic_message(record)?))
+    }
+
+    async fn get_analytic_artifact(
+        &self,
+        request: Request<proto::GetAnalyticArtifactRequest>,
+    ) -> Result<Response<proto::AnalyticArtifact>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let record = self
+            .registry
+            .artifact(
+                &request.tenant_id,
+                &request.actor_id,
+                &request.artifact_id,
+                request.revision_id.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(analytic_message(record)?))
+    }
+
+    async fn list_analytic_artifacts(
+        &self,
+        request: Request<proto::ListAnalyticArtifactsRequest>,
+    ) -> Result<Response<proto::ListAnalyticArtifactsResponse>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let page = self
+            .registry
+            .artifact_page(
+                &request.tenant_id,
+                &request.actor_id,
+                request.limit,
+                request.after_id.as_deref(),
+            )
+            .await
+            .map_err(domain_status)?;
+        Ok(Response::new(proto::ListAnalyticArtifactsResponse {
+            artifacts: page
+                .artifacts
+                .into_iter()
+                .map(analytic_message)
+                .collect::<Result<Vec<_>, _>>()?,
+            next_after_id: page.next,
+        }))
     }
 
     async fn put_pipeline(
@@ -995,6 +1068,20 @@ where
         }
         Ok(Response::new(response))
     }
+}
+
+fn analytic_message(
+    record: AnalyticRecord,
+) -> Result<proto::AnalyticArtifact, Status> {
+    Ok(proto::AnalyticArtifact {
+        artifact_id: record.artifact_id,
+        owner_id: record.owner_id,
+        shared: record.shared,
+        definition_json: json_bytes(&record.definition)?,
+        head_revision_id: record.revision,
+        previous_revision_id: record.previous_revision,
+        updated_at_ms: record.updated_at_ms,
+    })
 }
 
 fn summary_message(summary: GolSummary) -> proto::GolSummary {

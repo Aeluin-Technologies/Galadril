@@ -96,6 +96,8 @@ struct TenantMarker {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PipelineState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    analytic_artifacts: BTreeMap<String, crate::domain::state::AnalyticRecord>,
     #[serde(default)]
     pipelines: BTreeMap<String, PipelineRecord>,
     #[serde(default)]
@@ -108,6 +110,9 @@ struct PipelineState {
 
 #[derive(Serialize)]
 struct PipelineStateRef<'a> {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    analytic_artifacts:
+        &'a BTreeMap<String, crate::domain::state::AnalyticRecord>,
     pipelines: &'a BTreeMap<String, PipelineRecord>,
     bindings: &'a BTreeMap<String, GolBindingRecord>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -473,6 +478,7 @@ impl LakeFsStore {
             crate::domain::gol::validate_files(&paths)?;
         }
         Ok(TenantState {
+            analytic_artifacts: pipeline.analytic_artifacts,
             pipelines: pipeline.pipelines,
             ontologies: ontology.ontologies,
             bindings: pipeline.bindings,
@@ -628,6 +634,7 @@ impl LakeFsStore {
             branch,
             PIPELINE_STATE_PATH,
             &PipelineStateRef {
+                analytic_artifacts: &state.analytic_artifacts,
                 pipelines: &state.pipelines,
                 bindings: &state.bindings,
                 capability_activations: &state.capability_activations,
