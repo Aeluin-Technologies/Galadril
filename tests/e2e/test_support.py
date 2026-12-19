@@ -194,6 +194,51 @@ def test_pipeline_probe_rejects_a_malformed_outbox_count(
         asyncio.run(e2e_clients.read_pipeline_state())
 
 
+@pytest.mark.parametrize(
+    ("rows", "ready"),
+    [
+        ([], False),
+        ([("sink", "completed", None, False)], False),
+        ([("sink", "completed", None, True)], True),
+        ([("infer", "failed", "effect denied", False)], None),
+    ],
+)
+def test_causal_upload_requires_its_own_sink_and_drained_grants(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str, str | None, bool]],
+    ready: bool | None,
+) -> None:
+    key = f"{e2e_clients.TENANT_ID}/raw/default/nonce/e2e-record-18.txt"
+
+    class Connection:
+        async def __aenter__(self) -> Connection:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(
+            self, query: str, parameters: tuple[str, ...]
+        ) -> Connection:
+            assert "authz_outbox" in query
+            assert "storage_path" in query
+            assert f"s3://lake/{key}" in parameters
+            return self
+
+        async def fetchall(self) -> list[tuple[str, str, str | None, bool]]:
+            return rows
+
+    async def connect(_dsn: str) -> Connection:
+        return Connection()
+
+    monkeypatch.setattr(e2e_clients.psycopg.AsyncConnection, "connect", connect)
+    if ready is None:
+        with pytest.raises(e2e_clients.PipelineExecutionError, match="infer"):
+            asyncio.run(e2e_clients.causal_upload_committed(key))
+    else:
+        assert asyncio.run(e2e_clients.causal_upload_committed(key)) is ready
+
+
 @pytest.mark.parametrize("status", [200, 404, 403])
 def test_s3_probe_distinguishes_absence_from_denial(
     monkeypatch: pytest.MonkeyPatch, status: int
