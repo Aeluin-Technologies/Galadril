@@ -1,7 +1,14 @@
+import {
+  parseReport,
+  refinePlan,
+  sourceReference,
+  replayReference,
+} from "../app/utils/partition.ts";
 import { required } from "./support.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  partitionEventTarget,
   primaryPipelineAction,
   copyConfig,
   graphFromDefinition,
@@ -691,4 +698,244 @@ test("a timer starts a graph and can pass its result to an output", () => {
   ]);
   assert.deepEqual(standalone.sources, []);
   assert.deepEqual(standalone.pipeline[0]?.input_from, []);
+});
+
+test("refinement keeps ancestors reachable and discards stale descendant choices", () => {
+  const root = "a".repeat(32),
+    child = "b".repeat(32);
+  const request = {
+    pipeline: "p",
+    step: "s",
+    revision: "v1",
+    model: "m",
+    version: "1",
+    generation: "g",
+    data_digest: "d",
+    aggregate: { total: 42, label: "ok", vector: [0.2, 0.8] },
+    nodes: [
+      {
+        key: root,
+        parent: null,
+        depth: 0,
+        size: 3,
+        label: "",
+        decision: "split",
+        estimate: { values: { total: 42 } },
+      },
+      {
+        key: child,
+        parent: root,
+        depth: 1,
+        size: 3,
+        label: "group",
+        decision: "keep",
+        estimate: { values: { total: 42 } },
+      },
+    ],
+  };
+  const report = parseReport(JSON.stringify(request), "p", "s");
+  assert.equal(report.aggregate[1]?.score, "ok");
+  assert.equal(report.aggregate[2]?.score, "0.2, 0.8");
+  assert.throws(() => parseReport(JSON.stringify(request), "other", "s"));
+  assert.throws(() =>
+    parseReport(
+      JSON.stringify({ ...request, nodes: [request.nodes[1]] }),
+      "p",
+      "s",
+    ),
+  );
+  const plan = refinePlan({}, report, child, "split");
+  assert.deepEqual(plan.overrides, { [root]: "split", [child]: "split" });
+  assert.deepEqual(refinePlan(plan, report, root, "merge").overrides, {
+    [root]: "merge",
+  });
+});
+
+test("partition transfer and direct ESKG event must name the same GOL type", async () => {
+  const { diagnoseGraph } = await import("../app/utils/pipeline.ts");
+  const definition: Definition = {
+    name: "Report",
+    sources: [
+      {
+        id: "input",
+        topic: "raw",
+        match_pattern: ".*",
+        schema_path: "text.avsc",
+      },
+    ],
+    pipeline: [
+      {
+        step: "predict",
+        type: "inference",
+        model: "test.Model",
+        input_from: ["input"],
+        ontology_required: true,
+        params: {
+          partition: {
+            features: ["v"],
+            axes: [{ field: "k", kind: "category" }],
+            version: "1.0.0",
+          },
+          gol_symbol_key: "test::Row",
+          gol_transfer_symbol_key: "test::Report",
+        },
+      },
+      {
+        step: "store",
+        type: "sink",
+        input_from: ["predict"],
+        params: { gol_event_symbol_key: "test::Wrong" },
+      },
+    ],
+  };
+  const graph = graphFromDefinition(definition);
+  const sink = required(graph.nodes.find((node) => node.id === "store"));
+  assert.deepEqual(diagnoseGraph(graph.nodes, graph.edges), [
+    { code: "field", nodeId: "store", field: "gol_event_symbol_key" },
+  ]);
+  sink.data.config.params = { gol_event_symbol_key: "test::Report" };
+  assert.deepEqual(diagnoseGraph(graph.nodes, graph.edges), []);
+  const saved = definitionFromGraph("Report", graph.nodes, graph.edges);
+  assert.deepEqual(saved.pipeline[1]?.input_from, ["predict"]);
+  assert.equal(saved.pipeline[1]?.params?.gol_event_symbol_key, "test::Report");
+  assert.equal(saved.pipeline[1]?.capability_id, undefined);
+  sink.data.config.capability_id = "core.output.eskg";
+  assert.equal(
+    partitionEventTarget(
+      graph.nodes.find((node) => node.id === "predict"),
+      sink,
+    ),
+    undefined,
+  );
+});
+
+test("forecast views align quantiles, crossed axes and sample intervals", () => {
+  const values = {
+    origin: -2,
+    step: 2,
+    point: [4, 8],
+    quantiles: [
+      { probability: 0.1, values: [3, 7] },
+      { probability: 0.9, values: [5, 9] },
+    ],
+  };
+  const statistical = {
+    method: "bootstrap",
+    level: 0.95,
+    lower: 2,
+    upper: 11,
+    target: "mean",
+    samples: 42,
+  };
+  const key = "a".repeat(32);
+  const envelope = {
+    pipeline: "p",
+    step: "s",
+    revision: "r",
+    generation: "g",
+    data_digest: "d",
+    model: "m",
+    version: "1",
+    aggregate: { prediction: values },
+    nodes: [
+      {
+        key,
+        parent: null,
+        depth: 0,
+        size: 42,
+        label: "",
+        decision: "split",
+        estimate: { values: { prediction: values, mean: 3 }, statistical },
+      },
+      {
+        key: "b".repeat(32),
+        parent: key,
+        axis_index: 2,
+        depth: 1,
+        size: 6,
+        label: "a",
+        decision: "leaf",
+        estimate: {
+          values: { result: { fields: { label: "a", vector: [4, 6] } } },
+        },
+      },
+    ],
+  };
+  const read = (aggregate: unknown) =>
+    parseReport(
+      JSON.stringify({ ...envelope, aggregate: { prediction: aggregate } }),
+      "p",
+      "s",
+    );
+  const report = read(values);
+  assert.deepEqual(report.forecasts[0]?.point, [4, 8]);
+  assert.deepEqual(report.forecasts[0]?.ticks, ["0", "2"]);
+  assert.deepEqual(report.nodes[0]?.statistical, statistical);
+  assert.equal(report.nodes[1]?.axis, 2);
+  assert.equal(report.nodes[1]?.values[1]?.score, "4, 6");
+  assert.throws(() =>
+    read({ ...values, quantiles: [{ probability: 0.01, values: [1] }] }),
+  );
+  assert.throws(() => read({ ...values, step: 0 }));
+  assert.throws(() => read({ ...values, origin: Number.MAX_SAFE_INTEGER }));
+  assert.throws(() =>
+    read({
+      ...values,
+      quantiles: [
+        { probability: 0.1, values: [1, 6] },
+        { probability: 0.9, values: [4, 3] },
+      ],
+    }),
+  );
+  assert.throws(() =>
+    read({ ...values, quantiles: [{ probability: 1, values: [1, 6] }] }),
+  );
+  assert.throws(() => read({ ...values, point: [null, null] }));
+});
+
+test("on demand inputs project references without copying observations or credentials", () => {
+  assert.deepEqual(
+    sourceReference({
+      kind: "raw",
+      key: "tenant/raw/g/x.txt",
+      private: "secret",
+    }),
+    { kind: "raw", key: "tenant/raw/g/x.txt" },
+  );
+  assert.deepEqual(
+    sourceReference({
+      kind: "events",
+      ids: "a, b",
+      fields: "x, t",
+      start: "1",
+      end: "5",
+    }),
+    {
+      kind: "events",
+      ids: ["a", "b"],
+      fields: ["x", "t"],
+      start_ms: 1,
+      end_ms: 5,
+    },
+  );
+  assert.throws(() =>
+    sourceReference({
+      kind: "history",
+      ids: "a",
+      fields: "v",
+      start: "20",
+      end: "10",
+    }),
+  );
+  assert.throws(() =>
+    sourceReference({ kind: "raw", key: "https://example.test/a?token=x" }),
+  );
+  const run = "a".repeat(64),
+    data = "b".repeat(64);
+  assert.deepEqual(replayReference({ run, data, revision: "r" }, "r"), {
+    kind: "replay",
+    run_id: run,
+    data_digest: data,
+  });
+  assert.throws(() => replayReference({ run, data, revision: "old" }, "r"));
 });

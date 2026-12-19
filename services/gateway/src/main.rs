@@ -735,6 +735,7 @@ async fn build_services(
         )
         .with_embeddings(profiles, Arc::downgrade(&scribe)),
     );
+    gol.install_partition_readers(&search, &instances)?;
     pengolo.set_plugin_context(Arc::downgrade(&instances))?;
     chat_tools.set_pengolo(Arc::downgrade(&pengolo))?;
     if let Some(compiler) = CompilerClient::from_environment()? {

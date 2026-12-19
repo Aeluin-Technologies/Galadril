@@ -26,8 +26,66 @@ pub struct EmbeddingRow {
     pub score: f32,
 }
 
+/// Tenant-local candidates. Only the signed value may become model input.
+pub struct StoredObservation {
+    pub event: String,
+    pub entity: Option<String>,
+    pub state_type: Option<String>,
+    pub time_us: i64,
+    pub properties: Value,
+}
+
+/// Events use event IDs. Historical states use entity IDs.
+#[derive(Clone, Copy)]
+pub enum ObservationKind {
+    Events,
+    History,
+}
+
 #[async_trait::async_trait]
 pub trait SearchStore: Send + Sync {
+    /// Locate a specific report candidate before receipt verification.
+    ///
+    /// # Errors
+    /// Fails for unavailable storage.
+    async fn stored_run(
+        &self,
+        _tenant: &str,
+        _pipeline: &str,
+        _step: &str,
+        _run: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        anyhow::bail!("Partition storage unavailable")
+    }
+
+    /// Read bounded signed observations in a half-open interval.
+    ///
+    /// # Errors
+    /// Fails for unavailable storage or invalid coordinates.
+    async fn observations(
+        &self,
+        _tenant: &str,
+        _kind: ObservationKind,
+        _ids: &[String],
+        _start_ms: i64,
+        _end_ms: i64,
+    ) -> Result<Vec<StoredObservation>> {
+        anyhow::bail!("Observation storage unavailable")
+    }
+
+    /// Return a bounded set of event candidates for authorization.
+    ///
+    /// # Errors
+    /// Fails if tenant-scoped storage is unavailable.
+    async fn partition_candidates(
+        &self,
+        _tenant: &str,
+        _pipeline: &str,
+        _step: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        anyhow::bail!("Partition storage unavailable")
+    }
+
     /// Skip inference when the tenant has no searchable vector for this
     /// modality.
     async fn has_embeddings(

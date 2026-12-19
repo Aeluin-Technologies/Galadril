@@ -53,6 +53,9 @@ def isolated_cluster(tools: Path, state: Path) -> Generator[None]:
                 "--kubeconfig-switch-context=false",
                 "--k3s-arg",
                 "--disable=traefik@server:*",
+                # Port-forward bypasses host ports and their legacy CNI rules.
+                "--k3s-arg",
+                "--disable=servicelb@server:*",
                 "--wait",
                 "--timeout",
                 "180s",

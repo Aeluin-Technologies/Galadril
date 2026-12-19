@@ -881,6 +881,10 @@ class TrustBoundaryTest(unittest.TestCase):
         gateway = (ROOT / "gateway.yaml").read_text()
         self.assertIn("path: /internal/chat/events", gateway)
         self.assertIn("exact: /internal/chat/events", gateway)
+        for name in ("local", "gateway", "scribe"):
+            config = (ROOT / f"{name}.yaml").read_text()
+            callback = config.split("path: /internal/chat/events", 1)[1]
+            self.assertEqual(callback.split("timeout:", 1)[1].split()[0], "35s")
         for name in ("local", "gateway"):
             self.assertIn(
                 "path: /generations", (ROOT / f"{name}.yaml").read_text()

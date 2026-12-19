@@ -11,7 +11,7 @@ use sqlx::Row;
 use crate::adapters::outbound::database::connection::Database;
 use crate::application::ports::embedding_profiles::EmbeddingProfile;
 use crate::application::ports::search_store::{
-    EmbeddingRow, EventRow, SearchStore,
+    EmbeddingRow, EventRow, ObservationKind, SearchStore, StoredObservation,
 };
 use crate::domain::profiled_embedding::ProfiledEmbedding;
 
@@ -84,6 +84,106 @@ impl PgSearchStore {
 
 #[async_trait::async_trait]
 impl SearchStore for PgSearchStore {
+    async fn stored_run(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        step: &str,
+        run: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        let mut tx = self.database.tenant(tenant).await?;
+        let rows = sqlx::query_as(
+            "SELECT event_id, properties
+             FROM eskg_events
+             WHERE tenant_id=$1
+               AND properties#>>'{gol_value,pipeline_id}'=$2
+               AND properties#>>'{gol_value,step_id}'=$3
+               AND octet_length(properties#>>'{gol_value,partition_report}') BETWEEN 1 AND 131072
+               AND octet_length(properties->>'record_id')=64
+               AND properties->>'record_id'=$4
+             ORDER BY event_time DESC, event_id LIMIT 9"
+        )
+        .bind(tenant)
+        .bind(pipeline)
+        .bind(step)
+        .bind(run)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    async fn observations(
+        &self,
+        tenant: &str,
+        kind: ObservationKind,
+        ids: &[String],
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<StoredObservation>> {
+        let statement = match kind {
+            ObservationKind::Events => "SELECT event_id, NULL::text AS entity_id, NULL::text AS state_type,
+                    jsonb_build_object('gol_symbol_key',properties->'gol_symbol_key',
+                        'gol_receipt',properties->'gol_receipt','gol_value',properties->'gol_value') AS properties,
+                    (extract(epoch from event_time)*1000000)::bigint AS time_us
+                 FROM eskg_events WHERE tenant_id=$1 AND event_id=ANY($2::text[])
+                 AND event_time>=to_timestamp($3::bigint/1000.0)
+                 AND event_time<to_timestamp($4::bigint/1000.0)
+                 ORDER BY event_time,event_id LIMIT 65",
+            ObservationKind::History => "SELECT event_id,entity_id,state_type,
+                    jsonb_build_object('gol_state_symbol_key',state_value->'gol_state_symbol_key',
+                        'gol_state_id',state_value->'gol_state_id',
+                        'gol_state_receipt',state_value->'gol_state_receipt',
+                        'gol_state_value',state_value->'gol_state_value') AS properties,
+                    (extract(epoch from event_time)*1000000)::bigint AS time_us
+                 FROM entity_states WHERE tenant_id=$1 AND entity_id=ANY($2::text[])
+                 AND event_time>=to_timestamp($3::bigint/1000.0)
+                 AND event_time<to_timestamp($4::bigint/1000.0)
+                 ORDER BY event_time,event_id,entity_id,state_type LIMIT 65",
+        };
+        let mut tx = self.database.tenant(tenant).await?;
+        let rows = sqlx::query(statement)
+            .bind(tenant)
+            .bind(ids)
+            .bind(start_ms)
+            .bind(end_ms)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredObservation {
+                    event: row.try_get("event_id")?,
+                    entity: row.try_get("entity_id")?,
+                    state_type: row.try_get("state_type")?,
+                    time_us: row.try_get("time_us")?,
+                    properties: row.try_get("properties")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn partition_candidates(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        step: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        let mut tx = self.database.tenant(tenant).await?;
+        let rows = sqlx::query_as(
+            "SELECT event_id, properties FROM eskg_events
+             WHERE tenant_id=$1
+               AND properties#>>'{gol_value,pipeline_id}'=$2
+               AND properties#>>'{gol_value,step_id}'=$3
+               AND octet_length(properties#>>'{gol_value,partition_report}') BETWEEN 1 AND 131072
+               AND octet_length(properties#>>'{gol_value,pipeline_id}') BETWEEN 1 AND 128
+               AND octet_length(properties#>>'{gol_value,step_id}') BETWEEN 1 AND 128
+             ORDER BY event_time DESC, event_id LIMIT 8"
+        ).bind(tenant).bind(pipeline).bind(step).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
     async fn has_embeddings(
         &self,
         tenant: &str,

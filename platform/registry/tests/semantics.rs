@@ -47,3 +47,221 @@ fn pipeline_reports_duplicate_invalid_and_dangling_nodes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn partition_inference_requires_an_explicit_gol_projection() {
+    let definition = json!({
+        "sources":[{"id":"source"}],
+        "pipeline":[{"step":"estimate","type":"inference","input_from":["source"],
+         "model":"extension.Estimator","params":{"partition":{"axes":[]}}}]
+    });
+    assert!(validate_pipeline(&definition, &[]).is_err());
+}
+
+fn partition_pipeline(plan: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "sources":[{"id":"source"}],
+        "pipeline":[{
+            "step":"estimate", "type":"inference", "input_from":["source"],
+            "model":"extension.Estimator", "ontology_required":true,
+            "params":{
+                "gol_symbol_key":"analysis::Sample",
+                "gol_transfer_symbol_key":"analysis::Report",
+                "partition":plan
+            }
+        }]
+    })
+}
+
+fn validate_plan(plan: &serde_json::Value) -> Result<Vec<String>> {
+    let binding = galadril_registry::semantics::PipelineBinding {
+        block_id: "estimate",
+        ontology_id: "analysis",
+    };
+    validate_pipeline(&partition_pipeline(plan), &[binding])
+}
+
+#[test]
+fn causal_inputs_pin_a_signed_node_under_an_ontology_binding() -> Result<()> {
+    let binding = [galadril_registry::semantics::PipelineBinding {
+        block_id: "consume",
+        ontology_id: "analysis",
+    }];
+    let graph = |bound: bool, input: &serde_json::Value| {
+        json!({
+            "sources":[{"id":"clock"}],
+            "pipeline":[{"step":"consume","type":"causal","input_from":["clock"],
+                "ontology_required":bound,
+                "params":{"partition_input":input}}]
+        })
+    };
+    let input = json!({
+        "pipeline":"producer","step":"estimate","revision":"published",
+        "run_id":"d".repeat(64),"node":"a".repeat(32),
+        "tick_unit":"ms","alias":"upstream"
+    });
+    validate_pipeline(&graph(true, &input), &binding)?;
+    assert!(validate_pipeline(&graph(false, &input), &binding).is_err());
+    assert!(validate_pipeline(&graph(true, &input), &[]).is_err());
+    for (field, invalid) in [
+        ("pipeline", ""),
+        ("revision", " "),
+        ("node", "other"),
+        ("run_id", "latest"),
+        ("tick_unit", "minutes"),
+        ("alias", "a.b"),
+        ("tenant", "foreign"),
+    ] {
+        let mut malformed = input.clone();
+        let Some(fields) = malformed.as_object_mut() else {
+            bail!("Expected a selector");
+        };
+        fields.insert(field.to_owned(), json!(invalid));
+        assert!(
+            validate_pipeline(&graph(true, &malformed), &binding).is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn composed_axes_require_an_ontology_binding() -> Result<()> {
+    let plan = json!({
+        "version":"1",
+        "features":["x","_y"],
+        "axes":[
+            {"kind":"category","field":"tag"},
+            {"kind":"hierarchy","field":"parent"},
+            {"kind":"relation","field":"links"},
+            {"kind":"grid","field":"y","longitude":"x","width":5},
+            {"kind":"h3","field":"lat","longitude":"lon","resolution":15},
+            {"kind":"time","field":"t","width":16,"stride":1}
+        ],
+        "policy":{"loss":0.0,"uncertainty":1,"heterogeneity":null,"min_samples":16384},
+        "workers":8,"batch":64,"budget":512,
+        "overrides":{"0123456789abcdef0123456789abcdef":"split"}
+    });
+    assert!(validate_pipeline(&partition_pipeline(&plan), &[]).is_err());
+    assert_eq!(validate_plan(&plan)?, ["source", "estimate"]);
+    Ok(())
+}
+
+#[test]
+fn time_windows_cover_ticks_at_most_sixteen_times() {
+    for width in 1..=35 {
+        for stride in 1..=9 {
+            let plan = json!({
+                "version":"1","features":["x"],
+                "axes":[{"kind":"time","field":"t","width":width,"stride":stride}]
+            });
+            let multiplicity =
+                (0..width).filter(|tick| tick % stride == 0).count();
+            let covers = (0..stride).all(|tick| tick < width);
+            assert_eq!(
+                validate_plan(&plan).is_ok(),
+                covers && multiplicity <= 16
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_axes_are_rejected_before_publication() {
+    for axis in [
+        json!({"kind":"category","field":"a.b"}),
+        json!({"kind":"other","field":"a"}),
+        json!({"kind":{"category": null},"field":"a"}),
+        json!({"kind":"category","field":"a","resolution":0}),
+        json!({"kind":"relation","field":"a","width":1}),
+        json!({"kind":"h3","field":"a","longitude":"b","resolution":16}),
+        json!({"kind":"h3","field":"a","longitude":"a","resolution":0}),
+        json!({"kind":"h3","field":"a","resolution":0}),
+        json!({"kind":"grid","field":"a","longitude":"b","width":1,"stride":1}),
+        json!({"kind":"time","field":"a","width":0}),
+        json!({"kind":"time","field":"a","width":9_007_199_254_740_993_u64}),
+        json!({"kind":"time","field":"a","width":1,"origin":0}),
+    ] {
+        let plan = json!({"version":"1","features":["x"],"axes":[axis]});
+        assert!(validate_plan(&plan).is_err(), "accepted {axis}");
+    }
+}
+
+#[test]
+fn forecast_tick_can_be_separate_from_axes_and_features() -> Result<()> {
+    for (horizon, step) in [(1, 1_u64), (512, 9_007_199_254_740_992)] {
+        let plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"tag"},{"kind":"hierarchy","field":"region"}],
+            "crossed":true,
+            "forecast":{"tick":"observed_at","horizon":horizon,"step":step},
+            "policy":{"interval_width":0.25}
+        });
+        assert_eq!(validate_plan(&plan)?, ["source", "estimate"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_forecast_contracts_are_rejected() {
+    for forecast in [
+        json!({"tick":"t","horizon":0,"step":1}),
+        json!({"tick":"t","horizon":513,"step":1}),
+        json!({"tick":"t","horizon":1.5,"step":1}),
+        json!({"tick":"t","horizon":1,"step":0}),
+        json!({"tick":"t","horizon":1,"step":9_007_199_254_740_993_u64}),
+        json!({"tick":"t","horizon":1,"step":"1"}),
+        json!({"tick":"a.b","horizon":1,"step":1}),
+        json!({"tick":"t","horizon":1,"step":1,"unknown":0}),
+        json!({"tick":"t","step":1}),
+        json!({"tick":"t","horizon":1}),
+        json!({"horizon":1,"step":1}),
+        json!(["t", 1, 1]),
+    ] {
+        let plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"tag"}],
+            "forecast":forecast
+        });
+        assert!(validate_plan(&plan).is_err(), "accepted {forecast}");
+    }
+}
+
+#[test]
+fn invalid_partition_limits_cannot_be_ignored() -> Result<()> {
+    for (name, value) in [
+        ("workers", json!(9)),
+        ("workers", json!(null)),
+        ("budget", json!(0)),
+        ("batch", json!(1.5)),
+        ("batch", json!(true)),
+        ("features", json!(["x", "x"])),
+        ("features", json!(["9x"])),
+        ("features", json!(["x".repeat(129)])),
+        ("policy", json!({"loss":-1})),
+        ("policy", json!({"interval_width":-0.1})),
+        ("policy", json!({"interval_width":"1"})),
+        ("crossed", json!(true)),
+        ("crossed", json!(0)),
+        ("crossed", json!(null)),
+        ("policy", json!({"min_samples":0})),
+        ("policy", json!({"uncertainty":"1"})),
+        ("policy", json!({"anything":0})),
+        ("overrides", json!({"abc":"split"})),
+        (
+            "overrides",
+            json!({"0123456789abcdef0123456789abcdef":"drop"}),
+        ),
+        ("script", json!("untrusted")),
+    ] {
+        let mut plan = json!({
+            "version":"1","features":["x"],
+            "axes":[{"kind":"category","field":"area"}]
+        });
+        let Some(fields) = plan.as_object_mut() else {
+            bail!("invalid test plan");
+        };
+        fields.insert(name.to_owned(), value);
+        assert!(validate_plan(&plan).is_err(), "accepted invalid {name}");
+    }
+    Ok(())
+}

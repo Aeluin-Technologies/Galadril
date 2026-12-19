@@ -32,9 +32,15 @@ from galadril_ontology import (
     make_gol_state_effect,
     protected_gol_effects,
     protected_gol_state_effect,
+    read_partition_result,
     scoped_instance_id,
 )
 from galadril_pipeline.embedding_profiles import EmbeddingProfile
+from galadril_vision.causal.partition import (
+    PartitionInput,
+    check_grid,
+    project_result,
+)
 from galadril_vision.common.exceptions import GaladrilVisionError
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.client import PostgresClient
@@ -105,6 +111,7 @@ class CausalSliceSpec:
     k_max: int
     max_vertices: int
     include_presence_links: bool
+    partition_input: PartitionInput | None = None
 
 
 _ALLOWED_ESKG_RELATIONSHIPS: tuple[str, ...] = (
@@ -714,6 +721,7 @@ def _build_observation_window(
     embedding_rows: Sequence[_EmbeddingObservationRow],
     relationship_rows: Sequence[tuple[str, str, str, Mapping[str, object]]],
     event_rows: Sequence[_EventObservationRow] = (),
+    predictions: tuple[Observation, ...] = (),
 ) -> ObservationWindow:
     """Builds Amarth's native contract from normalized relational and AGE rows."""
     observations: list[Observation] = []
@@ -761,6 +769,12 @@ def _build_observation_window(
                 scalar_values=scalar_values,
             )
         )
+
+    if predictions:
+        alias = predictions[0].observation_type
+        if any(row.observation_type == alias for row in observations):
+            raise GolDenied("Ambiguous observation type")
+        observations.extend(predictions)
 
     relationships = tuple(
         GraphRelationshipObservation(
@@ -813,6 +827,36 @@ async def _drain_owned[T](work: asyncio.Future[T]) -> None:
     if not work.cancelled():
         # Consume any secondary failure before relinquishing resource ownership.
         _ = work.exception()
+
+
+async def _partition_evidence(
+    spec: CausalSliceSpec,
+    window_start: datetime,
+    window_end: datetime,
+    bucket: timedelta,
+    cache_payload: dict[str, object],
+) -> tuple[Observation, ...]:
+    """Authorize and pin the complete projection before querying causal caches."""
+    source = spec.partition_input
+    predictions: tuple[Observation, ...] = ()
+    if source is not None:
+        payload = await read_partition_result()
+        projection = asyncio.create_task(
+            asyncio.to_thread(
+                project_result, source, payload, window_start, window_end
+            )
+        )
+        try:
+            predictions = await asyncio.shield(projection)
+        except asyncio.CancelledError:
+            await _drain_owned(projection)
+            raise
+        check_grid(predictions, spec.lookback // bucket + 1)
+        if len(predictions) > spec.max_states:
+            raise GolDenied("Partition evidence exceeds the observation budget")
+        cache_payload["partition_input"] = source.model_dump(mode="json")
+        cache_payload["report"] = _make_cache_key(payload)
+    return predictions
 
 
 class AmarthCausalRunner:
@@ -886,7 +930,7 @@ class AmarthCausalRunner:
             raise GolDenied("Causal analysis requires an admitted generation")
         if lease.tenant_id != self._tenant_id:
             raise GolDenied("Causal admission tenant does not match the runner")
-        cache_payload = {
+        cache_payload: dict[str, object] = {
             "v": 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
@@ -906,6 +950,10 @@ class AmarthCausalRunner:
             "max_events": effective_spec.max_events,
             "include_presence_links": effective_spec.include_presence_links,
         }
+        source = effective_spec.partition_input
+        predictions = await _partition_evidence(
+            effective_spec, window_start, window_end, bucket, cache_payload
+        )
         cache_key = _make_cache_key(cache_payload)
         cached = await _successful_run(
             self._pg, self._tenant_id, cache_key, effective_spec.target
@@ -916,55 +964,30 @@ class AmarthCausalRunner:
             )
 
         entity_id = _parse_entity_target(effective_spec.target)
-        if not entity_id:
+        standalone = (
+            source is not None and effective_spec.target == source.target
+        )
+        if standalone and predictions:
+            entity_id = predictions[0].graph_node_id
+        if not entity_id or (source is not None and not predictions):
             return await self._skip(
                 effective_spec,
                 cache_key,
                 window_start,
                 window_end,
-                "unsupported_target",
+                "empty_slice"
+                if source is not None and not predictions
+                else "unsupported_target",
                 execution_fence,
             )
 
-        if effective_spec.k_max == 0:
-            entity_scope = (entity_id,)
-            state_rows = await _load_state_rows(
-                self._pg,
-                tenant_id=self._tenant_id,
-                entity_ids=entity_scope,
-                window_start=window_start,
-                window_end=window_end,
-                max_rows=effective_spec.max_states,
-            )
-            event_ids = tuple(dict.fromkeys(row[4] for row in state_rows))
-            if len(event_ids) > effective_spec.max_events:
-                raise GolDenied(
-                    "Causal event scope exceeds the collection budget"
-                )
-            embedding_rows = ()
-            event_rows = ()
-            relationship_rows = ()
-        else:
-            (
-                entity_scope,
-                event_ids,
-                state_rows,
-                embedding_rows,
-                event_rows,
-                relationship_rows,
-            ) = await self._graph_window(
-                effective_spec, entity_id, window_start, window_end
-            )
-        observation_window = _build_observation_window(
-            window_start=window_start,
-            window_end=window_end,
-            bucket_seconds=bucket.total_seconds(),
-            state_rows=state_rows,
-            embedding_rows=embedding_rows,
-            relationship_rows=relationship_rows,
-            event_rows=event_rows,
+        (
+            observation_window,
+            entity_count,
+            event_count,
+        ) = await self._collect_window(
+            effective_spec, entity_id, window_start, window_end, predictions
         )
-
         if not observation_window.observations:
             return await self._skip(
                 effective_spec,
@@ -1048,8 +1071,8 @@ class AmarthCausalRunner:
             "persisted_edges": len(links),
             "causal_links": len(links),
             "validated_effects": len(effects),
-            "entity_scope_size": len(entity_scope),
-            "event_scope_size": len(event_ids),
+            "entity_scope_size": entity_count,
+            "event_scope_size": event_count,
             "observation_count": len(observation_window.observations),
             "relationship_count": len(observation_window.relationships),
             "counterfactual_ready": metadata["counterfactual_ready"],
@@ -1071,6 +1094,77 @@ class AmarthCausalRunner:
             execution_fence,
             graph_writes=graph_writes,
         )
+
+    async def _collect_window(
+        self,
+        spec: CausalSliceSpec,
+        entity_id: str,
+        window_start: datetime,
+        window_end: datetime,
+        predictions: tuple[Observation, ...],
+    ) -> tuple[ObservationWindow, int, int]:
+        """Apply shared observation and event budgets to either evidence source."""
+        source = spec.partition_input
+        standalone = source is not None and spec.target == source.target
+        if standalone:
+            entity_scope = ()
+            event_ids = (entity_id,)
+            state_rows = ()
+            embedding_rows = ()
+            event_rows = ()
+            relationship_rows = ()
+        elif spec.k_max == 0:
+            entity_scope = (entity_id,)
+            state_rows = await _load_state_rows(
+                self._pg,
+                tenant_id=self._tenant_id,
+                entity_ids=entity_scope,
+                window_start=window_start,
+                window_end=window_end,
+                max_rows=spec.max_states,
+            )
+            event_ids = tuple(dict.fromkeys(row[4] for row in state_rows))
+            if len(event_ids) > spec.max_events:
+                raise GolDenied(
+                    "Causal event scope exceeds the collection budget"
+                )
+            embedding_rows = ()
+            event_rows = ()
+            relationship_rows = ()
+        else:
+            (
+                entity_scope,
+                event_ids,
+                state_rows,
+                embedding_rows,
+                event_rows,
+                relationship_rows,
+            ) = await self._graph_window(
+                spec, entity_id, window_start, window_end
+            )
+        if predictions and not standalone:
+            event_ids = tuple(
+                dict.fromkeys((*event_ids, predictions[0].graph_node_id))
+            )
+            if (
+                len(event_ids) > spec.max_events
+                or len(predictions) + len(state_rows) > spec.max_states
+            ):
+                raise GolDenied(
+                    "Partition evidence exceeds the observation budget"
+                )
+        observation_window = _build_observation_window(
+            predictions=predictions,
+            window_start=window_start,
+            window_end=window_end,
+            bucket_seconds=_bucket_timedelta(spec.bucket).total_seconds(),
+            state_rows=state_rows,
+            embedding_rows=embedding_rows,
+            relationship_rows=relationship_rows,
+            event_rows=event_rows,
+        )
+
+        return observation_window, len(entity_scope), len(event_ids)
 
     async def _write_run(
         self,
@@ -1317,8 +1411,19 @@ def build_slice_spec_from_step_params(
         raise ValueError("Causal lookback must be a duration string")
 
     k_min = _slice_limit(params.get("k_min"), default=1, minimum=0)
+    source = (
+        PartitionInput.model_validate(params["partition_input"])
+        if "partition_input" in params
+        else None
+    )
+    target = str(
+        params.get("target") or (source.target if source else "entity:")
+    )
+    if source and target != source.target and not _parse_entity_target(target):
+        raise ValueError("Invalid partition target")
     return CausalSliceSpec(
-        target=str(params.get("target") or "entity:"),
+        target=target,
+        partition_input=source,
         lookback=_parse_lookback(lookback),
         bucket=str(params.get("bucket") or "1h"),
         max_events=_slice_limit(

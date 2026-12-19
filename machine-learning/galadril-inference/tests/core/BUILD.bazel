@@ -25,3 +25,23 @@ py_test(
         "@pip//structlog",
     ],
 )
+
+py_test(
+    name = "test_partition",
+    srcs = ["test_partition.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_forecast_contract",
+    srcs = ["test_forecast_contract.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//pytest",
+    ],
+)

@@ -598,6 +598,24 @@ export interface PipelineDiagnostic {
   edgeIndex?: number;
 }
 
+/** Derive the ESKG event type from the direct upstream partition transfer. */
+export const partitionEventTarget = (
+  source: GraphNode | undefined,
+  target: GraphNode,
+) => {
+  const selector = source?.data.config.params?.gol_transfer_symbol_key;
+  if (
+    target.data.stepType === "sink" &&
+    !target.data.config.capability_id &&
+    source?.data.stepType === "inference" &&
+    source.data.config.params?.partition &&
+    typeof selector === "string" &&
+    selector.trim()
+  )
+    return selector;
+  return undefined;
+};
+
 /** One bounded traversal keeps diagnostics out of render-time graph walks. */
 export function diagnoseGraph(
   nodes: readonly GraphNode[],
@@ -611,7 +629,8 @@ export function diagnoseGraph(
     )
   )
     issues.push({ code: "source" });
-  const parents = new Set(edges.map((edge) => edge.target));
+  const parents = new Map(edges.map((edge) => [edge.target, edge.source]));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   for (const node of nodes) {
     const { stepType: kind, config } = node.data;
     if (kind !== "source" && !parents.has(node.id) && !isScheduled(config))
@@ -621,6 +640,16 @@ export function diagnoseGraph(
       (typeof config.params.cron !== "string" || !config.params.cron.trim())
     )
       issues.push({ code: "field", nodeId: node.id, field: "cron" });
+    const eventTarget = partitionEventTarget(
+      byId.get(parents.get(node.id) ?? ""),
+      node,
+    );
+    if (eventTarget && config.params?.gol_event_symbol_key !== eventTarget)
+      issues.push({
+        code: "field",
+        nodeId: node.id,
+        field: "gol_event_symbol_key",
+      });
     if (kind === "inference" && !config.model && !config.capability_id)
       issues.push({ code: "model", nodeId: node.id, field: "model" });
     if (kind === "source") {

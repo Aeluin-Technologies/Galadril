@@ -208,8 +208,10 @@ impl Session<'_> {
         operation: InstanceOperation,
         staged: &[InstanceCommit],
     ) -> Result<Vec<Instance>> {
-        self.checked_endpoints(row, validated, operation, staged, 1)
-            .await
+        let checked = self
+            .checked_endpoints(row, validated, operation, staged, &[], 1)
+            .await?;
+        Ok(checked.into_iter().map(|(item, _)| item).collect())
     }
 
     async fn endpoint(
@@ -218,7 +220,7 @@ impl Session<'_> {
         id: &str,
         operation: InstanceOperation,
         staged: &[InstanceCommit],
-    ) -> Result<Instance> {
+    ) -> Result<(Instance, Validated)> {
         // Only a host-admitted migration may shadow the live head.
         let target = match staged
             .iter()
@@ -227,42 +229,24 @@ impl Session<'_> {
             Some(command) => command.instance.clone(),
             None => self.load(id).await?,
         };
-        ensure!(
-            target.state == "active" &&
-                target.definition.generation == row.definition.generation &&
-                target.definition.sha256 == row.definition.sha256 &&
-                target.definition.source_revision ==
-                    row.definition.source_revision,
-            "Incompatible reference"
-        );
-        self.admit(&target, operation).await?;
-        Ok(target)
+        compatible(row, &target)?;
+        let validated = self.admit(&target, operation).await?;
+        Ok((target, validated))
     }
 
-    async fn projection_targets(
-        &self,
-        row: &Instance,
-        operation: InstanceOperation,
-    ) -> Result<Vec<Instance>> {
-        let validated = self.admit(row, operation).await?;
-        self.checked_endpoints(
-            row,
-            &validated,
-            operation,
-            &[],
-            PROJECTION_BATCH,
-        )
-        .await
-    }
-
+    /// Check each relationship even when both participants are already
+    /// part of this pass. An in-projection target has its own admission,
+    /// including document checks, before the pass may return. All other
+    /// endpoints still require a live read, including at the depth limit.
     async fn checked_endpoints(
         &self,
         row: &Instance,
         validated: &Validated,
         operation: InstanceOperation,
         staged: &[InstanceCommit],
+        members: &[Instance],
         width: usize,
-    ) -> Result<Vec<Instance>> {
+    ) -> Result<Vec<(Instance, Validated)>> {
         let mut links = BTreeMap::new();
         for link in &validated.references {
             if let Some(previous) =
@@ -281,14 +265,24 @@ impl Session<'_> {
         while iter.len() > 0 {
             let mut checks = Vec::with_capacity(width);
             for (id, expected) in iter.by_ref().take(width) {
+                if let Some(target) =
+                    members.iter().find(|item| &item.instance_id == id)
+                {
+                    compatible(row, target)?;
+                    ensure!(
+                        &target.definition.target()? == expected,
+                        "Reference type mismatch"
+                    );
+                    continue;
+                }
                 checks.push(async move {
-                    let target =
+                    let (target, validated) =
                         self.endpoint(row, id, operation, staged).await?;
                     ensure!(
                         &target.definition.target()? == expected,
                         "Reference type mismatch"
                     );
-                    Ok::<_, anyhow::Error>(target)
+                    Ok::<_, anyhow::Error>((target, validated))
                 });
             }
             targets.extend(try_join_all(checks).await?);
@@ -300,12 +294,15 @@ impl Session<'_> {
         &self,
         item: &Instance,
         operation: InstanceOperation,
+        members: &[Instance],
     ) -> Result<()> {
         ensure!(
             self.load(&item.instance_id).await? == *item,
             "Stale context"
         );
-        self.read_checked(item, operation).await?;
+        let validated = self.admit(item, operation).await?;
+        self.checked_endpoints(item, &validated, operation, &[], members, 1)
+            .await?;
         Ok(())
     }
 
@@ -412,7 +409,17 @@ impl Session<'_> {
                 self.require_symbol(&row.definition.symbol)? == "entity",
             "Invalid context root"
         );
-        let links = self.projection_targets(&row, operation).await?;
+        let validated = self.admit(&row, operation).await?;
+        let links = self
+            .checked_endpoints(
+                &row,
+                &validated,
+                operation,
+                &[],
+                std::slice::from_ref(&row),
+                PROJECTION_BATCH,
+            )
+            .await?;
         let mut projection = Projection::new(row, self.declaration.max_nodes);
         projection.include(self, links, operation).await?;
         for relation in &self.declaration.relations {
@@ -426,30 +433,53 @@ impl Session<'_> {
                 limit: remaining,
                 ..InstanceQuery::default()
             };
-            for edge in self.service.store.search(&self.scope, &query).await? {
-                ensure!(
-                    edge.definition.symbol == *relation &&
-                        edge.state == "active",
-                    "Invalid relation"
-                );
-                let targets =
-                    self.projection_targets(&edge, operation).await?;
-                ensure!(
-                    targets.iter().any(|target| target.instance_id == root),
-                    "Disconnected relation"
-                );
-                if !projection.fits(&targets) {
-                    continue;
+            let edges = self.service.store.search(&self.scope, &query).await?;
+            for batch in edges.chunks(PROJECTION_BATCH) {
+                let checks = batch.iter().map(|edge| async move {
+                    ensure!(
+                        edge.definition.symbol == *relation &&
+                            edge.state == "active",
+                        "Invalid relation"
+                    );
+                    self.admit(edge, operation).await
+                });
+                for (edge, validated) in
+                    batch.iter().zip(try_join_all(checks).await?)
+                {
+                    ensure!(
+                        validated
+                            .references
+                            .iter()
+                            .any(|link| link.instance_id == root),
+                        "Disconnected relation"
+                    );
+                    let targets = self
+                        .checked_endpoints(
+                            edge,
+                            &validated,
+                            operation,
+                            &[],
+                            &projection.rows,
+                            PROJECTION_BATCH,
+                        )
+                        .await?;
+                    if targets.len() >= usize::from(projection.remaining()) {
+                        continue;
+                    }
+                    projection.include(self, targets, operation).await?;
+                    projection.insert(edge.clone())?;
                 }
-                projection.include(self, targets, operation).await?;
-                projection.insert(edge)?;
             }
         }
         // Reject mixed revisions, deletions and revocations during traversal.
         for batch in projection.rows.chunks(PROJECTION_BATCH) {
             let mut checks = Vec::with_capacity(batch.len());
             for item in batch {
-                checks.push(self.recheck_projected(item, operation));
+                checks.push(self.recheck_projected(
+                    item,
+                    operation,
+                    &projection.rows,
+                ));
             }
             try_join_all(checks).await?;
         }
@@ -485,14 +515,6 @@ impl Projection {
             .saturating_sub(u16::try_from(self.rows.len()).unwrap_or(u16::MAX))
     }
 
-    fn fits(&self, targets: &[Instance]) -> bool {
-        targets
-            .iter()
-            .filter(|row| !self.ids.contains(&row.instance_id))
-            .count() <
-            usize::from(self.remaining())
-    }
-
     fn insert(&mut self, row: Instance) -> Result<()> {
         ensure!(
             self.remaining() > 0 && self.ids.insert(row.instance_id.clone()),
@@ -505,27 +527,42 @@ impl Projection {
     async fn include(
         &mut self,
         session: &Session<'_>,
-        rows: Vec<Instance>,
+        rows: Vec<(Instance, Validated)>,
         operation: InstanceOperation,
     ) -> Result<()> {
-        // The entire projection is discarded on any denial. Check only
-        // new targets here, then revalidate every member before disclosure.
         let first = self.rows.len();
-        for row in rows {
-            if self.ids.contains(&row.instance_id) {
-                ensure!(self.rows.contains(&row), "Inconsistent traversal");
-            } else if self.remaining() > 0 {
+        let mut references = Vec::new();
+        for (row, validated) in rows {
+            if self.remaining() > 0 {
                 self.insert(row)?;
+                references.push(validated);
             }
         }
         let added = self.rows.get(first..).context("Invalid projection")?;
-        for batch in added.chunks(PROJECTION_BATCH) {
-            let mut checks = Vec::with_capacity(batch.len());
-            for row in batch {
-                checks.push(session.read_checked(row, operation));
-            }
-            try_join_all(checks).await?;
+        for (row, validated) in added.iter().zip(references) {
+            session
+                .checked_endpoints(
+                    row,
+                    &validated,
+                    operation,
+                    &[],
+                    &self.rows,
+                    PROJECTION_BATCH,
+                )
+                .await?;
         }
         Ok(())
     }
+}
+
+fn compatible(row: &Instance, target: &Instance) -> Result<()> {
+    ensure!(
+        target.state == "active" &&
+            target.definition.generation == row.definition.generation &&
+            target.definition.sha256 == row.definition.sha256 &&
+            target.definition.source_revision ==
+                row.definition.source_revision,
+        "Incompatible reference"
+    );
+    Ok(())
 }

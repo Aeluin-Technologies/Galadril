@@ -23,6 +23,7 @@ pub(super) struct Inventory {
     rows: Vec<Instance>,
     reading: AtomicUsize,
     pub(super) concurrent_reads: AtomicUsize,
+    pub(super) admissions: AtomicUsize,
     pub(super) change_on_reload: OnceLock<String>,
     observed: AtomicBool,
     pub(super) revoked: AtomicBool,
@@ -196,6 +197,7 @@ impl Authority for Access {
         row: &Instance,
         operation: InstanceOperation,
     ) -> Result<Validated> {
+        self.inventory.admissions.fetch_add(1, Ordering::SeqCst);
         ensure!(
             operation != InstanceOperation::Read ||
                 self.inventory.revoked_read.get() != Some(&row.instance_id),
@@ -278,6 +280,7 @@ pub(super) fn service(
         rows,
         reading: AtomicUsize::new(0),
         concurrent_reads: AtomicUsize::new(0),
+        admissions: AtomicUsize::new(0),
         change_on_reload: OnceLock::new(),
         observed: AtomicBool::new(false),
         revoked: AtomicBool::new(false),

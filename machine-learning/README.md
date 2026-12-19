@@ -1,5 +1,7 @@
 # Galadril ML 🤖
 
+See [Partitioned inference](../platform/vision/partition-inference.md) for GOL plans, the model SDK, Studio and replay.
+
 Galadril is AI-driven: its pipelines rely heavily on it. As such, we have
 created several libraries that handle various useful components:
 

@@ -53,6 +53,22 @@ const handleSave = () => {
       />
     </div>
 
+    <div v-else-if="widget?.type === 'Inference'" class="space-y-4">
+      <UiInput
+        v-model="formData.pipelineId"
+        :label="$t('pipeline.partition.pipelineId')"
+        data-modal-primary-focus
+        autofocus
+      />
+      <UiInput
+        v-model="formData.stepId"
+        :label="$t('pipeline.partition.stepId')"
+      />
+      <UiInput
+        v-model="formData.runId"
+        :label="$t('pipeline.partition.runId')"
+      />
+    </div>
     <UiInput
       v-else-if="
         widget?.type === 'LineChart' ||

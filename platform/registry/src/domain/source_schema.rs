@@ -128,7 +128,7 @@ impl SourceSchema {
     }
 }
 
-fn valid_name(segment: &str) -> bool {
+pub(super) fn valid_name(segment: &str) -> bool {
     let mut bytes = segment.bytes();
     bytes
         .next()

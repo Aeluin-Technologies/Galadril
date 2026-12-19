@@ -554,7 +554,7 @@ const collectNeverLoadedScripts = async (
   assets: string | undefined,
 ): Promise<void> => {
   // Empty V8 ranges establish zero only for actual emitted code from a profiled build.
-  if (!assets || !collection.reports.length || !existsSync(assets)) return;
+  if (!assets || !existsSync(assets)) return;
 
   for (const file of readdirSync(assets).sort()) {
     if (!file.endsWith(".js")) continue;
@@ -570,47 +570,81 @@ const collectNeverLoadedScripts = async (
   }
 };
 
-/** Write measurements and diagnostic artifacts for one Chromium session. */
-export const writeBrowserProfile = async (
-  client: SourceMapClient,
-  profile: BrowserProfile,
-  {
-    origin,
-    workspace,
-    stagedFront,
-    directory,
-    assets,
-    diagnostics,
-  }: BrowserProfileOutput,
-): Promise<void> => {
-  const collection: Collection = {
-    sourceInputs: repositorySources(stagedFront),
-    workspace,
-    reports: [],
-    failures: [],
-  };
-
-  const observed = await collectObservedScripts(
-    collection,
-    client,
-    profile,
-    origin,
-  );
-  await collectNeverLoadedScripts(collection, observed, origin, assets);
-
-  const { failures, reports } = collection;
-  if (!reports.length)
-    failures.push({
-      script: origin,
-      reason: "No first-party Chromium coverage measurements",
-    });
-
+const flush = (collection: Collection, output: BrowserProfileOutput): void => {
+  const { failures, reports, workspace } = collection;
   const id = randomUUID();
   if (failures.length)
     writeFileSync(
-      join(diagnostics, `browser-coverage-${id}.json`),
+      join(output.diagnostics, `browser-coverage-${id}.json`),
       JSON.stringify(failures),
     );
   if (reports.length)
-    writeLcov(directory, `browser-${id}.dat`, workspace, reports);
+    writeLcov(output.directory, `browser-${id}.dat`, workspace, reports);
 };
+
+/** One worker serves one immutable staged build. Keep only source identity and observed paths between pages. */
+export class BrowserCoverage {
+  private output?: BrowserProfileOutput;
+  private inputs: readonly Source[] = [];
+  private readonly observed = new Set<string>();
+  private measured = false;
+
+  /** Flush each page immediately while its request context can still resolve source maps. */
+  async observe(
+    client: SourceMapClient,
+    profile: BrowserProfile,
+    output: BrowserProfileOutput,
+  ): Promise<void> {
+    if (!this.output) {
+      this.output = output;
+      this.inputs = repositorySources(output.stagedFront);
+    } else if (
+      this.output.workspace !== output.workspace ||
+      this.output.assets !== output.assets ||
+      this.output.origin !== output.origin ||
+      this.output.stagedFront !== output.stagedFront ||
+      this.output.directory !== output.directory
+    ) {
+      throw new Error("Cannot combine different browser coverage builds");
+    }
+    const collection: Collection = {
+      sourceInputs: this.inputs,
+      workspace: output.workspace,
+      reports: [],
+      failures: [],
+    };
+    for (const path of await collectObservedScripts(
+      collection,
+      client,
+      profile,
+      output.origin,
+    ))
+      this.observed.add(path);
+    if (collection.reports.length) this.measured = true;
+    else
+      collection.failures.push({
+        script: output.origin,
+        reason: "No first-party Chromium coverage measurements",
+      });
+    flush(collection, output);
+  }
+
+  /** Map the unvisited chunks once. A loaded script without a usable profile stays unmeasured. */
+  async finish(): Promise<void> {
+    const output = this.output;
+    if (!output || !this.measured) return;
+    const collection: Collection = {
+      sourceInputs: this.inputs,
+      workspace: output.workspace,
+      reports: [],
+      failures: [],
+    };
+    await collectNeverLoadedScripts(
+      collection,
+      this.observed,
+      output.origin,
+      output.assets,
+    );
+    flush(collection, output);
+  }
+}

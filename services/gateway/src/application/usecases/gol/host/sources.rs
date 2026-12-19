@@ -1,0 +1,677 @@
+//! Re-admit stored values into an active calculation with revocable lineage.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, ensure};
+use galadril_ontology::Reference;
+use galadril_ontology::authorization::Operation;
+use galadril_ontology::instance::Instance;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{
+    Actor, Dependency, GolService, LineageOrigin, MAX_DEPENDENCIES,
+    Permission, QueryContext, Worker, reference_key,
+};
+use crate::application::ports::search_store::{
+    ObservationKind, StoredObservation,
+};
+use crate::application::usecases::instances::Installation;
+use crate::application::usecases::pengolo::Principal;
+
+/// A manifest selects existing storage, never credentials, SQL or a tenant.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum StoredSource {
+    Events {
+        ids: Vec<String>,
+        start_ms: i64,
+        end_ms: i64,
+        fields: Vec<String>,
+    },
+    History {
+        ids: Vec<String>,
+        start_ms: i64,
+        end_ms: i64,
+        fields: Vec<String>,
+    },
+    Pipeline {
+        pipeline: String,
+        step: String,
+        run: String,
+        fields: Vec<String>,
+    },
+    Instances {
+        installation: Installation,
+        ids: Vec<String>,
+        fields: Vec<String>,
+    },
+}
+
+fn validate_selection(ids: &[String], fields: &[String]) -> Result<()> {
+    for (items, limit) in [(ids, 64), (fields, 32)] {
+        ensure!(
+            (1..=limit).contains(&items.len()) &&
+                items.iter().all(|key| (1..=512).contains(&key.len()) &&
+                    !key.chars().any(char::is_control)) &&
+                items.iter().collect::<BTreeSet<_>>().len() == items.len(),
+            "Invalid stored selection"
+        );
+    }
+    Ok(())
+}
+
+fn column(expression: &str) -> (&str, &str) {
+    expression
+        .split_once('=')
+        .unwrap_or((expression, expression))
+}
+
+fn read_fields(fields: &[String]) -> Vec<String> {
+    fields
+        .iter()
+        .map(|field| {
+            match column(field).1 {
+                "@event_ms" => "event_time",
+                name => name,
+            }
+            .to_owned()
+        })
+        .collect()
+}
+
+fn project(row: &Value, fields: &[String]) -> Result<Value> {
+    let mut output = serde_json::Map::new();
+    for field in fields {
+        let (target, source) = column(field);
+        ensure!(
+            !target.is_empty() &&
+                target.len() <= 128 &&
+                !output.contains_key(target),
+            "Duplicate or invalid target"
+        );
+        let value = if source == "@event_ms" {
+            let time = chrono::DateTime::parse_from_rfc3339(text(
+                row,
+                "event_time",
+            )?)?;
+            Value::String(time.timestamp_millis().to_string())
+        } else {
+            row.get(source).context("Missing selected field")?.clone()
+        };
+        output.insert(target.to_owned(), value);
+    }
+    Ok(Value::Object(output))
+}
+
+fn text<'a>(row: &'a Value, field: &str) -> Result<&'a str> {
+    row.get(field)
+        .and_then(Value::as_str)
+        .context("Missing signed evidence")
+}
+
+fn pin(target: &str, id: &str, revision: String) -> Dependency {
+    Dependency {
+        ontology: String::new(),
+        target: format!("stored:{target}"),
+        instance_id: id.to_owned(),
+        revision,
+        operation: Operation::Read,
+    }
+}
+
+fn retain(worker: &Worker, additions: BTreeSet<Dependency>) -> Result<()> {
+    let mut retained = worker
+        .dependencies
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Unavailable provenance"))?;
+    ensure!(
+        retained
+            .union(&additions)
+            .take(MAX_DEPENDENCIES + 1)
+            .count() <=
+            MAX_DEPENDENCIES,
+        "Dependency budget exhausted"
+    );
+    retained.extend(additions);
+    Ok(())
+}
+
+fn instance_digest(context: &Value) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(context)?)
+    ))
+}
+
+struct Evidence<'a> {
+    instance: &'a str,
+    key: &'a str,
+    encoded: &'a str,
+    value: &'a Value,
+}
+
+impl<'a> Evidence<'a> {
+    fn event(id: &'a str, props: &'a Value) -> Result<Self> {
+        Ok(Self {
+            instance: id,
+            key: text(props, "gol_symbol_key")?,
+            encoded: text(props, "gol_receipt")?,
+            value: props.get("gol_value").context("Missing event")?,
+        })
+    }
+
+    fn state(
+        row: &'a StoredObservation,
+        tenant: &str,
+        entity: &str,
+    ) -> Result<Self> {
+        let props = &row.properties;
+        let value = props.get("gol_state_value").context("Missing history")?;
+        ensure!(
+            text(value, "tenant_id")? == tenant &&
+                text(value, "entity_id")? == entity &&
+                text(value, "event_id")? == row.event &&
+                Some(text(value, "state_type")?) ==
+                    row.state_type.as_deref() &&
+                chrono::DateTime::parse_from_rfc3339(text(
+                    value,
+                    "event_time"
+                )?)?
+                .timestamp_micros() ==
+                    row.time_us,
+            "Unbound historical state"
+        );
+        Ok(Self {
+            instance: text(props, "gol_state_id")?,
+            key: text(props, "gol_state_symbol_key")?,
+            encoded: text(props, "gol_state_receipt")?,
+            value,
+        })
+    }
+}
+
+impl GolService {
+    async fn stored_instance(
+        &self,
+        actor: &Actor,
+        facts: &QueryContext,
+        installation: &Installation,
+        id: &str,
+    ) -> Result<Value> {
+        self.scope_instances()?
+            .model_context(
+                &Principal {
+                    tenant: &actor.tenant,
+                    user: &actor.subject_id,
+                    context: facts,
+                },
+                installation,
+                id,
+            )
+            .await
+    }
+
+    /// Re-evaluate the exact authority retained by an earlier calculation.
+    pub(super) async fn recheck_stored(
+        &self,
+        actor: &Actor,
+        facts: &QueryContext,
+        dependency: &Dependency,
+    ) -> Result<()> {
+        ensure!(
+            dependency.operation == Operation::Read,
+            "Invalid stored operation"
+        );
+        let id = &dependency.instance_id;
+        let kind = match dependency.target.as_str() {
+            "stored:event" => "event",
+            "stored:entity_state" => "entity_state",
+            "stored:pipeline" => "pipeline",
+            "stored:instance" => {
+                let (selection, digest): (Installation, String) =
+                    serde_json::from_str(&dependency.revision)?;
+                let value =
+                    self.stored_instance(actor, facts, &selection, id).await?;
+                ensure!(instance_digest(&value)? == digest, "Stale instance");
+                return Ok(());
+            },
+            _ => anyhow::bail!("Unknown stored dependency"),
+        };
+        ensure!(
+            self.auth
+                .is_authorized(
+                    &actor.subject_id,
+                    &actor.tenant,
+                    Permission::View,
+                    kind,
+                    id,
+                    Some(facts)
+                )
+                .await?,
+            "Stored resource unavailable"
+        );
+        if kind == "pipeline" {
+            let deployed = self
+                .registry
+                .clone()
+                .get_runtime_pipeline(
+                    galadril_registry::proto::GetRuntimePipelineRequest {
+                        tenant_id: actor.tenant.to_string(),
+                        pipeline_id: id.clone(),
+                        revision_id: dependency.revision.clone(),
+                    },
+                )
+                .await?
+                .into_inner();
+            ensure!(
+                deployed.pipeline_id == *id &&
+                    deployed.head_revision_id == dependency.revision,
+                "Stale pipeline"
+            );
+        }
+        Ok(())
+    }
+
+    fn include_observation(
+        &self,
+        worker: &Worker,
+        evidence: &Evidence<'_>,
+        fields: &[String],
+        mut additions: BTreeSet<Dependency>,
+    ) -> Result<()> {
+        let backend = self.backend()?;
+        let receipt =
+            backend.signer.as_ref().context("Missing signer")?.verify(
+                evidence.encoded,
+                &worker.admission.actor.tenant,
+                evidence.instance,
+                evidence.value,
+            )?;
+        let Reference::Symbol(symbol) = &receipt.target else {
+            anyhow::bail!("Expected signed record")
+        };
+        ensure!(
+            reference_key(&receipt.target) == evidence.key,
+            "Wrong signed target"
+        );
+        let (module, _) =
+            evidence.key.split_once("::").context("Unknown target")?;
+        let ontology = backend
+            .authority
+            .module_owners
+            .get(&module.parse()?)
+            .map_or_else(|| module.to_owned(), ToString::to_string);
+        worker.admission.context.include_input(&receipt.flow)?;
+        additions.extend(receipt.dependencies);
+        let mut read = Dependency {
+            ontology,
+            target: evidence.key.to_owned(),
+            instance_id: receipt.instance_id,
+            revision: receipt.source_revision,
+            operation: Operation::Read,
+        };
+        additions.insert(read.clone());
+        for field in fields {
+            ensure!(
+                evidence.value.get(field).is_some(),
+                "Missing selected field"
+            );
+            read.target = reference_key(
+                &galadril_ontology::FieldRef::new(
+                    symbol.clone(),
+                    field.parse()?,
+                )
+                .into(),
+            );
+            additions.insert(read.clone());
+        }
+        retain(worker, additions)
+    }
+
+    /// Return the exact event and verified lineage for replay or composition.
+    pub(super) async fn admitted_report(
+        &self,
+        worker: &Worker,
+        pipeline: &str,
+        step: &str,
+        run: &str,
+    ) -> Result<(String, Value, LineageOrigin)> {
+        let actor = &worker.admission.actor;
+        ensure!(
+            (1..=128).contains(&pipeline.len()) &&
+                self.auth
+                    .is_authorized(
+                        &actor.subject_id,
+                        &actor.tenant,
+                        Permission::View,
+                        "pipeline",
+                        pipeline,
+                        Some(&worker.facts)
+                    )
+                    .await?,
+            "Pipeline unavailable"
+        );
+        let (event, props) = self
+            .scope_search()?
+            .partition_run(&actor.tenant, pipeline, step, run)
+            .await?;
+        let evidence = Evidence::event(&event, &props)?;
+        let origin = self
+            .verify_partition_origin(
+                (&actor.tenant, &actor.subject_id),
+                &worker.facts,
+                (&event, evidence.key, evidence.encoded),
+                evidence.value,
+                (pipeline, step),
+            )
+            .await?;
+        let additions = BTreeSet::from([
+            pin("event", &event, String::new()),
+            pin("pipeline", pipeline, origin.pipeline_revision_id.clone()),
+        ]);
+        self.include_observation(
+            worker,
+            &evidence,
+            &[
+                "pipeline_id".into(),
+                "step_id".into(),
+                "partition_report".into(),
+            ],
+            additions,
+        )?;
+        self.recheck_dependencies(worker, &mut BTreeMap::new(), None)
+            .await?;
+        let mut report: Value =
+            serde_json::from_str(text(evidence.value, "partition_report")?)?;
+        let object = report.as_object_mut().context("Invalid report")?;
+        object.insert("event_id".into(), json!(&event));
+        Ok((event, report, origin))
+    }
+
+    async fn selected_observations(
+        &self,
+        worker: &Worker,
+        kind: ObservationKind,
+        ids: &[String],
+        interval: (i64, i64),
+        fields: &[String],
+    ) -> Result<Vec<Value>> {
+        validate_selection(ids, fields)?;
+        let (start, end) = interval;
+        ensure!(
+            start < end &&
+                start >= -62_135_596_800_000 &&
+                end <= 253_402_300_800_000,
+            "Invalid observation interval"
+        );
+        let tenant = &worker.admission.actor.tenant;
+        let candidates = self
+            .scope_search()?
+            .store
+            .observations(tenant, kind, ids, start, end)
+            .await?;
+        ensure!(
+            (1..=64).contains(&candidates.len()),
+            "Observation budget unavailable"
+        );
+        let mut rows = Vec::new();
+        let mut found = BTreeSet::new();
+        for row in &candidates {
+            let mut pins =
+                BTreeSet::from([pin("event", &row.event, String::new())]);
+            let (evidence, id) = match (kind, &row.entity) {
+                (ObservationKind::Events, None) => {
+                    let evidence =
+                        Evidence::event(&row.event, &row.properties)?;
+                    ensure!(
+                        evidence.value.get("partition_report").is_none(),
+                        "Expected pipeline selector"
+                    );
+                    (evidence, &row.event)
+                },
+                (ObservationKind::History, Some(entity)) => {
+                    pins.insert(pin("entity_state", entity, String::new()));
+                    (Evidence::state(row, tenant, entity)?, entity)
+                },
+                _ => anyhow::bail!("Mismatched observation kind"),
+            };
+            ensure!(ids.contains(id), "Wrong selection");
+            found.insert(id);
+            let mut reads = read_fields(fields);
+            if row.entity.is_some() {
+                reads.extend(
+                    [
+                        "tenant_id",
+                        "entity_id",
+                        "event_id",
+                        "state_type",
+                        "event_time",
+                    ]
+                    .map(str::to_owned),
+                );
+            }
+            self.include_observation(worker, &evidence, &reads, pins)?;
+            rows.push(project(evidence.value, fields)?);
+        }
+        ensure!(found.len() == ids.len(), "Incomplete observation selection");
+        self.recheck_dependencies(worker, &mut BTreeMap::new(), None)
+            .await?;
+        Ok(rows)
+    }
+
+    /// Resolve a manifest selector after admission. Only selected fields leave
+    /// the host.
+    pub(super) async fn stored_rows(
+        &self,
+        worker: &Worker,
+        source: &StoredSource,
+    ) -> Result<Vec<Value>> {
+        match source {
+            StoredSource::Events {
+                ids,
+                start_ms,
+                end_ms,
+                fields,
+            } => {
+                self.selected_observations(
+                    worker,
+                    ObservationKind::Events,
+                    ids,
+                    (*start_ms, *end_ms),
+                    fields,
+                )
+                .await
+            },
+            StoredSource::History {
+                ids,
+                start_ms,
+                end_ms,
+                fields,
+            } => {
+                self.selected_observations(
+                    worker,
+                    ObservationKind::History,
+                    ids,
+                    (*start_ms, *end_ms),
+                    fields,
+                )
+                .await
+            },
+            StoredSource::Pipeline {
+                pipeline,
+                step,
+                run,
+                fields,
+            } => {
+                validate_selection(std::slice::from_ref(run), fields)?;
+                let (_, report, _) =
+                    self.admitted_report(worker, pipeline, step, run).await?;
+                super::result_rows::result_rows(&report, fields)
+            },
+            StoredSource::Instances {
+                installation,
+                ids,
+                fields,
+            } => {
+                validate_selection(ids, fields)?;
+                let actor = &worker.admission.actor;
+                let reads = read_fields(fields);
+                let mut rows = Vec::new();
+                for id in ids {
+                    let context = self
+                        .stored_instance(
+                            actor,
+                            &worker.facts,
+                            installation,
+                            id,
+                        )
+                        .await?;
+                    let record: Instance = serde_json::from_value(
+                        context
+                            .pointer("/instances/0")
+                            .context("Missing root")?
+                            .clone(),
+                    )?;
+                    ensure!(
+                        record.instance_id == *id &&
+                            record.tenant_id == actor.tenant.as_ref(),
+                        "Unbound instance"
+                    );
+                    self.include_instance(
+                        (&actor.tenant, &actor.subject_id),
+                        &worker.facts,
+                        &record,
+                        &worker.admission.context,
+                    )
+                    .await?;
+                    let revision = serde_json::to_string(&(
+                        installation,
+                        instance_digest(&context)?,
+                    ))?;
+                    retain(
+                        worker,
+                        BTreeSet::from([pin("instance", id, revision)]),
+                    )?;
+                    let selection = self
+                        .scope_instances()?
+                        .observation_fields(
+                            &Principal {
+                                tenant: &actor.tenant,
+                                user: &actor.subject_id,
+                                context: &worker.facts,
+                            },
+                            installation,
+                            &record,
+                            &reads,
+                        )
+                        .await?;
+                    rows.push(project(
+                        selection
+                            .get("fields")
+                            .context("Missing approved fields")?,
+                        fields,
+                    )?);
+                }
+                self.recheck_dependencies(worker, &mut BTreeMap::new(), None)
+                    .await?;
+                Ok(rows)
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use serde_json::json;
+
+    use super::{
+        Evidence, StoredObservation, StoredSource, instance_digest, project,
+        validate_selection,
+    };
+
+    #[test]
+    fn history_rejects_relabelled_events_and_untrusted_state_columns()
+    -> Result<()> {
+        let mut row = StoredObservation {
+            entity: Some("e".to_owned()),
+            event: "event".to_owned(),
+            state_type: Some("temperature".to_owned()),
+            time_us: 1_000_000,
+            properties: json!({
+                "gol_state_id":"proof-id","gol_state_receipt":"token","gol_state_symbol_key":"sample::State",
+                "x":17,"gol_state_value":{"tenant_id":"t","entity_id":"e","event_id":"event","state_type":"temperature","event_time":"1970-01-01T00:00:01+00:00","x":9}
+            }),
+        };
+        let signed = Evidence::state(&row, "t", "e")?;
+        assert_eq!(signed.value.get("x"), Some(&json!(9)));
+        assert!(Evidence::state(&row, "other", "e").is_err());
+        assert!(Evidence::state(&row, "t", "other").is_err());
+        row.time_us = 1_000_001;
+        assert!(Evidence::state(&row, "t", "e").is_err());
+        row.time_us = 1_000_000;
+        row.event = "changed".to_owned();
+        assert!(Evidence::state(&row, "t", "e").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changing_a_related_revision_invalidates_the_entire_projection()
+    -> Result<()> {
+        let first = json!({"instances":[{"revision":1},{"revision":2}]});
+        let second = json!({"instances":[{"revision":1},{"revision":3}]});
+        assert_ne!(instance_digest(&first)?, instance_digest(&second)?);
+        Ok(())
+    }
+
+    #[test]
+    fn projections_reject_missing_duplicate_or_unselected_values() -> Result<()>
+    {
+        let fields = vec!["x".to_owned()];
+        assert_eq!(
+            project(&json!({"x":3,"private":7}), &fields)?,
+            json!({"x":3})
+        );
+        assert!(project(&json!({"y":1}), &fields).is_err());
+        assert!(validate_selection(&["id".into()], &[]).is_err());
+        assert!(
+            validate_selection(&["id".into(), "id".into()], &fields).is_err()
+        );
+        assert!(
+            validate_selection(&["id".into()], &["x".into(), "x".into()])
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn aliases_require_the_actual_signed_fields_and_unique_destinations()
+    -> Result<()> {
+        let fields = ["tick=@event_ms".to_owned(), "reading=x".to_owned()];
+        let row = json!({"event_time":"1970-01-01T00:00:02.113+01:00","x":42,"reading":7});
+        assert_eq!(super::read_fields(&fields), ["event_time", "x"]);
+        assert_eq!(
+            project(&row, &fields)?,
+            json!({"tick":"-3597887","reading":42})
+        );
+        assert!(project(&json!({"tick":1,"x":2}), &fields).is_err());
+        assert!(project(&row, &["x".into(), "x=reading".into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stored_selectors_cannot_supply_an_identity_or_query() {
+        for kind in ["events", "history"] {
+            let mut input = json!({"kind":kind,"ids":["event"],"start_ms":1,"end_ms":2,"fields":["x"]});
+            assert!(
+                serde_json::from_value::<StoredSource>(input.clone()).is_ok()
+            );
+            if let Some(fields) = input.as_object_mut() {
+                fields.insert("tenant".to_owned(), json!("untrusted"));
+            }
+            assert!(serde_json::from_value::<StoredSource>(input).is_err());
+        }
+    }
+}

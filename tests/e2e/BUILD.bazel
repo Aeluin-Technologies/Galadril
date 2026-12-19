@@ -960,6 +960,44 @@ py_library(
     ],
 )
 
+py_library(
+    name = "partition_scenario",
+    testonly = True,
+    srcs = ["partition_scenario.py"],
+    imports = ["."],
+    deps = [":e2e_assertions", ":e2e_clients", ":gol_authoring", ":pipeline_definition", "@pip//psycopg"],
+)
+
+_PARTITION_DEPS = [
+    ":e2e_assertions",
+    ":e2e_clients",
+    ":gateway_scenario",
+    ":partition_scenario",
+    ":pipeline_ingestion",
+    ":pipeline_publication",
+]
+
+pipeline_e2e_test(
+    name = "partition_inference_test",
+    src = "test_partition_inference.py",
+    intake = True,
+    vision = True,
+    deps = _PARTITION_DEPS,
+)
+
+pipeline_e2e_test(
+    name = "partition_forecast_test",
+    src = "test_partition_forecast.py",
+    intake = True,
+    vision = True,
+    tags = ["manual", "requires-network"],
+    deps = _PARTITION_DEPS + [
+        "//machine-learning/galadril-inference/src/galadril_inference/models/temporal",
+        "@pip//aioboto3",
+        "@pip//httpx",
+    ],
+)
+
 pipeline_e2e_test(
     name = "pipeline_lifecycle_test",
     src = "test_pipeline_lifecycle.py",

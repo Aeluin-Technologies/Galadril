@@ -17,6 +17,7 @@ from assertions import (
 )
 from authentication import expired_token
 from clients import (
+    PIPELINE_ID,
     TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
@@ -58,6 +59,7 @@ _QUERY_FIELDS = frozenset(
         "golOntologySymbols",
         "golOntologySchema",
         "ontologyBindings",
+        "partitionReports",
         "pipelineCapabilities",
         "pipelineDefinition",
         "pipelineLinkTargets",
@@ -721,6 +723,17 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
     uploader_token = scenario.uploader_token
     await _assert_graphql_security_boundaries(gateway, uploader_token)
     await _assert_public_api_inventory(gateway, uploader_token)
+    reports = await gateway.execute(
+        scenario.outsider_token,
+        """
+        query UnavailableRuns($pipeline: String!, $run: String!) {
+          recent: partitionReports(pipelineId: $pipeline, stepId: "infer")
+          exact: partitionReports(pipelineId: $pipeline, stepId: "infer", runId: $run)
+        }
+        """,
+        {"pipeline": PIPELINE_ID, "run": "a" * 64},
+    )
+    assert reports == {"recent": [], "exact": []}
     await _assert_gateway_tenant_admin(
         gateway, scenario.spicedb, uploader_token
     )

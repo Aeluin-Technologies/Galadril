@@ -398,6 +398,59 @@ async fn document_sources_recheck_records_relations_and_attached_files()
 }
 
 #[tokio::test]
+async fn shared_endpoints_have_fresh_admission_per_operation() -> Result<()> {
+    let installation = install();
+    let root = item(&installation);
+    let mut other = item(&installation);
+    let outside = item(&installation);
+    other
+        .body
+        .roles
+        .insert("participants".into(), vec![outside.instance_id.clone()]);
+    let mut rows = vec![root.clone(), other.clone(), outside.clone()];
+    for _ in 0..7 {
+        let mut edge = item(&installation);
+        edge.definition.kind = "relation".into();
+        edge.definition.symbol = "Link".into();
+        edge.body.roles.insert(
+            "participants".into(),
+            vec![root.instance_id.clone(), other.instance_id.clone()],
+        );
+        rows.push(edge);
+    }
+    let context = QueryContext::default();
+    let user = actor(&context);
+    let (api, store) = service(rows.clone(), 16, None);
+    let view = api
+        .model_context(&user, &installation, &root.instance_id)
+        .await?;
+    let members = view
+        .get("instances")
+        .and_then(Value::as_array)
+        .context("Missing graph")?;
+    assert_eq!(members.len(), 9);
+    // The tenth record is an endpoint outside the one-hop projection.
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 20);
+    store
+        .change_on_reload
+        .set(other.instance_id.clone())
+        .map_err(|_| anyhow::anyhow!("Already configured"))?;
+    ensure!(
+        api.model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    let (denied, _) = service(rows, 16, Some(outside.instance_id));
+    ensure!(
+        denied
+            .model_context(&user, &installation, &root.instance_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn projection_batches_live_reads_and_rejects_mixed_revisions()
 -> Result<()> {
     let installation = install();
@@ -432,6 +485,9 @@ async fn projection_batches_live_reads_and_rejects_mixed_revisions()
         })
         .collect::<Result<Vec<_>>>()?;
     assert_eq!(ids, expected);
+    // Each distinct member requires fresh live admission on traversal and
+    // disclosure, independently of the number of incoming references.
+    assert_eq!(store.admissions.load(Ordering::SeqCst), 2 * ids.len());
     let peak = store.concurrent_reads.load(Ordering::SeqCst);
     assert!(
         (2..=4).contains(&peak),

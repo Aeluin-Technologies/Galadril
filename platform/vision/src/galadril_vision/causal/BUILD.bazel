@@ -2,10 +2,11 @@ load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
     name = "causal",
-    srcs = ["runner.py"],
+    srcs = ["partition.py", "runner.py"],
     imports = ["../.."],
     visibility = ["//visibility:public"],
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/amarth/src/amarth",

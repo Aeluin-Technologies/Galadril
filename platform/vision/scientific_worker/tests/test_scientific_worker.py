@@ -21,6 +21,7 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
+from galadril_inference.partition.contracts import Report
 from galadril_ontology import (
     GolDenied,
     GolEffect,
@@ -43,9 +44,10 @@ from galadril_scientific_worker.worker import (
     PublishedWorker,
     WorkerBindingError,
 )
-from galadril_vision.adapters import builtin, inference, routing
+from galadril_vision.adapters import builtin, inference, partition, routing
 from galadril_vision.adapters.builtin import BuiltinStepAdapter
 from galadril_vision.adapters.memory import MemorySink
+from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.common.config import PipelineStepConfig, VisionConfig
 from galadril_vision.compute import tasks
 from galadril_vision.compute.tasks import PostgresStores
@@ -534,6 +536,56 @@ def test_only_the_deployed_embedding_space_reaches_resolution(
         find.assert_not_awaited()
     finally:
         worker.drain()
+
+
+def test_native_routes_share_only_compatible_identity_owners(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lost fence blocks resolution even when the actor already owns a runtime."""
+    factory = builtin.BuiltinAdapterFactory()
+    config = _config(StepType.RESOLVE)
+    config.identity_resolution = config.identity_resolution.model_copy(
+        update={"enabled": True}
+    )
+    (step,) = config.to_pipeline_config().pipeline
+    command = PipelineCommand.model_validate(
+        _command(step_type=StepType.RESOLVE, data={"prediction": {}})
+    )
+    fence = ExecutionFence.for_command(
+        tenant_id=_PROFILE.tenant_id,
+        pipeline_identity=_PROFILE.execution_id,
+        publication_revision=_PROFILE.revision_id,
+        step=_PROFILE.step_id,
+        command_id=command.event_id,
+        attempt=0,
+        lease_token=uuid4(),
+        admission="accepted",
+    )
+    client = PostgresClient(config.postgres)
+    stores = PostgresStores(
+        client,
+        VectorStore(client, config.postgres),
+        GraphStore(client, config.postgres),
+    )
+    monkeypatch.setattr(
+        builtin, "get_pg_stores", AsyncMock(return_value=stores)
+    )
+    acquire = AsyncMock(side_effect=ExecutionFenceLost())
+    monkeypatch.setattr(VectorStore, "run_identity_work", acquire)
+    for _ in range(2):
+        adapter = factory(config)[step.step]
+        assert isinstance(adapter, BuiltinStepAdapter)
+        with pytest.raises(ExecutionFenceLost):
+            asyncio.run(adapter.execute(command, step, execution_fence=fence))
+    assert acquire.await_count == 2
+    incompatible = config.model_copy(deep=True)
+    incompatible.identity_resolution = config.identity_resolution.model_copy(
+        update={
+            "candidate_top_k": config.identity_resolution.candidate_top_k + 1
+        }
+    )
+    with pytest.raises(ValueError, match="resolver bindings"):
+        factory(incompatible)
 
 
 def test_identity_disabled_resolution_uses_scoped_read_only_candidate_lookup(
@@ -1112,6 +1164,503 @@ def test_algorithm_cannot_bypass_deployment_capability_selection(
             _PROFILE, _algorithm_config(capability, version), gateway
         )
     assert gateway.requests == []
+
+
+class _PartitionGateway(_Gateway):
+    async def open(self, request: GolRequest, admission: str) -> GolLease:
+        lease = await super().open(request, admission)
+        fields = {
+            "lat": {"type": "number"},
+            "lon": {"type": "number"},
+            "value": {"type": "number"},
+        }
+        reference = {
+            "type": "object",
+            "properties": {
+                "type": {"const": "test::Group@1.0.0"},
+                "id": {"type": "string"},
+            },
+            "required": ["type", "id"],
+            "additionalProperties": False,
+        }
+        return GolLease.model_validate(
+            {
+                **lease.model_dump(),
+                "context_id": "private",
+                "symbols": [
+                    {
+                        "name": "Sample",
+                        "key": "test::Sample",
+                        "kind": "struct",
+                        "version": "1.0.0",
+                        "properties": {
+                            **fields,
+                            "groups": {"type": "List<Ref<test::Group>>"},
+                            "tick": {"type": "I32"},
+                        },
+                    }
+                ],
+                "schemas": {
+                    "test::Sample": {
+                        "type": "object",
+                        "properties": {
+                            **fields,
+                            "groups": {"type": "array", "items": reference},
+                            "tick": {"type": "string", "pattern": "^[0-9]+$"},
+                        },
+                        "required": list(fields),
+                        "additionalProperties": False,
+                    }
+                },
+            }
+        )
+
+
+def _check_partition_sink(
+    config: VisionConfig,
+    output: dict[str, JsonValue],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config.pipeline.append(
+        PipelineStepConfig(
+            step="store",
+            type="sink",
+            input_from=["embed"],
+            ontology_required=True,
+            params={
+                "gol_event_symbol_key": "test::Sample",
+                "gol_transfer_symbol_key": "test::Sample",
+                "gol_symbol_key": "test::Sample",
+            },
+        )
+    )
+    profile = _PROFILE.model_copy(update={"step_id": "store"})
+    sink = PublishedWorker(profile, config, _PartitionGateway())
+    writes: list[dict[str, object]] = []
+
+    async def persist(**params: object) -> list[bool]:
+        writes.append(params)
+        return [True]
+
+    monkeypatch.setattr(builtin, "sink_to_db_batch", persist)
+    command = _command(step_type=StepType.SINK)
+    command.update(step="store", payload=output)
+    invocation: dict[str, JsonValue] = {
+        "command": command,
+        "execution_fence": {"lease_token": str(uuid4())},
+    }
+    try:
+        sink.load(NO_MODEL)
+        result = sink.execute("store", invocation)
+        assert result["type"] == "completed", result
+        (params,) = writes
+        assert params["event_only"] is True
+        assert params["resolved_items"] == [[]]
+        assert isinstance(params["execution_fence"], ExecutionFence)
+        record = _JSON_OBJECT.validate_python(output["record"])
+        event = _JSON_OBJECT.validate_python(record["gol_value"])
+        command["payload"] = {
+            **output,
+            "record": {**record, "record_id": "0" * 64},
+        }
+        assert sink.execute("store", invocation)["type"] == "failed"
+        for bad in (
+            None,
+            {**event, "step_id": "other"},
+            {**event, "partition_report": "{}"},
+        ):
+            command["payload"] = {
+                **output,
+                "record": {**record, "gol_value": bad},
+            }
+            assert sink.execute("store", invocation)["type"] == "failed"
+        command["payload"] = {
+            **output,
+            "data": {"prediction": {"partition": {"pipeline": "other"}}},
+        }
+        assert sink.execute("store", invocation)["type"] == "failed"
+        assert len(writes) == 1
+    finally:
+        sink.drain()
+
+
+def test_published_partition_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the ordinary worker, real model discovery, H3, output and denial."""
+    from galadril_inference.storage.local import LocalLoader
+
+    def artifacts(**_options: object) -> LocalLoader:
+        return LocalLoader(tmp_path)
+
+    monkeypatch.setattr(inference, "S3Loader", artifacts)
+    monkeypatch.setattr(inference, "_INFERENCE_ENGINES", {})
+    config = _config()
+    model = "galadril_inference.models.statistics.RobustLocation"
+    config.pipeline[0] = PipelineStepConfig(
+        step="embed",
+        type="inference",
+        input_from=["source"],
+        model=model,
+        ontology_required=True,
+        params={
+            "gol_symbol_key": "test::Sample",
+            "gol_transfer_symbol_key": "test::Sample",
+            "partition": {
+                "version": "1.0.0",
+                "features": ["value"],
+                "axes": [
+                    {"kind": "relation", "field": "groups"},
+                    {
+                        "kind": "h3",
+                        "field": "lat",
+                        "longitude": "lon",
+                        "resolution": 9,
+                    },
+                ],
+            },
+        },
+    )
+    control: dict[str, JsonValue] = {}
+
+    class Reader(_PartitionGateway):
+        async def partition_read(
+            self,
+            request: GolRequest,
+            selected: GolLease,
+            admission: str,
+            operation: str,
+        ) -> dict[str, JsonValue]:
+            assert active_gol_lease() is selected
+            assert (request.block_id, admission, operation) == (
+                "embed",
+                "accepted",
+                "scope",
+            )
+            return control
+
+    worker = PublishedWorker(_PROFILE, config, Reader())
+    try:
+        worker.load(model)
+        command = _command(record_id="observation")
+        command["occurred_at"] = "2024-01-01T00:00:00.001999Z"
+        payload = command["payload"]
+        assert isinstance(payload, dict)
+        record = payload["record"]
+        assert isinstance(record, dict)
+        record["raw_payload"] = {
+            "content": '[{"groups":[{"id":"north","type":"test::Group@1.0.0"}],"lat":37.775938728915946,"lon":-122.41795063018799,"value":7}]'
+        }
+        result = worker.execute("embed", command)
+        assert result["type"] == "completed", result
+        output = _JSON_OBJECT.validate_python(result["output"])
+        event = _JSON_OBJECT.validate_python(
+            _JSON_OBJECT.validate_python(output["record"])["gol_value"]
+        )
+        encoded = event["partition_report"]
+        assert isinstance(encoded, str)
+        report = _JSON_OBJECT.validate_json(encoded)
+        assert report["aggregate"] == {"location": 7}
+        assert "8928308280fffff" in encoded and "private" not in encoded
+        assert report["generation"] == "generation"
+        assert report["observed_ms"] == 1704067200001
+        assert "north" in encoded and "test::Group@" not in encoded
+
+        nodes = report["nodes"]
+        assert isinstance(nodes, list) and isinstance(nodes[0], dict)
+        root = nodes[0]["key"]
+        assert isinstance(root, str)
+        original = record["raw_payload"]
+        control.update(
+            request_id=str(uuid4()),
+            rows=[
+                {
+                    "groups": [{"id": "north", "type": "test::Group@1.0.0"}],
+                    "lat": 37.775938728915946,
+                    "lon": -122.41795063018799,
+                    "value": 7,
+                }
+            ],
+            prior=report,
+            overrides={root: "keep"},
+        )
+        record["raw_payload"] = {"content": '{"ignored":"worker input"}'}
+        replayed = worker.execute("embed", command)
+        assert replayed["type"] == "completed", replayed
+        replayed_output = _JSON_OBJECT.validate_python(replayed["output"])
+        replayed_event = _JSON_OBJECT.validate_python(
+            _JSON_OBJECT.validate_python(replayed_output["record"])["gol_value"]
+        )
+        retained = replayed_event["partition_report"]
+        assert isinstance(retained, str)
+        cut = _JSON_OBJECT.validate_json(retained)
+        assert cut["parent_run"] == report["run_id"]
+        assert cut["request_id"] == control["request_id"]
+        assert isinstance(cut["nodes"], list) and len(cut["nodes"]) == 1
+        control.update(prior=cut, branches=[report], overrides={root: "split"})
+        joined = worker.execute("embed", command)
+        assert joined["type"] == "completed", joined
+        control["branches"] = [{**report, "generation": "other"}]
+        assert worker.execute("embed", command)["type"] == "failed"
+        control["branches"] = []
+        control["prior"] = {**report, "data_digest": "a" * 64}
+        assert worker.execute("embed", command)["type"] == "failed"
+        control["prior"] = None
+        control["overrides"] = {}
+        assert worker.execute("embed", command)["type"] == "completed"
+        control["branches"] = [report]
+        assert worker.execute("embed", command)["type"] == "failed"
+        control["branches"] = []
+        control["rows"] = [{"value": 1}]
+        assert worker.execute("embed", command)["type"] == "failed"
+        record["raw_payload"] = original
+
+        with monkeypatch.context() as mismatch:
+            mismatch.setattr(
+                partition, "active_gol_source_object_id", lambda: "raw:other"
+            )
+            assert worker.execute("embed", command)["type"] == "failed"
+        prediction_fields = {key: report[key] for key in Report.model_fields}
+        for changes in (
+            {"model": "wrong"},
+            {"aggregate": {f"v{i}": [1.0] * 1024 for i in range(40)}},
+        ):
+            prediction = PredictionResult(
+                model,
+                "1.0.0",
+                {"partition": {**prediction_fields, **changes}},
+            )
+            with monkeypatch.context() as mismatch:
+                mismatch.setattr(
+                    partition,
+                    "predict_with_admission",
+                    AsyncMock(return_value=prediction),
+                )
+                assert worker.execute("embed", command)["type"] == "failed"
+
+        with monkeypatch.context() as storage:
+            assert isinstance(original, dict)
+            content = original["content"]
+            assert isinstance(content, str)
+            read = AsyncMock(
+                return_value=(content.encode(), "application/json")
+            )
+            storage.setattr(builtin.S3Client, "get_object_with_metadata", read)
+            record["raw_payload"] = {}
+            for _ in range(2):
+                remote = worker.execute("embed", command)
+                assert remote["type"] == "completed", remote
+                read.assert_awaited_with(
+                    "tenant_a/raw/source.txt", max_bytes=4_194_304
+                )
+            assert read.await_count == 2
+            record["storage_path"] = "s3://unrelated/tenant_a/raw/source.txt"
+            assert worker.execute("embed", command)["type"] == "failed"
+            assert read.await_count == 2
+            record["storage_path"] = "s3://raw/tenant_a/raw/source.txt"
+            record["raw_payload"] = original
+
+        def output_id(value: object) -> str:
+            result = _JSON_OBJECT.validate_python(value)
+            record_id = _JSON_OBJECT.validate_python(result["record"])[
+                "record_id"
+            ]
+            assert isinstance(record_id, str)
+            return record_id
+
+        assert output_id(output) == report["run_id"]
+        assert output_id(output) == output_id(
+            worker.execute("embed", command)["output"]
+        )
+        record["raw_payload"] = {
+            "content": '[{"groups":[{"id":"north","type":"test::Group@1.0.0"}],"lat":0,"lon":0,"value":1}]'
+        }
+        assert output_id(output) != output_id(
+            worker.execute("embed", command)["output"]
+        )
+        record["raw_payload"] = {
+            "content": '[{"groups":[{"id":"north","type":"test::Group@1.0.0"}],"lat":0,"lon":0,"value":1,"private":3}]'
+        }
+        assert worker.execute("embed", command)["type"] == "failed"
+        assert (
+            worker.execute("embed", _command(admission="denied"))["type"]
+            == "failed"
+        )
+    finally:
+        worker.drain()
+    _check_partition_sink(config, output, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("estimator", "last", "aggregate"),
+    [
+        ("PooledMean", {"mean": 8.0}, {"mean": 6.0}),
+        (
+            "WindowSmoother",
+            {"level": 6.0, "direction": "up"},
+            {"level": 6.0, "direction": "initial"},
+        ),
+    ],
+)
+def test_published_composition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    estimator: str,
+    last: dict[str, JsonValue],
+    aggregate: dict[str, JsonValue],
+) -> None:
+    """Run the same graph with sibling reconciliation or ordered context."""
+    from galadril_inference.storage.local import LocalLoader
+
+    def artifacts(**_options: object) -> LocalLoader:
+        return LocalLoader(tmp_path)
+
+    monkeypatch.setattr(inference, "S3Loader", artifacts)
+    monkeypatch.setattr(inference, "_INFERENCE_ENGINES", {})
+    config = _config()
+    model = f"galadril_inference.models.statistics.{estimator}"
+    config.pipeline[0] = PipelineStepConfig(
+        step="embed",
+        type="inference",
+        input_from=["source"],
+        model=model,
+        ontology_required=True,
+        params={
+            "gol_symbol_key": "test::Sample",
+            "gol_transfer_symbol_key": "test::Sample",
+            "partition": {
+                "version": "1.0.0",
+                "features": ["value"],
+                "workers": 2,
+                "axes": [{"kind": "time", "field": "tick", "width": 10}],
+            },
+        },
+    )
+    worker = PublishedWorker(_PROFILE, config, _PartitionGateway())
+    try:
+        worker.load(model)
+        command = _command(record_id="observation")
+        payload = command["payload"]
+        assert isinstance(payload, dict)
+        record = payload["record"]
+        assert isinstance(record, dict)
+        record["raw_payload"] = {
+            "content": '[{"tick":"10","lat":0,"lon":0,"value":10},{"tick":"1","lat":0,"lon":0,"value":2}]'
+        }
+        result = worker.execute("embed", command)
+        assert result["type"] == "completed", result
+        output = _JSON_OBJECT.validate_python(result["output"])
+        event = _JSON_OBJECT.validate_python(
+            _JSON_OBJECT.validate_python(output["record"])["gol_value"]
+        )
+        encoded = event["partition_report"]
+        assert isinstance(encoded, str)
+        report = _JSON_OBJECT.validate_json(encoded)
+        assert report["aggregate"] == aggregate
+        nodes = report["nodes"]
+        assert isinstance(nodes, list) and len(nodes) == 3
+        estimate = _JSON_OBJECT.validate_python(nodes[-1])["estimate"]
+        assert _JSON_OBJECT.validate_python(estimate)["values"] == last
+    finally:
+        worker.drain()
+    _check_partition_sink(config, output, monkeypatch)
+
+
+def test_native_causal_route_binds_forecast_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local dispatch uses the command clock and refuses an unbound outcome."""
+    from galadril_vision.causal.runner import AmarthCausalRunner
+
+    config = _config(StepType.CAUSAL)
+    factory = builtin.BuiltinAdapterFactory()
+    command = PipelineCommand.model_validate(
+        _command(step_type=StepType.CAUSAL)
+    )
+    client = PostgresClient(config.postgres)
+    stores = PostgresStores(
+        client,
+        VectorStore(client, config.postgres),
+        GraphStore(client, config.postgres),
+    )
+    run = AsyncMock(return_value={"status": "succeeded"})
+    monkeypatch.setattr(AmarthCausalRunner, "run", run)
+    monkeypatch.setattr(
+        builtin, "get_pg_stores", AsyncMock(return_value=stores)
+    )
+
+    async def execute() -> dict[str, JsonValue]:
+        (step,) = config.to_pipeline_config().pipeline
+        return await factory(config)[step.step].execute(command, step)
+
+    with pytest.raises(CommandProcessingError, match="amarth_target_outcome"):
+        asyncio.run(execute())
+    config.pipeline[0].params = {
+        "amarth_target_outcome": "forecast.trend",
+        "partition_input": {
+            "pipeline": "prior",
+            "step": "estimate",
+            "run_id": "c" * 64,
+            "revision": "a" * 32,
+            "node": "d" * 32,
+            "tick_unit": "s",
+            "alias": "forecast",
+        },
+    }
+    assert asyncio.run(execute()) == {"data": {"status": "succeeded"}}
+    run.assert_awaited_once_with(at=command.occurred_at)
+
+
+def test_published_causal_step_reauthorizes_the_pinned_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the deployed block may select a report before causal cache access."""
+    config = _config(StepType.CAUSAL)
+    config.pipeline[0].params = {
+        "amarth_target_outcome": "forecast.trend",
+        "partition_input": {
+            "pipeline": "prior",
+            "step": "estimate",
+            "run_id": "c" * 64,
+            "revision": "a" * 32,
+            "node": "d" * 32,
+            "tick_unit": "s",
+            "alias": "forecast",
+        },
+    }
+    calls: list[tuple[str, str, str]] = []
+
+    class DeniedReader(_Gateway):
+        async def partition_read(
+            self,
+            request: GolRequest,
+            selected: GolLease,
+            admission: str,
+            operation: str,
+        ) -> Never:
+            assert active_gol_lease() is selected
+            calls.append((request.block_id, admission, operation))
+            raise GolDenied("Revoked result")
+
+    monkeypatch.setattr(PostgresClient, "connect", AsyncMock())
+    worker = PublishedWorker(_PROFILE, config, DeniedReader())
+    worker.load(NO_MODEL)
+    try:
+        command = _command(
+            step_type=StepType.CAUSAL,
+            data={"partition_input": {"step": "other"}},
+        )
+        reply = worker.execute(
+            "embed",
+            {
+                "command": command,
+                "execution_fence": {"lease_token": str(uuid4())},
+            },
+        )
+        assert reply["type"] == "failed"
+        assert calls == [("embed", "accepted", "result")]
+    finally:
+        worker.drain()
 
 
 if __name__ == "__main__":

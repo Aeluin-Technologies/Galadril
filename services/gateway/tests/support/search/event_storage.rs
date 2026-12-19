@@ -111,5 +111,68 @@ async fn evidence_filters_use_canonical_events_and_keep_tenants_separate()
     .await?;
     anyhow::ensure!(rows.is_empty());
     tx.commit().await?;
+    check_partition_observations(&database, &store).await?;
+    Ok(())
+}
+
+async fn check_partition_observations(
+    database: &Database,
+    store: &PgSearchStore,
+) -> Result<()> {
+    let events = store
+        .observations(
+            "tenant_a",
+            ObservationKind::Events,
+            &["event-2".into(), "hidden".into(), "event-1".into()],
+            1000,
+            2000,
+        )
+        .await?;
+    assert!(matches!(events.as_slice(), [event]
+        if event.event == "event-1" && event.entity.is_none() &&
+           event.time_us == 1_000_000 &&
+           event.properties.get("source_metadata").is_none()));
+
+    let mut tx = database.tenant("tenant_a").await?;
+    sqlx::query(
+        "CREATE TABLE entity_states(
+            tenant_id text, entity_id text, event_id text, state_type text,
+            event_time timestamptz, state_value jsonb)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO entity_states
+         SELECT tenant, 'shared', 'event-' || n, 'signal',
+                to_timestamp(1) + n * interval '1 millisecond',
+                jsonb_build_object('private', 'omit', 'gol_state_value', jsonb_build_object('x',n))
+         FROM (VALUES ('tenant_a'), ('tenant_b')) AS owners(tenant),
+              generate_series(0, 80) AS series(n)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let states = store
+        .observations(
+            "tenant_a",
+            ObservationKind::History,
+            &["shared".into()],
+            1001,
+            2000,
+        )
+        .await?;
+    // The extra row signals overflow to the application, which rejects the
+    // scope.
+    assert_eq!(states.len(), 65);
+    for (index, row) in states.iter().enumerate() {
+        assert_eq!(row.time_us, 1_001_000 + i64::try_from(index)? * 1000);
+        assert_eq!(row.entity.as_deref(), Some("shared"));
+        assert_eq!(row.state_type.as_deref(), Some("signal"));
+        assert_eq!(
+            row.properties.pointer("/gol_state_value/x"),
+            Some(&serde_json::json!(index + 1))
+        );
+        assert!(row.properties.get("private").is_none());
+    }
     Ok(())
 }

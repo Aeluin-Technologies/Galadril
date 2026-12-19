@@ -369,7 +369,7 @@ static_resources:
                   path: /internal/chat/events
                 route:
                   cluster: gateway_tools
-                  timeout: 15s
+                  timeout: 35s
           http_filters:
           - name: envoy.filters.http.router
             typed_config:

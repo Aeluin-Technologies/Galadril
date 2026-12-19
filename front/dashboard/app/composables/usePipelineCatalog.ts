@@ -16,7 +16,9 @@ import { parseDefinition } from "~/utils/pipeline";
 /** Requests remain on the authenticated Gateway; no artifact URL is client-owned. */
 export function usePipelineCatalog() {
   const controllers = new Set<AbortController>();
+  let epoch = 0;
   function cancel() {
+    epoch++;
     for (const controller of controllers) controller.abort();
     controllers.clear();
   }
@@ -270,6 +272,79 @@ export function usePipelineCatalog() {
     return data.pipelineCapabilities.capabilities;
   }
   return {
+    /** Stage a reference-only text object using the authenticated upload workflow. */
+    async submitPartition(name: string, group: string, body: string) {
+      const current = epoch;
+      const ticket = await query<{
+        requestStagingUpload: { uploadUrl: unknown; stagingKey: unknown };
+      }>(
+        "mutation($group:String){requestStagingUpload(groupId:$group){uploadUrl stagingKey}}",
+        { group },
+      );
+      const { uploadUrl, stagingKey } = ticket.requestStagingUpload;
+      if (
+        current !== epoch ||
+        typeof uploadUrl !== "string" ||
+        typeof stagingKey !== "string" ||
+        !stagingKey
+      )
+        throw new Error("INVALID_STAGING");
+      const url = new URL(uploadUrl, window.location.origin);
+      if (
+        url.protocol !== "https:" &&
+        !(url.protocol === "http:" && window.location.protocol === "http:")
+      )
+        throw new Error("INVALID_UPLOAD");
+      const controller = new AbortController();
+      controllers.add(controller);
+      const timer = setTimeout(() => controller.abort(), 30000);
+      try {
+        const response = await fetch(url, {
+          method: "PUT",
+          body,
+          credentials: "omit",
+          redirect: "error",
+          headers: { "Content-Type": "text/plain" },
+          signal: controller.signal,
+        });
+        if (!response.ok || current !== epoch)
+          throw new Error("INVALID_UPLOAD");
+      } finally {
+        clearTimeout(timer);
+        controllers.delete(controller);
+      }
+      const result = await query<{ completeUpload: unknown }>(
+        "mutation($group:String,$key:String!,$name:String!){completeUpload(groupId:$group,stagingKey:$key,targetName:$name)}",
+        { group, key: stagingKey, name },
+      );
+      if (typeof result.completeUpload !== "string" || !result.completeUpload)
+        throw new Error("INVALID_COMPLETION");
+    },
+    async partitionReports(id: string, step: string, run?: string) {
+      if (run && !/^[a-f0-9]{64}$/.test(run)) throw new Error("INVALID_RUN");
+      const response = await query<{ partitionReports: unknown }>(
+        "query($id:String!,$step:String!,$run:String){partitionReports(pipelineId:$id,stepId:$step,runId:$run)}",
+        { id, step, run: run || null },
+      );
+      const reports: unknown = response.partitionReports;
+      if (!Array.isArray(reports) || reports.length > 8)
+        throw new Error("INVALID_REPORTS");
+      return reports.map((value: unknown) => {
+        if (typeof value !== "string" || value.length > 131072)
+          throw new Error("INVALID_REPORT");
+        return value;
+      });
+    },
+    async bind(id: string, step: string, ontology: string, revision: string) {
+      const result = await query<{ bindGolOntology: unknown }>(
+        "mutation($id:String!,$step:String!,$ontology:String!,$revision:String!){bindGolOntology(pipelineId:$id,blockId:$step,ontologyId:$ontology,expectedPipelineRevision:$revision)}",
+        { id, step, ontology, revision },
+      );
+      const head = result.bindGolOntology;
+      if (typeof head !== "string" || !head.trim())
+        throw new Error("INVALID_REVISION");
+      return head;
+    },
     list,
     browse,
     read,

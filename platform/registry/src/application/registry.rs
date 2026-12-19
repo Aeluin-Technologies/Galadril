@@ -817,6 +817,41 @@ where
             .bindings
             .values()
             .filter(|binding| binding.pipeline_id == pipeline_id);
+        for step in definition
+            .get("pipeline")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if step.pointer("/params/partition").is_some() {
+                let block_id = step
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .context("missing partition step")?;
+                let binding = state
+                    .bindings
+                    .get(&TenantState::binding_key(pipeline_id, block_id))
+                    .filter(|pin| {
+                        pin.pipeline_id == pipeline_id &&
+                            pin.block_id == block_id
+                    })
+                    .context("missing partition binding")?;
+                for path in [
+                    "/params/gol_symbol_key",
+                    "/params/gol_transfer_symbol_key",
+                ] {
+                    ensure!(
+                        step.pointer(path)
+                            .and_then(Value::as_str)
+                            .is_some_and(|key| binding
+                                .symbols
+                                .iter()
+                                .any(|candidate| candidate == key)),
+                        "unbound partition selector"
+                    );
+                }
+            }
+        }
         for binding in pins.clone() {
             ensure!(
                 !binding.generation.is_empty() &&
