@@ -1961,3 +1961,144 @@ test("partitioned discovery keeps signed evidence and lifecycle scoped to access
   );
   await expect(dialog).toHaveCount(0);
 });
+
+test("causal study binds a hypothesis and its outcome to the scheduled step", async ({
+  page,
+}) => {
+  let composed: Definition | undefined;
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "author",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("pipelineComposition")) {
+      composed = parseDefinition(variables.definition);
+      return route.fulfill({
+        json: {
+          data: {
+            pipelineComposition: {
+              definition: JSON.stringify(composed),
+              blocks: 2,
+              transfers: 0,
+            },
+          },
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          pipelineDiagnostics: "[]",
+          pipelineCapabilities: {
+            capabilities: [
+              {
+                id: "core.algorithm.causal",
+                pluginId: "core",
+                pluginVersion: "1.0.0",
+                origin: "CORE",
+                execution: "REGISTERED",
+                kind: "ALGORITHM",
+                targets: ["PIPELINE"],
+                name: "Causal analysis",
+                description: "Analyze an ESKG slice.",
+                stepType: "causal",
+                parametersSchemaJson: JSON.stringify({
+                  type: "object",
+                  properties: {
+                    cron: { type: "string" },
+                    amarth_target_outcome: { type: "string" },
+                    gol_state_symbol_key: {
+                      type: "string",
+                      title: "State contract",
+                    },
+                    gol_transfer_symbol_key: {
+                      type: "string",
+                      title: "Transfer contract",
+                    },
+                  },
+                  required: [
+                    "amarth_target_outcome",
+                    "gol_transfer_symbol_key",
+                  ],
+                }),
+                compatibility: { allowedModels: [], requires: [] },
+              },
+            ],
+          },
+        },
+      },
+    });
+  });
+  const shell = await page.request.get("/login");
+  await page.route(/\/pipeline\/[^/?]+$/, (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  await page.goto("/pipeline/new");
+  await page.getByRole("button", { name: "Add a block", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Scheduled analysis/ }).click();
+  await page
+    .locator('[data-step-kind="causal"]')
+    .getByRole("button", { name: "Configure block" })
+    .click();
+  const panel = page.locator('[data-ui="pipeline-inspector"]');
+  await panel.getByLabel("Schedule (UTC)").fill("0 8 * * 1");
+  await panel.getByLabel("State contract").fill("test::CausalRun");
+  await panel.getByLabel("Transfer contract").fill("test::Transfer");
+  await panel.getByText("Causal investigation", { exact: true }).click();
+  await panel
+    .getByLabel("Target (entity identifier with the entity prefix)")
+    .fill("entity:observed");
+  await panel.getByRole("button", { name: "Start from a hypothesis" }).click();
+  const editor = panel.getByLabel("Investigation contract (JSON)");
+  await editor.fill("{}");
+  const apply = panel.getByRole("button", { name: "Apply investigation" });
+  await expect(apply).toBeDisabled();
+  await editor.fill(
+    JSON.stringify({
+      version: 1,
+      variables: [
+        { name: "x", feature: "Event.x" },
+        { name: "y", feature: "Event.y" },
+      ],
+      treatment: "x",
+      outcome: "y",
+      control: 0,
+      intervention: 1,
+      graphs: [{ name: "base", edges: [{ source: "x", target: "y" }] }],
+    }),
+  );
+  await apply.click();
+  await panel.getByRole("button", { name: "Apply changes" }).click();
+  await expect
+    .poll(() => composed?.pipeline[0])
+    .toMatchObject({
+      ontology_required: true,
+      params: {
+        trigger: "cron",
+        cron: "0 8 * * 1",
+        gol_state_symbol_key: "test::CausalRun",
+        gol_transfer_symbol_key: "test::Transfer",
+        target: "entity:observed",
+        amarth_target_outcome: "Event.y",
+        investigation: { version: 1, outcome: "y" },
+      },
+    });
+});

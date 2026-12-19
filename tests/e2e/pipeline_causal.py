@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from collections.abc import Callable
+from functools import partial
 
 from assertions import eventually, require_json_object, require_mapping
 from clients import (
@@ -16,6 +19,7 @@ from clients import (
     SpiceDBProbe,
     WorkerRequest,
     capture_tempo_failure,
+    causal_upload_committed,
     consume_lineage,
     publish_causal_command,
     read_causal_cohort,
@@ -37,9 +41,38 @@ async def exercise_causal_branch(
     outsider_token: str,
 ) -> None:
     """Runs real Amarth on Gateway observations resolved by native LI-ESKG."""
+    alpha_entity, causal = await run_causal_cohort(
+        gateway, spicedb, token, authorize
+    )
+    observation_count = causal.get("observation_count")
+    assert type(observation_count) is int and observation_count >= 30
+    entity_count = causal.get("entity_scope_size")
+    assert type(entity_count) is int and entity_count == 1
+    event_count = causal.get("event_scope_size")
+    assert type(event_count) is int and event_count >= 30
+    causal_links = causal.get("causal_links")
+    assert type(causal_links) is int and causal_links >= 1
+    assert type(causal.get("validated_effects")) is int
+    assert causal.get("counterfactual_ready") is True
+    await _verify_causal_snapshot(
+        gateway, token, outsider_token, alpha_entity, causal
+    )
+
+
+async def run_causal_cohort(
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    token: str,
+    authorize: WorkerRequest,
+    *,
+    subjects: int = 30,
+    evidence: Callable[[int], dict[str, float]] | None = None,
+) -> tuple[str, dict[str, object]]:
+    """Submit subjects and six decoys, then resolve one signed analysis."""
+    deadline = time.monotonic() + 1800.0
     first_source_key: str | None = None
-    for index in range(36):
-        cohort = "alpha" if index < 30 else "decoy"
+    for index in range(subjects + 6):
+        cohort = "alpha" if index < subjects else "decoy"
         signal = (((index * 7) % 13) + 1) / 14.0
         preceding = ((((index - 1) * 7) % 13) + 1) / 14.0
         content = json.dumps(
@@ -47,7 +80,8 @@ async def exercise_causal_branch(
                 "cohort": cohort,
                 "signal": signal,
                 "outcome": preceding,
-                "decoy": index >= 30,
+                "decoy": index >= subjects,
+                **({"measurements": evidence(index)} if evidence else {}),
             },
             separators=(",", ":"),
         ).encode("utf-8")
@@ -85,11 +119,19 @@ async def exercise_causal_branch(
         assert promoted.get("completeUpload") == raw_key
         if index == 0:
             first_source_key = raw_key
+        # Separate event-time buckets and bound outstanding source authority
+        # independently of the speed of the Vision workers.
         await asyncio.sleep(1.0)
+        await eventually(
+            partial(causal_upload_committed, raw_key),
+            timeout_seconds=deadline - time.monotonic(),
+            description=f"causal sink and grants for observation {index + 1}",
+            abort_on=(PipelineExecutionError,),
+        )
     alpha_entity = await eventually(
-        read_causal_cohort,
-        timeout_seconds=1800.0,
-        description="30 concordant and 6 decoy Gateway observations",
+        lambda: read_causal_cohort(subjects=subjects),
+        timeout_seconds=deadline - time.monotonic(),
+        description=f"{subjects} concordant and 6 decoy Gateway observations",
         abort_on=(PipelineExecutionError,),
     )
     assert await spicedb.allowed(
@@ -121,19 +163,6 @@ async def exercise_causal_branch(
             description="real Amarth causal analysis of Gateway-derived entity",
             abort_on=(PipelineExecutionError,),
         )
-    observation_count = causal.get("observation_count")
-    assert type(observation_count) is int and observation_count >= 30
-    entity_count = causal.get("entity_scope_size")
-    assert type(entity_count) is int and entity_count == 1
-    event_count = causal.get("event_scope_size")
-    assert type(event_count) is int and event_count >= 30
-    causal_links = causal.get("causal_links")
-    assert type(causal_links) is int and causal_links >= 1
-    assert type(causal.get("validated_effects")) is int
-    assert causal.get("counterfactual_ready") is True
-    await _verify_causal_snapshot(
-        gateway, token, outsider_token, alpha_entity, causal
-    )
     async with capture_tempo_failure(_CAUSAL_TRACE_ID):
         lineage = await consume_lineage(
             {"causal": frozenset({"running", "completed"})},
@@ -144,6 +173,7 @@ async def exercise_causal_branch(
         "running",
         "completed",
     }
+    return alpha_entity, causal
 
 
 async def _verify_causal_snapshot(

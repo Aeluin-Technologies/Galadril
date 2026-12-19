@@ -1003,3 +1003,206 @@ fn attachment_grant_authenticates_the_exact_receiver_input_and_audience()
     );
     Ok(())
 }
+
+#[test]
+fn study_provenance_preserves_independent_observation_histories() -> Result<()>
+{
+    use sha2::{Digest, Sha256};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("CausalRun".parse()?)
+            .into();
+    let dependencies = (0..160)
+        .flat_map(|i| {
+            let source = Sha256::digest(format!("observation-{i}"));
+            ["input", "state"].into_iter().flat_map(move |role| {
+                let local = Sha256::digest(format!("{role}-{i}"));
+                (0..6).map(move |field| Dependency {
+                    ontology: "e2e.lifecycle".into(),
+                    target: format!(
+                        "e2e.lifecycle::ObservationState.field_{field}"
+                    ),
+                    instance_id: format!("gol:{source:x}:{local:x}"),
+                    revision: "a".repeat(64),
+                    operation: Operation::Read,
+                })
+            })
+        })
+        .collect();
+    let scope = ReceiptScope {
+        tenant: "tenant_a",
+        target: &target,
+        instance_id: "study_1",
+        generation: "abcdef0123456789abcdef0123456789",
+        source_revision: "0123456789abcdef0123456789abcdef",
+        dependencies: &dependencies,
+        lineage: None,
+    };
+    let value = json!({"status":"success"});
+    let flow = Flow::new(Classification::Restricted);
+    let token = signer.issue(&scope, &flow, &value)?;
+    assert!(token.len() <= 65536);
+    assert_eq!(token, signer.issue(&scope, &flow, &value)?);
+    let verified =
+        signer.verify(&token, scope.tenant, scope.instance_id, &value)?;
+    assert!(verified.dependencies == dependencies);
+    assert!(
+        signer
+            .verify(&token, "other", scope.instance_id, &value)
+            .is_err()
+    );
+    assert!(
+        signer
+            .verify(&token, scope.tenant, scope.instance_id, &json!({}))
+            .is_err()
+    );
+    let (payload, tag) = token
+        .split_once('.')
+        .ok_or_else(|| anyhow::anyhow!("Missing signed payload"))?;
+    let encoded = URL_SAFE_NO_PAD.decode(payload)?;
+    let prefix = b"\0GOLZ\x01";
+    assert!(encoded.starts_with(prefix));
+    let mut broken = encoded.clone();
+    broken.push(0);
+    let modified = format!("{}.{tag}", URL_SAFE_NO_PAD.encode(&broken));
+    assert!(
+        signer
+            .verify(&modified, scope.tenant, scope.instance_id, &value)
+            .is_err()
+    );
+    let sign_fixture = |bytes: &[u8]| {
+        let tag =
+            hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &[17; 32]), bytes);
+        format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(bytes),
+            URL_SAFE_NO_PAD.encode(tag.as_ref())
+        )
+    };
+    assert!(
+        signer
+            .verify(
+                &sign_fixture(&broken),
+                scope.tenant,
+                scope.instance_id,
+                &value
+            )
+            .is_err()
+    );
+    let mut truncated = encoded.clone();
+    assert!(truncated.pop().is_some());
+    assert!(
+        signer
+            .verify(
+                &sign_fixture(&truncated),
+                scope.tenant,
+                scope.instance_id,
+                &value
+            )
+            .is_err()
+    );
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(
+        prefix.to_vec(),
+        flate2::Compression::default(),
+    );
+    let mut decoder = flate2::read::ZlibDecoder::new(
+        encoded
+            .strip_prefix(prefix)
+            .ok_or_else(|| anyhow::anyhow!("Missing marker"))?,
+    );
+    std::io::copy(&mut decoder, &mut encoder)?;
+    encoder.write_all(&vec![b' '; 128 * 1024])?;
+    let padded = sign_fixture(&encoder.finish()?);
+    assert!(
+        signer
+            .verify(&padded, scope.tenant, scope.instance_id, &value)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_fields_cannot_bypass_the_live_dependency_budget() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let signer = ReceiptSigner::new(&[17; 32])?;
+    let target =
+        ModuleVersion::new("e2e.lifecycle".parse()?, Version::new(1, 0, 0))
+            .reference("CausalRun".parse()?)
+            .into();
+    let mut dependencies = std::collections::BTreeSet::new();
+    for i in 0..160 {
+        let nonce = Uuid::from_slice(
+            Sha256::digest(format!("nonce-{i}"))
+                .get(..16)
+                .ok_or_else(|| anyhow::anyhow!("Short hash"))?,
+        )?;
+        let raw = format!("raw:tenant_a/raw/default/{nonce}/sample-{i}.txt");
+        let source = Sha256::digest(raw.as_bytes());
+        let revision =
+            format!("{:x}", Sha256::digest(format!("revision-{i}")));
+        dependencies.insert(Dependency {
+            ontology: String::new(),
+            target: String::new(),
+            instance_id: raw,
+            revision: revision.clone(),
+            operation: Operation::Read,
+        });
+        for (role, fields) in [
+            ("Event", 4),
+            ("Edge", 10),
+            ("State", 34),
+            ("Embedding", 14),
+            ("Identity", 8),
+        ] {
+            let local = Sha256::digest(format!("{role}-{i}"));
+            for field in 0..fields {
+                dependencies.insert(Dependency {
+                    ontology: "e2e.lifecycle".into(),
+                    target: format!("e2e.lifecycle::{role}.field_{field}"),
+                    instance_id: format!("gol:{source:x}:{local:x}"),
+                    revision: revision.clone(),
+                    operation: Operation::Read,
+                });
+            }
+        }
+    }
+    let issue = |deps: &std::collections::BTreeSet<Dependency>| {
+        signer.issue(
+            &ReceiptScope {
+                tenant: "tenant_a",
+                target: &target,
+                instance_id: "study_1",
+                generation: "abcdef0123456789abcdef0123456789",
+                source_revision: "0123456789abcdef0123456789abcdef",
+                dependencies: deps,
+                lineage: None,
+            },
+            &Flow::new(Classification::Restricted),
+            &json!({"status":"success"}),
+        )
+    };
+    assert_eq!(dependencies.len(), 11360);
+    assert!(issue(&dependencies).is_err());
+    let mut over_limit = dependencies
+        .into_iter()
+        .take(4097)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(issue(&over_limit).is_err());
+    over_limit
+        .pop_last()
+        .ok_or_else(|| anyhow::anyhow!("Missing boundary"))?;
+    assert_eq!(over_limit.len(), 4096);
+    let token = issue(&over_limit)?;
+    let verified = signer.verify(
+        &token,
+        "tenant_a",
+        "study_1",
+        &json!({"status":"success"}),
+    )?;
+    assert!(verified.dependencies == over_limit);
+    Ok(())
+}

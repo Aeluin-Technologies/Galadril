@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from galadril_inference.common.types import (
     ModelMeta,
@@ -14,7 +14,7 @@ from galadril_inference.common.types import (
 )
 from galadril_inference.models.base import BaseModel
 from pydantic import BaseModel as PayloadModel
-from pydantic import ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import ConfigDict, Field, FiniteFloat, JsonValue, TypeAdapter
 
 _EVIDENCE: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
@@ -28,6 +28,9 @@ class _CausalRecord(PayloadModel):
     signal: float = Field(ge=0.0, le=1.0)
     outcome: float = Field(ge=0.0, le=1.0)
     decoy: bool
+    measurements: dict[
+        Annotated[str, Field(pattern=r"^(?:[xzmy]|[xzy]_u[0-4])$")], FiniteFloat
+    ] = Field(default_factory=dict, max_length=15)
 
 
 class _RetailRecord(PayloadModel):
@@ -132,7 +135,10 @@ class E2EDeterministicModel(BaseModel):
                     ),
                     "label": "gateway-e2e-record",
                     "source_field": record.cohort,
-                    "scalar_evidence": {"signal": record.signal},
+                    "scalar_evidence": {
+                        **record.measurements,
+                        "signal": record.signal,
+                    },
                     "confidence": record.outcome,
                 }
                 confidence = record.outcome

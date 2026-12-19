@@ -867,3 +867,104 @@ test("linked analytics authors a projection from Builder and stages only an expl
     });
   expect(requests).toBe(1);
 });
+
+test("causal study pins a run, explores a hypothesis and clears on denial", async ({
+  page,
+}) => {
+  await readings(page);
+  let denied = false;
+  const run = "d".repeat(64);
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (!query.includes("analyticalSnapshot")) return route.fallback();
+    if (denied)
+      return route.fulfill({
+        json: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      });
+    const definition = parseObject(variables.definition);
+    const input = record(records(definition.sources)[0]?.input);
+    expect(input.run).toBe(run);
+    expect(input.ids).toEqual(["entity-1"]);
+    const types = Object.fromEntries(
+      records(definition.fields).map((field) => [
+        text(field.id),
+        field.kind === "integer"
+          ? "U64"
+          : field.kind === "decimal"
+            ? "Option<F64>"
+            : "String",
+      ]),
+    );
+    const row = {
+      graph: "base",
+      kind: "hypothesis",
+      source: "exposure",
+      target: "response",
+      method: "declared",
+      status: "assumed",
+      detail: "declared edge",
+      scale: "1",
+      lag: "0",
+      samples: "64",
+      value: null,
+      lower: null,
+      upper: null,
+      probability: null,
+      run,
+    };
+    return route.fulfill({
+      json: {
+        data: {
+          analyticalSnapshot: JSON.stringify({
+            snapshot: run,
+            sources: {
+              study: {
+                snapshot: run,
+                symbol: "CausalRun",
+                revision: run,
+                ids: ["entity-1", "entity-1", "entity-1"],
+                types,
+                rows: [
+                  row,
+                  {
+                    ...row,
+                    kind: "total",
+                    status: "estimated",
+                    detail: "adjusted estimate",
+                    value: "0",
+                    lower: "-1",
+                    upper: "1",
+                  },
+                  {
+                    ...row,
+                    source: "confounder",
+                    detail: "alternative parent",
+                  },
+                ],
+              },
+            },
+          }),
+        },
+      },
+    });
+  });
+  await page.goto("/analytics");
+  await page.getByText("Explore causal studies", { exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Study entity", exact: true })
+    .fill("entity-1");
+  await page.getByLabel("Study run", { exact: true }).fill(run);
+  await page.getByRole("button", { name: "Open study" }).click();
+  const study = page.locator("[data-study]");
+  await expect(study).toContainText("alternative parent");
+  await study.getByRole("button", { name: "exposure → response" }).click();
+  await expect(study).not.toContainText("alternative parent");
+  await expect(study).toContainText("adjusted estimate");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    study.getByRole("cell", { name: "0", exact: true }).first(),
+  ).toBeVisible();
+  denied = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(study).toHaveCount(0);
+});

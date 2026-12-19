@@ -734,7 +734,38 @@ async def read_trial_states(
     )
 
 
-async def read_causal_cohort() -> str | None:
+async def causal_upload_committed(source_key: str) -> bool:
+    """Release the next observation only after this sink and its grants settle."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT step, status, error, NOT EXISTS (
+                SELECT 1 FROM authz_outbox WHERE tenant_id = %s
+            )
+            FROM pipeline_executions
+            WHERE tenant_id = %s AND pipeline LIKE %s
+              AND (status = 'failed' OR (
+                  step = 'sink' AND status = 'completed'
+                  AND result->'output'->'record'->>'storage_path' = %s
+              ))
+            """,
+            (
+                TENANT_ID,
+                TENANT_ID,
+                f"%/{PIPELINE_ID}/%",
+                f"s3://lake/{source_key}",
+            ),
+        )
+        rows = await _fetch_probe_rows(cursor)
+    require_pipeline_execution_not_failed(
+        [(step, status, error) for step, status, error, _ in rows]
+    )
+    return len(rows) == 1 and rows[0][3] is True
+
+
+async def read_causal_cohort(*, subjects: int = 30) -> str | None:
     """Waits for resolved cohorts within Amarth's closed one-second buckets."""
     async with await psycopg.AsyncConnection.connect(
         POSTGRES_DSN
@@ -811,11 +842,14 @@ async def read_causal_cohort() -> str | None:
                 raise AssertionError("Causal fixture identity must be text")
             observed[cohort].add((str(entity_id), identity_id))
             counts[cohort] += _database_count(count)
-    if counts != {"alpha": 30, "decoy": 6}:
+    if counts != {"alpha": subjects, "decoy": 6}:
         raise AssertionError(
-            f"Causal fixture needs 30 alpha and 6 decoy states: {counts}"
+            f"Causal fixture needs {subjects} alpha and 6 decoy states: {counts}"
         )
-    if completed_row is None or _database_count(completed_row[0]) != 36:
+    if (
+        completed_row is None
+        or _database_count(completed_row[0]) != subjects + 6
+    ):
         raise AssertionError(
             f"Causal fixture has incomplete sink results: {completed_row}"
         )
@@ -826,7 +860,7 @@ async def read_causal_cohort() -> str | None:
     if alignment is None:
         raise AssertionError("Causal fixture has no embedding alignment")
     event_count, time_delta, latest_bucket_closed = alignment
-    if _database_count(event_count) != 30 or (
+    if _database_count(event_count) != subjects or (
         not isinstance(time_delta, (int, float, Decimal))
         or float(time_delta) > 0.001
     ):
@@ -1118,6 +1152,11 @@ async def read_causal_state(
         raise AssertionError(
             "Amarth evidence does not match the Vision causal result"
         )
+    if signed.get("investigation") is not None:
+        receipt = envelope.get("gol_receipt")
+        if not isinstance(receipt, str) or not 1 <= len(receipt) <= 65536:
+            raise AssertionError("Invalid study receipt size")
+        print(f"E2E study receipt bytes={len(receipt)}", flush=True)
     estimate_columns = {
         "effect_size": "effect_sizes",
         "confidence_score": "confidence_scores",

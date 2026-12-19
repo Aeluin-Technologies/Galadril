@@ -122,6 +122,23 @@ fn validate_pipeline_internal(
                 partition::validate_investigation(steps, id, step)?;
             }
         }
+        if let Some(study) = step.pointer("/params/investigation") {
+            ensure!(
+                kind == "causal" &&
+                    step.get("ontology_required").and_then(Value::as_bool) ==
+                        Some(true) &&
+                    step.get("capability_id").is_none_or(Value::is_null),
+                "study_requires_bound_native_consumer"
+            );
+            let params =
+                step.get("params").context("missing causal parameters")?;
+            required_string(params, "gol_state_symbol_key", "causal")?;
+            required_string(params, "gol_transfer_symbol_key", "causal")?;
+            validate_study(
+                study,
+                required_string(params, "amarth_target_outcome", "causal")?,
+            )?;
+        }
         if kind == "causal" &&
             let Some(input) = step.pointer("/params/partition_input")
         {
@@ -318,4 +335,39 @@ fn topological_order<'a>(
         order.push(node.to_owned());
     }
     (order.len() == indegree.len()).then_some(order)
+}
+
+/// Validate the envelope and response binding. Scientific eligibility belongs
+/// to Amarth.
+fn validate_study(study: &Value, outcome: &str) -> Result<()> {
+    let response = required_string(study, "outcome", "investigation")?;
+    let treatment = required_string(study, "treatment", "investigation")?;
+    let variables = study
+        .get("variables")
+        .and_then(Value::as_array)
+        .context("missing_causal_variables")?;
+    let mut names = BTreeSet::new();
+    ensure!(
+        study.get("version").and_then(Value::as_u64) == Some(1) &&
+            study
+                .get("graphs")
+                .and_then(Value::as_array)
+                .is_some_and(|graphs| graphs.len() <= 4) &&
+            (2..=12).contains(&variables.len()) &&
+            treatment != response,
+        "invalid_investigation"
+    );
+    for var in variables {
+        let name = required_string(var, "name", "investigation")?;
+        let feature = required_string(var, "feature", "investigation")?;
+        ensure!(
+            names.insert(name) && (name != response || feature == outcome),
+            "ambiguous_causal_binding"
+        );
+    }
+    ensure!(
+        names.contains(response) && names.contains(treatment),
+        "missing_causal_binding"
+    );
+    Ok(())
 }

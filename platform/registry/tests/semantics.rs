@@ -456,3 +456,31 @@ fn invalid_partition_limits_cannot_be_ignored() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn study_requires_native_binding_and_declared_response() -> Result<()> {
+    let binding = [galadril_registry::semantics::PipelineBinding {
+        block_id: "consume",
+        ontology_id: "analysis",
+    }];
+    let graph = |bound: bool, outcome: &str, version: u8| {
+        json!({
+            "sources":[{"id":"clock"}],
+            "pipeline":[{"step":"consume","type":"causal","input_from":["clock"],
+                "ontology_required":bound,
+                "params":{"amarth_target_outcome":outcome,"gol_state_symbol_key":"analysis::CausalRun",
+                    "gol_transfer_symbol_key":"analysis::Observation",
+                    "investigation":{"version":version,"variables":[{"name":"x","feature":"Measure.x"},{"name":"y","feature":"Measure.y"}],
+                    "graphs":[],"treatment":"x","outcome":"y","control":0,"intervention":1}}}]
+        })
+    };
+    validate_pipeline(&graph(true, "Measure.y", 1), &binding)?;
+    assert!(validate_pipeline(&graph(false, "Measure.y", 1), &[]).is_err());
+    assert!(
+        validate_pipeline(&graph(true, "Measure.other", 1), &binding).is_err()
+    );
+    assert!(
+        validate_pipeline(&graph(true, "Measure.y", 2), &binding).is_err()
+    );
+    Ok(())
+}

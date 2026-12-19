@@ -2,7 +2,11 @@ load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
     name = "causal",
-    srcs = ["partition.py", "runner.py"],
+    srcs = [
+        "partition.py",
+        "runner.py",
+        "study_evidence.py",
+    ],
     imports = ["../.."],
     visibility = ["//visibility:public"],
     deps = [

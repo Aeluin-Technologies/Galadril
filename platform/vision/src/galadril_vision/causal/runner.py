@@ -24,7 +24,8 @@ from amarth.observations import (
     Observation,
     ObservationWindow,
 )
-from amarth.router import AmarthRouter
+from amarth.router import AmarthRouter, AnalysisResult
+from amarth.study import Investigation, Report, investigate, method_identity
 from galadril_ontology import (
     GolDenied,
     GolEffect,
@@ -41,7 +42,11 @@ from galadril_vision.causal.partition import (
     check_grid,
     project_result,
 )
-from galadril_vision.common.exceptions import GaladrilVisionError
+from galadril_vision.causal.study_evidence import (
+    CausalJobError,
+    study_identity,
+    study_summary,
+)
 from galadril_vision.common.types import normalize_tenant_id
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.fence import (
@@ -94,10 +99,6 @@ class _CausalEffect(Protocol):
     refutation_passed: bool
 
 
-class CausalJobError(GaladrilVisionError):
-    """Raised when a causal job fails."""
-
-
 @dataclass(frozen=True, slots=True)
 class CausalSliceSpec:
     """Bounds one tenant-isolated ESKG observation slice."""
@@ -112,6 +113,7 @@ class CausalSliceSpec:
     max_vertices: int
     include_presence_links: bool
     partition_input: PartitionInput | None = None
+    investigation: Investigation | None = None
 
 
 _ALLOWED_ESKG_RELATIONSHIPS: tuple[str, ...] = (
@@ -849,6 +851,7 @@ async def _partition_evidence(
                 window_start,
                 window_end,
                 analysis_bucket=bucket,
+                require_measurements=spec.investigation is not None,
             )
         )
         try:
@@ -864,8 +867,50 @@ async def _partition_evidence(
     return predictions
 
 
+def _analyze(
+    window: ObservationWindow,
+    outcome: str,
+    duration: str | None,
+    study: Investigation | None,
+) -> AnalysisResult | Report:
+    """Keep statistical links separate from claims under supplied causal hypotheses."""
+    if study is None:
+        return AmarthRouter(strict_dag=True).analyze_observation_window(
+            window, outcome, analysis_window_size=duration
+        )
+    return investigate(study, window)
+
+
+async def _parent_fingerprint(
+    client: PostgresClient, tenant: str, target: str, key: str
+) -> str:
+    """Reauthorize the exact predecessor before recording a revision."""
+    async with client.tenant_connection(tenant) as connection:
+        cursor = await connection.execute(
+            "SELECT result_summary FROM causal_runs WHERE tenant_id=%s AND target=%s AND cache_key=%s AND status='success'",
+            (tenant, target, key),
+        )
+        row = await cursor.fetchone()
+    if row is None:
+        raise GolDenied("Missing investigation predecessor")
+    (metadata,) = cast(tuple[object], row)
+    effect = _read_evidence(
+        metadata, fields=("cache_key", "status", "target", "investigation")
+    )
+    (signed,) = await _admitted_evidence((effect,), tenant)
+    previous = signed.get("investigation")
+    if (
+        signed.get("cache_key") != key
+        or signed.get("status") != "success"
+        or signed.get("target") != target
+        or not isinstance(previous, str)
+    ):
+        raise GolDenied("Invalid investigation predecessor")
+    return hashlib.sha256(previous.encode()).hexdigest()
+
+
 class AmarthCausalRunner:
-    """Extracts tenant-scoped ESKG evidence and persists inferred CAUSES edges."""
+    """Analyze tenant-scoped evidence and publish one fenced CausalRun."""
 
     def __init__(
         self,
@@ -918,29 +963,16 @@ class AmarthCausalRunner:
 
         bucket = _bucket_timedelta(effective_spec.bucket)
         bucket_seconds = bucket.total_seconds()
-        if execution_fence is not None and (
-            execution_fence.tenant_id != self._tenant_id or at is None
-        ):
-            raise ExecutionFenceLost()
-        now = at if at is not None else datetime.now(UTC)
-        if now.utcoffset() is None:
-            raise CausalJobError("Causal occurrence must include a UTC offset")
-        window_end = datetime.fromtimestamp(
-            int(now.timestamp() // bucket_seconds) * bucket_seconds,
-            tz=UTC,
+        window_end, generation_id = self._admit_occurrence(
+            at, execution_fence, bucket_seconds
         )
         window_start = window_end - effective_spec.lookback
-        lease = active_gol_lease()
-        if lease is None:
-            raise GolDenied("Causal analysis requires an admitted generation")
-        if lease.tenant_id != self._tenant_id:
-            raise GolDenied("Causal admission tenant does not match the runner")
         cache_payload: dict[str, object] = {
             "v": 7,
             "embedding_space": self._embedding_profile.space_id
             if self._embedding_profile
             else None,
-            "gol_generation": lease.generation_id,
+            "gol_generation": generation_id,
             "tenant_id": self._tenant_id,
             "target": effective_spec.target,
             "window_start": window_start.isoformat(),
@@ -959,14 +991,22 @@ class AmarthCausalRunner:
         predictions = await _partition_evidence(
             effective_spec, window_start, window_end, bucket, cache_payload
         )
-        cache_key = _make_cache_key(cache_payload)
-        cached = await _successful_run(
-            self._pg, self._tenant_id, cache_key, effective_spec.target
-        )
-        if cached is not None:
-            return await self._report_cache_hit(
-                cached, cache_key, execution_fence
+        study = effective_spec.investigation
+        if study is not None:
+            cache_payload.update(
+                await self._study_binding(
+                    study, effective_spec.target, effective_outcome
+                )
             )
+        cache_key = _make_cache_key(cache_payload)
+        if study is None:
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache_key, effective_spec.target
+            )
+            if cached is not None:
+                return await self._report_cache_hit(
+                    cached, cache_key, execution_fence
+                )
 
         entity_id = _parse_entity_target(effective_spec.target)
         standalone = (
@@ -1003,13 +1043,25 @@ class AmarthCausalRunner:
                 execution_fence,
             )
 
-        router = AmarthRouter(strict_dag=True)
+        if study is not None:
+            cache_payload["observations"] = await asyncio.to_thread(
+                study_identity, observation_window
+            )
+            cache_key = _make_cache_key(cache_payload)
+            cached = await _successful_run(
+                self._pg, self._tenant_id, cache_key, effective_spec.target
+            )
+            if cached is not None:
+                return await self._report_cache_hit(
+                    cached, cache_key, execution_fence
+                )
         analysis = asyncio.create_task(
             asyncio.to_thread(
-                router.analyze_observation_window,
+                _analyze,
                 observation_window,
                 effective_outcome,
-                analysis_window_size=effective_window,
+                effective_window,
+                study,
             )
         )
         try:
@@ -1034,54 +1086,24 @@ class AmarthCausalRunner:
                 return outcome
             raise CausalJobError("Causal analysis unavailable") from None
 
-        links = result["causal_links"]
-        effects = result["causal_effects"]
-        metadata = result["metadata"]
-        effects_by_edge = {
-            (effect.treatment, effect.outcome): effect for effect in effects
-        }
         graph_writes: list[CausalLinkWrite] = []
-        for link in links:
-            properties = self._causal_properties(
-                link=link,
-                effect=effects_by_edge.get(
-                    (link.source_feature, link.target_feature)
-                ),
-                inference_id=cache_key,
-                window_start=window_start,
-                window_end=window_end,
-                bucket=bucket,
-                target=effective_spec.target,
-                samples_processed=metadata["samples_processed"],
+        if isinstance(result, Report):
+            summary = study_summary(result)
+        else:
+            summary, graph_writes = await self._link_summary(
+                result,
+                entity_id,
+                effective_spec.target,
+                cache_key,
+                observation_window,
+                execution_fence,
             )
-            if execution_fence is None:
-                await self._graph.upsert_causal_link(
-                    source_feature=link.source_feature,
-                    target_feature=link.target_feature,
-                    properties=properties,
-                    tenant_id=self._tenant_id,
-                )
-            else:
-                graph_writes.append(
-                    prepare_causal_link(
-                        link.source_feature,
-                        link.target_feature,
-                        properties,
-                        self._tenant_id,
-                    )
-                )
-
-        summary: dict[str, object] = {
-            "root_estimates": _root_estimates(entity_id, links),
-            "persisted_edges": len(links),
-            "causal_links": len(links),
-            "validated_effects": len(effects),
-            "entity_scope_size": entity_count,
-            "event_scope_size": event_count,
-            "observation_count": len(observation_window.observations),
-            "relationship_count": len(observation_window.relationships),
-            "counterfactual_ready": metadata["counterfactual_ready"],
-        }
+        summary.update(
+            entity_scope_size=entity_count,
+            event_scope_size=event_count,
+            observation_count=len(observation_window.observations),
+            relationship_count=len(observation_window.relationships),
+        )
         output: dict[str, JsonValue] = {
             "status": "success",
             "cache_key": cache_key,
@@ -1099,6 +1121,108 @@ class AmarthCausalRunner:
             execution_fence,
             graph_writes=graph_writes,
         )
+
+    def _admit_occurrence(
+        self,
+        at: datetime | None,
+        execution_fence: ExecutionFence | None,
+        bucket_seconds: float,
+    ) -> tuple[datetime, str]:
+        """Resolve the last closed bucket and admitted generation before any cache access."""
+        if execution_fence is not None and (
+            execution_fence.tenant_id != self._tenant_id or at is None
+        ):
+            raise ExecutionFenceLost()
+        now = at if at is not None else datetime.now(UTC)
+        if now.utcoffset() is None:
+            raise CausalJobError("Causal occurrence must include a UTC offset")
+        window_end = datetime.fromtimestamp(
+            int(now.timestamp() // bucket_seconds) * bucket_seconds,
+            tz=UTC,
+        )
+        lease = active_gol_lease()
+        if lease is None:
+            raise GolDenied("Causal analysis requires an admitted generation")
+        if lease.tenant_id != self._tenant_id:
+            raise GolDenied("Causal admission tenant does not match the runner")
+        return window_end, lease.generation_id
+
+    async def _study_binding(
+        self, study: Investigation, target: str, outcome: str
+    ) -> dict[str, object]:
+        """Authorize a revision and bind its scientific contracts before cache lookup."""
+        if study.outcome_feature != outcome:
+            raise CausalJobError("Mismatched investigation response")
+        binding: dict[str, object] = {
+            "investigation": study.model_dump(mode="json"),
+            "methods": [
+                method.model_dump(mode="json")
+                for method in method_identity(study)
+            ],
+        }
+        if study.previous_run:
+            binding["predecessor"] = await _parent_fingerprint(
+                self._pg,
+                self._tenant_id,
+                target,
+                study.previous_run,
+            )
+        return binding
+
+    async def _link_summary(
+        self,
+        result: AnalysisResult,
+        entity_id: str,
+        target: str,
+        cache_key: str,
+        window: ObservationWindow,
+        fence: ExecutionFence | None,
+    ) -> tuple[dict[str, object], list[CausalLinkWrite]]:
+        """Only legacy analyses can prepare graph writes and root estimates."""
+        links = result["causal_links"]
+        effects = result["causal_effects"]
+        metadata = result["metadata"]
+        effects_by_edge = {
+            (effect.treatment, effect.outcome): effect for effect in effects
+        }
+        graph_writes: list[CausalLinkWrite] = []
+        for link in links:
+            properties = self._causal_properties(
+                link=link,
+                effect=effects_by_edge.get(
+                    (link.source_feature, link.target_feature)
+                ),
+                inference_id=cache_key,
+                window_start=window.start,
+                window_end=window.end,
+                bucket=window.bucket,
+                target=target,
+                samples_processed=metadata["samples_processed"],
+            )
+            if fence is None:
+                await self._graph.upsert_causal_link(
+                    source_feature=link.source_feature,
+                    target_feature=link.target_feature,
+                    properties=properties,
+                    tenant_id=self._tenant_id,
+                )
+            else:
+                graph_writes.append(
+                    prepare_causal_link(
+                        link.source_feature,
+                        link.target_feature,
+                        properties,
+                        self._tenant_id,
+                    )
+                )
+
+        return {
+            "root_estimates": _root_estimates(entity_id, links),
+            "persisted_edges": len(links),
+            "causal_links": len(links),
+            "validated_effects": len(effects),
+            "counterfactual_ready": metadata["counterfactual_ready"],
+        }, graph_writes
 
     async def _collect_window(
         self,
@@ -1428,8 +1552,26 @@ def build_slice_spec_from_step_params(
     )
     if source and target != source.target and not _parse_entity_target(target):
         raise ValueError("Invalid partition target")
+    study = (
+        Investigation.model_validate(params["investigation"])
+        if "investigation" in params
+        else None
+    )
+    if study is not None and study.outcome_feature != params.get(
+        "amarth_target_outcome"
+    ):
+        raise ValueError("Unbound investigation response")
+    if (
+        study is not None
+        and source is not None
+        and not _parse_entity_target(target)
+    ):
+        raise ValueError(
+            "Study requires an entity target for authorized replay"
+        )
     return CausalSliceSpec(
         target=target,
+        investigation=study,
         partition_input=source,
         lookback=_parse_lookback(lookback),
         bucket=str(params.get("bucket") or "1h"),

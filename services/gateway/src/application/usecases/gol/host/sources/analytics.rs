@@ -2,6 +2,7 @@
 //! Ordinals are valid only within the returned projection fingerprint.
 
 mod admission;
+mod study;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,7 @@ struct Pin {
 enum Causal {
     Causal {
         ids: Vec<String>,
+        run: Option<String>,
         fields: Vec<String>,
     },
 }
@@ -89,12 +91,13 @@ impl Selection {
         let revision = take("revision")?;
         let source =
             if input.get("kind").and_then(Value::as_str) == Some("causal") {
+                galadril_registry::analytics::validate_study(value)?;
                 Source::Analysis(serde_json::from_value(Value::Object(input))?)
             } else {
                 Source::Stored(serde_json::from_value(Value::Object(input))?)
             };
         let (ids, fields) = match &source {
-            Source::Analysis(Causal::Causal { ids, fields }) |
+            Source::Analysis(Causal::Causal { ids, fields, .. }) |
             Source::Stored(
                 StoredSource::Events { ids, fields, .. } |
                 StoredSource::History { ids, fields, .. } |
@@ -245,6 +248,15 @@ impl Projection {
                     if causal =>
                 {
                     "U64"
+                },
+                "@study.scale" | "@study.lag" | "@study.samples" if causal => {
+                    "U64"
+                },
+                "@study.value" | "@study.lower" | "@study.upper" |
+                "@study.probability"
+                    if causal =>
+                {
+                    "Option<F64>"
                 },
                 "@estimate.p_value" |
                 "@estimate.q_value" |

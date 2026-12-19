@@ -28,10 +28,14 @@ use reqwest::Client as HttpClient;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use testcontainers::bollard::errors::Error as DockerError;
+use testcontainers::core::error::ClientError;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt};
-use tokio::sync::Notify;
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt, TestcontainersError,
+};
+use tokio::sync::{Mutex, Notify};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 
@@ -204,6 +208,116 @@ async fn concurrent_source_replacements_are_isolated(
     Ok(())
 }
 
+// Each test owns its containers. Only the first cold start per image needs
+// exclusion, because testcontainers pulls on a Docker create 404.
+static RUSTFS_READY: Mutex<bool> = Mutex::const_new(false);
+static LAKEFS_READY: Mutex<bool> = Mutex::const_new(false);
+
+async fn start_fixture<T>(
+    ready: &Mutex<bool>,
+    start: impl AsyncFn() -> Result<T, TestcontainersError>,
+) -> Result<T, TestcontainersError> {
+    let mut warmed = ready.lock().await;
+    if *warmed {
+        drop(warmed);
+        return start().await;
+    }
+    let container = match start().await {
+        // A truncated pull response precedes container creation. Try once
+        // more against the same digest, including a possible local cache hit.
+        Err(TestcontainersError::Client(ClientError::PullImage {
+            err: DockerError::IOError { err },
+            ..
+        })) if err.kind() == std::io::ErrorKind::UnexpectedEof ||
+            (err.kind() == std::io::ErrorKind::Other &&
+                err.to_string() == "bytes remaining on stream") =>
+        {
+            start().await?
+        },
+        result => result?,
+    };
+    *warmed = true;
+    Ok(container)
+}
+
+#[tokio::test]
+async fn cold_images_initialize_once_but_each_fixture_gets_its_own_container()
+-> Result<()> {
+    let ready = Mutex::new(false);
+    let active = AtomicUsize::new(0);
+    let run = async || {
+        let peers = active.fetch_add(1, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        active.fetch_sub(1, Ordering::SeqCst);
+        Ok(peers)
+    };
+    let (a, b) = tokio::try_join!(
+        start_fixture(&ready, run),
+        start_fixture(&ready, run)
+    )?;
+    ensure!((a, b) == (0, 0));
+    let (a, b) = tokio::try_join!(
+        start_fixture(&ready, run),
+        start_fixture(&ready, run)
+    )?;
+    ensure!(a + b == 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_truncated_docker_pull_can_restart_fixture_setup() -> Result<()>
+{
+    let calls = AtomicUsize::new(0);
+    let interrupted = || {
+        TestcontainersError::Client(ClientError::PullImage {
+            descriptor: "image".into(),
+            err: DockerError::from(std::io::Error::other(
+                "bytes remaining on stream",
+            )),
+        })
+    };
+    let cold = Mutex::new(false);
+    let id = start_fixture(&cold, async || {
+        match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(interrupted()),
+            n => Ok(n),
+        }
+    })
+    .await?;
+    ensure!(id == 1 && *cold.lock().await);
+
+    let failed = Mutex::new(false);
+    let failures = AtomicUsize::new(0);
+    let result: Result<(), _> = start_fixture(&failed, async || {
+        failures.fetch_add(1, Ordering::SeqCst);
+        Err(interrupted())
+    })
+    .await;
+    ensure!(result.is_err() && failures.load(Ordering::SeqCst) == 2);
+    ensure!(!*failed.lock().await);
+
+    let denied: Result<(), _> = start_fixture(&failed, async || {
+        failures.fetch_add(1, Ordering::SeqCst);
+        Err(TestcontainersError::Client(ClientError::PullImage {
+            descriptor: "image".into(),
+            err: DockerError::from(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied,
+            )),
+        }))
+    })
+    .await;
+    ensure!(denied.is_err() && failures.load(Ordering::SeqCst) == 3);
+    let container: Result<(), _> = start_fixture(&failed, async || {
+        failures.fetch_add(1, Ordering::SeqCst);
+        Err(TestcontainersError::Io(std::io::Error::other(
+            "bytes remaining on stream",
+        )))
+    })
+    .await;
+    ensure!(container.is_err() && failures.load(Ordering::SeqCst) == 4);
+    Ok(())
+}
+
 struct RegistryStorage {
     lakefs: String,
     s3: String,
@@ -218,7 +332,7 @@ impl RegistryStorage {
             format!("galadril-registry-{scenario}-{}", std::process::id());
         let rustfs_name =
             format!("galadril-rustfs-{scenario}-{}", std::process::id());
-        let rustfs = GenericImage::new(
+        let rustfs = start_fixture(&RUSTFS_READY, async || GenericImage::new(
             "rustfs/rustfs",
             "1.0.1@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c",
         )
@@ -234,6 +348,7 @@ impl RegistryStorage {
         .with_env_var("RUSTFS_SECRET_KEY", "minioadmin")
         .with_env_var("RUSTFS_CONSOLE_ENABLE", "false")
         .start()
+        .await)
         .await
         .context("RustFS test container failed")?;
         let s3_endpoint = format!(
@@ -256,7 +371,10 @@ impl RegistryStorage {
                 .build(),
         );
         s3_client.create_bucket().bucket("lake").send().await?;
-        let lakefs = GenericImage::new("treeverse/lakefs", "1.88.0")
+        let lakefs = start_fixture(&LAKEFS_READY, async || GenericImage::new(
+            "treeverse/lakefs",
+            "1.88.0@sha256:237a17c6b2d85ba71912aaf82ac61f17dcb4c1884301ff4638bd3d55fa4cb4d0",
+        )
             .with_exposed_port(8000.tcp())
             .with_wait_for(WaitFor::seconds(5))
             .with_network(&network)
@@ -292,6 +410,7 @@ impl RegistryStorage {
             .with_env_var("LAKEFS_STATS_ENABLED", "false")
             .with_env_var("LAKEFS_USAGE_REPORT_ENABLED", "false")
             .start()
+            .await)
             .await
             .context("lakeFS test container failed")?;
         let lakefs_endpoint = format!(

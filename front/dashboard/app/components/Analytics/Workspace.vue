@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isStudy } from "~/utils/boards/study";
 import type {
   DashboardPage,
   DashboardTemplate,
@@ -359,6 +360,12 @@ onBeforeUnmount(() => {
         @restore="board.restore"
         @remove="collections = collections.filter((item) => item.id !== $event)"
       />
+      <AnalyticsStudy
+        v-if="isStudy(definition)"
+        :snapshot="snapshot"
+        :definition="definition"
+        :filters="[...filters, ...incoming]"
+      />
       <AnalyticsCanvas
         :key="'main' + version"
         v-model="filters"
@@ -411,6 +418,7 @@ onBeforeUnmount(() => {
       />
     </template>
     <template v-else-if="!busy">
+      <AnalyticsOpenStudy @open="board.apply" />
       <section class="grid min-w-0 gap-3">
         <h2 class="ui-heading-section">{{ t("analytics.recent") }}</h2>
         <p v-if="!listing && !entries.length">{{ t("analytics.empty") }}</p>

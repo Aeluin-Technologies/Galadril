@@ -994,6 +994,40 @@ pipeline_e2e_test(
     deps = _PARTITION_DEPS + [":e2e_authentication", ":e2e_browser", "@pip//psycopg"],
 )
 
+py_library(
+    name = "study_evidence",
+    testonly = True,
+    srcs = ["study_evidence.py"],
+    imports = ["."],
+    deps = [":e2e_assertions", ":e2e_clients", ":gateway_scenario", "@pip//pytest"],
+)
+
+_STUDY_DEPS = [
+    ":e2e_clients",
+    ":gateway_scenario",
+    ":pipeline_causal",
+    ":pipeline_definition",
+    ":pipeline_publication",
+    ":study_evidence",
+]
+
+pipeline_e2e_test(
+    name = "causal_heterogeneity_test",
+    src = "test_causal_heterogeneity.py",
+    intake = True,
+    vision = True,
+    deps = _STUDY_DEPS,
+)
+
+pipeline_e2e_test(
+    name = "causal_investigation_test",
+    src = "test_causal_investigation.py",
+    intake = True,
+    vision = True,
+    data = ["dashboard/causal-live.spec.ts", "dashboard/package-lock.json", "dashboard/package.json", "dashboard/wire.ts"],
+    deps = _STUDY_DEPS + [":e2e_authentication", ":e2e_browser"],
+)
+
 pipeline_e2e_test(
     name = "process_intelligence_test",
     src = "test_process_intelligence.py",

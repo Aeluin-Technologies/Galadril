@@ -93,5 +93,23 @@ def test_on_demand_causal_step_has_no_streaming_input() -> None:
     assert not causal.input_from
 
 
+def test_investigation_requires_a_bound_consumer_before_publication() -> None:
+    """A CausalRun needs a required ontology even on its first draft."""
+    plan: dict[str, object] = {"version": 1, "modifier": "z", "outcome": "y"}
+    config = PipelineConfig.model_validate(
+        pipeline_fixture("tenant", "pipeline", investigation=plan)
+    )
+    causal = next(step for step in config.pipeline if step.step == "causal")
+    assert causal.ontology_required is True
+    assert causal.params.model_dump()["investigation"] == plan
+    source = next(item for item in config.sources if item.id == "e2e_text")
+    assert re.fullmatch(
+        source.match_pattern, "tenant/raw/default/e2e-record-165.txt"
+    )
+    assert not re.fullmatch(
+        source.match_pattern, "other/raw/default/e2e-record-165.txt"
+    )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))

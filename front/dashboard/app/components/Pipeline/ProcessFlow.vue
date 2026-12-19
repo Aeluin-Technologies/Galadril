@@ -2,7 +2,11 @@
 import { flowGraph } from "~/utils/boards/process";
 import type { ResultRow } from "~/utils/result-tables";
 
-const props = defineProps<{ rows: readonly ResultRow[]; parallel: boolean }>();
+const props = defineProps<{
+  rows: readonly ResultRow[];
+  parallel: boolean;
+  hypothesis?: boolean;
+}>();
 const active = defineModel<number | null>({ required: true });
 const { t } = useI18n();
 const marker = "flow-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -24,7 +28,15 @@ const caption = (from: string, to: string) =>
     <UiAlert v-if="!graph" tone="danger">{{ t("analytics.invalid") }}</UiAlert>
     <template v-else>
       <p class="text-sm text-muted">
-        {{ t(parallel ? "process.concurrent" : "process.frequency") }}
+        {{
+          t(
+            hypothesis
+              ? "study.hypotheses"
+              : parallel
+                ? "process.concurrent"
+                : "process.frequency",
+          )
+        }}
       </p>
       <div
         v-if="graph.nodes.length <= 24 && graph.edges.length <= 72"
@@ -56,7 +68,8 @@ const caption = (from: string, to: string) =>
             @click="select(index)"
           >
             <title>
-              {{ caption(edge.source, edge.target) }} · {{ edge.count }}
+              {{ caption(edge.source, edge.target) }}<template
+              v-if="!hypothesis"> · {{ edge.count }}</template>
             </title>
             <path
               :d="edge.path"
@@ -100,7 +113,10 @@ const caption = (from: string, to: string) =>
           :aria-label="caption(edge.source, edge.target)"
           :aria-pressed="active === index"
           @click="select(index)"
-          >{{ caption(edge.source, edge.target) }} · {{ edge.count }}</UiButton
+          >{{ caption(edge.source, edge.target)
+          }}<template v-if="!hypothesis">
+            · {{ edge.count }}</template
+          ></UiButton
         >
       </div>
     </template>

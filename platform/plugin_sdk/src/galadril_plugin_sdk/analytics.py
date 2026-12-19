@@ -63,6 +63,28 @@ class _Template(BaseModel):
         return value
 
 
+_STUDY_FIELDS = frozenset(
+    "@study." + key
+    for key in (
+        "run",
+        "graph",
+        "kind",
+        "source",
+        "target",
+        "method",
+        "status",
+        "detail",
+        "scale",
+        "lag",
+        "samples",
+        "value",
+        "lower",
+        "upper",
+        "probability",
+    )
+)
+
+
 class SourceProjection(_Template):
     """Describe a source family and field aliases without selecting any data."""
 
@@ -83,6 +105,12 @@ class SourceProjection(_Template):
             raise ValueError("Invalid analytics projection")
         if self.uses_table():
             self._check_table()
+        selectors = tuple(field.split("=")[-1] for field in self.fields)
+        if any(s.startswith("@study.") for s in selectors):
+            if self.kind != "causal" or any(
+                s != "@id" and s not in _STUDY_FIELDS for s in selectors
+            ):
+                raise ValueError("Expected one investigation record per row")
         return self
 
     def uses_table(self) -> bool:
