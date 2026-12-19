@@ -2,6 +2,7 @@
 //! operations before persistence. Only Gateway can bind them to live data.
 
 mod bindings;
+pub use bindings::validate_study;
 mod paths;
 mod selection;
 #[cfg(test)]

@@ -246,3 +246,75 @@ fn analytical_tables_keep_integer_time_and_decimal_measure_types() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn study_pins_require_a_single_entity_and_a_canonical_run() -> Result<()> {
+    let source = |ids: Value, run: Value| json!({"kind":"causal","ids":ids,"run":run,"fields":["v=@study.value"]});
+    let digest = "a".repeat(64);
+    Selection::parse(&source(json!(["a"]), json!(digest)))?;
+    assert!(
+        Selection::parse(&source(json!(["a", "b"]), json!(digest))).is_err()
+    );
+    for invalid in [
+        json!(""),
+        json!("a".repeat(63)),
+        json!("A".repeat(64)),
+        json!(null),
+    ] {
+        assert!(Selection::parse(&source(json!(["a"]), invalid)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn study_projections_preserve_abstention_and_reject_invalid_evidence()
+-> Result<()> {
+    let record = json!({"kind":"effect","graph":"g","method":"m","source":"x","target":"y","detail":"latent","status":"abstained","scale":1,"lag":0,"samples":10,"value":null,"private":true});
+    let signed = |version: u8, records: Vec<Value>| json!({"investigation":json!({"version":version,"records":records,"private":"secret"}).to_string()});
+    let value = signed(1, vec![record.clone()]);
+    let fields = [
+        "n=@study.samples".into(),
+        "value=@study.value".into(),
+        "run=@study.run".into(),
+        "status=@study.status".into(),
+    ];
+    let rows = study::rows(&value, "key", &fields)?;
+    let mut projection = Projection::default();
+    for row in rows {
+        projection.derived("entity", &fields, row, true)?;
+    }
+    assert_eq!(
+        projection.rows,
+        vec![json!({"n":"10","value":null,"run":"key","status":"abstained"})]
+    );
+    assert_eq!(
+        projection.types.get("value").map(String::as_str),
+        Some("Option<F64>")
+    );
+    assert_eq!(projection.types.get("n").map(String::as_str), Some("U64"));
+    for column in
+        ["a=@study.private", "a=@estimate.p_value", "a=investigation"]
+    {
+        assert!(study::rows(&value, "key", &[column.into()]).is_err());
+    }
+    for bad in [
+        signed(2, vec![record.clone()]),
+        signed(1, vec![record.clone(); 513]),
+        signed(1, vec![json!({})]),
+        json!({}),
+    ] {
+        assert!(study::rows(&bad, "key", &fields).is_err());
+    }
+    for (key, bad) in [
+        ("samples", json!(-1)),
+        ("probability", json!(1.1)),
+        ("scale", json!(0)),
+    ] {
+        let mut row = record.clone();
+        row.as_object_mut()
+            .context("record")?
+            .insert(key.into(), bad);
+        assert!(study::rows(&signed(1, vec![row]), "key", &fields).is_err());
+    }
+    Ok(())
+}

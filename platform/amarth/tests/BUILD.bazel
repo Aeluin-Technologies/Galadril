@@ -102,3 +102,14 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_study",
+    srcs = ["test_study.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)

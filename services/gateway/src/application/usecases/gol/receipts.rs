@@ -893,8 +893,52 @@ impl ReceiptSigner {
     }
 }
 
-fn sign(key: &hmac::Key, value: &impl Serialize) -> Result<String> {
+// The marker cannot prefix a JSON document. Existing receipts retain their
+// exact representation. Only oversized provenance needs the zlib envelope.
+const COMPRESSED_V1: &[u8] = b"\0GOLZ\x01";
+
+fn encode_provenance(value: &impl Serialize) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(value)?;
+    if bytes.len() <= MAX_RECEIPT_BYTES {
+        return Ok(bytes);
+    }
+    ensure!(
+        bytes.len() <= MAX_VALUE_BYTES,
+        "GOL provenance exceeds limit"
+    );
+    let mut encoder = flate2::write::ZlibEncoder::new(
+        COMPRESSED_V1.to_vec(),
+        flate2::Compression::default(),
+    );
+    encoder.write_all(&bytes)?;
+    Ok(encoder.finish()?)
+}
+
+/// Decode only authenticated bytes. Require a single complete stream and
+/// bound the expanded representation independently of the transport limit.
+fn decode_provenance(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let Some(stream) = bytes.strip_prefix(COMPRESSED_V1) else {
+        return Ok(bytes);
+    };
+    let mut decoder = flate2::Decompress::new(true);
+    let mut decoded = Vec::new();
+    decoded.try_reserve_exact(MAX_VALUE_BYTES + 1)?;
+    let status = decoder.decompress_vec(
+        stream,
+        &mut decoded,
+        flate2::FlushDecompress::Finish,
+    )?;
+    ensure!(
+        status == flate2::Status::StreamEnd &&
+            decoder.total_in() == u64::try_from(stream.len())? &&
+            decoded.len() <= MAX_VALUE_BYTES,
+        "GOL provenance unavailable"
+    );
+    Ok(decoded)
+}
+
+fn sign(key: &hmac::Key, value: &impl Serialize) -> Result<String> {
+    let bytes = encode_provenance(value)?;
     ensure!(
         bytes.len() <= MAX_RECEIPT_BYTES,
         "GOL provenance exceeds limit"
@@ -930,7 +974,7 @@ fn authenticate(key: &hmac::Key, token: &str) -> Result<Vec<u8>> {
     );
     hmac::verify(key, &bytes, &tag)
         .map_err(|_| anyhow::anyhow!("GOL provenance unavailable"))?;
-    Ok(bytes)
+    decode_provenance(bytes)
 }
 
 struct Counter(usize);

@@ -2973,6 +2973,7 @@ dependencies = [
  "cedar-policy",
  "chrono",
  "config",
+ "flate2",
  "futures",
  "galadril-document-compiler",
  "galadril-ontology",

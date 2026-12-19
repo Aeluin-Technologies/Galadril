@@ -28,7 +28,10 @@ from galadril_vision.causal.runner import (
     build_slice_spec_from_step_params,
 )
 from galadril_vision.connectors.postgres.client import PostgresClient
-from galadril_vision.connectors.postgres.fence import ExecutionFence
+from galadril_vision.connectors.postgres.fence import (
+    ExecutionFence,
+    ExecutionFenceLost,
+)
 from galadril_vision.connectors.postgres.graph import (
     CausalLinkWrite,
     GraphStore,
@@ -924,6 +927,34 @@ async def test_causal_runner_records_native_outcome(
         )
         assert value["causal_links"] == "1"
         assert value["persisted_edges"] == "1"
+
+
+@pytest.mark.anyio
+async def test_causal_admission_rejects_unpinned_or_foreign_occurrences() -> (
+    None
+):
+    """A worker cannot substitute its local clock for the authorized occurrence."""
+    client = _Client()
+    runner = _causal_runner(client)
+    with pytest.raises(ExecutionFenceLost):
+        await runner.run(
+            execution_fence=Mock(spec=ExecutionFence, tenant_id="tenant-a")
+        )
+    with pytest.raises(ExecutionFenceLost):
+        await runner.run(
+            at=datetime(2026, 1, 1, tzinfo=UTC),
+            execution_fence=Mock(spec=ExecutionFence, tenant_id="tenant-b"),
+        )
+    with pytest.raises(CausalJobError, match="UTC offset"):
+        await runner.run(at=datetime(2026, 1, 1))
+    with (
+        patch(
+            "galadril_vision.causal.runner.active_gol_lease", return_value=None
+        ),
+        pytest.raises(GolDenied, match="admitted generation"),
+    ):
+        await runner.run()
+    assert client.connection.statements == 0
 
 
 @pytest.mark.anyio
@@ -2048,6 +2079,320 @@ def test_detected_series_reaches_temporal_discovery() -> None:
     )
     assert metadata["samples_processed"] >= 30
     assert metadata["sampling_interval_seconds"] == 1
+
+
+def test_investigation_is_bound_to_step_outcome() -> None:
+    params: dict[str, object] = {
+        "amarth_target_outcome": "State.y",
+        "investigation": {
+            "version": 1,
+            "treatment": "x",
+            "outcome": "y",
+            "control": 0,
+            "intervention": 1,
+            "graphs": [],
+            "variables": [
+                {"name": "x", "feature": "State.x"},
+                {"name": "y", "feature": "State.y"},
+            ],
+        },
+    }
+    spec = build_slice_spec_from_step_params(params)
+    assert spec.investigation is not None
+    assert spec.investigation.outcome_feature == "State.y"
+    with pytest.raises(ValueError):
+        build_slice_spec_from_step_params(
+            {**params, "amarth_target_outcome": "other"}
+        )
+    with pytest.raises(ValueError):
+        build_slice_spec_from_step_params(
+            {**params, "investigation": {"version": 999}}
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+async def test_predictions_are_not_accepted_as_factual_intervention_evidence() -> (
+    None
+):
+    params = {
+        "partition_input": _PARTITION_INPUT,
+        "amarth_target_outcome": "State.y",
+        "investigation": {
+            "version": 1,
+            "treatment": "x",
+            "outcome": "y",
+            "control": 0,
+            "intervention": 1,
+            "graphs": [],
+            "variables": [
+                {"name": "x", "feature": "State.x"},
+                {"name": "y", "feature": "State.y"},
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="entity target"):
+        build_slice_spec_from_step_params(params)
+    params["target"] = "entity:one"
+    client = _Client()
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=_graph_scope(),
+        tenant_id="tenant-a",
+        spec=build_slice_spec_from_step_params(params),
+        target_outcome="State.y",
+    )
+    with (
+        patch(
+            "galadril_vision.causal.runner.read_partition_result",
+            return_value=_partition_report(),
+        ),
+        pytest.raises(GolDenied, match="measured"),
+    ):
+        await runner.run(at=datetime.fromtimestamp(3, UTC))
+    assert client.connection.statements == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("admitted_sql_transport")
+@pytest.mark.parametrize("scope", ["ok", "different", "unsigned", "revoked"])
+async def test_causal_revision_checks_predecessor_before_writing(
+    scope: str,
+) -> None:
+    key = "1" * 64
+
+    class Parent(_Connection):
+        async def execute(
+            self, query: str, parameters: tuple[object, ...]
+        ) -> _Cursor:
+            cursor = await super().execute(query, parameters)
+            if "SELECT result_summary" not in query or parameters[-1] != key:
+                return cursor
+            assert parameters == ("tenant-a", "entity:one", key)
+            signed = {
+                "gol_symbol_key": "test::CausalRun",
+                "gol_id": "old",
+                "gol_receipt": "" if scope == "unsigned" else "signed",
+                "gol_value": {
+                    "cache_key": key,
+                    "target": "entity:other"
+                    if scope == "different"
+                    else "entity:one",
+                    "status": "success",
+                    "investigation": '{"version":1}',
+                },
+            }
+            return Mock(
+                spec=_Cursor, fetchone=AsyncMock(return_value=(signed,))
+            )
+
+    @asynccontextmanager
+    async def authorize(
+        effects: Sequence[GolEffect], *, tenant_id: str | None = None
+    ) -> AsyncGenerator[tuple[str | None, ...]]:
+        for effect in effects:
+            if effect.operation == "read":
+                assert (
+                    effect.read_fields and "investigation" in effect.read_fields
+                )
+                if scope == "revoked":
+                    raise GolDenied("revoked")
+        async with _unit_effects(effects, tenant_id=tenant_id) as receipts:
+            yield receipts
+
+    client = _Client()
+    client.connection = Parent()
+    params = {
+        "target": "entity:one",
+        "amarth_target_outcome": "State.y",
+        "investigation": {
+            "version": 1,
+            "previous_run": key,
+            "treatment": "x",
+            "outcome": "y",
+            "control": 0,
+            "intervention": 1,
+            "graphs": [],
+            "variables": [
+                {"name": "x", "feature": "State.x"},
+                {"name": "y", "feature": "State.y"},
+            ],
+        },
+    }
+    runner = AmarthCausalRunner(
+        pg=client.pg,
+        graph=_graph_scope(),
+        tenant_id="tenant-a",
+        spec=build_slice_spec_from_step_params(params),
+        target_outcome="State.y",
+    )
+
+    async def graph_window(
+        spec: CausalSliceSpec, entity_id: str, start: datetime, end: datetime
+    ) -> tuple[object, ...]:
+        states = ((end, "State", {"x": 0.1, "y": 0.4}, entity_id, "event"),)
+        return (entity_id,), ("event",), states, (), (), ()
+
+    with (
+        patch(
+            "galadril_vision.causal.runner.protected_gol_effects", new=authorize
+        ),
+        patch.object(runner, "_graph_window", new=graph_window),
+    ):
+        if scope != "ok":
+            with pytest.raises(GolDenied):
+                await runner.run()
+            assert client.connection.statements == 1
+            return
+        response = await runner.run()
+    assert response["status"] == "success" and response["cache_key"] != key
+    (stored,) = (
+        args[-1]
+        for query, args in client.connection.calls
+        if "INSERT INTO causal_runs" in query
+    )
+    assert isinstance(stored, str)
+    value = _JSON_OBJECT.validate_json(stored)["gol_value"]
+    assert isinstance(value, dict) and isinstance(value["investigation"], str)
+    assert (
+        key in value["investigation"] and "abstained" in value["investigation"]
+    )
+    assert value["persisted_edges"] == "0"
+    assert value["validated_effects"] == value["causal_links"] == "0"
+    assert value["entity_scope_size"] == value["event_scope_size"] == "1"
+    assert value["observation_count"] == "1"
+    assert value["relationship_count"] == "0"
+    assert value["counterfactual_ready"] is False
+    assert value["effect_sizes"] == [] and value["counterfactual_flags"] == []
+
+
+def test_process_observations_drive_study_at_two_resolutions() -> None:
+    """Recover a measured process mechanism over pinned discovery snapshots."""
+    from amarth.study import Investigation, investigate
+    from galadril_inference.models.process import ObjectCentricProcess
+    from galadril_inference.partition.contracts import Plan, Snapshot
+    from galadril_inference.partition.execution import execute
+    from galadril_vision.causal.partition import PartitionInput, project_result
+
+    plan = Plan.model_validate(
+        {
+            "features": [
+                "event",
+                "activity",
+                "objects",
+                "end_ms",
+                "start_ms",
+                "ready_ms",
+            ],
+            "version": "1.0.0",
+            "axes": [{"field": "region", "kind": "category"}],
+            "discovery": {
+                "series": "production",
+                "parameters": {"optional": "start_ms,ready_ms"},
+            },
+        }
+    )
+    model = ObjectCentricProcess()
+    rows: list[dict[str, object]] = []
+    nodes: set[str] = set()
+    ids = [f"{i:064x}" for i in range(32)]
+    for i, identifier in enumerate(ids):
+        wait = 2 + i % 8
+        duration = 3 * wait + (i // 8) % 2
+        report = execute(
+            model,
+            plan,
+            Snapshot.model_validate(
+                [
+                    {
+                        "event": str(j),
+                        "objects": [f"object-{j}"],
+                        "activity": "A",
+                        "region": "north",
+                        "ready_ms": 0,
+                        "start_ms": wait,
+                        "end_ms": wait + duration,
+                    }
+                    for j in range(10)
+                ]
+            ),
+        )
+        nodes.add(report.nodes[0].key)
+        rows.append(
+            {
+                **report.model_dump(mode="json"),
+                "pipeline": "source",
+                "step": "estimate",
+                "revision": "b" * 40,
+                "run_id": identifier,
+                "event_id": f"process-{i}",
+                "observed_ms": i * 1000,
+            }
+        )
+    assert len(nodes) == 1
+    selector = PartitionInput.model_validate(
+        {
+            **_PARTITION_INPUT,
+            "node": nodes.pop(),
+            "alias": "flow",
+            "run_id": ids[-1],
+            "previous_runs": ids[:-1],
+            "measurement": {
+                "table": "summary",
+                "columns": ["waiting_ms", "processing_ms"],
+            },
+        }
+    )
+    start = datetime.fromtimestamp(0, UTC)
+    end = datetime.fromtimestamp(31, UTC)
+    step = timedelta(seconds=1)
+    series = project_result(
+        selector,
+        {**rows[-1], "previous": rows[:-1]},
+        start,
+        end,
+        analysis_bucket=step,
+        require_measurements=True,
+    )
+    spec = Investigation.model_validate(
+        {
+            "version": 1,
+            "control": 40,
+            "intervention": 50,
+            "treatment": "wait",
+            "outcome": "duration",
+            "variables": [
+                {"name": "wait", "feature": "flow.waiting_ms"},
+                {"name": "duration", "feature": "flow.processing_ms"},
+            ],
+            "graphs": [
+                {
+                    "name": "effect",
+                    "edges": [{"source": "wait", "target": "duration"}],
+                    "assumptions": [
+                        "causal_sufficiency",
+                        "linear_additive",
+                        "independent_errors",
+                    ],
+                }
+            ],
+            "scales": [1, 2],
+        }
+    )
+    result = investigate(
+        spec,
+        ObservationWindow(
+            start=start, end=end, bucket=step, observations=series
+        ),
+    )
+    assert {
+        row.scale: row.samples for row in result.records if row.kind == "total"
+    } == {1: 32, 2: 16}
+    assert all(
+        row.value == pytest.approx(30)
+        for row in result.records
+        if row.kind == "total"
+    )
 
 
 if __name__ == "__main__":

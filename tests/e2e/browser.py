@@ -19,6 +19,7 @@ PLAYWRIGHT = "mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b
 async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     """Shares the real-session runner without proxying or replacing application calls."""
     if spec not in {
+        "causal-live.spec.ts",
         "analytics-live.spec.ts",
         "process-live.spec.ts",
         "live.spec.ts",
@@ -32,6 +33,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         ("wire.ts",)
         if spec
         in {
+            "causal-live.spec.ts",
             "analytics-live.spec.ts",
             "process-live.spec.ts",
             "live.spec.ts",
@@ -52,6 +54,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     ).encode()
     if spec in {
         "business.spec.ts",
+        "causal-live.spec.ts",
         "analytics-live.spec.ts",
         "process-live.spec.ts",
     }:

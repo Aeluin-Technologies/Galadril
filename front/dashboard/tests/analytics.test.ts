@@ -1,3 +1,4 @@
+import { studyBoard, studyRows } from "../app/utils/boards/study.ts";
 import {
   processDashboard,
   compareRows,
@@ -916,4 +917,75 @@ test("matching object roles preserve each participating type and qualifier", () 
     (v) => v,
   );
   assert.deepEqual(plan.widgets[0]?.rows, ["activity", "object_type"]);
+});
+
+test("causal studies keep exact run pins, null evidence and competing models separate", () => {
+  const run = "a".repeat(64);
+  const study = studyBoard("e1", run, (key) => "Study " + key);
+  const input = required(study.sources[0]).input;
+  assert.equal(input.kind, "causal");
+  assert.equal(input.run, run);
+  for (const override of [{ run: "bad" }, { ids: ["e1", "e2"] }]) {
+    assert.throws(() =>
+      parseDefinition({
+        ...study,
+        sources: [{ ...study.sources[0], input: { ...input, ...override } }],
+      }),
+    );
+  }
+  assert.equal(
+    "run" in required(studyBoard("e1", "", (key) => key).sources[0]).input,
+    false,
+  );
+  const records = ["base", "alternative"].map((graph, i) => ({
+    run,
+    graph,
+    kind: "total",
+    source: "x",
+    target: "y",
+    status: i ? "abstained" : "estimated",
+    detail: "",
+    method: "adjust",
+    scale: "1",
+    lag: "0",
+    samples: "64",
+    value: i ? null : "0",
+    lower: null,
+    upper: null,
+    probability: null,
+  }));
+  const types = Object.fromEntries(
+    study.fields.map((field) => [
+      field.id,
+      field.kind === "integer"
+        ? "U64"
+        : field.kind === "decimal"
+          ? "Option<F64>"
+          : "String",
+    ]),
+  );
+  const snapshot = parseSnapshot(
+    {
+      snapshot: run,
+      sources: {
+        study: {
+          snapshot: run,
+          symbol: "CausalRun",
+          revision: run,
+          types,
+          rows: records,
+          ids: ["e1", "e1"],
+        },
+      },
+    },
+    study,
+  );
+  assert.deepEqual(
+    studyRows(snapshot, [1]).map((item) => item.value),
+    [null],
+  );
+  assert.deepEqual(
+    studyRows(snapshot, [0, 1]).map((item) => item.value),
+    ["0", null],
+  );
 });
