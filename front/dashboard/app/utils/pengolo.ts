@@ -62,6 +62,8 @@ export function invalidatesWorkspace(
 }
 export interface CatalogModel {
   alias: string;
+  model?: string;
+  provider?: string;
   reasoningEfforts: readonly string[];
 }
 export interface Draft {
@@ -211,7 +213,9 @@ export function compatibleModels<T extends CatalogModel>(catalog: {
   models: readonly T[];
 }): T[] {
   return catalog.models.filter((model) =>
-    model.reasoningEfforts.includes("medium"),
+    model.provider === "registry"
+      ? model.alias === "registry" && model.model === "scribe.generation"
+      : model.reasoningEfforts.includes("medium"),
   );
 }
 
