@@ -16,6 +16,7 @@
   - [Process intelligence](studio/process-intelligence.md)
   - [Causal investigations](studio/causal-investigations.md)
   - [Scenario Lab](studio/scenario-lab.md)
+  - [Optimization Studio](studio/optimization.md)
 
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)

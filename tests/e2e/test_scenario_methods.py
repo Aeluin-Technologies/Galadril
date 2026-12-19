@@ -3,10 +3,11 @@
 import sys
 
 import pytest
+from assertions import require_mapping, require_sequence
 from clients import ONTOLOGY_ID
 from gateway_scenario import gateway_scenario
 from gol_authoring import gol_access
-from scenario_engine import deploy, scalar, table
+from scenario_engine import deploy, optimization, scalar, table
 
 
 @pytest.fixture
@@ -30,7 +31,6 @@ def _experiment() -> dict[str, object]:
         "interval": 1,
         "first": 4,
         "second": 2,
-        "serversB": 1,
     }
     timings = ("waitA", "waitB", "makespan")
     return {
@@ -63,6 +63,13 @@ def _experiment() -> dict[str, object]:
                 "min": 1,
                 "max": 4,
             },
+            {
+                "name": "serversB",
+                "value": 1,
+                "mutable": True,
+                "min": 1,
+                "max": 2,
+            },
             *({"name": name, "value": 0} for name in timings),
         ],
         "stages": [
@@ -85,12 +92,46 @@ def _experiment() -> dict[str, object]:
                 "id": "flow",
                 "method": "queue",
                 "version": "1",
-                "inputs": {name: name for name in (*line_inputs, "serversA")},
+                "inputs": {
+                    name: name
+                    for name in (*line_inputs, "serversA", "serversB")
+                },
                 "outputs": {name: name for name in timings},
                 "options": {},
             },
         ],
         "observe": ["y", *timings],
+        "optimization": {
+            "version": 1,
+            "batch": 2,
+            "evaluations": 6,
+            "decisions": [
+                {
+                    "name": "upstream",
+                    "variable": "serversA",
+                    "values": [1, 2, 4],
+                    "costs": [0, 1, 3],
+                },
+                {
+                    "name": "downstream",
+                    "variable": "serversB",
+                    "values": [1, 2],
+                    "costs": [0, 1],
+                },
+            ],
+            "objectives": [
+                {
+                    "name": "time",
+                    "measure": {"metric": "makespan"},
+                    "direction": "min",
+                },
+                {
+                    "name": "price",
+                    "measure": {"metric": "cost"},
+                    "direction": "min",
+                },
+            ],
+        },
         "variants": [
             {
                 "name": "combined",
@@ -102,6 +143,56 @@ def _experiment() -> dict[str, object]:
             }
         ],
     }
+
+
+def _check_capacity_search(report: dict[str, object]) -> None:
+    """Compare every allocation with FCFS completion times and the physical bound."""
+    search = optimization(report)
+    assert search["exhaustive"] is True and search["stochastic"] is False
+    assert search["status"] == "pareto"
+    assert search["evaluated"] == search["cardinality"] == 6
+    assert len(require_sequence(search["rounds"], "rounds")) == 3
+    rows = table(report, "solutions")
+    assert len(rows) == 6
+    # The last arrival cannot finish before both services, even with no wait.
+    lower_bound = 19 + 4 + 2
+    assert {
+        (
+            scalar(row, "decision_upstream"),
+            scalar(row, "decision_downstream"),
+        ): (scalar(row, "objective_time"), scalar(row, "objective_price"))
+        for row in rows
+    } == {
+        (1, 1): (82, 0),
+        (1, 2): (82, 1),
+        (2, 1): (44, 1),
+        (2, 2): (43, 2),
+        (4, 1): (44, 3),
+        (4, 2): (lower_bound, 4),
+    }
+    frontier = [row for row in rows if row["frontier"] == 1]
+    assert {row["scenario"] for row in frontier} == set(
+        require_sequence(search["frontier"], "frontier")
+    )
+    assert {row["cost"] for row in frontier} == {0, 1, 2, 4}
+    (winner,) = (row for row in rows if row["selected"] == 1)
+    assert winner["scenario"] == search["selected"]
+    assert winner["objective_time"] == lower_bound
+    candidates = [
+        require_mapping(item, "allocation")
+        for item in require_sequence(search["candidates"], "candidates")
+    ]
+    waits: dict[int, float] = {}
+    for allocation in candidates:
+        values = require_mapping(allocation["values"], "controls")
+        if values["upstream"] == 4:
+            for item in require_sequence(allocation["outcomes"], "results"):
+                outcome = require_mapping(item, "result")
+                if outcome["metric"] == "waitB":
+                    waits[int(scalar(values, "downstream"))] = scalar(
+                        outcome, "value"
+                    )
+    assert waits == {1: 9.5, 2: 0.0}
 
 
 @pytest.mark.anyio
@@ -122,6 +213,7 @@ async def test_joint_do_and_two_station_line() -> None:
     async with gateway_scenario() as host:
         _, report = await deploy(host, _source(), plan, _experiment(), rows)
         assert report["aggregate"] == {"location": 0.0}
+        _check_capacity_search(report)
         outcomes = table(report, "outcomes")
         baseline = {"y": 0.0, "waitA": 28.5, "waitB": 0.0, "makespan": 82.0}
         changed = {"y": 5.0, "waitA": 0.0, "waitB": 9.5, "makespan": 44.0}

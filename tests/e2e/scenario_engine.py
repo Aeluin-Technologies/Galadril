@@ -1,6 +1,7 @@
 """Exercise isolated scenarios on a real deployed partition pipeline."""
 
 import json
+import re
 
 import psycopg
 from assertions import (
@@ -106,6 +107,18 @@ def table(report: dict[str, object], name: str) -> list[dict[str, object]]:
         require_mapping(row, name)
         for row in require_sequence(tables["scenario_" + name], name)
     ]
+
+
+def optimization(report: dict[str, object]) -> dict[str, object]:
+    """Require a versioned optimization proof in the authorized simulation."""
+    scenario = require_mapping(report["scenario"], "simulation")
+    search = require_mapping(scenario["optimization"], "optimization")
+    assert search["version"] == 1
+    for field in ("problem", "proof"):
+        digest = require_nonempty_string_field(search, field)
+        assert re.fullmatch("[0-9a-f]{64}", digest)
+    assert require_sequence(search["opportunities"], "opportunities")
+    return search
 
 
 def scalar(row: dict[str, object], field: str) -> float:

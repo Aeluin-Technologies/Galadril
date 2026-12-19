@@ -18,6 +18,7 @@ export const processAxes = new Map([
 const scenarioGrain = ["scenario", "node", "metric"];
 /** Extra dimensions differentiate ticks, bins and mechanism-specific effects. */
 export const scenarioAxes = new Map([
+  ["scenario_solutions", ["scenario"]],
   ["scenario_outcomes", [...scenarioGrain, "semantics"]],
   ["scenario_trajectory", [...scenarioGrain, "tick"]],
   ["scenario_distribution", [...scenarioGrain, "lower", "upper"]],

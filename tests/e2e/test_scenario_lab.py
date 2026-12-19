@@ -23,7 +23,14 @@ from gateway_scenario import (
 )
 from partition_scenario import source
 from pipeline_ingestion import upload_fixture_text
-from scenario_engine import assert_isolated, deploy, reports, scalar, table
+from scenario_engine import (
+    assert_isolated,
+    deploy,
+    optimization,
+    reports,
+    scalar,
+    table,
+)
 
 _SNAPSHOT = (
     "query($definition:String!){analyticalSnapshot(definition:$definition)}"
@@ -75,6 +82,46 @@ def _experiment() -> dict[str, object]:
         ],
         "observe": ["stock"],
         "target": {"variable": "stock", "op": "le", "threshold": 10},
+        "optimization": {
+            "version": 1,
+            "batch": 2,
+            "evaluations": 2,
+            "validation": 64,
+            "cost_limit": 2,
+            "decisions": [
+                {
+                    "name": "drain",
+                    "variable": "drain",
+                    "values": [1, 2, 3, 4],
+                    "costs": [0, 1, 2, 3],
+                }
+            ],
+            "objectives": [
+                {
+                    "name": "peak",
+                    "direction": "min",
+                    "measure": {
+                        "metric": "stock",
+                        "level": 1,
+                        "aggregate": "max",
+                    },
+                }
+            ],
+            "constraints": [
+                {
+                    "name": "reliability",
+                    "measure": {
+                        "metric": "stock",
+                        "level": 1,
+                        "aggregate": "max",
+                        "statistic": "success",
+                        "success": {"op": "le", "threshold": 6},
+                    },
+                    "op": "ge",
+                    "threshold": 0.9,
+                }
+            ],
+        },
         "variants": [
             {
                 "name": "stress",
@@ -86,7 +133,20 @@ def _experiment() -> dict[str, object]:
     }
 
 
-def _dashboard(report: dict[str, object]) -> str:
+def _dashboard(report: dict[str, object], *, solutions: bool = False) -> str:
+    fields = (
+        [
+            "arm=@table.scenario_solutions.scenario",
+            "node=@table.scenario_solutions.decision_drain",
+            "amount=@table.scenario_solutions.objective_peak",
+        ]
+        if solutions
+        else [
+            "arm=@table.scenario_outcomes.scenario",
+            "node=@table.scenario_outcomes.node",
+            "amount=@table.scenario_outcomes.mean",
+        ]
+    )
     return json.dumps(
         {
             "version": 1,
@@ -102,11 +162,7 @@ def _dashboard(report: dict[str, object]) -> str:
                         "step": "infer",
                         "run": report["run_id"],
                         "revision": report["revision"],
-                        "fields": [
-                            "arm=@table.scenario_outcomes.scenario",
-                            "node=@table.scenario_outcomes.node",
-                            "amount=@table.scenario_outcomes.mean",
-                        ],
+                        "fields": fields,
                     },
                 }
             ],
@@ -114,7 +170,7 @@ def _dashboard(report: dict[str, object]) -> str:
                 {"id": key, "source": "runs", "label": key, "kind": kind}
                 for key, kind in (
                     ("arm", "text"),
-                    ("node", "text"),
+                    ("node", "decimal" if solutions else "text"),
                     ("amount", "decimal"),
                 )
             ],
@@ -191,7 +247,11 @@ async def _denied(host: GatewayScenario, token: str, dashboard: str) -> None:
 
 
 async def _compare(
-    host: GatewayScenario, report: dict[str, object], dashboard: str
+    host: GatewayScenario,
+    report: dict[str, object],
+    dashboard: str,
+    *,
+    solutions: bool = False,
 ) -> None:
     result = await host.gateway.execute(
         host.uploader_token, _SNAPSHOT, {"definition": dashboard}
@@ -206,6 +266,20 @@ async def _compare(
         require_mapping(row, "arm")
         for row in require_sequence(runs["rows"], "rows")
     ]
+    if solutions:
+        expected_rows = table(report, "solutions")
+        assert len(rows) == len(expected_rows)
+        solutions_by_arm = {
+            (str(row["arm"]), float(str(row["node"]))): float(
+                str(row["amount"])
+            )
+            for row in rows
+        }
+        for expected in expected_rows:
+            assert solutions_by_arm[
+                str(expected["scenario"]), scalar(expected, "decision_drain")
+            ] == pytest.approx(scalar(expected, "objective_peak"))
+        return
     assert len(rows) == len(table(report, "outcomes"))
     actual = {
         (str(r["arm"]), str(r["node"])): float(str(r["amount"])) for r in rows
@@ -214,6 +288,51 @@ async def _compare(
         assert actual[
             str(expected["scenario"]), str(expected["node"])
         ] == pytest.approx(scalar(expected, "mean"))
+
+
+async def _reject_relaxed_budget(
+    host: GatewayScenario, prior: dict[str, object]
+) -> None:
+    """An authorized uploader cannot relax problem constraints on a replay."""
+    scenario = require_mapping(prior["scenario"], "simulation")
+    plan = require_mapping(scenario["plan"], "published plan")
+    problem = require_mapping(plan["optimization"], "published problem")
+    assert problem["cost_limit"] == 2
+    control = {
+        "galadril_partition": {
+            "request_id": str(uuid4()),
+            "pipeline": PIPELINE_ID,
+            "revision": prior["revision"],
+            "step": "infer",
+            "inputs": [
+                {
+                    "kind": "replay",
+                    "run_id": prior["run_id"],
+                    "data_digest": prior["data_digest"],
+                }
+            ],
+            "scenario": {
+                "variants": plan["variants"],
+                "optimization": {**problem, "cost_limit": 3},
+            },
+        }
+    }
+    response = await host.gateway.request(
+        host.uploader_token,
+        """
+        mutation ChangeBudget($control: String!) {
+          stageScenarioReplay(groupId: "default", control: $control)
+        }
+        """,
+        {"control": json.dumps(control)},
+    )
+    assert response.status_code == 200
+    payload = require_json_object(response.content, "replay denial")
+    assert payload.get("data") is None
+    (error,) = require_sequence(payload["errors"], "replay errors")
+    denial = require_mapping(error, "denied change")
+    assert denial["path"] == ["stageScenarioReplay"]
+    assert denial["message"] == "Invalid scenario replay"
 
 
 async def _compose(host: GatewayScenario, prior: dict[str, object]) -> str:
@@ -261,6 +380,55 @@ async def _compose(host: GatewayScenario, prior: dict[str, object]) -> str:
     return _dashboard(derived)
 
 
+def _check_search(
+    first: dict[str, object],
+    second: dict[str, object],
+    third: dict[str, object],
+) -> None:
+    """Only the second batch discovers a reliable, affordable control."""
+    start, resumed, cached = map(optimization, (first, second, third))
+    assert start["problem"] == resumed["problem"] == cached["problem"]
+    assert start["proof"] != resumed["proof"]
+    assert start["status"] == "indeterminate"
+    assert start["selected"] is None and start["validation"] is None
+    assert start["evaluated"] == resumed["reused"] == 2
+    assert resumed["evaluated"] == cached["reused"] == 4
+    assert resumed["status"] == "approximate"
+    assert resumed["stochastic"] is True
+    assert resumed["exhaustive"] is True
+    previous = require_sequence(start["candidates"], "checkpoint")
+    assert len(previous) == 2
+    candidates = [
+        require_mapping(candidate, "candidate")
+        for candidate in require_sequence(resumed["candidates"], "search")
+    ]
+    assert len(candidates) == 3 and candidates[:2] == previous
+    rounds = require_sequence(resumed["rounds"], "rounds")
+    assert require_mapping(rounds[-1], "last batch")["rejected"] == [3]
+    assert cached["candidates"] == candidates
+    assert cached["validation"] == resumed["validation"]
+    winner = candidates[-1]
+    holdout = require_mapping(resumed["validation"], "validation")
+    assert holdout["id"] == winner["id"] == resumed["selected"]
+    assert scalar(resumed, "validation_start") >= 32
+    for result in (winner, holdout):
+        assert result["values"] == {"drain": 3}
+        reliability = scalar(
+            require_mapping(result["constraints"], "constraints"), "reliability"
+        )
+        assert 0.9 <= reliability <= 1
+        assert result["feasible"] is True and result["cost"] == 2
+        assert scalar(result, "gain") == pytest.approx(4)
+        assert (
+            scalar(require_mapping(result["uncertainty"], "errors"), "peak") > 0
+        )
+        # The higher-inflow region reaches (4 - 3) * 4 plus innovations.
+        objectives = require_mapping(result["objectives"], "objectives")
+        assert scalar(objectives, "peak") == pytest.approx(4, abs=0.5)
+        assert len(require_sequence(result["outcomes"], "scope outcomes")) == 3
+    assert winner["objectives"] != holdout["objectives"]
+
+
 async def _check_replays(
     host: GatewayScenario, first: dict[str, object]
 ) -> str:
@@ -290,6 +458,10 @@ async def _check_replays(
     }
     assert repeat["plan"] == change["plan"]
     assert repeat["tables"] == change["tables"]
+    _check_search(first, second, third)
+    await _compare(
+        host, second, _dashboard(second, solutions=True), solutions=True
+    )
     _check(second, "alternative", 8)
     await _compare(host, second, _dashboard(second))
     dashboard = _dashboard(third)
@@ -317,9 +489,12 @@ async def test_live_scenario_lab() -> None:
     async with gateway_scenario() as host:
         raw, first = await deploy(host, source(), plan, _experiment(), rows)
         _check(first, "stress", 28)
+        await _reject_relaxed_budget(host, first)
         dashboard = _dashboard(first)
         await _compare(host, first, dashboard)
         await _denied(host, host.outsider_token, dashboard)
+        solutions = _dashboard(first, solutions=True)
+        await _denied(host, host.outsider_token, solutions)
         run = require_nonempty_string_field(first, "run_id")
         await run_browser_suite(
             "scenario-live.spec.ts",
@@ -327,6 +502,7 @@ async def test_live_scenario_lab() -> None:
                 "cookies": browser_cookie_snapshot(UPLOADER_ID, TENANT_ID),
                 "pipeline": PIPELINE_ID,
                 "run": run,
+                "proof": optimization(first)["proof"],
             },
         )
         latest = await _check_replays(host, first)
@@ -334,6 +510,7 @@ async def test_live_scenario_lab() -> None:
             RelationshipSpec("raw", raw, "parent", "tenant", TENANT_ID)
         )
         await _denied(host, host.uploader_token, latest)
+        await _denied(host, host.uploader_token, solutions)
 
 
 if __name__ == "__main__":

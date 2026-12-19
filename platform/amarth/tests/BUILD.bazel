@@ -133,3 +133,13 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_optimization",
+    srcs = ["test_optimization.py"],
+    legacy_create_init = False,
+    deps = [
+        "//platform/amarth/src/amarth",
+        "@pip//pytest",
+    ],
+)
