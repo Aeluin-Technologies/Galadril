@@ -37,6 +37,16 @@ fn storage_scope(id: &str) -> bool {
     id == PLATFORM_MODELS || valid_tenant(id)
 }
 
+const SCOPE_MARKER: &str = "_registry/tenant.json";
+
+/// Recognize only the exact, decoded Registry markers in shared bucket events.
+/// The platform scope is never a valid pipeline tenant.
+pub fn is_scope_marker(key: &str) -> bool {
+    key.split_once('/').is_some_and(|(scope, path)| {
+        path == SCOPE_MARKER && storage_scope(scope)
+    })
+}
+
 const ONTOLOGY_STATE_PATH: &str = "gol/sources.json";
 const PIPELINE_STATE_PATH: &str = "pipeline/state.json";
 const TENANT_MARKER_VERSION: u8 = 1;
@@ -263,7 +273,7 @@ impl LakeFsStore {
 
     fn marker_key(&self, tenant_id: &str) -> Result<String> {
         ensure!(storage_scope(tenant_id), "invalid tenant ID");
-        Ok(format!("{tenant_id}/_registry/tenant.json"))
+        Ok(format!("{tenant_id}/{SCOPE_MARKER}"))
     }
 
     async fn marker(&self, tenant_id: &str) -> Result<Option<TenantMarker>> {

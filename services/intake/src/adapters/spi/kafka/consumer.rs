@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
+use galadril_registry::adapters::lakefs::is_scope_marker;
 use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::propagation::Extractor;
 use opentelemetry::{Context as OtelContext, KeyValue, global};
@@ -15,7 +16,7 @@ use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::domain::models::FileEvent;
-use crate::domain::ports::{IngestionServicePort, validate_pipeline_tenant};
+use crate::domain::ports::IngestionServicePort;
 
 /// MinIO/S3 notification.
 ///
@@ -265,12 +266,8 @@ impl<'service> KafkaConsumerAdapter<'service> {
 
             // The shared bucket also emits control-plane writes that cannot
             // carry an ingestion delegation.
-            let registry_marker =
-                key.split_once('/').is_some_and(|(tenant, path)| {
-                    path == "_registry/tenant.json" &&
-                        validate_pipeline_tenant(tenant).is_ok()
-                });
-            if registry_marker || key.split('/').any(|part| part == "_lakefs")
+            if is_scope_marker(&key) ||
+                key.split('/').any(|part| part == "_lakefs")
             {
                 tracing::debug!(
                     event.name = "storage.internal_notification.skipped"
@@ -526,10 +523,27 @@ mod tests {
         let payload = br#"{
             "Records": [
                 {"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_lakefs%2Fdummy"}}},
+                {"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":".platform-models%2F_registry%2Ftenant.json"}}},
                 {"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"lake"},"object":{"key":"tenant%2F_registry%2Ftenant.json"}}}
             ]
         }"#;
         adapter.handle_message(payload).await?;
+        for key in [
+            ".other/_registry/tenant.json",
+            ".platform-models/_registry/tenant.json.bak",
+            "tenant/raw/_registry/tenant.json",
+        ] {
+            let event = serde_json::json!({"Records": [{
+                "eventName": "s3:ObjectCreated:Put",
+                "s3": {"bucket": {"name": "lake"}, "object": {"key": key}}
+            }]});
+            assert!(
+                adapter
+                    .handle_message(&serde_json::to_vec(&event)?)
+                    .await
+                    .is_err()
+            );
+        }
         assert!(
             service
                 .processed
