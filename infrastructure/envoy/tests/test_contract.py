@@ -92,6 +92,27 @@ def listener_rbac_policies(
 
 
 class TrustBoundaryTest(unittest.TestCase):
+    def test_node_upstreams_retire_idle_connections_before_the_server(
+        self,
+    ) -> None:
+        resources = mapping(load_yaml(ROOT / "local.yaml")["static_resources"])
+        clusters = {
+            cluster["name"]: cluster
+            for cluster in mappings(resources["clusters"])
+        }
+        for name in ("studio", "polis"):
+            with self.subTest(cluster=name):
+                self.assertEqual(
+                    configuration_at(
+                        clusters[name],
+                        "typed_extension_protocol_options",
+                        "envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+                        "common_http_protocol_options",
+                        "idle_timeout",
+                    ),
+                    "4s",
+                )
+
     def test_configuration_mapping_rejects_non_string_keys(self) -> None:
         with self.assertRaises(ValueError):
             mapping({1: "invalid key"})
