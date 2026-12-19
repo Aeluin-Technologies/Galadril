@@ -256,6 +256,31 @@ impl GolService {
             "stored:event" => "event",
             "stored:entity_state" => "entity_state",
             "stored:pipeline" => "pipeline",
+            "stored:study" => {
+                let (run, digest) = dependency
+                    .revision
+                    .split_once(':')
+                    .context("Missing study pin")?;
+                let service = self
+                    .analytics_causal
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .context("Study unavailable")?;
+                ensure!(
+                    service
+                        .study_visible(
+                            &actor.tenant,
+                            &actor.subject_id,
+                            facts,
+                            id,
+                            run,
+                            digest
+                        )
+                        .await?,
+                    "Study access revoked"
+                );
+                return Ok(());
+            },
             "stored:instance" => {
                 let (selection, digest): (Installation, String) =
                     serde_json::from_str(&dependency.revision)?;
@@ -331,6 +356,18 @@ impl GolService {
             .get(&module.parse()?)
             .map_or_else(|| module.to_owned(), ToString::to_string);
         worker.admission.context.include_input(&receipt.flow)?;
+        // Only pin a leaf investigation. Its immutable receipt is checked
+        // before expanding dependencies on release, so a substitution or
+        // recursive chain of linked decisions cannot cause recursion.
+        if additions.iter().any(|d| d.target == "stored:study") {
+            ensure!(
+                !receipt
+                    .dependencies
+                    .iter()
+                    .any(|d| d.target == "stored:study"),
+                "Nested study pin"
+            );
+        }
         additions.extend(receipt.dependencies);
         let mut read = Dependency {
             ontology,
@@ -355,6 +392,63 @@ impl GolService {
             additions.insert(read.clone());
         }
         retain(worker, additions)
+    }
+
+    /// Resolve a preregistered graph under the worker's actual subject.
+    /// Only the commitment travels to Vision. The receipt and all underlying
+    /// access obligations stay within the existing GOL admission.
+    pub(super) async fn bind_decision_study(
+        &self,
+        worker: &Worker,
+        link: &mut Value,
+    ) -> Result<()> {
+        let entity = text(link, "entity")?;
+        let run = text(link, "run")?;
+        let graph = text(link, "graph")?;
+        let actor = &worker.admission.actor;
+        let service = self
+            .analytics_causal
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .context("Study unavailable")?;
+        let (_, envelope) = service
+            .signed_study(
+                &actor.tenant,
+                &actor.subject_id,
+                &worker.facts,
+                entity,
+                Some(run),
+            )
+            .await?
+            .context("Study unavailable")?;
+        analytics::study::hypothesis(&envelope.gol_value, graph)?;
+        let digest =
+            format!("{:x}", Sha256::digest(envelope.gol_receipt.as_bytes()));
+        self.include_observation(
+            worker,
+            &Evidence {
+                instance: &envelope.gol_id,
+                key: &envelope.gol_symbol_key,
+                encoded: &envelope.gol_receipt,
+                value: &envelope.gol_value,
+            },
+            &[
+                "cache_key".into(),
+                "status".into(),
+                "target".into(),
+                "investigation".into(),
+            ],
+            BTreeSet::from([pin("study", entity, format!("{run}:{digest}"))]),
+        )?;
+        let object =
+            link.as_object_mut().context("Missing study coordinate")?;
+        ensure!(
+            object
+                .insert("digest".to_owned(), Value::String(digest))
+                .is_none(),
+            "Unexpected receipt"
+        );
+        Ok(())
     }
 
     /// Return the exact event and verified lineage for replay or composition.

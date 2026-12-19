@@ -58,7 +58,8 @@ export interface Measure {
     | "upper"
     | "discovery"
     | "causal"
-    | "simulated";
+    | "simulated"
+    | "evaluated";
   nonAdditive?: string[];
 }
 /** Coarse-to-fine levels within a source. */

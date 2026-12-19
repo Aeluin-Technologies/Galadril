@@ -2,7 +2,7 @@
 //! Ordinals are valid only within the returned projection fingerprint.
 
 mod admission;
-mod study;
+pub(super) mod study;
 #[cfg(test)]
 mod tests;
 

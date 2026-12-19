@@ -18,6 +18,25 @@ thousands of years prior. Sauron chose to forge the Ring there because of the
 mountain's innate power; therefore, by the laws of Middle-earth's spiritual
 physics, the Ring was bound to that specific fire for its end.
 
+## From evidence to a decision
+
+Run the [reproducible examples](examples/README.md) with
+`bazel test --config=remote //platform/amarth/examples:all`. Each example
+checks a numerical result on synthetic data. The learning pipeline imports
+the Pareto example and passes its actual simulation result into the decision
+protocol. It uses no database, live execution or external credentials.
+
+| Public entry point | Responsibility | Implementation |
+| --- | --- | --- |
+| `amarth.study.investigate` | Align evidence and evaluate supplied hypotheses | [Alignment and search](src/amarth/causal/) |
+| `amarth.scenario.simulate` | Run admitted stages with paired uncertainty | [Simulator adapters](src/amarth/simulators/) |
+| `amarth.optimization.optimize` | Search a finite grid and validate the finalist | [Experiment and ledger](src/amarth/search/) |
+| `amarth.decision_memory.advance` | Record a decision, freeze a rule and evaluate fresh observations | [Forecasts and proposals](src/amarth/learning/) |
+
+The host owns authorization and provenance. The search ledger checks the
+consistency of a supplied checkpoint. Its digest alone grants no authority.
+A proposed search order still requires explicit review.
+
 ## Time-windowed ESKG inference
 
 Amarth accepts an immutable `ObservationWindow` containing scalar state values,

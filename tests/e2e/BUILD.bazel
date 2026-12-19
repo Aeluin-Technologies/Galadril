@@ -995,6 +995,14 @@ pipeline_e2e_test(
 )
 
 pipeline_e2e_test(
+    name = "decision_discovery_test",
+    src = "test_decision_discovery.py",
+    intake = True,
+    vision = True,
+    deps = _PARTITION_DEPS + [":scenario_engine"],
+)
+
+pipeline_e2e_test(
     name = "scenario_methods_test",
     src = "test_scenario_methods.py",
     intake = True,

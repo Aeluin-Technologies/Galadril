@@ -113,6 +113,20 @@ fn scope<'a>(
     report: &'a Value,
     grain: &'a str,
 ) -> Result<(&'a Value, &'a str)> {
+    if grain.starts_with("decision_") {
+        ensure!(
+            report
+                .get("tables")
+                .and_then(|tables| tables.get(grain))
+                .is_none() &&
+                report
+                    .pointer("/scenario/tables")
+                    .and_then(|tables| tables.get(grain))
+                    .is_none(),
+            "Ambiguous decision table"
+        );
+        return Ok((super::super::decision::record(report)?, grain));
+    }
     if grain.starts_with("scenario_") {
         ensure!(
             report
@@ -127,7 +141,8 @@ fn scope<'a>(
         return Ok((report, grain));
     };
     ensure!(
-        !name.starts_with("scenario_") &&
+        !name.starts_with("decision_") &&
+            !name.starts_with("scenario_") &&
             key.len() == 32 &&
             key.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),

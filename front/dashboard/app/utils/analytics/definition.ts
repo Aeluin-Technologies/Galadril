@@ -52,9 +52,18 @@ const inputFields = (raw: unknown) => {
 };
 const inputKind = (raw: unknown) =>
   choice(raw, ["pipeline", "instances", "events", "history", "causal"]);
-/** Simulation grain applies to every measure of this projection, including metadata counts. */
+/** Signed evidence retains its semantic role across aliases and aggregations. */
+export const evidenceRole = (
+  fields: readonly string[],
+): "evaluated" | "simulated" | undefined => {
+  if (fields.some((field) => field.includes("=@table.decision_")))
+    return "evaluated";
+  if (fields.some((field) => field.includes("=@table.scenario_")))
+    return "simulated";
+};
+/** Both evidence grains must remain isolated from operational inference. */
 export const simulationProjection = (fields: readonly string[]) =>
-  fields.some((field) => field.includes("=@table.scenario_"));
+  evidenceRole(fields) !== undefined;
 const projected = (kind: StoredSource["kind"], value: unknown) => {
   const fields = inputFields(value);
   if (fields.some((field) => field.includes("=@table."))) {
@@ -68,7 +77,7 @@ const projected = (kind: StoredSource["kind"], value: unknown) => {
         /^@table\.((?:[a-f0-9]{32}\.)?[a-zA-Z_]\w{0,127})\.[a-zA-Z_]\w{0,127}$/.exec(
           key,
         )?.[1];
-      ensure(table && !/^[a-f0-9]{32}\.scenario_/.test(table));
+      ensure(table && !/^[a-f0-9]{32}\.(?:scenario|decision)_/.test(table));
       tables.add(table);
     }
     ensure(tables.size === 1);
@@ -250,6 +259,7 @@ const parseMeasure = (value: unknown, fields: Field[]): Measure => {
             "discovery",
             "causal",
             "simulated",
+            "evaluated",
           ]),
         }),
   };
@@ -414,8 +424,13 @@ const base = (
   );
   for (const measure of measures) {
     const source = byId(sources, measure.source);
-    const simulated = simulationProjection(source.input.fields);
-    if (measure.role) ensure(simulated === (measure.role === "simulated"));
+    const role = evidenceRole(source.input.fields);
+    if (measure.role)
+      ensure(
+        role
+          ? measure.role === role
+          : !["simulated", "evaluated"].includes(measure.role),
+      );
   }
   const widgets = identified(
     list(x.widgets, 24, 1).map((value) => parseWidget(value, fields, measures)),

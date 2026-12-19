@@ -147,9 +147,17 @@ export const reportDashboard = (
   node = "",
 ) => {
   const first = rows[0],
-    axes = scenarioAxes.get(table) ?? axesFor(table, first);
+    axes =
+      table === "decision_metrics"
+        ? ["node", "arm"]
+        : (scenarioAxes.get(table) ?? axesFor(table, first));
   ensure(first && axes && axes.every((axis) => Object.hasOwn(first, axis)));
-  const source = scenarioAxes.has(table) ? "scenario" : "process";
+  const source =
+    table === "decision_metrics"
+      ? "decision"
+      : scenarioAxes.has(table)
+        ? "scenario"
+        : "process";
   const grain = node ? node + "." + table : table;
   const fields = Object.entries(first).map(([id, value]) => ({
     id,
@@ -169,7 +177,7 @@ export const reportDashboard = (
       (field) =>
         field.kind === "decimal" &&
         field.id !== "value" &&
-        (source !== "scenario" ||
+        (source === "process" ||
           (!axes.includes(field.id) && field.id !== "depth")),
     )
     .map((field) => ({
@@ -177,7 +185,11 @@ export const reportDashboard = (
       source,
       label: field.label,
       field: field.id,
-      ...(source === "scenario" ? { role: "simulated" } : {}),
+      ...(source === "scenario"
+        ? { role: "simulated" }
+        : source === "decision"
+          ? { role: "evaluated" }
+          : {}),
       ...(field.id === "count" && table === "edges"
         ? { op: "sum" }
         : { op: "max", nonAdditive: axes }),

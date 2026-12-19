@@ -278,6 +278,19 @@ fn study_projections_preserve_abstention_and_reject_invalid_evidence()
         "run=@study.run".into(),
         "status=@study.status".into(),
     ];
+    assert!(study::hypothesis(&value, "g").is_err());
+    let mut hypothesis = record.clone();
+    let properties = hypothesis.as_object_mut().context("record")?;
+    properties.insert("kind".into(), json!("hypothesis"));
+    properties.insert("status".into(), json!("assumed"));
+    let active = signed(1, vec![hypothesis.clone()]);
+    study::hypothesis(&active, "g")?;
+    assert!(study::hypothesis(&active, "other").is_err());
+    hypothesis
+        .as_object_mut()
+        .context("record")?
+        .insert("status".into(), json!("invalidated"));
+    assert!(study::hypothesis(&signed(1, vec![hypothesis]), "g").is_err());
     let rows = study::rows(&value, "key", &fields)?;
     let mut projection = Projection::default();
     for row in rows {

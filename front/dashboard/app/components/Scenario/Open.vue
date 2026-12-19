@@ -11,6 +11,14 @@ let epoch = 0;
 const caption = (report: PartitionReport) => {
   const search = report.scenario?.optimization;
   return [
+    ...(report.decision
+      ? [
+          t("decision.title"),
+          report.decision.protocol.population,
+          t("decision." + report.decision.phase),
+          String(report.decision.sequence),
+        ]
+      : []),
     ...(search
       ? [t("optimization.title"), t("optimization." + search.status)]
       : []),
@@ -55,10 +63,12 @@ const lookup = async () => {
   <details class="bg-layer p-4">
     <summary class="cursor-pointer ui-heading-section">
       <span>{{ t("scenario.title") }}</span> ·
-      <span>{{ t("optimization.title") }}</span>
+      <span>{{ t("optimization.title") }}</span> ·
+      <span>{{ t("decision.title") }}</span>
     </summary>
     <p class="mt-3">{{ t("scenario.find") }}</p>
     <p class="mt-2 text-sm">{{ t("optimization.find") }}</p>
+    <p class="mt-2 text-sm">{{ t("decision.find") }}</p>
     <div class="mt-4 grid items-end gap-3 md:grid-cols-2">
       <UiInput
         v-model="pipeline"

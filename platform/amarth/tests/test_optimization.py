@@ -198,6 +198,88 @@ def test_indeterminacy_is_distinct_from_infeasibility_and_utility() -> None:
     )
 
 
+@pytest.mark.parametrize("as_constraint", [False, True])
+def test_registration_uses_only_matching_independent_success_draws(
+    as_constraint: bool,
+) -> None:
+    from amarth.decision_memory import advance
+
+    hit = {
+        "metric": "output",
+        "statistic": "success",
+        "success": {"op": "ge", "threshold": 0},
+    }
+    objectives: list[dict[str, object]] = [
+        {"name": "output", "measure": {"metric": "output"}, "direction": "max"}
+    ]
+    constraints: list[dict[str, object]] = []
+    if as_constraint:
+        constraints.append(
+            {"name": "rate", "measure": hit, "op": "ge", "threshold": 0}
+        )
+    else:
+        objectives.append({"name": "rate", "measure": hit, "direction": "max"})
+    report = simulate(
+        study(
+            noise=1,
+            repetitions=16,
+            validation=64,
+            evaluations=1,
+            batch=1,
+            objectives=objectives,
+            constraints=constraints,
+        ),
+        (scope(),),
+        PIN,
+    )
+    search = report.optimization
+    assert search and search.validation and search.validation_baseline
+
+    def rates(threshold: float, objective: str) -> dict[str, float | None]:
+        event = {
+            "version": 1,
+            "kind": "register",
+            "protocol": {
+                "indicator": "output",
+                "nodes": [NODE],
+                "population": "jobs",
+                "objective": objective,
+                "threshold": threshold,
+                "horizon_ms": 100,
+                "grace_ms": 10,
+                "cost_weight": 0,
+                "design": "observational",
+                "assumptions": [],
+                "method": "paired_policy",
+                "method_version": "1",
+            },
+        }
+        memory = advance(
+            report,
+            None,
+            event,
+            parent=PIN,
+            request_id="11000000-0000-4000-8000-000000000001",
+            at_ms=5,
+        )
+        return {f.candidate: f.probability for f in memory.forecasts}
+
+    winner = search.validation
+    draws = winner.constraints if as_constraint else winner.success
+    search_draws = (
+        search.candidates[0].constraints
+        if as_constraint
+        else search.candidates[0].success
+    )
+    assert draws["rate"] != search_draws["rate"]
+    assert rates(0, "max") == {
+        winner.id: draws["rate"],
+        "reference": draws["rate"],
+    }
+    assert set(rates(0, "min").values()) == {None}
+    assert set(rates(1, "max").values()) == {None}
+
+
 def test_fresh_validation_has_independent_noise_and_never_reranks() -> None:
     with pytest.raises(ValueError, match="Independent validation"):
         simulate(study(noise=2), (scope(),), PIN)

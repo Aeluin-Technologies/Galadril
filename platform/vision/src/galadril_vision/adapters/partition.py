@@ -67,6 +67,48 @@ class _Scope(BaseModel):
     ]
     request_id: UUID | None
     scenario: dict[str, JsonValue] | None = None
+    decision: dict[str, JsonValue] | None = None
+
+    def validate_mode(self, isolated: bool) -> None:
+        """Keep scenario replay isolated and prevent truncating decision history."""
+        if (self.scenario is not None and not isolated) or (
+            isolated and (self.branches or self.overrides)
+        ):
+            raise ValueError("Invalid scenario request")
+        if self.decision is None and self.prior and "decision" in self.prior:
+            raise ValueError("Cannot drop decision lineage")
+
+    async def apply_decision(
+        self,
+        model: str,
+        scenario_model: PartitionModel | None,
+        rows: Snapshot,
+        occurred_at: datetime,
+    ) -> dict[str, JsonValue]:
+        """Append to one admitted optimization under the model's execution budget."""
+        if (
+            scenario_model is None
+            or self.scenario is not None
+            or not self.request_id
+            or not self.prior
+            or self.decision is None
+        ):
+            raise ValueError("Decision requires one pinned optimization")
+        from galadril_vision.adapters.decisions import append_decision
+
+        return await run_admitted(
+            model,
+            partial(
+                append_decision,
+                scenario_model,
+                rows,
+                self.prior,
+                self.decision,
+                self.request_id,
+                (occurred_at - datetime(1970, 1, 1, tzinfo=UTC))
+                // timedelta(milliseconds=1),
+            ),
+        )
 
     def replay(
         self, lease: GolLease, config: VisionConfig, step: PipelineStep
@@ -413,13 +455,19 @@ async def run_partition(
                 step,
             ),
         )
-        if control and (
-            control.scenario is not None
-            and scenario_model is None
-            or scenario_model is not None
-            and (control.branches or control.overrides)
-        ):
-            raise ValueError("Invalid scenario request")
+        if control:
+            control.validate_mode(scenario_model is not None)
+            if control.decision is not None:
+                if not prior:
+                    raise ValueError(
+                        "Decision requires one pinned optimization"
+                    )
+                full = await control.apply_decision(
+                    model, scenario_model, rows, command.occurred_at
+                )
+                return _publish(
+                    command, source, record, config, step, prior[0], full
+                )
         scope = digest(
             [
                 command.tenant_id,
@@ -493,11 +541,24 @@ async def run_partition(
                     full["branch_runs"] = [
                         branch.get("run_id") for branch in control.branches
                     ]
-        full["run_id"] = digest(
-            [command.tenant_id, source, record.get("record_id"), full]
-        )
     except (ValueError, ValidationError, OverflowError, RecursionError):
         raise CommandProcessingError("Invalid partition inference") from None
+    return _publish(command, source, record, config, step, report, full)
+
+
+def _publish(
+    command: PipelineCommand,
+    source: str,
+    record: dict[str, JsonValue],
+    config: VisionConfig,
+    step: PipelineStep,
+    report: Report,
+    full: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    """Reuse the same signed event, identity and byte quota for all run types."""
+    full["run_id"] = digest(
+        [command.tenant_id, source, record.get("record_id"), full]
+    )
     encoded = orjson.dumps(full).decode()
     proposal: dict[str, JsonValue] = {
         "pipeline_id": config.runtime_pipeline_id,

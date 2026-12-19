@@ -169,12 +169,16 @@ impl GolService {
                 .clone()
                 .context("Missing report producer")?,
         };
-        let report: Report = serde_json::from_str(
+        let encoded: Value = serde_json::from_str(
             value
                 .get("partition_report")
                 .and_then(Value::as_str)
                 .context("Missing report")?,
         )?;
+        if encoded.get("decision").is_some() {
+            super::decision::record(&encoded)?;
+        }
+        let report: Report = serde_json::from_value(encoded)?;
         ensure!(
             producer.matches(&report, pipeline, step),
             "Invalid report lineage"
