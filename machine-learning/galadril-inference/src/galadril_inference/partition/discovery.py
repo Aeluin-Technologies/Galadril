@@ -33,11 +33,12 @@ from .contracts import (
     Rate,
     Report,
     Snapshot,
+    Tables,
     Values,
     Work,
 )
 from .discovery_family import Family, Slice
-from .execution import PartitionModel
+from .execution import Memo, PartitionModel
 from .grouping import SpatialIndex
 from .replay import digest
 
@@ -56,6 +57,7 @@ class Detector(Contract):
     kind: DetectionKind
     min_rows: Annotated[StrictInt, Field(ge=1, le=16384)]
     min_reference: Annotated[StrictInt, Field(ge=0, le=16384)] = 1
+    sample_only: StrictBool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,7 @@ class Signal(Contract):
     active: StrictBool
     evidence: Evidence
     priority: Metric
+    tables: Tables | None = None
     p_value: Rate | None = None
     probability: Rate | None = None
 
@@ -175,11 +178,15 @@ class _Search:
     features: tuple[Mapping[str, Cell], ...]
     byte_budget: int
     identity: str
+    namespace: str
+    prior: Mapping[str, bytes]
+    staged: Memo = field(default_factory=Memo)
     nodes: list[Node] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     visited: set[str] = field(default_factory=set)
     pending: list[tuple[float, int, Slice]] = field(default_factory=list)
     work_remaining: int = 262144
+    tables: Tables | None = None
 
     def _work(self, part: Slice) -> Work:
         return Work(
@@ -213,32 +220,70 @@ class _Search:
             probability=signal.probability,
         )
 
+    def _compare(self, part: Slice, parent: Slice | None) -> Signal | None:
+        """Reuse only sample-only work, never prior admissions or ranking decisions."""
+        work = self._work(part)
+        reference: tuple[Mapping[str, Cell], ...] = ()
+        if parent and not self.detector.sample_only:
+            selected = set(part.members)
+            reference = tuple(
+                self.features[i] for i in parent.members if i not in selected
+            )
+        signature = ""
+        if self.namespace and self.detector.sample_only:
+            signature = digest(
+                [
+                    "comparison",
+                    self.namespace,
+                    self.identity,
+                    self.family.size,
+                    part.key,
+                    part.path,
+                    part.label,
+                    work.axis.model_dump() if work.axis else None,
+                    [dict(row) for row in work.rows],
+                ]
+            )
+            if (prior := self.prior.get(signature)) is not None:
+                saved = Signal.model_validate_json(prior)
+                self.staged.entries[signature] = prior
+                self.staged.hits += 1
+                return saved
+        signal = self.model.compare(
+            Comparison(
+                work,
+                reference,
+                self.parameters,
+                self.request.alpha,
+                self.family.size,
+            )
+        )
+        if signal is not None and signature:
+            self.staged.entries[signature] = signal.model_dump_json().encode()
+        return signal
+
     def _visit(self, part: Slice, parent: Slice | None) -> bool:
         values: Values = {"support": float(len(part.members))}
         priority = 0.0
         finding = None
+        signal = None
         if parent or (not self.detector.min_reference and self.family.size):
-            selected = set(part.members)
-            reference = (
-                tuple(
-                    self.features[i]
-                    for i in parent.members
-                    if i not in selected
-                )
+            values["reference"] = (
+                float(len(parent.members) - len(part.members))
                 if parent
-                else ()
+                else 0.0
             )
-            values["reference"] = float(len(reference))
-            signal = self.model.compare(
-                Comparison(
-                    self._work(part),
-                    reference,
-                    self.parameters,
-                    self.request.alpha,
-                    self.family.size,
-                )
-            )
+            signal = self._compare(part, parent)
             if signal is not None:
+                if signal.tables is not None and parent is None:
+                    self.tables = signal.tables
+                    encoded = json.dumps(
+                        signal.tables, ensure_ascii=False, separators=(",", ":")
+                    )
+                    self.byte_budget -= (
+                        len(json.dumps(encoded, ensure_ascii=False).encode())
+                        + 16
+                    )
                 finding = self._finding(part.key, signal)
                 priority = signal.priority
                 values.update(finding.metrics())
@@ -251,6 +296,9 @@ class _Search:
             axis_index=part.path[-1] if part.path else None,
             size=len(part.members),
             estimate=Estimate(values=values),
+            tables=signal.tables
+            if signal is not None and parent is not None
+            else None,
         )
         cost = _cost(node) + (_cost(finding) if finding else 0)
         if cost > self.byte_budget:
@@ -316,7 +364,12 @@ class _Search:
                 self.work_remaining -= cost
                 before = len(self.nodes)
                 findings = len(self.findings)
+                entries, hits = len(self.staged.entries), self.staged.hits
                 if not all(self._visit(child, parent) for child in children):
+                    # Only complete sibling groups belong to the reusable cut.
+                    while len(self.staged.entries) > entries:
+                        self.staged.entries.popitem()
+                    self.staged.hits = hits
                     for dropped in self.nodes[before:]:
                         self.visited.discard(dropped.key)
                     del self.nodes[before:]
@@ -347,9 +400,14 @@ def scan(
     node_bytes: int,
     data_digest: str,
     replay_digest: str,
+    *,
+    memo: Memo | None = None,
+    namespace: str = "",
 ) -> Report:
     """Analyze the authorized sample with deterministic, budgeted family selection."""
     detector = model.detector(MappingProxyType(request.parameters))
+    if detector.sample_only and detector.min_reference:
+        raise ValueError("A sample-only detector cannot require reference rows")
     if detector.roles and (
         len(detector.roles) != len(plan.features)
         or len(set(detector.roles)) != len(detector.roles)
@@ -388,7 +446,9 @@ def scan(
             meta.version,
             meta.tags,
             request.series,
-            detector.model_dump(),
+            detector.model_dump(
+                exclude=set() if detector.sample_only else {"sample_only"}
+            ),
             effective,
             request.alpha,
             plan.features,
@@ -408,6 +468,8 @@ def scan(
         features,
         node_bytes,
         identity,
+        namespace if memo is not None else "",
+        memo.entries if memo is not None else {},
     )
     search.run(min(plan.budget, limits.max_nodes))
     discovery = DiscoveryReport(
@@ -435,8 +497,11 @@ def scan(
         data_digest=data_digest,
         nodes=tuple(search.nodes),
         aggregate=discovery.totals(),
+        tables=search.tables,
         discovery=discovery,
     )
     if len(report.model_dump_json().encode()) > 524288:
         raise ValueError("Discovery exceeds transfer budget")
+    if memo is not None:
+        memo.entries, memo.hits = search.staged.entries, search.staged.hits
     return report

@@ -111,3 +111,21 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )
+
+py_library(
+    name = "process",
+    srcs = [
+        "process.py",
+        "process_events.py",
+        "process_metrics.py",
+        "process_policy.py",
+        "process_report.py",
+        "process_traces.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+    ],
+)

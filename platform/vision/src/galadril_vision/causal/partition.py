@@ -1,10 +1,16 @@
 """Project one explicitly selected, Gateway-admitted estimate into Amarth."""
 
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Annotated, Literal, Self
 
 from amarth.observations import Observation
-from galadril_inference.partition.contracts import Estimate, Forecast, Structure
+from galadril_inference.partition.contracts import (
+    Estimate,
+    Forecast,
+    Structure,
+    Tables,
+)
 from galadril_ontology import GolDenied
 from pydantic import (
     BaseModel,
@@ -18,6 +24,42 @@ from pydantic import (
 type _Id = Annotated[StrictStr, Field(min_length=1, max_length=128)]
 type _RunKey = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")]
 type _NodeKey = Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+type _Name = Annotated[
+    StrictStr, Field(pattern=r"^[a-zA-Z_][a-zA-Z_0-9]{0,127}$")
+]
+
+
+class Measurement(BaseModel):
+    """Select numeric columns from a single-row table at the selected observation."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", hide_input_in_errors=True
+    )
+    table: _Name
+    columns: Annotated[tuple[_Name, ...], Field(min_length=1, max_length=32)]
+
+    def project(self, tables: Tables | None) -> Estimate:
+        """Reject missing samples, repeated events, coercions and lossy casts."""
+        rows = tables.get(self.table) if tables else None
+        if not rows or len(rows) != 1:
+            raise ValueError("Expected one observation")
+        (record,) = rows
+        metrics: dict[str, float] = {}
+        for key in self.columns:
+            raw: object = record.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise ValueError("Expected numeric evidence")
+            scalar = float(raw)
+            if not isfinite(scalar) or raw != scalar:
+                raise ValueError("Inexact measurement")
+            metrics[key] = scalar
+        return Estimate.model_validate({"values": metrics})
+
+
+def _absent(value: object) -> bool:
+    return value is None
 
 
 class PartitionInput(BaseModel):
@@ -34,6 +76,7 @@ class PartitionInput(BaseModel):
     alias: Annotated[StrictStr, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")]
     tick_unit: Literal["s", "ms", "ns"]
 
+    measurement: Measurement | None = Field(default=None, exclude_if=_absent)
     previous_runs: Annotated[tuple[_RunKey, ...], Field(max_length=31)] = ()
 
     @model_validator(mode="after")
@@ -44,6 +87,10 @@ class PartitionInput(BaseModel):
             != len(self.previous_runs) + 1
         ):
             raise ValueError("Repeated discovery run")
+        if self.measurement:
+            columns = self.measurement.columns
+            if len(set(columns)) != len(columns):
+                raise ValueError("Duplicate measurement")
         return self
 
     @property
@@ -54,6 +101,7 @@ class PartitionInput(BaseModel):
 
 class _Node(BaseModel):
     key: _NodeKey
+    tables: Tables | None = None
     estimate: Estimate
 
 
@@ -76,6 +124,7 @@ class _Result(BaseModel):
     observed_ms: StrictInt
     nodes: Annotated[tuple[_Node, ...], Field(min_length=1, max_length=512)]
     discovery: _Discovery | None = None
+    tables: Tables | None = None
     parent_run: _RunKey | None = None
 
     def track(self, node: str) -> tuple[str, str]:
@@ -178,7 +227,11 @@ def _observations(
         ):
             raise ValueError("Incompatible discovery history")
         estimate = node.estimate
-        if item.discovery is not None:
+        if source.measurement is not None:
+            item.track(source.node)
+            tables = item.tables if node is item.nodes[0] else node.tables
+            estimate = source.measurement.project(tables)
+        elif item.discovery is not None:
             # Exclude deterministic transforms of the same statistic from
             # causal search. A node without a finding is not an observation.
             item.track(source.node)

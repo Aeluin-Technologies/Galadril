@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::process::ProcessTemplate;
 use super::vocabulary::{plain_text, unique_identifiers};
 use crate::domain::analytics::validate_template;
 
@@ -21,6 +22,18 @@ pub(super) struct FrontendAnalytics {
 struct Dashboard {
     id: String,
     definition: Value,
+    #[serde(
+        default,
+        deserialize_with = "present_process",
+        skip_serializing_if = "Option::is_none"
+    )]
+    process: Option<ProcessTemplate>,
+}
+
+fn present_process<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ProcessTemplate>, D::Error> {
+    ProcessTemplate::deserialize(deserializer).map(Some)
 }
 
 // The analytical validator has already bounded the depth and checked the
@@ -68,6 +81,13 @@ impl FrontendAnalytics {
         );
         for dashboard in &self.dashboards {
             validate_template(&dashboard.definition)?;
+            if let Some(process) = &dashboard.process {
+                ensure!(
+                    inert(&serde_json::to_value(process)?),
+                    "Invalid process text"
+                );
+                process.validate(&dashboard.definition)?;
+            }
             ensure!(inert(&dashboard.definition), "Invalid template text");
             let widgets = dashboard
                 .definition

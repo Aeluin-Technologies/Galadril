@@ -101,35 +101,91 @@ fn analytical_frontend() -> serde_json::Value {
     })
 }
 
+fn approve(
+    frontend: &serde_json::Value,
+) -> Result<ExecutableCapabilityCatalog> {
+    ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
+        "capabilities": [{
+            "capability_id":"fixture.algorithm.render","capability_version":"1.0.0",
+            "capability_binding":{
+                "artifact_sha256":"a".repeat(64),"projection_version":1,
+                "input_path":"data","output_key":"output"
+            },
+            "frontend":frontend
+        }]
+    }))?)
+}
+
+fn digest(frontend: &serde_json::Value) -> Result<String> {
+    let catalog = approve(frontend)?;
+    let releases = catalog.for_tenant("tenant_a");
+    let release = releases
+        .approved_release("fixture.algorithm.render", "1.0.0")
+        .context("Missing approval")?;
+    let wire = release.frontend_json.as_ref().context("Missing frontend")?;
+    assert_eq!(&serde_json::from_str::<serde_json::Value>(wire)?, frontend);
+    Ok(release.digest_hex.clone())
+}
+
+#[test]
+fn process_settings_are_pinned_to_a_declared_table_contract() -> Result<()> {
+    let mut process = analytical_frontend();
+    let dashboard = process
+        .pointer_mut("/analytics/dashboards/0")
+        .context("Missing dashboard")?;
+    *dashboard
+        .pointer_mut("/definition/sources/0/input")
+        .context("Missing projection")? = json!({
+        "kind":"pipeline","fields":["region=@table.steps.activity","reading=@table.steps.volume"]
+    });
+    dashboard.as_object_mut().context("Dashboard")?.insert("process".into(),json!({
+        "method":"fixture.analysis.Flow","version":"1.0.0",
+        "roles":[{"role":"event","field":"identifier","optional":false},{"role":"resource","field":"agent","optional":true}],
+        "parameters":{"required":"A,B","wait_limit_ms":12,"no_rework":true},
+        "transitions":[{"source":"A","target":"B"}]
+    }));
+    let approved = digest(&process)?;
+    *process
+        .pointer_mut(
+            "/analytics/dashboards/0/process/parameters/wait_limit_ms",
+        )
+        .context("Wait")? = json!(13);
+    assert_ne!(digest(&process)?, approved);
+    for (path, replacement) in [
+        ("method", json!("run()")),
+        ("version", json!("latest")),
+        ("roles/0/optional", json!(true)),
+        ("roles/1/role", json!("event")),
+        ("roles/1/field", json!("identifier")),
+        ("roles", json!([])),
+        ("parameters", json!({"expected":"A>B"})),
+        ("parameters", json!({"X":null})),
+        ("parameters", json!({"X":"data:query"})),
+        ("parameters", json!({"X":9007199254740992_u64})),
+        ("transitions/0/source", json!("A,C")),
+        (
+            "transitions",
+            json!([{"source":"A","target":"B"},{"source":"A","target":"B"}]),
+        ),
+        ("transitions/0/target", json!("B".repeat(128))),
+    ] {
+        let mut invalid = process.clone();
+        *invalid
+            .pointer_mut(&format!("/analytics/dashboards/0/process/{path}"))
+            .context("Missing process property")? = replacement;
+        assert!(approve(&invalid).is_err(), "Rejected process {path}");
+    }
+    *process
+        .pointer_mut("/analytics/dashboards/0/definition/sources/0/input")
+        .context("Missing selector")? =
+        json!({"kind":"events","fields":["region","reading"]});
+    assert!(approve(&process).is_err());
+    Ok(())
+}
+
 #[test]
 fn approved_analytics_are_immutable_and_accept_only_unbound_templates()
 -> Result<()> {
-    let approve = |frontend: &serde_json::Value| {
-        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
-            "capabilities": [{
-                "capability_id":"fixture.algorithm.render","capability_version":"1.0.0",
-                "capability_binding":{
-                    "artifact_sha256":"a".repeat(64),"projection_version":1,
-                    "input_path":"data","output_key":"output"
-                },
-                "frontend":frontend
-            }]
-        }))?)
-    };
-    let digest = |frontend: &serde_json::Value| -> Result<_> {
-        let catalog = approve(frontend)?;
-        let releases = catalog.for_tenant("tenant_a");
-        let release = releases
-            .approved_release("fixture.algorithm.render", "1.0.0")
-            .context("Missing approval")?;
-        let wire =
-            release.frontend_json.as_ref().context("Missing frontend")?;
-        assert_eq!(
-            &serde_json::from_str::<serde_json::Value>(wire)?,
-            frontend
-        );
-        Ok(release.digest_hex.clone())
-    };
     let mut original = analytical_frontend();
     let initial = digest(&original)?;
     *original

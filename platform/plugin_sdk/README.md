@@ -10,6 +10,74 @@ Declare source field mappings, dimensions, measures and visualization kinds.
 Studio supplies data selectors under the current actor's authority.
 The package round-trip and validation tests run in `//plugins/tests:frontend_contract_test`.
 
+## Process templates
+
+An approved capability can contribute a process proposal in a dashboard.
+The following fragment goes under `frontend.<capability_id>.analytics`.
+The example measures counts of events grouped by activity. A count of table
+rows would count distinct activities instead.
+
+```json
+{
+  "visualizations": ["chart"],
+  "dashboards": [{
+    "id": "flow",
+    "process": {
+      "method": "galadril_inference.models.process.ObjectCentricProcess",
+      "version": "1.0.0",
+      "roles": [
+        {"role":"event","field":"identifier","optional":false},
+        {"role":"activity","field":"action","optional":false},
+        {"role":"objects","field":"subjects","optional":false},
+        {"role":"end_ms","field":"finished","optional":false},
+        {"role":"start_ms","field":"started","optional":true},
+        {"role":"ready_ms","field":"queued","optional":true},
+        {"role":"resource","field":"agent","optional":true}
+      ],
+      "parameters": {"wait_limit_ms":60000,"required":"A,B"},
+      "transitions": [{"source":"A","target":"B"}]
+    },
+    "definition": {
+      "version":1,"title":"Event volume",
+      "sources":[{
+        "id":"steps","label":"Steps","grain":"activity",
+        "input":{"kind":"pipeline","fields":[
+          "action=@table.activities.activity","volume=@table.activities.events"
+        ]}
+      }],
+      "fields":[
+        {"id":"action","label":"Activity","source":"steps","kind":"text"},
+        {"id":"volume","label":"Events","source":"steps","kind":"integer","unit":"count"}
+      ],
+      "measures":[
+        {"id":"events","label":"Events","source":"steps","field":"volume","op":"sum","unit":"count"}
+      ],
+      "widgets":[
+        {"id":"by_activity","title":"Events by activity","kind":"chart","rows":["action"],"columns":[],"measures":["events"]}
+      ]
+    }
+  }]
+}
+```
+
+`ProcessTemplate.features()` preserves the GOL field order.
+`ProcessTemplate.discovery_parameters()` turns the optional role suffix
+into `optional` and permitted adjacent pairs into `expected`. Both names
+are reserved. Each compiled string fits 128 characters and the final
+parameter map fits 16 keys. Include only fields the source actually supplies.
+The implementation validates its own parameter semantics when invoked.
+
+Each source projects one table using `alias=@table.<table>.<column>`.
+A detailed partition may instead use
+`alias=@table.<node>.<table>.<column>` with the exact 32-character node key.
+The same key must be present in the selected authorized run. Use separate
+sources for different grains. A process declaration requires
+a table projection. It grants no right to load a model, inspect a report or
+start a command. Keep parameters public and free of credentials. The host
+binds live pipeline, step and run coordinates after active authorization.
+Changing a role, transition, constraint or result contract changes the
+approved frontend digest and requires review.
+
 ## Host and worker boundaries
 
 A trusted application host builds `galadril_plugin_runtime.instances.GatewayInstances` with an operator-controlled HTTPS GraphQL endpoint, the authenticated tenant and actor, the activated capability ID, version, durable `installation_id` and live `activation_revision` from the [approved installation](../../docs/src/architecture/plugin-installation.md), the selected workspace UUID, and the approved `BusinessContext`. The host supplies a dedicated asynchronous HTTP client and a credential provider for that actor. The provider runs on every call. Keep the provider, client, headers, payloads and private projections out of worker processes, telemetry, caches and conversation history. The runtime exposes fixed operations and refuses redirects.

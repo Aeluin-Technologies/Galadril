@@ -420,9 +420,9 @@ def execute(
             node_bytes,
             identity.data_digest,
             identity.replay_digest,
+            memo=memo,
+            namespace=identity.namespace if scope and limits.reusable else "",
         )
-        if memo is not None:
-            memo.entries, memo.hits = {}, 0
         return result
 
     columns = plan.features

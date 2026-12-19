@@ -224,3 +224,25 @@ fn joins_preserve_the_exact_authorized_reference_target_and_nullability()
     assert!(output.schema(&schema, &["hidden".into()], true).is_err());
     Ok(())
 }
+
+#[test]
+fn analytical_tables_keep_integer_time_and_decimal_measure_types() -> Result<()>
+{
+    let mut projection = Projection::default();
+    let fields = [
+        "at=@table.m.at",
+        "count=@table.m.count",
+        "cost=@table.m.cost",
+        "step=@step",
+    ]
+    .map(str::to_owned);
+    projection.derived("run",&fields,json!({"at":9007199254740993_i64,"count":23,"cost":2.5,"step":"measure"}),false)?;
+    assert_eq!(projection.types.get("at").context("time")?, "I64");
+    assert_eq!(projection.types.get("count").context("count")?, "I64");
+    assert_eq!(projection.types.get("cost").context("cost")?, "F64");
+    assert_eq!(
+        projection.rows.first().context("missing row")?.get("at"),
+        Some(&json!("9007199254740993"))
+    );
+    Ok(())
+}

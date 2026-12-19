@@ -23,6 +23,16 @@ struct Observation<'a> {
     node: &'a str,
     alias: &'a str,
     tick_unit: &'a str,
+    #[serde(borrow)]
+    measurement: Option<Measurement<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Measurement<'a> {
+    table: &'a str,
+    #[serde(borrow)]
+    columns: Vec<&'a str>,
 }
 
 /// Validate a deployed observation selector without resolving a live grant.
@@ -32,6 +42,16 @@ struct Observation<'a> {
 pub(super) fn validate_observation(value: &Value) -> Result<()> {
     let input =
         Observation::deserialize(value).context("invalid_partition_input")?;
+    if let Some(selected) = input.measurement {
+        ensure!(
+            field_name(selected.table) &&
+                (1..=32).contains(&selected.columns.len()) &&
+                selected.columns.iter().all(|key| field_name(key)) &&
+                selected.columns.iter().collect::<BTreeSet<_>>().len() ==
+                    selected.columns.len(),
+            "invalid_partition_measurement"
+        );
+    }
     let mut runs = BTreeSet::from([input.run_id]);
     ensure!(
         value.is_object() &&

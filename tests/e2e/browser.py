@@ -20,6 +20,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     """Shares the real-session runner without proxying or replacing application calls."""
     if spec not in {
         "analytics-live.spec.ts",
+        "process-live.spec.ts",
         "live.spec.ts",
         "gol-live.spec.ts",
         "business.spec.ts",
@@ -30,7 +31,12 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     helpers = (
         ("wire.ts",)
         if spec
-        in {"analytics-live.spec.ts", "live.spec.ts", "business.spec.ts"}
+        in {
+            "analytics-live.spec.ts",
+            "process-live.spec.ts",
+            "live.spec.ts",
+            "business.spec.ts",
+        }
         else ()
     )
     files = {
@@ -44,7 +50,11 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         + json.dumps(spec)
         + ',workers:1,retries:0,timeout:240000,use:{baseURL:"https://127.0.0.1:18080",viewport:{width:1440,height:1000},screenshot:"only-on-failure",trace:"retain-on-failure"},outputDir:"/tmp/results/browser"});'
     ).encode()
-    if spec in {"business.spec.ts", "analytics-live.spec.ts"}:
+    if spec in {
+        "business.spec.ts",
+        "analytics-live.spec.ts",
+        "process-live.spec.ts",
+    }:
         files["playwright.config.ts"] = files["playwright.config.ts"].replace(
             b"retain-on-failure", b"off"
         )

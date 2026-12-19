@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::{
     Evidence, GolService, ObservationKind, Permission, Principal,
-    QueryContext, StoredObservation, StoredSource, column, project,
+    QueryContext, StoredObservation, StoredSource, approved_row, column,
     read_fields, text,
 };
 use super::{Causal, Pin, Projection, Selection, Source, estimates};
@@ -41,24 +41,6 @@ impl GolService {
         let projection = reader.load(&selection.source).await?;
         projection.finish(&selection, principal.0, request)
     }
-}
-
-fn approved_row(value: &Value, fields: &[String], id: &str) -> Result<Value> {
-    let selected = fields
-        .iter()
-        .filter(|f| column(f).1 != "@id")
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut row = project(value, &selected)?;
-    for field in fields {
-        let (alias, selector) = column(field);
-        if selector == "@id" {
-            row.as_object_mut()
-                .context("Missing row")?
-                .insert(alias.into(), Value::String(id.into()));
-        }
-    }
-    Ok(row)
 }
 
 impl Reader<'_> {
