@@ -438,5 +438,6 @@ async fn serve_registry(
 
 mod analytics;
 mod attachments;
+mod models;
 mod revocation;
 mod transfer;

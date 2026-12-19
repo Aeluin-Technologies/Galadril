@@ -2,6 +2,7 @@
 
 use anyhow::{Result, ensure};
 use galadril_registry::domain::embedding::EmbeddingProfile;
+use galadril_registry::domain::models::{Capability, ModelRequirement};
 use galadril_registry::proto::GetRuntimePipelineRequest;
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,6 +21,7 @@ struct Block {
     #[serde(rename = "type")]
     kind: String,
     model: Option<String>,
+    model_requirement: Option<ModelRequirement>,
     capability_id: Option<String>,
     #[serde(default)]
     ontology_required: bool,
@@ -35,6 +37,11 @@ struct Parameters {
     embedding_space_id: Option<String>,
 }
 
+enum Selection<'a> {
+    Slot(&'a str),
+    Pin(&'a str),
+}
+
 impl Publication {
     fn block(&self, id: &str) -> Result<&Block> {
         let mut blocks = self.pipeline.iter().filter(|block| block.step == id);
@@ -45,12 +52,11 @@ impl Publication {
 
     /// Attribute a sink write only to an unambiguous upstream encoder.
     /// A join needs explicit input provenance before it can qualify.
-    fn resolve<'a>(
+    fn selection(
         &self,
         id: &str,
         transfer_target: Option<&str>,
-        approved: &'a [EmbeddingProfile],
-    ) -> Result<&'a EmbeddingProfile> {
+    ) -> Result<Selection<'_>> {
         let mut block = self.block(id)?;
         if let Some(target) = transfer_target {
             ensure!(
@@ -74,16 +80,27 @@ impl Publication {
         }
         ensure!(
             block.kind == "inference" &&
-                block.model.as_deref() ==
-                    Some(
-                        "galadril_scribe.retrieval_models.ProfiledEmbeddings"
-                    ) &&
+                block.ontology_required &&
+                block.params.gol_transfer_symbol_key.is_some(),
+            RuntimeError::Denied
+        );
+        if let Some(requirement) = &block.model_requirement {
+            ensure!(
+                requirement.capability == Capability::Embedding &&
+                    block.model.is_none() &&
+                    block.capability_id.is_none() &&
+                    block.params.embedding_space_id.is_none(),
+                RuntimeError::Denied
+            );
+            return Ok(Selection::Slot(&requirement.slot));
+        }
+        ensure!(
+            block.model.as_deref() ==
+                Some("galadril_scribe.retrieval_models.ProfiledEmbeddings") &&
                 block
                     .capability_id
                     .as_deref()
-                    .is_none_or(|id| id == "core.model.entity_embedding") &&
-                block.ontology_required &&
-                block.params.gol_transfer_symbol_key.is_some(),
+                    .is_none_or(|id| id == "core.model.entity_embedding"),
             RuntimeError::Denied
         );
         let pin = block
@@ -91,6 +108,18 @@ impl Publication {
             .embedding_space_id
             .as_deref()
             .ok_or(RuntimeError::Denied)?;
+        Ok(Selection::Pin(pin))
+    }
+
+    fn resolve<'a>(
+        &self,
+        id: &str,
+        transfer_target: Option<&str>,
+        approved: &'a [EmbeddingProfile],
+    ) -> Result<&'a EmbeddingProfile> {
+        let Selection::Pin(pin) = self.selection(id, transfer_target)? else {
+            anyhow::bail!(RuntimeError::Denied)
+        };
         let mut candidates =
             approved.iter().filter(|profile| profile.space_id() == pin);
         let profile = candidates.next().ok_or(RuntimeError::Denied)?;
@@ -108,6 +137,7 @@ fn indexed_proposal(effect: &RequestedEffect) -> Option<(&str, &Value)> {
             "embedding_profile",
             "embedding_execution_id",
             "embedding_artifact_sha256",
+            "embedding_remote_identity_sha256",
         ]
         .iter()
         .any(|key| proposal.get(*key).is_some()))
@@ -136,10 +166,17 @@ fn check_write(
             field("embedding_profile")? == profile.space_id() &&
             field("model_name")? == profile.index().model() &&
             field("model_version")? == profile.index().revision() &&
+            (value.get("embedding_artifact_sha256").is_some() !=
+                value.get("embedding_remote_identity_sha256").is_some()) &&
             profile.verify_execution(
                 false,
                 field("embedding_execution_id")?,
-                field("embedding_artifact_sha256")?
+                value
+                    .get("embedding_artifact_sha256")
+                    .and_then(Value::as_str),
+                value
+                    .get("embedding_remote_identity_sha256")
+                    .and_then(Value::as_str)
             ),
         RuntimeError::Denied
     );
@@ -218,16 +255,33 @@ impl GolService {
         let publication: Publication =
             serde_json::from_slice(&pipeline.definition_json)
                 .map_err(|_| RuntimeError::Denied)?;
-        let profiles = self
-            .registry
-            .embedding_profiles(&request.tenant_id)
-            .await
-            .map_err(|_| RuntimeError::Unavailable)?;
-        let profile = publication.resolve(
-            &request.block_id,
-            transfer.map(|effect| effect.target.as_str()),
-            &profiles,
-        )?;
+        let target = transfer.map(|effect| effect.target.as_str());
+        let approved;
+        let selected;
+        let profile = match publication.selection(&request.block_id, target)? {
+            Selection::Slot(slot) => {
+                selected = self
+                    .registry
+                    .model_plan(
+                        &request.tenant_id,
+                        Capability::Embedding,
+                        slot,
+                    )
+                    .await
+                    .map_err(|_| RuntimeError::Unavailable)?
+                    .embedding_profile
+                    .ok_or(RuntimeError::Denied)?;
+                &selected
+            },
+            Selection::Pin(_) => {
+                approved = self
+                    .registry
+                    .embedding_profiles(&request.tenant_id)
+                    .await
+                    .map_err(|_| RuntimeError::Unavailable)?;
+                publication.resolve(&request.block_id, target, &approved)?
+            },
+        };
         if let Some(effect) = transfer {
             release_profile(
                 profile,

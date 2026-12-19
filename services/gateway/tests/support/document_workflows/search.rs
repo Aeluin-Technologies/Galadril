@@ -1,5 +1,12 @@
 use super::*;
 async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
+    search_with_threshold(scope, 0.).await
+}
+
+async fn search_with_threshold(
+    scope: SearchScope,
+    minimum: f64,
+) -> Result<SearchPage> {
     let journal = Arc::new(Journal {
         search: Some(scope),
         ..Journal::default()
@@ -20,6 +27,7 @@ async fn search_fixture(scope: SearchScope) -> Result<SearchPage> {
     );
     let input = SearchInput::parse(json!({
         "query": SEARCH_QUERY,
+        "minRelevance":minimum,
         "mode": "hipporag2",
         "includeEskg": !matches!(scope, SearchScope::OversizedCandidates),
     }))?;
@@ -135,7 +143,9 @@ async fn registry_preference_survives_addition_of_a_lower_digest() -> Result<()>
         async fn profiles(
             &self,
             tenant: &str,
+            role: crate::application::ports::embedding_profiles::EmbeddingUse,
         ) -> Result<Vec<EmbeddingProfile>> {
+            anyhow::ensure!(matches!(role,crate::application::ports::embedding_profiles::EmbeddingUse::Document));
             ensure!(tenant == TENANT, "Invalid tenant");
             Ok(self.0.clone())
         }
@@ -166,7 +176,9 @@ async fn revocation_during_inference_discards_the_response() -> Result<()> {
         async fn profiles(
             &self,
             _tenant: &str,
+            role: crate::application::ports::embedding_profiles::EmbeddingUse,
         ) -> Result<Vec<EmbeddingProfile>> {
+            anyhow::ensure!(matches!(role,crate::application::ports::embedding_profiles::EmbeddingUse::Document));
             Ok(if self.0.fetch_add(1, Ordering::Relaxed) < 2 {
                 vec![fixture_profile(1, "r1")?]
             } else {
@@ -188,4 +200,15 @@ async fn revocation_during_inference_discards_the_response() -> Result<()> {
         [Call::Embed(vec![SEARCH_QUERY.into()], Vec::new())]
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn missing_ranking_cannot_bypass_an_explicit_threshold() {
+    for scope in [
+        SearchScope::RankUnavailable,
+        SearchScope::Changed,
+        SearchScope::OversizedCandidates,
+    ] {
+        assert!(search_with_threshold(scope, 0.6).await.is_err());
+    }
 }

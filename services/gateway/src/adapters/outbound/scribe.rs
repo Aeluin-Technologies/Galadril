@@ -90,7 +90,49 @@ fn scribe_base_endpoint(configured: &str) -> Result<String> {
     Ok(endpoint.as_str().trim_end_matches('/').to_owned())
 }
 
+fn model_tenant(tenant: &str) -> Result<&str> {
+    anyhow::ensure!(
+        crate::domain::validate_tenant_id(tenant)? == tenant,
+        "Noncanonical model tenant"
+    );
+    Ok(tenant)
+}
+
 impl ScribeAgent {
+    #[tracing::instrument(skip_all)]
+    async fn send_document(
+        &self,
+        tenant: Option<&str>,
+        operation: crate::application::ports::conversation_agent::DocumentOperation,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let url =
+            format!("{}/documents/{}", self.base_endpoint, operation.path());
+        let mut call = self.client.post(url);
+        if let Some(tenant) = tenant {
+            call = call.header("x-galadril-model-tenant", tenant);
+        }
+        let response = call
+            .timeout(Duration::from_secs(180))
+            .json(&request)
+            .send()
+            .await
+            .context("Document inference transport unavailable")?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Document inference unavailable"
+        );
+        let limit = match operation {
+            crate::application::ports::conversation_agent::DocumentOperation::Redact => crate::domain::redaction::MAX_WIRE_BYTES,
+            _ => 8_388_608,
+        };
+        let body = bounded_body(response, limit)
+            .await
+            .context("Document inference response unavailable")?;
+        serde_json::from_slice(&body)
+            .context("Invalid document inference response")
+    }
+
     pub fn new(
         config: &ScribeRuntimeConfig,
         capabilities: Arc<Capabilities>,
@@ -187,29 +229,18 @@ impl ConversationAgent for ScribeAgent {
         operation: crate::application::ports::conversation_agent::DocumentOperation,
         request: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let url =
-            format!("{}/documents/{}", self.base_endpoint, operation.path());
-        let response = self
-            .client
-            .post(url)
-            .timeout(Duration::from_secs(180))
-            .json(&request)
-            .send()
+        self.send_document(None, operation, request).await
+    }
+
+    #[tracing::instrument(skip_all)]
+    async fn tenant_document_operation(
+        &self,
+        tenant: &str,
+        operation: crate::application::ports::conversation_agent::DocumentOperation,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.send_document(Some(model_tenant(tenant)?), operation, request)
             .await
-            .context("Document inference transport unavailable")?;
-        anyhow::ensure!(
-            response.status().is_success(),
-            "Document inference unavailable"
-        );
-        let limit = match operation {
-            crate::application::ports::conversation_agent::DocumentOperation::Redact => crate::domain::redaction::MAX_WIRE_BYTES,
-            _ => 8_388_608,
-        };
-        let body = bounded_body(response, limit)
-            .await
-            .context("Document inference response unavailable")?;
-        serde_json::from_slice(&body)
-            .context("Invalid document inference response")
     }
 
     async fn capabilities(
@@ -289,12 +320,14 @@ impl ConversationAgent for ScribeAgent {
 
     async fn submit_generation(
         &self,
+        tenant: &str,
         request: serde_json::Value,
     ) -> Result<()> {
         let endpoint = &self.base_endpoint;
         let response = self
             .client
             .post(format!("{endpoint}/generations"))
+            .header("x-galadril-model-tenant", model_tenant(tenant)?)
             .json(&request)
             .timeout(Duration::from_secs(15))
             .send()
@@ -381,6 +414,7 @@ impl ConversationAgent for ScribeAgent {
             })
             .collect::<Vec<_>>();
         let response = self.client.post(&self.runs_endpoint)
+            .header("x-galadril-model-tenant", model_tenant(request.tenant_id)?)
             .json(&json!({"prompt": request.prompt, "model_alias": request.model_alias,
                 "reasoning_effort": request.reasoning_effort,
                 "history": history, "attachments": Self::attachments(&request.attachments),
@@ -438,7 +472,7 @@ async fn fetch_catalog_body(
 }
 
 /// Rejects oversized bodies even when the response has no length hint.
-async fn bounded_body(
+pub(super) async fn bounded_body(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
@@ -583,6 +617,22 @@ mod tests {
                     ),
                 )
                 .route(
+                    "/runs/generations",
+                    axum::routing::post(
+                        |headers: axum::http::HeaderMap| async move {
+                            if headers
+                                .get("x-galadril-model-tenant")
+                                .and_then(|v| v.to_str().ok()) ==
+                                Some("tenant_a")
+                            {
+                                axum::http::StatusCode::ACCEPTED
+                            } else {
+                                axum::http::StatusCode::FORBIDDEN
+                            }
+                        },
+                    ),
+                )
+                .route(
                     "/runs/documents/rank",
                     axum::routing::post(
                         |axum::Json(request): axum::Json<
@@ -622,6 +672,21 @@ mod tests {
         assert!(agent.plugin_ontologies().await?.is_empty());
         let request = json!({"request": "fixture"});
         assert_eq!(agent.chatgpt_operation(request.clone()).await?, request);
+        agent
+            .submit_generation("tenant_a", json!({"tenant":"untrusted"}))
+            .await?;
+        assert!(
+            agent
+                .submit_generation("tenant_b", json!({"tenant":"tenant_a"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            agent
+                .submit_generation("tenant_a\n", json!({}))
+                .await
+                .is_err()
+        );
         assert_eq!(
             agent.document_operation(crate::application::ports::conversation_agent::DocumentOperation::Rank, request.clone()).await?,
             request

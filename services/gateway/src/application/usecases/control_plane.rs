@@ -1,6 +1,8 @@
 //! Authenticated GOL lifecycle operations and separately authorized
 //! disclosures.
 
+pub(crate) mod models;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -29,6 +31,7 @@ pub struct ControlPlaneService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     disclosure: Arc<dyn GolDisclosure>,
+    models: Option<models::ModelService>,
     plugin_catalog: Option<Arc<dyn PluginOntologyCatalog>>,
 }
 
@@ -163,6 +166,7 @@ impl ControlPlaneService {
             auth,
             audit,
             disclosure,
+            models: None,
             plugin_catalog: None,
         }
     }

@@ -197,6 +197,9 @@ pub fn create_router(
             post(pengolo_redact),
         )
         .route("/pengolo/files/{id}", get(pengolo_file))
+        .route(super::models::CREDENTIALS, post(super::models::owner))
+        .route(super::models::EXECUTE, post(super::models::inference))
+        .route(super::models::RESOLVE, post(super::models::inference))
         .route(super::plugin_vault::PATH, post(super::plugin_vault::owner))
         .route("/graphql", post(graphql_handler))
         .route("/graphql", get(graphql_ws))
@@ -219,7 +222,10 @@ fn request_body_limit(
         return limits.max_body_bytes;
     }
     match request.uri().path() {
-        super::plugin_vault::PATH => super::plugin_vault::MAX_BYTES,
+        super::models::EXECUTE => super::models::MAX_BYTES,
+        super::models::CREDENTIALS | super::plugin_vault::PATH => {
+            super::plugin_vault::MAX_BYTES
+        },
         crate::domain::redaction::NATIVE_REDACTION_PATH => {
             crate::domain::redaction::MAX_WIRE_BYTES
         },

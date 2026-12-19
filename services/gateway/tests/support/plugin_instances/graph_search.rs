@@ -39,7 +39,12 @@ struct Runtime {
 
 #[async_trait::async_trait]
 impl EmbeddingProfiles for Runtime {
-    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+    async fn profiles(
+        &self,
+        tenant: &str,
+        role: crate::application::ports::embedding_profiles::EmbeddingUse,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        anyhow::ensure!(matches!(role,crate::application::ports::embedding_profiles::EmbeddingUse::Document));
         ensure!(tenant == "tenant");
         let calls = self.calls.load(Ordering::SeqCst);
         if (self.fault == Fault::RevokeSpace && calls >= 1) ||
@@ -81,7 +86,7 @@ impl ConversationAgent for Runtime {
         } else {
             (1..=32).contains(&texts.len())
         });
-        let purpose = if query { "entity" } else { "document" };
+        let purpose = "document";
         let profile = self
             .profiles
             .iter()

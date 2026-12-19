@@ -18,6 +18,7 @@ pub(crate) mod gol_native_settlements;
 pub mod iam_store;
 pub(crate) mod instance_archives;
 pub mod instances;
+pub(crate) mod models;
 pub mod pagination;
 pub mod pengolo_store;
 pub mod pipeline_store;

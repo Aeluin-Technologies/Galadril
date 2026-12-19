@@ -532,7 +532,7 @@ impl PolisBroker {
 }
 
 /// Excludes local, shared, multicast and translation ranges from discovery.
-fn public_address(address: std::net::IpAddr) -> bool {
+pub(super) fn public_address(address: std::net::IpAddr) -> bool {
     match address {
         std::net::IpAddr::V4(ip) => {
             !ip.is_private() &&

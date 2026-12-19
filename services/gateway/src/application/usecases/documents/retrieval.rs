@@ -828,7 +828,8 @@ impl DocumentRetrieval {
     ) -> Vec<usize> {
         let result = self
             .agent
-            .document_operation(
+            .tenant_document_operation(
+                scope.tenant,
                 DocumentOperation::Recognize,
                 json!({
                     "query": scope.input.parameters().query,
@@ -901,7 +902,8 @@ impl DocumentRetrieval {
         };
         let ranking = self
             .agent
-            .document_operation(
+            .tenant_document_operation(
+                scope.tenant,
                 DocumentOperation::Rank,
                 json!({
                     "query": parameters.query,
@@ -929,6 +931,10 @@ impl DocumentRetrieval {
             graph.invalidate(&mut candidates.hits);
             warnings.push("eskg_scope_changed".into());
             warnings.push("ranking_unavailable".into());
+            ensure!(
+                parameters.min_relevance <= 0.,
+                "Required ranking unavailable"
+            );
             return Ok(AppliedRanking::first_stage());
         }
 
@@ -936,10 +942,24 @@ impl DocumentRetrieval {
             .and_then(|value| Ok(serde_json::from_value::<Ranked>(value)?))
         {
             Ok(ranked) if valid_ranking(&ranked, &candidates.hits) => {
+                ensure!(
+                    parameters.min_relevance <= 0. ||
+                        (ranked.reranker_profile.is_some() &&
+                            ranked
+                                .passages
+                                .iter()
+                                .all(|passage| passage.score >=
+                                    parameters.min_relevance)),
+                    "Required ranking unavailable"
+                );
                 ranked.apply_to(&mut candidates.hits, warnings)
             },
             _ => {
                 warnings.push("ranking_unavailable".into());
+                ensure!(
+                    parameters.min_relevance <= 0.,
+                    "Required ranking unavailable"
+                );
                 Ok(AppliedRanking::first_stage())
             },
         }
@@ -1105,7 +1125,8 @@ impl DocumentRetrieval {
         }
         let parsed: Parsed = serde_json::from_value(
             self.agent
-                .document_operation(
+                .tenant_document_operation(
+                    tenant,
                     DocumentOperation::Parse,
                     Value::Object(request),
                 )
@@ -1157,12 +1178,14 @@ impl DocumentRetrieval {
     /// retain lexical availability and schedule another extraction attempt.
     async fn extract_passage(
         &self,
+        tenant: &str,
         unit: &mut Unit,
         warnings: &mut Vec<String>,
     ) -> Result<bool> {
         let response = self
             .agent
-            .document_operation(
+            .tenant_document_operation(
+                tenant,
                 DocumentOperation::Extract,
                 json!({"passages": [{"id": unit.id, "text": unit.text}]}),
             )
@@ -1250,7 +1273,7 @@ impl DocumentRetrieval {
                 reported = percent;
             }
             let extraction_complete =
-                self.extract_passage(unit, &mut warnings).await?;
+                self.extract_passage(tenant, unit, &mut warnings).await?;
             let units = std::slice::from_ref(unit);
             let mut staged = false;
             if failed.len() < profiles.len() {

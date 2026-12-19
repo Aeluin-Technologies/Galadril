@@ -7,6 +7,7 @@ pub mod database;
 pub mod document_compiler;
 pub mod extension;
 pub mod federation_membership;
+pub(crate) mod models;
 pub mod polis;
 pub mod registry;
 mod registry_capability_activation;

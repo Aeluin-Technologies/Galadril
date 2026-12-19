@@ -5,7 +5,9 @@ use serde_json::json;
 
 use super::DocumentRetrieval;
 use crate::application::ports::conversation_agent::DocumentOperation;
-use crate::application::ports::embedding_profiles::EmbeddingProfile;
+use crate::application::ports::embedding_profiles::{
+    EmbeddingProfile, EmbeddingUse,
+};
 use crate::application::usecases::embedding::verify_response;
 
 impl DocumentRetrieval {
@@ -15,7 +17,10 @@ impl DocumentRetrieval {
         tenant: &str,
         image: bool,
     ) -> Result<Vec<EmbeddingProfile>> {
-        let mut profiles = self.profiles.profiles(tenant).await?;
+        let mut profiles = self
+            .profiles
+            .profiles(tenant, EmbeddingUse::Document)
+            .await?;
         profiles.retain(|p| {
             p.metric() == "cosine" &&
                 p.query().modalities().iter().any(|m| m == "text") &&
@@ -37,7 +42,10 @@ impl DocumentRetrieval {
         if profiles.is_empty() {
             return Ok(());
         }
-        let live = self.profiles.profiles(tenant).await?;
+        let live = self
+            .profiles
+            .profiles(tenant, EmbeddingUse::Document)
+            .await?;
         ensure!(
             profiles.iter().all(|p| live.contains(p)),
             "Embedding approval changed"
@@ -69,7 +77,11 @@ impl DocumentRetrieval {
         });
         let response = self
             .agent
-            .document_operation(DocumentOperation::Embed, payload)
+            .tenant_document_operation(
+                tenant,
+                DocumentOperation::Embed,
+                payload,
+            )
             .await?;
         let vectors = verify_response(response, profile, query, texts.len())?;
         self.ensure_approved(tenant, std::slice::from_ref(profile))

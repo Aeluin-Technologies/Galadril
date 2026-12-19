@@ -7,4 +7,4 @@ mod keyring;
 mod service;
 
 pub(crate) use connector::Connector;
-pub(crate) use service::{Output, Receipt, Vault};
+pub(crate) use service::{ModelCredential, Output, Receipt, Vault};

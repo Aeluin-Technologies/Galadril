@@ -19,10 +19,17 @@ const HARD_LIMIT: i64 = 50;
 
 /// Pin the signed index role and its space as one JSONB predicate.
 fn index_identity(profile: &EmbeddingProfile) -> Value {
+    let (field, digest) = match profile.index().artifact_sha256() {
+        Some(artifact) => ("embedding_artifact_sha256", Some(artifact)),
+        None => (
+            "embedding_remote_identity_sha256",
+            profile.index().remote_identity_sha256(),
+        ),
+    };
     serde_json::json!({
         "embedding_profile": profile.space_id(),
         "embedding_execution_id": profile.index().execution_id(),
-        "embedding_artifact_sha256": profile.index().artifact_sha256(),
+        (field): digest,
         "model_name": profile.index().model(),
         "model_version": profile.index().revision()
     })

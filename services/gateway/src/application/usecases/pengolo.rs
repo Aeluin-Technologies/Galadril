@@ -2206,7 +2206,12 @@ impl PengoloService {
             if let Some(descriptors) = registered_mcp {
                 payload.insert(mcp::REGISTERED_MCP.into(), descriptors);
             }
-            if self.agent.submit_generation(request).await.is_err() {
+            if self
+                .agent
+                .submit_generation(actor.tenant, request)
+                .await
+                .is_err()
+            {
                 self.store
                     .append(
                         actor.tenant,

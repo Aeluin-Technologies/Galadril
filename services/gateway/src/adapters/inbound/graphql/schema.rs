@@ -28,6 +28,7 @@ use crate::application::ports::iam_store::{
     IamRole, IamUser, RoleAssignment, UserMutationDenied,
 };
 use crate::application::ports::pipeline_store::PipelineDefinition;
+use crate::application::usecases::control_plane::models::AdminAction;
 use crate::application::usecases::gol::analytics::Analysis;
 use crate::application::usecases::iam_admin::{
     DataDomainGrant, DataDomainGrantRequest,
@@ -1789,6 +1790,42 @@ pub struct Query;
 
 #[graphql_object(context = AppContext)]
 impl Query {
+    /// Returns up to 100 tenant-owned groups from the last thirty days.
+    async fn model_usage(
+        #[graphql(context)] ctx: &AppContext,
+    ) -> FieldResult<String> {
+        models_admin(ctx, false, AdminAction::Usage).await
+    }
+
+    /// Discover explicit provider metadata under the same authorization as a
+    /// probe.
+    async fn discover_provider_models(
+        #[graphql(context)] ctx: &AppContext,
+        platform: bool,
+        connection: String,
+    ) -> FieldResult<String> {
+        models_admin(ctx, platform, AdminAction::Discover(connection)).await
+    }
+
+    /// Returns only the authenticated administrator's selected profile.
+    async fn model_profile(
+        #[graphql(context)] ctx: &AppContext,
+        platform: bool,
+    ) -> FieldResult<String> {
+        models_admin(ctx, platform, AdminAction::Read).await
+    }
+
+    /// Preview effective resolution without granting access to the connection.
+    async fn resolve_model(
+        #[graphql(context)] ctx: &AppContext,
+        capability: String,
+        slot: String,
+    ) -> FieldResult<String> {
+        let capability = serde_json::from_value(Value::String(capability))
+            .map_err(|_| FieldError::from("Invalid capability"))?;
+        models_admin(ctx, false, AdminAction::Resolve(capability, slot)).await
+    }
+
     /// Reauthorize every projection and omit unchanged row payloads.
     async fn analytical_snapshot(
         #[graphql(context)] ctx: &AppContext,
@@ -3611,6 +3648,31 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
+    /// Compare and swap a complete validated model profile.
+    async fn save_model_profile(
+        #[graphql(context)] ctx: &AppContext,
+        platform: bool,
+        profile: String,
+        expected: Option<String>,
+    ) -> FieldResult<String> {
+        if profile.len() > 1024 * 1024 {
+            return Err(FieldError::from("Model profile too large"));
+        }
+        let profile = serde_json::from_str(&profile)
+            .map_err(|_| FieldError::from("Invalid model profile"))?;
+        models_admin(ctx, platform, AdminAction::Save(profile, expected)).await
+    }
+
+    /// Probe an authenticated provider without disclosing its response.
+    async fn test_model_connection(
+        #[graphql(context)] ctx: &AppContext,
+        platform: bool,
+        connection: String,
+    ) -> FieldResult<bool> {
+        models_admin(ctx, platform, AdminAction::Probe(connection)).await?;
+        Ok(true)
+    }
+
     /// Create or conditionally replace an owner-scoped dashboard.
     async fn save_analytical_dashboard(
         #[graphql(context)] ctx: &AppContext,
@@ -4767,6 +4829,27 @@ pub type AppSchema = RootNode<Query, Mutation, Subscription>;
 /// Creates the stable query, mutation, and subscription root schema.
 pub fn create_schema() -> AppSchema {
     AppSchema::new(Query, Mutation, Subscription)
+}
+
+async fn models_admin(
+    ctx: &AppContext,
+    platform: bool,
+    action: AdminAction,
+) -> FieldResult<String> {
+    ctx.verify_authentication().map_err(administration_error)?;
+    let result = ctx
+        .control_plane
+        .administer_models(
+            &ctx.tenant_id,
+            &ctx.user_id,
+            &ctx.authz_context,
+            platform,
+            action,
+        )
+        .await
+        .map_err(|_| FieldError::from("Model administration unavailable"))?;
+    ctx.verify_authentication().map_err(administration_error)?;
+    Ok(result.to_string())
 }
 
 #[cfg(test)]
