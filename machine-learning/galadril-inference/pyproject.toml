@@ -5,6 +5,9 @@ description = "ML inference library for the Galadril platform."
 requires-python = ">=3.13"
 dependencies = [
     "aioboto3>=15.5.0",
+    "galadril-ontology",
+    "galadril-pipeline",
+    "httpx>=0.28,<1",
     "numpy>=2.0.0",
     "pydantic>=2.0.0",
     "structlog>=25.0.0",
@@ -59,11 +62,16 @@ legacy-torch = [
 ]
 
 [tool.uv.sources]
+galadril-ontology = { workspace = true }
+galadril-pipeline = { workspace = true }
 timesfm = { git = "https://github.com/google-research/timesfm.git" }
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/galadril_inference", "src/galadril_model_client"]
 
 [tool.uv]
 managed = true
