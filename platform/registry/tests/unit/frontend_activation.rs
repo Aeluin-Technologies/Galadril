@@ -83,6 +83,90 @@ fn legacy_pin_only_remains_valid_without_a_frontend() -> Result<()> {
     Ok(())
 }
 
+fn analytical_frontend() -> serde_json::Value {
+    json!({
+        "version":1,"permission":"view","actions":[],"entries":[],
+        "analytics":{"visualizations":["chart"],"dashboards":[{
+            "id":"analysis",
+            "definition":{
+                "version":1,"title":"Readings",
+                "sources":[{"id":"obs","label":"Events","grain":"observation",
+                    "input":{"kind":"events","fields":["region","reading"]}}],
+                "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+                          {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+                "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+                "widgets":[{"id":"by_region","title":"By region","kind":"chart","rows":["region"],"columns":[],"measures":["avg"]}]
+            }
+        }]}
+    })
+}
+
+#[test]
+fn approved_analytics_are_immutable_and_accept_only_unbound_templates()
+-> Result<()> {
+    let approve = |frontend: &serde_json::Value| {
+        ExecutableCapabilityCatalog::parse(&serde_json::to_vec(&json!({
+            "capabilities": [{
+                "capability_id":"fixture.algorithm.render","capability_version":"1.0.0",
+                "capability_binding":{
+                    "artifact_sha256":"a".repeat(64),"projection_version":1,
+                    "input_path":"data","output_key":"output"
+                },
+                "frontend":frontend
+            }]
+        }))?)
+    };
+    let digest = |frontend: &serde_json::Value| -> Result<_> {
+        let catalog = approve(frontend)?;
+        let releases = catalog.for_tenant("tenant_a");
+        let release = releases
+            .approved_release("fixture.algorithm.render", "1.0.0")
+            .context("Missing approval")?;
+        let wire =
+            release.frontend_json.as_ref().context("Missing frontend")?;
+        assert_eq!(
+            &serde_json::from_str::<serde_json::Value>(wire)?,
+            frontend
+        );
+        Ok(release.digest_hex.clone())
+    };
+    let mut original = analytical_frontend();
+    let initial = digest(&original)?;
+    *original
+        .pointer_mut("/analytics/dashboards/0/definition/title")
+        .context("Missing title")? = json!("Edited");
+    assert_ne!(digest(&original)?, initial);
+    for (path, replacement) in [
+        ("/visualizations", json!(["table"])),
+        ("/visualizations", json!(["chart", "chart"])),
+        ("/dashboards/0/id", json!("__proto__")),
+        ("/dashboards/0/definition/title", json!("<script>")),
+        (
+            "/dashboards/0/definition/widgets/0/title",
+            json!("https://example.test"),
+        ),
+        (
+            "/dashboards/0/definition/widgets/0/measures",
+            json!(["missing"]),
+        ),
+        (
+            "/dashboards/0/definition/sources/0/input",
+            json!({"kind":"events","fields":["region","reading"],"ids":["raw"]}),
+        ),
+        (
+            "/dashboards/0/definition/sources/0/input",
+            json!({"kind":"events","fields":["region","reading"],"query":"select 1"}),
+        ),
+    ] {
+        let mut invalid = analytical_frontend();
+        *invalid
+            .pointer_mut(&format!("/analytics{path}"))
+            .context("Invalid test path")? = replacement;
+        assert!(approve(&invalid).is_err(), "Rejected {path}");
+    }
+    Ok(())
+}
+
 fn business_context() -> serde_json::Value {
     json!({
         "version": 1, "ontology_id": "fixture.assets", "roots": ["Asset"],

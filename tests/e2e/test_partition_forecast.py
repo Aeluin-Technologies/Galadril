@@ -16,9 +16,13 @@ from assertions import (
     require_mapping,
     require_sequence,
 )
-from clients import PIPELINE_ID, PipelineExecutionError
+from clients import PIPELINE_ID, GraphQLOperationError, PipelineExecutionError
 from galadril_inference.models.temporal.partition import PartitionTimesFM
-from gateway_scenario import gateway_scenario
+from gateway_scenario import (
+    GatewayScenario,
+    gateway_scenario,
+    require_nonempty_string_field,
+)
 from partition_scenario import committed, definition, source
 from pipeline_ingestion import upload_fixture_text
 from pipeline_publication import start_streaming_pipeline
@@ -48,6 +52,150 @@ async def _install(model: PartitionTimesFM, path: Path) -> None:
             "models",
             f"{meta.name}/{meta.version}/model.onnx",
         )
+
+
+def _forecast_dashboard(run: str, revision: str) -> str:
+    channels = {
+        "predicted": ("forecast", "forecast"),
+        "p10": ("forecast.q0.1", "lower"),
+        "p90": ("forecast.q0.9", "upper"),
+    }
+    return json.dumps(
+        {
+            "version": 1,
+            "title": "Annual sunspot forecast",
+            "sources": [
+                {
+                    "id": "outlook",
+                    "label": "Signed TimesFM result",
+                    "grain": "year",
+                    "input": {
+                        "kind": "pipeline",
+                        "pipeline": PIPELINE_ID,
+                        "step": "infer",
+                        "run": run,
+                        "revision": revision,
+                        "fields": [
+                            "year=@tick",
+                            *[
+                                f"{alias}={selector}"
+                                for alias, (selector, _) in channels.items()
+                            ],
+                        ],
+                    },
+                }
+            ],
+            "fields": [
+                {
+                    "id": "year",
+                    "source": "outlook",
+                    "kind": "integer",
+                    "label": "Year",
+                },
+                *[
+                    {
+                        "id": name,
+                        "source": "outlook",
+                        "kind": "decimal",
+                        "label": name,
+                        "unit": "sunspots",
+                    }
+                    for name in channels
+                ],
+            ],
+            "measures": [
+                {
+                    "id": role,
+                    "label": role,
+                    "role": role,
+                    "field": name,
+                    "source": "outlook",
+                    "op": "mean",
+                    "unit": "sunspots",
+                    "nonAdditive": ["year"],
+                }
+                for name, (_, role) in channels.items()
+            ],
+            "widgets": [
+                {
+                    "id": "interval",
+                    "title": "Forecast with 10th and 90th percentiles",
+                    "kind": "chart",
+                    "rows": ["year"],
+                    "columns": [],
+                    "measures": ["forecast", "lower", "upper"],
+                }
+            ],
+        }
+    )
+
+
+async def _verify_analytical_interval(
+    scenario: GatewayScenario,
+    report: dict[str, object],
+    forecast: dict[str, object],
+) -> None:
+    """Compare every analytical horizon to the released point and quantiles."""
+    run = require_nonempty_string_field(report, "run_id")
+    revision = require_nonempty_string_field(report, "revision")
+    query = """query Forecast($definition:String!) {
+        analyticalSnapshot(definition:$definition)
+    }"""
+    args = {"definition": _forecast_dashboard(run, revision)}
+    response = await scenario.gateway.execute(
+        scenario.uploader_token, query, args
+    )
+    snapshot = require_json_object(
+        require_nonempty_string_field(response, "analyticalSnapshot"),
+        "forecast",
+    )
+    sources = require_mapping(snapshot["sources"], "projections")
+    outlook = require_mapping(sources["outlook"], "outlook")
+    assert outlook["ids"] == [run] * 8
+    assert outlook["revision"] == revision
+    assert outlook["types"] == {
+        "year": "I64",
+        "predicted": "F64",
+        "p10": "F64",
+        "p90": "F64",
+    }
+    curves = [
+        require_mapping(curve, "quantile")
+        for curve in require_sequence(forecast["quantiles"], "curves")
+    ]
+
+    def quantile(probability: float) -> list[object]:
+        (curve,) = [
+            item for item in curves if item["probability"] == probability
+        ]
+        return list(require_sequence(curve["values"], "quantile values"))
+
+    for year, entry, point, lower, upper in zip(
+        range(2001, 2009),
+        require_sequence(outlook["rows"], "forecast rows"),
+        require_sequence(forecast["point"], "point"),
+        quantile(0.1),
+        quantile(0.9),
+        strict=True,
+    ):
+        row = require_mapping(entry, "forecast row")
+        assert set(row) == {"year", "predicted", "p10", "p90"}
+        assert row["year"] == str(year)
+        assert float(require_nonempty_string_field(row, "predicted")) == point
+        assert float(require_nonempty_string_field(row, "p10")) == lower
+        assert float(require_nonempty_string_field(row, "p90")) == upper
+
+    for token, publication in (
+        (scenario.outsider_token, revision),
+        (scenario.uploader_token, "0" * len(revision)),
+    ):
+        with pytest.raises(GraphQLOperationError) as denial:
+            await scenario.gateway.execute(
+                token,
+                query,
+                {"definition": _forecast_dashboard(run, publication)},
+            )
+        denial.value.require_forbidden(("analyticalSnapshot",))
 
 
 @pytest.mark.anyio
@@ -147,6 +295,7 @@ async def test_published_hindcast(tmp_path: Path) -> None:
             flush=True,
         )
         assert fmean(errors) < persistence
+        await _verify_analytical_interval(scenario, result, forecast)
         assert await reports(scenario.outsider_token) == []
 
 

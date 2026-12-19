@@ -99,6 +99,29 @@ class IdpRedirectTest(unittest.TestCase):
             "host.docker.internal", "127.0.0.1"
         )
 
+    def test_failed_redirect_reports_only_phase_without_replay(self) -> None:
+        requests: list[str] = []
+
+        def exchange(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            if request.url.path == "/auth/start":
+                return httpx.Response(
+                    302,
+                    headers={
+                        "location": self.fixture.origin
+                        + "/api/oauth/oidc?code=private-code"
+                    },
+                )
+            return httpx.Response(503, text="private-provider-body")
+
+        with httpx.Client(transport=httpx.MockTransport(exchange)) as client:
+            with self.assertRaisesRegex(
+                AssertionError, "503.*polis"
+            ) as failure:
+                self.fixture().login(client)
+        self.assertEqual(requests, ["/auth/start", "/api/oauth/oidc"])
+        self.assertNotIn("private-", str(failure.exception))
+
     def test_only_registered_callback_receives_authorization_code(self) -> None:
         callback = self.fixture.origin + "/api/oauth/oidc"
         with httpx.Client(verify=self.context) as client:

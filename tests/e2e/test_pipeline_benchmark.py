@@ -65,6 +65,7 @@ async def _run_complete_lifecycle() -> None:
             scenario.spicedb,
             scenario.uploader_token,
             scenario.environment.worker_request,
+            outsider_token=scenario.outsider_token,
         )
         retail, trial = await run_empirical_scenarios(scenario, full=True)
         await exercise_revoked_administrator(scenario, ADMIN)

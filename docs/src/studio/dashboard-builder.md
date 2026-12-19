@@ -2,7 +2,8 @@
 
 The **Dashboard Builder** is Galadril's visual editor for composing monitoring
 views. You can arrange widget previews, configure their presentation and export
-the layout with its access settings as JSON.
+the layout with its access settings as JSON. For live GOL sources, shared
+selections and versioned dashboards, open [Linked analytics](linked-analytics.md).
 
 <div align="center">
     <img

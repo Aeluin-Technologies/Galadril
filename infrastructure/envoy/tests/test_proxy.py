@@ -26,6 +26,8 @@ from infrastructure.envoy.testing import identity_files, jwks_bytes, token
 
 ROOT = Path(__file__).absolute().parents[1]
 ENVOY_IMAGE = "envoyproxy/envoy:v1.39.3@sha256:dd85940439de19a0b6ae8419610363ea0ad351d9a994ea007161c206ec1e1865"
+# Block ephemeral source-port allocation before Envoy binds in the shared network namespace.
+LISTENER_SYSCTLS = {"net.ipv4.ip_local_reserved_ports": "50052,50054,50056"}
 ECHO_IMAGE = "traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44"
 NODE_IMAGE = "node:26.10.0-trixie@sha256:9965105b7a4e201d7f07268402bb4971670592b46c9b9058cc643961199a1ab6"
 CURL_IMAGE = "curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777"
@@ -435,6 +437,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                 ECHO_IMAGE,
                 command=["--port", "8081"],
                 detach=True,
+                sysctls=LISTENER_SYSCTLS,
                 ports={
                     f"{port}/tcp": ("127.0.0.1", 0)
                     for port in (8080, 8443, 50052, 50056, 9902)
@@ -903,6 +906,7 @@ class ProxyIntegrationTest(unittest.TestCase):
                     ECHO_IMAGE,
                     command=["--port", "8081"],
                     detach=True,
+                    sysctls=LISTENER_SYSCTLS,
                     ports={
                         "8080/tcp": ("127.0.0.1", 0),
                         "50052/tcp": ("127.0.0.1", 0),
@@ -1010,6 +1014,31 @@ class ProxyFixtureTest(unittest.TestCase):
                 loopback_endpoint(
                     _FixtureContainer({"8080/tcp": invalid}), 8080
                 )
+
+    def test_proxy_reserves_grpc_listeners_before_opening_connections(
+        self,
+    ) -> None:
+        options: dict[str, object] = {}
+
+        def run(_image: str, **settings: object) -> None:
+            options.update(settings)
+            raise RuntimeError("stop before network creation")
+
+        client = SimpleNamespace(containers=SimpleNamespace(run=run))
+        fixture = ProxyIntegrationTest()
+        with (
+            patch.object(fixture, "client", new=client, create=True),
+            self.assertRaisesRegex(
+                RuntimeError, "stop before network creation"
+            ),
+            fixture.proxy("local"),
+        ):
+            self.fail("An incomplete proxy fixture must not be yielded")
+
+        self.assertEqual(
+            options.get("sysctls"),
+            {"net.ipv4.ip_local_reserved_ports": "50052,50054,50056"},
+        )
 
     def test_echo_container_is_removed_if_proxy_creation_fails(self) -> None:
         release_echo = Mock()

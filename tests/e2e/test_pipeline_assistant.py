@@ -40,6 +40,7 @@ async def test_pipeline_assistant() -> None:
             scenario.spicedb,
             scenario.uploader_token,
             scenario.environment.worker_request,
+            outsider_token=scenario.outsider_token,
         )
         await provision_fixture_administrator(scenario, ADMIN)
         await revoke_fixture_admin(scenario)

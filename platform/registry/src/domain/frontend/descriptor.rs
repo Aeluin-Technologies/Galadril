@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 use super::BusinessContext;
+use super::analytics::FrontendAnalytics;
 use super::vocabulary::{
     optional_label, unique_identifiers, valid_identifier, valid_label,
 };
@@ -27,6 +28,8 @@ pub struct FrontendDescriptor {
     permission: FrontendPermission,
     #[serde(skip_serializing_if = "Option::is_none")]
     business_context: Option<BusinessContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analytics: Option<FrontendAnalytics>,
 }
 
 /// Host permission checked before disclosing or invoking a frontend release.
@@ -290,7 +293,10 @@ impl FrontendDescriptor {
     fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 &&
-                (1..=MAX_ENTRIES).contains(&self.entries.len()) &&
+                self.entries.len() <= MAX_ENTRIES &&
+                (!self.entries.is_empty() ||
+                    (self.analytics.is_some() &&
+                        self.actions.is_empty())) &&
                 self.actions.len() <= MAX_ENTRIES &&
                 unique_identifiers(self.actions.iter().map(String::as_str)) &&
                 unique_identifiers(
@@ -300,6 +306,9 @@ impl FrontendDescriptor {
         );
         if let Some(context) = self.business_context() {
             context.validate()?;
+        }
+        if let Some(analytics) = &self.analytics {
+            analytics.validate()?;
         }
         let mut routes = BTreeSet::new();
         for entry in &self.entries {

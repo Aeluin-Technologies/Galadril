@@ -4,6 +4,7 @@ import json
 import sys
 from collections.abc import Sequence
 from copy import deepcopy
+from time import perf_counter
 from uuid import uuid4
 
 import psycopg
@@ -14,11 +15,14 @@ from assertions import (
     require_mapping,
     require_sequence,
 )
+from authentication import browser_cookie_snapshot
+from browser import run_browser_suite
 from clients import (
     PIPELINE_ID,
     POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
+    GraphQLOperationError,
     PipelineExecutionError,
     RelationshipSpec,
     require_pipeline_execution_not_failed,
@@ -164,6 +168,218 @@ def _status(result: dict[str, object], state: str) -> set[str]:
     return keys
 
 
+_SNAPSHOT = """query Read($definition:String!,$known:String) {
+  analyticalSnapshot(definition:$definition,known:$known)
+}"""
+_SAVE = """mutation Save($definition:String!,$expected:String,$shared:Boolean!) {
+  saveAnalyticalDashboard(id:"discoveries",definition:$definition,expected:$expected,shared:$shared)
+}"""
+_LOAD = """query Load($revision:String,$known:String) {
+  analyticalDashboard(id:"discoveries",revision:$revision,known:$known)
+}"""
+_SCOPE = """query Scope($definition:String!,$snapshot:String!,$selection:String!) {
+  analyticalScope(definition:$definition,snapshot:$snapshot,selection:$selection)
+}"""
+
+
+def _dashboard(run: object) -> dict[str, object]:
+    return {
+        "version": 1,
+        "title": "Detection history",
+        "group": "runs",
+        "sources": [
+            {
+                "id": "scan",
+                "grain": "finding",
+                "label": "Signed findings",
+                "input": {
+                    "kind": "pipeline",
+                    "pipeline": PIPELINE_ID,
+                    "step": "infer",
+                    "run": run,
+                    "fields": [
+                        "region=@finding.key",
+                        "tick=@observed_ms",
+                        "reading=@finding.value",
+                    ],
+                },
+            }
+        ],
+        "fields": [
+            {
+                "id": "region",
+                "source": "scan",
+                "kind": "text",
+                "label": "Region",
+                "semantic": "region",
+            },
+            {
+                "id": "tick",
+                "source": "scan",
+                "kind": "timestamp",
+                "label": "Observed",
+            },
+            {
+                "id": "reading",
+                "source": "scan",
+                "kind": "decimal",
+                "label": "Estimate",
+            },
+        ],
+        "measures": [
+            {
+                "id": "mean",
+                "source": "scan",
+                "field": "reading",
+                "op": "mean",
+                "role": "discovery",
+                "label": "Mean",
+            }
+        ],
+        "widgets": [
+            {
+                "id": "pivot",
+                "title": "By region",
+                "kind": "pivot",
+                "rows": ["region"],
+                "columns": [],
+                "measures": ["mean"],
+            }
+        ],
+    }
+
+
+def _payload(response: dict[str, object], field: str) -> dict[str, object]:
+    value = response[field]
+    assert isinstance(value, str)
+    assert all(
+        s not in value
+        for s in ("gol_receipt", "storage_path", "raw_payload", "owner_id")
+    )
+    return require_json_object(value, field)
+
+
+async def _explore(
+    scenario: GatewayScenario, opened: dict[str, object], keys: set[str]
+) -> tuple[dict[str, object], list[object]]:
+    user = scenario.uploader_token
+    api = scenario.gateway
+    plan = _dashboard(opened["run_id"])
+    args: dict[str, object] = {"definition": json.dumps(plan)}
+    started = perf_counter()
+    first = _payload(
+        await api.execute(user, _SNAPSHOT, args), "analyticalSnapshot"
+    )
+    cold = perf_counter() - started
+    projections = require_mapping(first["sources"], "analytical sources")
+    scan = require_mapping(projections["scan"], "scan")
+    rows = require_sequence(scan["rows"], "analytical rows")
+    assert len(rows) == 2
+    assert {require_mapping(row, "row")["region"] for row in rows} == keys
+    pins = {"scan": scan["snapshot"]}
+    args["known"] = json.dumps(pins)
+    started = perf_counter()
+    delta = _payload(
+        await api.execute(user, _SNAPSHOT, args), "analyticalSnapshot"
+    )
+    assert delta == {"sources": {}, "snapshot": first["snapshot"]}
+    print(
+        f"Authorized projections, rows=2 first_ms={cold * 1000:.2f} unchanged_ms={(perf_counter() - started) * 1000:.2f}",
+        flush=True,
+    )
+    with pytest.raises(GraphQLOperationError) as forbidden:
+        await api.execute(scenario.outsider_token, _SNAPSHOT, args)
+    forbidden.value.require_forbidden(("analyticalSnapshot",))
+
+    plan["state"] = {
+        "pins": pins,
+        "selections": [],
+        "collections": [
+            {"id": "prior", "label": "Prior", "source": "scan", "indices": [0]}
+        ],
+    }
+    save = {"definition": json.dumps(plan), "shared": False}
+    original = _payload(
+        await api.execute(user, _SAVE, save), "saveAnalyticalDashboard"
+    )
+    assert original["owned"] is True and original["previous"] is None
+    update = {**save, "expected": original["revision"], "shared": True}
+    shared = _payload(
+        await api.execute(user, _SAVE, update), "saveAnalyticalDashboard"
+    )
+    assert shared["previous"] == original["revision"] != shared["revision"]
+    with pytest.raises(GraphQLOperationError) as conflict:
+        await api.execute(user, _SAVE, update)
+    (error,) = conflict.value.errors
+    assert (
+        require_mapping(error.get("extensions"), "save conflict")["code"]
+        == "CONFLICT"
+    )
+    assert (
+        _payload(
+            await api.execute(user, _LOAD, {"revision": original["revision"]}),
+            "analyticalDashboard",
+        )
+        == original
+    )
+    assert (
+        _payload(await api.execute(user, _LOAD), "analyticalDashboard")
+        == shared
+    )
+    for known, projection in [({}, first), (pins, delta)]:
+        response = await api.execute(user, _LOAD, {"known": json.dumps(known)})
+        assert _payload(response, "analyticalDashboard") == {
+            "dashboard": shared,
+            "projection": projection,
+        }
+    with pytest.raises(GraphQLOperationError) as unavailable:
+        await api.execute(
+            scenario.outsider_token, _LOAD, {"known": json.dumps(pins)}
+        )
+    unavailable.value.require_forbidden(("analyticalDashboard",))
+    await run_browser_suite(
+        "analytics-live.spec.ts",
+        {
+            "cookies": browser_cookie_snapshot(UPLOADER_ID, TENANT_ID),
+            "keys": sorted(keys),
+        },
+    )
+    assert await _committed(3, 2)
+    scope = {
+        "definition": json.dumps(plan),
+        "snapshot": first["snapshot"],
+        "selection": json.dumps([{"source": "scan", "indices": [0]}]),
+    }
+    with pytest.raises(GraphQLOperationError):
+        await api.execute(user, _SCOPE, {**scope, "snapshot": "0" * 64})
+    result = _payload(await api.execute(user, _SCOPE, scope), "analyticalScope")
+    inputs = list(require_sequence(result["inputs"], "pinned inputs"))
+    (selected,) = inputs
+    assert require_mapping(selected, "selection")["kind"] == "analytical"
+    return args, inputs
+
+
+async def _denied_after_revoke(
+    scenario: GatewayScenario, args: dict[str, object]
+) -> None:
+    for query, field, variables in [
+        (_LOAD, "analyticalDashboard", {}),
+        (_SNAPSHOT, "analyticalSnapshot", args),
+    ]:
+        with pytest.raises(GraphQLOperationError) as denied:
+            await scenario.gateway.execute(
+                scenario.uploader_token, query, variables
+            )
+        denied.value.require_forbidden((field,))
+    page = _payload(
+        await scenario.gateway.execute(
+            scenario.uploader_token, "{analyticalDashboards}"
+        ),
+        "analyticalDashboards",
+    )
+    assert page["items"] == []
+
+
 @pytest.mark.anyio
 async def test_live_discovery() -> None:
     """One detector and one scientific follow-up, both normally provisioned."""
@@ -249,6 +465,7 @@ async def test_live_discovery() -> None:
         await eventually(
             measured, timeout_seconds=120, description="two positive follow-ups"
         )
+        live, inputs = await _explore(scenario, opened, keys)
         # Reuse signed observations through a new admitted calculation. Two
         # rows are insufficient for this detector, so no track changes state.
         projection = {
@@ -284,6 +501,27 @@ async def test_live_discovery() -> None:
         (root,) = require_sequence(projected["nodes"], "nodes")
         assert require_mapping(root, "root")["size"] == 2
 
+        # One selected row instead of the full two-row signed report.
+        await upload_fixture_text(
+            scenario,
+            json.dumps(
+                {
+                    "galadril_partition": {
+                        "request_id": str(uuid4()),
+                        "pipeline": PIPELINE_ID,
+                        "revision": opened["revision"],
+                        "step": "infer",
+                        "inputs": inputs,
+                    }
+                }
+            ).encode(),
+            "e2e-record-05.txt",
+        )
+        await complete(5, 2)
+        *_, scoped = await read(5)
+        (selected_root,) = require_sequence(scoped["nodes"], "selected nodes")
+        assert require_mapping(selected_root, "selected root")["size"] == 1
+
         await scenario.spicedb.delete(
             RelationshipSpec("raw", first, "parent", "tenant", TENANT_ID)
         )
@@ -300,8 +538,9 @@ async def test_live_discovery() -> None:
             and newest["run_id"] == again["run_id"]
         )
         assert _status(newest, "opened") == keys
+        await _denied_after_revoke(scenario, live)
         print(
-            "Discovery: 4 observations, 2 follow-ups, revocation removed direct and derived observations.",
+            "Discovery: 5 observations, 2 follow-ups, revocation removed direct and derived observations.",
             flush=True,
         )
 

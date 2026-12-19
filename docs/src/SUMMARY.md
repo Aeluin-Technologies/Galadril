@@ -12,6 +12,7 @@
 
 - [Studio](studio/overview.md)
   - [Dashboard Builder](studio/dashboard-builder.md)
+  - [Linked analytics](studio/linked-analytics.md)
 
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)
@@ -56,6 +57,7 @@
   - [Remote GOLC Publication and Reads](architecture/gol_remote.md)
   - [Authorized GOL JSON Contracts](architecture/gol_export.md)
   - [GOL Dashboard and Public API](architecture/gol-dashboard.md)
+  - [Analytical execution](architecture/linked-analytics.md)
   - [GOL Runtime Invariant Validation](architecture/gol-validation.md)
   - [GOL Worker Effect Boundary](architecture/gol-runtime-effects.md)
   - [Pipeline and Ontology Workspaces](architecture/workspace_authoring.md)

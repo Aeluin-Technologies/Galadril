@@ -33,7 +33,7 @@ js_test(
 js_test(
     name = "extension_ui_test",
     copy_data_to_bin = False,
-    data = ["app/utils/extension-ui.ts", "app/utils/plugin-instances.ts", "app/utils/extension-consent.ts", "shared/records.ts", "package.json"],
+    data = ["app/utils/extension-ui.ts", "app/utils/plugin-instances.ts", "app/utils/extension-consent.ts", "shared/records.ts", "package.json"] + glob(["app/utils/analytics/**/*.ts"]),
     entry_point = "tests/extension-ui.test.ts",
 )
 
@@ -49,6 +49,25 @@ js_test(
     data = ["app/utils/marketplace.ts", ":node_modules/markdown-it", "package.json"],
     entry_point = "tests/marketplace.test.ts",
 )
+
+[
+    js_test(
+        name = target,
+        copy_data_to_bin = False,
+        data = glob([
+            "app/utils/analytics/**/*.ts",
+            "app/utils/boards/**/*.ts",
+            "app/utils/analyticsVisual.ts",
+        ]) + ["tests/support.ts", "shared/records.ts", "package.json"],
+        entry_point = "tests/" + entry + ".test.ts",
+    )
+    for target, entry in [
+        ("analytics_test", "analytics"),
+        ("analytics_visual_test", "analyticsVisual"),
+        ("analytics_benchmark_test", "analytics-benchmark"),
+        ("analytical_context_test", "analytical-context"),
+    ]
+]
 
 js_test(
     name = "pipeline_test",
@@ -308,6 +327,7 @@ js_test(
     patch_node_fs = False,
     data = [
         "tests/dashboard-ui.spec.ts",
+        "tests/analytics-ui.spec.ts",
         "tests/command-bar.spec.ts",
         "//plugins:utils_manifest",
         "tests/extension-fixture.ts",

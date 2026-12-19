@@ -1,5 +1,17 @@
 """Public plugin contracts, independent of discovery and execution."""
 
+from galadril_plugin_sdk.analytics import (
+    AnalyticalDashboard,
+    AnalyticalField,
+    AnalyticalHierarchy,
+    AnalyticalMeasure,
+    AnalyticalRelation,
+    AnalyticalSource,
+    AnalyticalWidget,
+    DashboardTemplate,
+    FrontendAnalytics,
+    SourceProjection,
+)
 from galadril_plugin_sdk.contracts import Binding, PluginManifest, PluginScope
 from galadril_plugin_sdk.frontend import (
     BusinessContext,
@@ -24,8 +36,17 @@ from galadril_plugin_sdk.marketplace import (
 )
 
 __all__ = [
+    "AnalyticalDashboard",
+    "AnalyticalField",
+    "AnalyticalHierarchy",
+    "AnalyticalMeasure",
+    "AnalyticalRelation",
+    "AnalyticalSource",
+    "AnalyticalWidget",
     "Binding",
     "BusinessContext",
+    "DashboardTemplate",
+    "FrontendAnalytics",
     "FrontendCondition",
     "FrontendDescriptor",
     "FrontendEntry",
@@ -41,5 +62,6 @@ __all__ = [
     "MarketplaceInstallation",
     "PluginManifest",
     "PluginScope",
+    "SourceProjection",
     "VaultRequirement",
 ]

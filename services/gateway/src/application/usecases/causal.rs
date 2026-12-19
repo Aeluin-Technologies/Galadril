@@ -237,6 +237,21 @@ impl CausalService {
         context: &QueryContext,
         entity_id: &str,
     ) -> Result<Option<AuthorizedAnalysis>> {
+        Ok(self
+            .signed_analysis(tenant_id, user_id, context, entity_id)
+            .await?
+            .map(|(analysis, _)| analysis))
+    }
+
+    /// Keep the approved envelope inside the application to bind the active
+    /// GOL metadata to the same receipt as the analytical summary.
+    pub(super) async fn signed_analysis(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        context: &QueryContext,
+        entity_id: &str,
+    ) -> Result<Option<(AuthorizedAnalysis, CausalEnvelope)>> {
         self.read(tenant_id, user_id, context, entity_id, None)
             .await
     }
@@ -266,7 +281,7 @@ impl CausalService {
         context: &QueryContext,
         entity_id: &str,
         expected: Option<CausalReplayKey<'_>>,
-    ) -> Result<Option<AuthorizedAnalysis>> {
+    ) -> Result<Option<(AuthorizedAnalysis, CausalEnvelope)>> {
         let context = QueryContext {
             entity_id: Some(entity_id.to_owned()),
             modality: None,
@@ -343,12 +358,15 @@ impl CausalService {
             return Ok(None);
         }
         let summary =
-            CausalColumns::deserialize(envelope.gol_value)?.into_summary()?;
-        Ok(Some(AuthorizedAnalysis {
-            cache_key: run.cache_key,
-            receipt_hash,
-            summary,
-        }))
+            CausalColumns::deserialize(&envelope.gol_value)?.into_summary()?;
+        Ok(Some((
+            AuthorizedAnalysis {
+                cache_key: run.cache_key,
+                receipt_hash,
+                summary,
+            },
+            envelope,
+        )))
     }
 }
 

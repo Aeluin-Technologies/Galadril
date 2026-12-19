@@ -8,6 +8,7 @@ import pytest
 from clients import GraphQLOperationError
 from gateway_scenario import gateway_scenario
 from pipeline_ingestion import (
+    assert_analytical_access,
     assert_failed_ingestion,
     assert_ingestion_access,
     assert_ingestion_lineage,
@@ -36,6 +37,7 @@ async def test_gateway_upload_reaches_authorized_gateway_access() -> None:
         await assert_ingestion_access(
             scenario, state, object_key, source_raw_id
         )
+        await assert_analytical_access(scenario, state)
         await assert_ingestion_lineage(state)
         query = "query { administration { auditEvents(limit: 1) { action } } }"
         await scenario.gateway.execute(scenario.uploader_token, query)

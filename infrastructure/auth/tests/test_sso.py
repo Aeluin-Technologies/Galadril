@@ -739,7 +739,18 @@ class SsoIntegrationTest(unittest.TestCase):
         for _step in range(20):
             if response.status_code == 401:
                 return response
-            self.assertIn(response.status_code, (302, 303), response.text)
+            path = response.request.url.path
+            if path.startswith("/api/oauth/"):
+                phase = "polis"
+            elif path == "/oauth2/auth":
+                phase = "hydra"
+            elif path.startswith("/auth/"):
+                phase = "studio"
+            else:
+                phase = "redirect"
+            self.assertIn(
+                response.status_code, (302, 303), f"Login {_step} ({phase})"
+            )
             location = response.headers["location"]
             self.assertNotEqual(location, "/login?continue=1")
             if location == "/login?mfa=1":
