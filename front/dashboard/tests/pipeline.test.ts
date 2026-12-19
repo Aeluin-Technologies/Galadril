@@ -1203,3 +1203,253 @@ test("causal investigation editor binds the declared outcome before publishing",
       parseInvestigation(JSON.stringify({ ...draft, ...override })),
     );
 });
+
+test("scenario edits are bounded interventions and never replace the signed scientific plan", async () => {
+  const { parseScenarioPlan, scenarioControl } =
+    await import("../app/utils/scenario.ts");
+  const source = {
+    version: 1,
+    horizon: 4,
+    seed: 1,
+    budget: 128,
+    workers: 1,
+    replications: 4,
+    variables: [
+      { name: "x", field: "reading", mutable: true, min: 0, max: 10 },
+      { name: "y", value: 0 },
+    ],
+    stages: [
+      {
+        id: "stage",
+        method: "example",
+        version: "1",
+        inputs: { x: "x" },
+        outputs: { y: "y" },
+        options: {},
+      },
+    ],
+    observe: ["y"],
+    variants: [
+      {
+        name: "stress",
+        changes: [
+          {
+            variable: "x",
+            value: 7,
+            at: 2,
+            when: { variable: "y", op: "ge", threshold: 2 },
+          },
+        ],
+      },
+    ],
+  };
+  const plan = parseScenarioPlan(source);
+  const arm = required(plan.variants[0]);
+  const change = required(arm.changes[0]);
+  const edit = (value: string) => ({
+    ...change,
+    value,
+    options: { external: true },
+  });
+  const valid = { ...arm, changes: [edit("4.5")] };
+  assert.deepEqual(scenarioControl(plan, [valid]), {
+    variants: [
+      {
+        name: "stress",
+        changes: [
+          {
+            variable: "x",
+            value: 4.5,
+            at: 2,
+            until: 4,
+            when: { variable: "y", op: "ge", threshold: 2 },
+          },
+        ],
+      },
+    ],
+  });
+  for (const invalid of ["", " ", "10.1", "1e999", "-1", "0x3"])
+    assert.throws(() =>
+      scenarioControl(plan, [{ ...arm, changes: [edit(invalid)] }]),
+    );
+  for (const changes of [
+    [],
+    [change, change],
+    [{ ...change, variable: "y" }],
+    [{ ...change, at: "5" }],
+    [{ ...change, until: "1" }],
+  ])
+    assert.throws(() => scenarioControl(plan, [{ ...arm, changes }]));
+  for (const variants of [[], [valid, valid], [{ ...arm, name: "reference" }]])
+    assert.throws(() => scenarioControl(plan, variants));
+  assert.equal(arm.changes[0]?.value, "7");
+  assert.throws(() => parseScenarioPlan({ ...source, seed: -1 }));
+});
+
+test("Scenario Lab preserves the event-only sink when a draft is reopened", () => {
+  const graph = graphFromDefinition({
+    name: "Test",
+    sources: [
+      {
+        id: "input",
+        topic: "raw",
+        match_pattern: ".*",
+        schema_path: "text.avsc",
+      },
+    ],
+    pipeline: [
+      {
+        type: "inference",
+        step: "infer",
+        model: "m",
+        input_from: ["input"],
+        ontology_required: true,
+        params: {
+          scenario: { version: 1 },
+          partition: { version: "1" },
+          gol_transfer_symbol_key: "test::Out",
+        },
+      },
+      {
+        type: "sink",
+        step: "output",
+        input_from: ["infer"],
+        params: {
+          gol_event_symbol_key: "test::Out",
+          gol_symbol_key: "test::Out",
+          gol_transfer_symbol_key: "test::Out",
+        },
+      },
+    ],
+  });
+  const saved = definitionFromGraph("Test", graph.nodes, graph.edges, true);
+  assert.equal(saved.pipeline[1]?.connector, "postgres");
+  assert.equal(saved.pipeline[1]?.ontology_required, true);
+  assert.deepEqual(saved.pipeline[0]?.params?.scenario, { version: 1 });
+  assert.equal(saved.pipeline[1]?.capability_id, undefined);
+});
+
+test("signed scenarios require complete outcomes and valid probabilities on the admitted partition tree", async () => {
+  const { parseScenario, scenarioControl } =
+    await import("../app/utils/scenario.ts");
+  const node = "a".repeat(32);
+  const known = new Map([[node, 0]]);
+  const rows = ["reference", "shift"].map((scenario, index) => ({
+    scenario,
+    node,
+    metric: "stock",
+    depth: 0,
+    mean: index,
+    delta: index,
+    p05: index,
+    p50: index,
+    p95: index,
+    samples: 1,
+    semantics: "simulated",
+  }));
+  const plan = {
+    version: 1,
+    variables: [{ name: "stock", value: 0, mutable: true, min: 0, max: 10 }],
+    stages: [
+      {
+        id: "test",
+        method: "pass",
+        version: "1",
+        inputs: { x: "stock" },
+        outputs: { y: "stock" },
+      },
+    ],
+    observe: ["stock"],
+    variants: [{ name: "shift", changes: [{ variable: "stock", value: 1 }] }],
+  };
+  const data = {
+    version: 1,
+    reference: "a".repeat(64),
+    plan,
+    methods: [
+      {
+        name: "pass",
+        version: "1",
+        assumptions: [],
+        uncertainty: [],
+        semantics: "simulated",
+        work: 32,
+      },
+    ],
+    tables: { scenario_outcomes: rows },
+  };
+  const parsed = required(parseScenario(data, known));
+  assert.equal(parsed.outcomes[1]?.mean, 1);
+  assert.deepEqual(parsed.risk, []);
+  assert.throws(() => parseScenario(data, new Map([[node, 1]])));
+  assert.throws(() =>
+    parseScenario(
+      { ...data, tables: { scenario_outcomes: rows.slice(0, 1) } },
+      known,
+    ),
+  );
+  assert.throws(() =>
+    parseScenario(
+      {
+        ...data,
+        tables: {
+          ...data.tables,
+          scenario_risk: [
+            {
+              scenario: "shift",
+              node,
+              metric: "stock",
+              depth: 0,
+              probability: 1.1,
+              risk: 0,
+              op: "le",
+              threshold: 2,
+            },
+          ],
+        },
+      },
+      known,
+    ),
+  );
+  const risk = {
+    scenario: "shift",
+    node,
+    metric: "stock",
+    depth: 0,
+    probability: 0.5,
+    risk: 0.5,
+    op: "le",
+    threshold: 2,
+  };
+  assert.throws(() =>
+    parseScenario(
+      {
+        ...data,
+        plan: {
+          ...plan,
+          target: { variable: "stock", op: "le", threshold: 2 },
+        },
+        tables: {
+          scenario_outcomes: rows.map((row) => ({
+            ...row,
+            semantics: "causal_intervention",
+          })),
+          scenario_risk: [risk],
+        },
+      },
+      known,
+    ),
+  );
+  for (const levels of [[0, 0], [1], [], [-1], [13]])
+    assert.throws(() =>
+      parseScenario({ ...data, plan: { ...plan, levels } }, known),
+    );
+  assert.throws(() =>
+    scenarioControl(
+      { ...parsed.plan, budget: 63 },
+      parsed.plan.variants,
+      1,
+      32,
+    ),
+  );
+});

@@ -25,6 +25,9 @@ pub struct UploadFinalization<'a> {
 /// S3-compatible operations used by the upload application service.
 #[async_trait::async_trait]
 pub trait UploadStore: Send + Sync {
+    /// Writes a validated control at a fresh server-generated staging key.
+    async fn stage_control(&self, key: &str, control: String) -> Result<()>;
+
     /// Returns the trusted ETag before requesting an ingress admission.
     async fn staging_revision(&self, staging_key: &str) -> Result<String>;
     /// Creates a short-lived direct PUT URL for one owner-scoped staging key.
@@ -44,6 +47,15 @@ pub trait UploadStore: Send + Sync {
 /// Trusted GOL host boundary used before an immutable raw object is promoted.
 #[async_trait::async_trait]
 pub trait UploadAdmission: Send + Sync {
+    /// Checks the bounded replay envelope before storage. Admission and
+    /// evidence authorization still take place against the published graph.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized controls, malformed coordinates, unpinned inputs
+    /// and attempts to combine scenario changes with partition overrides.
+    fn validate_scenario_replay(&self, control: &str) -> Result<()>;
+
     /// Admits only an approved group, actor, input revision, and live context.
     async fn issue_ingress(
         &self,

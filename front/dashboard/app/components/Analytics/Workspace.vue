@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { simulationProjection } from "~/utils/analytics/definition";
 import { isStudy } from "~/utils/boards/study";
 import type {
   DashboardPage,
@@ -227,6 +228,26 @@ onBeforeUnmount(() => {
     <p v-if="busy || listing" role="status">{{ t("analytics.loading") }}</p>
     <p v-if="listFailed" role="alert">{{ t("analytics.failed") }}</p>
     <template v-if="definition && snapshot">
+      <template v-for="source in definition.sources" :key="source.id">
+        <NuxtLink
+          v-if="
+            source.input.kind === 'pipeline' &&
+            simulationProjection(source.input.fields)
+          "
+          class="break-all underline"
+          :to="{
+            path: '/analytics',
+            query: {
+              pipeline: source.input.pipeline,
+              step: source.input.step,
+              run: source.input.run,
+            },
+          }"
+        >
+          {{ t("scenario.title") }} · {{ source.label }} ·
+          {{ source.input.run.slice(0, 12) }}
+        </NuxtLink>
+      </template>
       <div class="grid min-w-0 items-center gap-3 md:grid-cols-2">
         <UiTabs
           v-model="view"
@@ -418,6 +439,7 @@ onBeforeUnmount(() => {
       />
     </template>
     <template v-else-if="!busy">
+      <ScenarioOpen />
       <AnalyticsOpenStudy @open="board.apply" />
       <section class="grid min-w-0 gap-3">
         <h2 class="ui-heading-section">{{ t("analytics.recent") }}</h2>

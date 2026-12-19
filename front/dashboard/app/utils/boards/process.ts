@@ -15,6 +15,16 @@ export const processAxes = new Map([
   ["summary", []],
 ]);
 
+const scenarioGrain = ["scenario", "node", "metric"];
+/** Extra dimensions differentiate ticks, bins and mechanism-specific effects. */
+export const scenarioAxes = new Map([
+  ["scenario_outcomes", [...scenarioGrain, "semantics"]],
+  ["scenario_trajectory", [...scenarioGrain, "tick"]],
+  ["scenario_distribution", [...scenarioGrain, "lower", "upper"]],
+  ["scenario_risk", [...scenarioGrain, "op", "threshold"]],
+  ["scenario_sensitivity", [...scenarioGrain, "variable"]],
+]);
+
 const axesFor = (table: string, row: ResultRow | undefined) => {
   const axes = processAxes.get(table);
   if (table !== "bindings" || !row) return axes;
@@ -127,7 +137,7 @@ const unit = (key: string, currency: ResultRow[string] | undefined) => {
 };
 
 /** A dashboard references the admitted report. No displayed row or evidence identifier is embedded. */
-export const processDashboard = (
+export const reportDashboard = (
   coordinate: Coordinate,
   table: string,
   rows: readonly ResultRow[],
@@ -136,9 +146,9 @@ export const processDashboard = (
   node = "",
 ) => {
   const first = rows[0],
-    axes = axesFor(table, first);
+    axes = scenarioAxes.get(table) ?? axesFor(table, first);
   ensure(first && axes && axes.every((axis) => Object.hasOwn(first, axis)));
-  const source = "process";
+  const source = scenarioAxes.has(table) ? "scenario" : "process";
   const grain = node ? node + "." + table : table;
   const fields = Object.entries(first).map(([id, value]) => ({
     id,
@@ -150,16 +160,23 @@ export const processDashboard = (
         : typeof value === "boolean"
           ? "boolean"
           : "text",
-    semantic: "process_" + id,
+    semantic: source + "_" + id,
     unit: unit(id, first.currency),
   }));
   const measures = fields
-    .filter((field) => field.kind === "decimal" && field.id !== "value")
+    .filter(
+      (field) =>
+        field.kind === "decimal" &&
+        field.id !== "value" &&
+        (source !== "scenario" ||
+          (!axes.includes(field.id) && field.id !== "depth")),
+    )
     .map((field) => ({
       id: "measure_" + field.id,
       source,
       label: field.label,
       field: field.id,
+      ...(source === "scenario" ? { role: "simulated" } : {}),
       ...(field.id === "count" && table === "edges"
         ? { op: "sum" }
         : { op: "max", nonAdditive: axes }),
@@ -193,7 +210,7 @@ export const processDashboard = (
   return parseDefinition({
     version: 1,
     title,
-    group: "process",
+    group: source,
     sources: [
       {
         id: source,

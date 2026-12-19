@@ -5,6 +5,7 @@ import {
   type AnalyticsFilter,
   type Snapshot,
 } from "~/utils/analytics/index";
+import { simulationProjection } from "~/utils/analytics/definition";
 import type { PipelineSummary } from "~/utils/pipeline";
 import { parseReport, type PartitionReport } from "~/utils/partition";
 
@@ -21,6 +22,9 @@ const inputs = computed(() =>
   props.definition.sources.filter((item) => item.input.kind !== "causal"),
 );
 const source = ref(inputs.value[0]?.id ?? "");
+const isolated = computed(() =>
+  inputs.value.some((item) => simulationProjection(item.input.fields)),
+);
 const indices = computed(() => {
   try {
     return (
@@ -66,7 +70,7 @@ onMounted(async () => {
     if (token === epoch) status.value = "failed";
   }
 });
-watch(pipeline, async () => {
+watch([pipeline, isolated], async () => {
   const token = ++epoch;
   steps.value = [];
   step.value = "";
@@ -80,12 +84,21 @@ watch(pipeline, async () => {
       const input = result.definition.sources.find((source) =>
         item.input_from.includes(source.id),
       );
-      if (!input || item.type !== "inference" || !item.params?.partition)
+      if (
+        !input ||
+        item.type !== "inference" ||
+        !item.params?.partition ||
+        (isolated.value && !item.params.scenario)
+      )
         return [];
       return [
         {
           value: item.step,
-          label: item.step + " · " + item.model,
+          label: [
+            item.step,
+            item.model,
+            ...(item.params.scenario ? [t("scenario.title")] : []),
+          ].join(" · "),
           group: input.group_id || "default",
           pattern: input.match_pattern,
         },
@@ -194,6 +207,7 @@ const locked = computed(() =>
   >
     <fieldset :disabled="locked" class="grid min-w-0 gap-3">
       <legend>{{ t("analytics.explicit") }}</legend>
+      <p v-if="isolated">{{ t("scenario.compose") }}</p>
       <UiSelect
         v-model="source"
         :label="t('analytics.source')"
@@ -242,7 +256,7 @@ const locked = computed(() =>
     </fieldset>
     <p v-if="status" role="status">{{ t("pipeline.partition." + status) }}</p>
     <PipelinePartitionRun
-      v-if="report?.run && deployed?.published_revision_id"
+      v-if="report?.run && !report.scenario && deployed?.published_revision_id"
       :pipeline="pipeline"
       :step="step"
       :revision="deployed.published_revision_id"
@@ -257,6 +271,8 @@ const locked = computed(() =>
       :pipeline="pipeline"
       :step="step"
       :run="report.run"
+      :group="target?.group"
+      :pattern="target?.pattern"
       dashboard
     />
     <template #footer

@@ -836,6 +836,40 @@ where
                             pin.block_id == block_id
                     })
                     .context("missing partition binding")?;
+                if step.pointer("/params/scenario").is_some() {
+                    let sink = definition
+                        .get("pipeline")
+                        .and_then(Value::as_array)
+                        .and_then(|steps| {
+                            steps.iter().find(|node| {
+                                node.get("type").and_then(Value::as_str) ==
+                                    Some("sink")
+                            })
+                        })
+                        .context("missing scenario sink")?;
+                    let target = sink
+                        .get("step")
+                        .and_then(Value::as_str)
+                        .context("missing scenario sink id")?;
+                    let event = sink
+                        .pointer("/params/gol_event_symbol_key")
+                        .and_then(Value::as_str)
+                        .context("missing scenario event")?;
+                    let report = state
+                        .bindings
+                        .get(&TenantState::binding_key(pipeline_id, target))
+                        .context("missing scenario binding")?;
+                    ensure!(
+                        report.pipeline_id == pipeline_id &&
+                            report.block_id == target &&
+                            report.ontology_id == binding.ontology_id &&
+                            report.source_revision ==
+                                binding.source_revision &&
+                            report.generation == binding.generation &&
+                            report.symbols.iter().any(|key| key == event),
+                        "unbound scenario result"
+                    );
+                }
                 for path in [
                     "/params/gol_symbol_key",
                     "/params/gol_transfer_symbol_key",

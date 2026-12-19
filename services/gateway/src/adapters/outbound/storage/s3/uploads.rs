@@ -215,6 +215,20 @@ impl S3Uploader {
 
 #[async_trait::async_trait]
 impl UploadStore for S3Uploader {
+    async fn stage_control(&self, key: &str, control: String) -> Result<()> {
+        self.client
+            .put_object()
+            .bucket(&self.staging_bucket)
+            .key(key)
+            .if_none_match("*")
+            .content_type("text/plain")
+            .body(control.into_bytes().into())
+            .send()
+            .await
+            .context("Failed to stage partition control")?;
+        Ok(())
+    }
+
     async fn staging_revision(&self, staging_key: &str) -> Result<String> {
         let staged = self
             .client

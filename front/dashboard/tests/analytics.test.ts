@@ -1,6 +1,6 @@
 import { studyBoard, studyRows } from "../app/utils/boards/study.ts";
 import {
-  processDashboard,
+  reportDashboard,
   compareRows,
   flowGraph,
 } from "../app/utils/boards/process.ts";
@@ -863,7 +863,7 @@ test("process diagrams preserve loops, direction and unmatched baselines", () =>
   assert.equal(paired[0]?.reference?.count, 1);
   assert.equal(paired[1]?.reference, undefined);
   assert.equal(paired[2]?.current, undefined);
-  const plan = processDashboard(
+  const plan = reportDashboard(
     { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
     "edges",
     [edge, self],
@@ -875,7 +875,7 @@ test("process diagrams preserve loops, direction and unmatched baselines", () =>
     plan.sources[0]?.input.fields.includes("source=@table.edges.source"),
   );
   assert.equal(plan.measures[0]?.op, "sum");
-  const scoped = processDashboard(
+  const scoped = reportDashboard(
     { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
     "edges",
     [edge],
@@ -888,7 +888,7 @@ test("process diagrams preserve loops, direction and unmatched baselines", () =>
       "source=@table." + "d".repeat(32) + ".edges.source",
     ),
   );
-  const metrics = processDashboard(
+  const metrics = reportDashboard(
     { pipeline: "p", step: "s", run: "c".repeat(64), revision: "d".repeat(64) },
     "resources",
     [{ resource: "R", utilization: 0.3 }],
@@ -909,7 +909,7 @@ test("matching object roles preserve each participating type and qualifier", () 
   const rows = compareRows("bindings", [a, b], [b, a]);
   assert.equal(rows[0]?.reference?.qualifier, "sender");
   assert.equal(rows[1]?.reference?.qualifier, "receiver");
-  const plan = processDashboard(
+  const plan = reportDashboard(
     { pipeline: "p", step: "s", run: "a".repeat(64), revision: "b".repeat(64) },
     "bindings",
     [{ activity: "Handoff", object_type: "Batch", count: 2 }],
@@ -988,4 +988,83 @@ test("causal studies keep exact run pins, null evidence and competing models sep
     studyRows(snapshot, [0, 1]).map((item) => item.value),
     ["0", null],
   );
+});
+
+test("scenario dashboards pin the run and retain the simulation grain without persisting result values", () => {
+  const definition = reportDashboard(
+    {
+      pipeline: "analysis",
+      step: "infer",
+      run: "a".repeat(64),
+      revision: "b".repeat(64),
+    },
+    "scenario_trajectory",
+    [
+      {
+        node: "c".repeat(32),
+        depth: 0,
+        metric: "stock",
+        scenario: "stress",
+        tick: 1,
+        mean: 3,
+        p05: 0,
+        p95: 8,
+      },
+    ],
+    "Simulation",
+    (key) => key,
+  );
+  assert.equal(definition.group, "scenario");
+  assert.ok(
+    definition.sources[0]?.input.fields.includes(
+      "mean=@table.scenario_trajectory.mean",
+    ),
+  );
+  assert.deepEqual(
+    definition.measures.find((m) => m.field === "mean")?.nonAdditive,
+    ["scenario", "node", "metric", "tick"],
+  );
+  assert.equal(definition.measures[0]?.role, "simulated");
+  for (const role of [
+    "observed",
+    "causal",
+    "forecast",
+    "lower",
+    "upper",
+    "discovery",
+  ])
+    assert.throws(() =>
+      parseDefinition({
+        ...definition,
+        measures: definition.measures.map((measure) => ({ ...measure, role })),
+      }),
+    );
+  for (const table of ["edges", "a".repeat(32) + ".scenario_trajectory"])
+    assert.throws(() =>
+      parseDefinition(
+        JSON.stringify(definition).replaceAll(
+          "@table.scenario_trajectory",
+          "@table." + table,
+        ),
+      ),
+    );
+  const template = {
+    ...definition,
+    sources: definition.sources.map((source) => ({
+      ...source,
+      input: { kind: "pipeline", fields: source.input.fields },
+    })),
+  };
+  assert.ok(parseDashboardTemplate(template));
+  assert.equal(
+    parseDashboardTemplate({
+      ...template,
+      measures: template.measures.map((item) => ({
+        ...item,
+        role: "forecast",
+      })),
+    }),
+    undefined,
+  );
+  assert.ok(!JSON.stringify(definition).includes("stress"));
 });

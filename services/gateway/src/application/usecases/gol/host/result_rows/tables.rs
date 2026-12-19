@@ -113,11 +113,22 @@ fn scope<'a>(
     report: &'a Value,
     grain: &'a str,
 ) -> Result<(&'a Value, &'a str)> {
+    if grain.starts_with("scenario_") {
+        ensure!(
+            report
+                .get("tables")
+                .and_then(|tables| tables.get(grain))
+                .is_none(),
+            "Ambiguous scenario table"
+        );
+        return Ok((super::scenario_record(report)?, grain));
+    }
     let Some((key, name)) = grain.split_once('.') else {
         return Ok((report, grain));
     };
     ensure!(
-        key.len() == 32 &&
+        !name.starts_with("scenario_") &&
+            key.len() == 32 &&
             key.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         "Invalid table node"

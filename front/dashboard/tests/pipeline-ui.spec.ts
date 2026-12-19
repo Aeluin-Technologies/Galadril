@@ -1645,6 +1645,20 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
   await panel.getByLabel("GOL row type").fill("test::Row");
   await panel.getByLabel("GOL transfer target").fill("test::Output");
   await panel.getByLabel("Model fields").fill("value");
+  await panel.getByText("Configure Scenario Lab", { exact: true }).click();
+  await panel
+    .getByRole("button", { name: "Start from the first numeric feature" })
+    .click();
+  await panel.getByLabel("Scenario name", { exact: true }).fill("alternative");
+  await panel.getByLabel("Intervention value", { exact: true }).fill("4");
+  await panel
+    .getByRole("button", { name: "Apply to draft", exact: true })
+    .click();
+  await expect(panel.getByText("Plan applied to draft")).toBeVisible();
+  await panel.getByRole("button", { name: "Remove plan", exact: true }).click();
+  await expect(panel.getByLabel("Scenario name", { exact: true })).toHaveCount(
+    0,
+  );
   await panel.getByLabel("Field or latitude").fill("group");
   await panel.getByRole("button", { name: "Add level", exact: true }).click();
   await panel.getByLabel("Field or latitude").last().fill("region");

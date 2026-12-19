@@ -968,3 +968,282 @@ test("causal study pins a run, explores a hypothesis and clears on denial", asyn
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(study).toHaveCount(0);
 });
+
+test("Scenario Lab replays only the signed input and clears simulated results when access expires", async ({
+  page,
+}) => {
+  await readings(page);
+  const run = "a".repeat(64),
+    revision = "b".repeat(64),
+    data = "d".repeat(64),
+    node = "1".repeat(32);
+  let uploaded: Record<string, unknown> | undefined;
+  const stages: string[] = [];
+  let staged: Record<string, unknown> | undefined;
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    const reply = (name: string, value: unknown) =>
+      route.fulfill({ json: { data: { [name]: value } } });
+    if (query.includes("saveAnalyticalDashboard")) {
+      const definition = parseObject(variables.definition);
+      expect(variables.shared).toBe(false);
+      const input = record(records(definition.sources)[0]?.input);
+      expect(input.run).toBe(run);
+      expect(input.fields).toContain("delta=@table.scenario_outcomes.delta");
+      expect(
+        records(definition.measures).every((item) => item.role === "simulated"),
+      ).toBe(true);
+      return reply(
+        "saveAnalyticalDashboard",
+        JSON.stringify({
+          id: variables.id,
+          owned: true,
+          revision,
+          previous: null,
+          shared: false,
+          definition,
+        }),
+      );
+    }
+    expect(query).not.toContain("requestStagingUpload");
+    if (query.includes("stageScenarioReplay")) {
+      stages.push("stage");
+      expect(variables.group).toBe("default");
+      staged = record(parseObject(variables.body).galadril_partition);
+      return reply(
+        "stageScenarioReplay",
+        stages.length === 1 ? "" : "staging/replay",
+      );
+    }
+    if (query.includes("completeUpload")) {
+      stages.push("complete");
+      expect(variables).toEqual({
+        group: "default",
+        key: "staging/replay",
+        name: "scenario-report.txt",
+      });
+      uploaded = staged;
+      return reply("completeUpload", "tenant/raw/default/scenario-report.txt");
+    }
+    if (!query.includes("partitionReports")) return route.fallback();
+    const name = uploaded ? "alternative" : "stress";
+    const outcomes = ["reference", name].map((scenario, index) => ({
+      scenario,
+      node,
+      metric: "stock",
+      depth: 0,
+      mean: index + 1,
+      p05: index,
+      p50: index + 1,
+      p95: index + 2,
+      delta: index,
+      samples: 4,
+      semantics: "simulated",
+    }));
+    return reply("partitionReports", [
+      JSON.stringify({
+        pipeline: "analysis",
+        step: "infer",
+        model: "model",
+        version: "1",
+        revision,
+        generation: revision,
+        request_id: uploaded?.request_id,
+        run_id: uploaded ? "c".repeat(64) : run,
+        data_digest: data,
+        aggregate: { n: 1 },
+        nodes: [
+          {
+            key: node,
+            label: "Scope",
+            parent: null,
+            depth: 0,
+            size: 1,
+            decision: "keep",
+            estimate: { values: { n: 1 } },
+          },
+        ],
+        scenario: {
+          version: 1,
+          reference: data,
+          methods: [
+            {
+              name: "example",
+              version: "1",
+              semantics: "simulated",
+              uncertainty: ["noise"],
+              assumptions: [],
+              work: 1,
+            },
+          ],
+          plan: {
+            version: 1,
+            seed: 7,
+            horizon: 2,
+            replications: 4,
+            workers: 1,
+            budget: 64,
+            variables: [
+              {
+                name: "inflow",
+                field: "reading",
+                mutable: true,
+                min: 0,
+                max: 10,
+              },
+              { name: "stock", value: 0 },
+            ],
+            stages: [
+              {
+                id: "flow",
+                method: "example",
+                version: "1",
+                inputs: { x: "inflow" },
+                outputs: { y: "stock" },
+                options: {},
+              },
+            ],
+            observe: ["stock"],
+            target: { variable: "stock", op: "le", threshold: 3 },
+            variants: [
+              {
+                name,
+                changes: [{ variable: "inflow", value: uploaded ? 4 : 9 }],
+              },
+            ],
+          },
+          tables: {
+            scenario_outcomes: outcomes,
+            scenario_trajectory: outcomes.flatMap(
+              ({ scenario, node, metric, depth, mean, p05, p95 }) =>
+                [1, 2].map((tick) => ({
+                  scenario,
+                  node,
+                  metric,
+                  depth,
+                  tick,
+                  mean,
+                  p05,
+                  p95,
+                })),
+            ),
+            scenario_distribution: outcomes.map(
+              ({ scenario, node, metric, depth, p05, p95 }) => ({
+                scenario,
+                node,
+                metric,
+                depth,
+                lower: p05,
+                upper: p95,
+                count: 4,
+              }),
+            ),
+            scenario_risk: outcomes.map(
+              ({ scenario, node, metric, depth }) => ({
+                scenario,
+                node,
+                metric,
+                depth,
+                probability: 0.75,
+                risk: 0.25,
+                threshold: 3,
+                op: "le",
+              }),
+            ),
+            scenario_sensitivity: [
+              {
+                scenario: name,
+                node,
+                metric: "stock",
+                depth: 0,
+                variable: "inflow",
+                effect: 1,
+              },
+            ],
+          },
+        },
+      }),
+    ]);
+  });
+  await page.goto("/analytics");
+  const search = page
+    .locator("details")
+    .filter({ has: page.getByText("Scenario Lab", { exact: true }) });
+  await search.locator("summary").click();
+  await search.getByLabel("Source pipeline ID").fill("analysis");
+  await search.getByLabel("Source block ID").fill("infer");
+  const pin = search.getByLabel("Run ID (optional)");
+  const find = search.getByRole("button", { name: "Find scenarios" });
+  await pin.fill("broken");
+  await expect(find).toBeDisabled();
+  await pin.fill("f".repeat(64));
+  await find.click();
+  await expect(
+    search
+      .getByRole("status")
+      .filter({ hasText: "No readable result for this model and block." }),
+  ).toBeVisible();
+  await expect(search.getByRole("link")).toHaveCount(0);
+  await pin.fill("");
+  await find.click();
+  const link = search.getByRole("link", { name: /stress/ });
+  await expect(link).toHaveAttribute(
+    "href",
+    "/analytics?pipeline=analysis&step=infer&run=" + run,
+  );
+  await pin.fill(run);
+  await expect(link).toHaveCount(0);
+  await find.click();
+  await link.click();
+  await page.waitForURL((url) => url.searchParams.get("run") === run);
+  const lab = page.locator("[data-scenario-lab]");
+  const results = lab.locator("[data-scenario-results]");
+  await expect(results).toContainText("stress");
+  await expect(results).toContainText("75%");
+  await expect(results).toContainText("inflow");
+  await lab.getByRole("button", { name: "Save as linked dashboard" }).click();
+  await expect(
+    lab.getByRole("link", { name: "Open linked dashboard" }),
+  ).toHaveAttribute("href", /id=board_/);
+  await lab.getByRole("button", { name: "Duplicate scenario" }).click();
+  await expect(lab.getByLabel("Scenario name", { exact: true })).toHaveCount(2);
+  await lab
+    .getByRole("button", { name: "Restore recorded interventions" })
+    .click();
+  await lab.getByLabel("Scenario name", { exact: true }).fill("alternative");
+  const input = lab.getByLabel("Intervention value", { exact: true });
+  await input.fill("11");
+  const submit = lab.getByRole("button", { name: "Run scenarios" });
+  await expect(submit).toBeDisabled();
+  await input.fill("4");
+  await expect(results).toContainText("stress");
+  await lab
+    .getByLabel("Replay filename", { exact: true })
+    .fill("scenario-report.txt");
+  await submit.click();
+  await expect(
+    lab.getByRole("status").filter({
+      hasText: "Unavailable. Check your permissions and the saved revision.",
+    }),
+  ).toBeVisible();
+  expect(stages).toEqual(["stage"]);
+  await submit.click();
+  await expect(results).toContainText("alternative");
+  expect(stages).toEqual(["stage", "stage", "complete"]);
+  expect(uploaded?.inputs).toEqual([
+    { kind: "replay", run_id: run, data_digest: data },
+  ]);
+  expect(uploaded).not.toHaveProperty("overrides");
+  expect(uploaded?.scenario).toEqual({
+    variants: [
+      {
+        name: "alternative",
+        changes: [{ variable: "inflow", value: 4, at: 1, until: 2 }],
+      },
+    ],
+  });
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(lab).toHaveCount(0);
+});
