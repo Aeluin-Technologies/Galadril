@@ -9,12 +9,13 @@ import httpx
 import pytest
 from galadril_pipeline.branching import RoutingDecision
 from galadril_scribe.contracts import ModelConfig, Settings
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 pytestmark = pytest.mark.anyio
 
@@ -110,21 +111,20 @@ async def test_pipeline_routing_uses_the_same_models_as_scribe(
     assert service.active == 0
 
 
-async def test_removed_model_falls_back_to_a_remaining_scribe_model(
+async def test_removed_model_cannot_select_a_remaining_scribe_model(
     service: Runtime,
 ) -> None:
     service.models.pop("local")
     service.settings.models.pop("local")
     result = await request(service, payload())
-    assert result.status_code == 200
-    assert RoutingDecision.model_validate_json(
-        result.content
-    ) == RoutingDecision(branch="legal", model_alias="api", fallback=True)
+    assert result.status_code == 503
+    assert isinstance(service.models["api"], TestModel)
+    assert service.models["api"].last_model_request_parameters is None
     assert service.active == 0
 
 
 @pytest.mark.parametrize("status", [404, 410, 429, 503])
-async def test_provider_unavailability_uses_the_configured_fallback(
+async def test_provider_unavailability_never_uses_a_legacy_fallback(
     status: int, service: Runtime
 ) -> None:
     calls: list[str] = []
@@ -137,10 +137,9 @@ async def test_provider_unavailability_uses_the_configured_fallback(
 
     service.models["local"] = FunctionModel(unavailable)
     result = await request(service, payload(fallback_models=["api"]))
-    assert result.status_code == 200
-    assert RoutingDecision.model_validate_json(
-        result.content
-    ) == RoutingDecision(branch="legal", model_alias="api", fallback=True)
+    assert result.status_code == 503
+    assert isinstance(service.models["api"], TestModel)
+    assert service.models["api"].last_model_request_parameters is None
     assert calls == ["local"]
     assert "private-provider-detail" not in result.text
 
@@ -181,7 +180,7 @@ async def test_fallback_removed_during_a_request_does_not_crash_or_leave_capacit
     assert service.active == 0
 
 
-async def test_model_timeout_can_fall_back_within_the_total_deadline(
+async def test_model_timeout_cancels_without_calling_the_paid_alias(
     service: Runtime,
 ) -> None:
     cancelled = asyncio.Event()
@@ -198,8 +197,9 @@ async def test_model_timeout_can_fall_back_within_the_total_deadline(
     result = await request(
         service, payload(fallback_models=["api"], timeout_seconds=0.1)
     )
-    assert result.status_code == 200
-    assert RoutingDecision.model_validate_json(result.content).fallback
+    assert result.status_code == 503
+    assert isinstance(service.models["api"], TestModel)
+    assert service.models["api"].last_model_request_parameters is None
     assert cancelled.is_set()
     assert service.active == 0
 
@@ -221,7 +221,7 @@ async def test_empty_fallback_list_disables_automatic_model_substitution(
     assert result.status_code == 503
 
 
-async def test_unavailable_model_adapter_can_fall_back_without_leaking_its_error(
+async def test_unavailable_model_adapter_refuses_without_leaking_its_error(
     service: Runtime,
 ) -> None:
     def unavailable(_messages: list[ModelMessage], _info: AgentInfo) -> Never:
@@ -229,14 +229,13 @@ async def test_unavailable_model_adapter_can_fall_back_without_leaking_its_error
 
     service.models["local"] = FunctionModel(unavailable)
     result = await request(service, payload())
-    assert result.status_code == 200
-    assert (
-        RoutingDecision.model_validate_json(result.content).model_alias == "api"
-    )
+    assert result.status_code == 503
+    assert isinstance(service.models["api"], TestModel)
+    assert service.models["api"].last_model_request_parameters is None
     assert "private-config-details" not in result.text
 
 
-async def test_fallback_attempts_are_bounded_even_with_a_larger_catalog(
+async def test_one_attempt_even_with_a_larger_catalog(
     service: Runtime,
 ) -> None:
     calls: list[str] = []
@@ -252,7 +251,7 @@ async def test_fallback_attempts_are_bounded_even_with_a_larger_catalog(
         service.models[alias] = FunctionModel(unavailable)
     result = await request(service, payload())
     assert result.status_code == 503
-    assert len(calls) == 3
+    assert len(calls) == 1
     assert service.active == 0
 
 

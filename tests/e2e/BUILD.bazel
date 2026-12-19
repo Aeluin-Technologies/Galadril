@@ -201,12 +201,14 @@ platform_transition_filegroup(
 
 platform_transition_filegroup(
     name = "scribe_image_amd64",
+    testonly = True,
     srcs = ["//tests/e2e/fixtures:scribe_linux"],
     target_platform = "//:linux_amd64",
 )
 
 platform_transition_filegroup(
     name = "scribe_image_arm64",
+    testonly = True,
     srcs = ["//tests/e2e/fixtures:scribe_linux"],
     target_platform = "//:linux_arm64",
 )
@@ -223,6 +225,7 @@ oci_load(
 
 oci_load(
     name = "load_scribe",
+    testonly = True,
     image = select({
         "@platforms//cpu:arm64": ":scribe_image_arm64",
         "@platforms//cpu:x86_64": ":scribe_image_amd64",
@@ -543,6 +546,7 @@ py_test(
     srcs = ["test_chat_model.py"],
     main = "test_chat_model.py",
     deps = [
+        "//machine-learning/scribe/tests:fixture_runtime",
         "//tests/e2e/fixtures:chat_model",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",

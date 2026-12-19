@@ -15,10 +15,10 @@ from chunking_benchmark import (
 from galadril_inference.common.types import PredictionRequest
 from galadril_inference.models.embedding.qwen3 import Qwen3EmbeddingModel
 from galadril_scribe.retrieval import structural_chunks
-from galadril_scribe.retrieval_contracts import EmbedTexts
-from galadril_scribe.retrieval_models import (
+from galadril_scribe.retrieval_benchmarks import (
     LegacyTextEmbeddings as LocalEmbeddings,
 )
+from galadril_scribe.retrieval_contracts import EmbedTexts
 from pydantic import BaseModel, ConfigDict, FiniteFloat
 from retrieval_benchmark import Benchmark, load_benchmark
 

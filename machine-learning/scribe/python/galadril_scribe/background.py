@@ -19,6 +19,7 @@ from structlog.stdlib import get_logger
 
 from galadril_scribe.contracts import GenerationRequest
 from galadril_scribe.interactions import AnswerSubmission, InteractionFailure
+from galadril_scribe.model_gateway import model_tenant
 
 if TYPE_CHECKING:
     from galadril_scribe.runtime import Runtime
@@ -229,7 +230,8 @@ def install_generations(app: FastAPI, runtime: "Runtime") -> None:
             runtime.reserve()
         except RuntimeError:
             raise HTTPException(429, "Runtime capacity exceeded") from None
-        task = asyncio.create_task(execute(runtime, request))
+        with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+            task = asyncio.create_task(execute(runtime, request))
         runtime.jobs[request.id] = (key, task)
 
         def finished(completed: asyncio.Task[None]) -> None:

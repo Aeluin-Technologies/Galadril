@@ -17,9 +17,9 @@ from galadril_scribe.contracts import (
     RunRequest,
     Settings,
 )
-from galadril_scribe.runtime import Runtime
 from pydantic import BaseModel, SecretStr
 from pydantic_ai.models.test import TestModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 class Callback(BaseModel):

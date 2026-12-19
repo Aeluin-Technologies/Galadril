@@ -28,7 +28,8 @@ from galadril_plugin_runtime.worker import serve
 from galadril_pipeline.config import PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from galadril_scribe.contracts import Settings
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 from galadril_scribe.teams import AgentDefinition, TeamDefinition
 from galadril_vision.application.errors import CommandProcessingError
 from galadril_vision.application.execution import execute_bound_step

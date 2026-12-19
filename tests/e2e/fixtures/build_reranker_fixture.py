@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from galadril_scribe.retrieval_models import LocalReranker
+from galadril_scribe.retrieval_benchmarks import LocalReranker
 
 # Keep direct CLI execution able to find the sibling benchmark module.
 if __name__ == "__main__":

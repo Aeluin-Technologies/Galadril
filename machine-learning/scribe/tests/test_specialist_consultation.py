@@ -11,7 +11,6 @@ import pytest
 from galadril_scribe.contracts import Chunk, ModelConfig, RunRequest, Settings
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.execution import ExecutionState, pack_text
-from galadril_scribe.runtime import Runtime
 from galadril_scribe.teams import (
     AgentDefinition,
     AgentReport,
@@ -30,6 +29,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.toolsets import AbstractToolset
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 def _settings(**updates: object) -> Settings:

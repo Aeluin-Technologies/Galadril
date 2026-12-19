@@ -11,10 +11,10 @@ from galadril_plugins.recours_contentieux_administratif.research.piste_tools imp
 )
 from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
-from galadril_scribe.runtime import Runtime
 from pydantic import BaseModel, SecretStr
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 class _GatewayRequest(BaseModel):

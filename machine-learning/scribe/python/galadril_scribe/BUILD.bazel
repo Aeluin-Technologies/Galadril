@@ -8,12 +8,13 @@ load("@rules_python//python:defs.bzl", "py_library")
 
 py_library(
     name = "galadril_scribe",
-    srcs = glob(["*.py"], exclude = ["redaction*.py", "resource_process.py"]),
+    srcs = glob(["*.py"], exclude = ["redaction*.py", "resource_process.py", "retrieval_benchmarks.py", "retrieval_ocr.py", "chatgpt_model.py"]),
     data = [":private_gliner_wheel"],
     imports = [".."],
     visibility = ["//visibility:public"],
     deps = [
         ":redaction",
+        "//machine-learning/galadril-inference/src/galadril_model_client",
         "//platform/plugin_runtime",
         "//platform/plugin_sdk",
         "//platform/mcp:galadril_mcp_core",
@@ -30,14 +31,8 @@ py_library(
         "@pip//transformers",
         "@pip//tqdm",
         "//third_party/hipporag/cpu:torch_cpu",
-        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",
-        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
-        "//machine-learning/galadril-inference/src/galadril_inference/models:reranking",
-        "//machine-learning/galadril-inference/src/galadril_inference/models:qwen_reranking",
         "@pip//pypdfium2",
         "@pip//pillow",
-        "@pip//rapidocr",
-        "@pip//onnxruntime",
         "//platform/pipeline/src/galadril_pipeline",
         "//machine-learning/scribe/python/galadril_sandbox:contracts",
         "@pip//fastapi",
@@ -159,4 +154,41 @@ oci_push(
     remote_tags = "//:stamped_tags",
     repository = "ghcr.io/aeluin-technologies/galadril-scribe",
     visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "retrieval_benchmarks",
+    testonly = True,
+    srcs = ["retrieval_benchmarks.py", "retrieval_ocr.py"],
+    imports = [".."],
+    visibility = ["//machine-learning/scribe/tests:__pkg__", "//tests/e2e/fixtures:__pkg__"],
+    deps = [
+        ":galadril_scribe",
+        "@pip//rapidocr",
+        "@pip//onnxruntime",
+        "@pip//opentelemetry_api",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:observation",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:reranking",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:qwen_reranking",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "account_fixture",
+    testonly = True,
+    srcs = ["chatgpt_model.py"],
+    imports = [".."],
+    visibility = ["//machine-learning/scribe/tests:__pkg__"],
+    deps = [
+        ":galadril_scribe",
+        "@pip//httpx",
+        "@pip//openai",
+        "@pip//opentelemetry_api",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+    ],
 )

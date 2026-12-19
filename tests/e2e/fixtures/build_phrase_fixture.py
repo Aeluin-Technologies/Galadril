@@ -5,10 +5,10 @@ import asyncio
 from pathlib import Path
 
 from galadril_scribe.official_hipporag import triple
-from galadril_scribe.retrieval_contracts import EmbedTexts
-from galadril_scribe.retrieval_models import (
+from galadril_scribe.retrieval_benchmarks import (
     LegacyTextEmbeddings as LocalEmbeddings,
 )
+from galadril_scribe.retrieval_contracts import EmbedTexts
 from retrieval_benchmark import PhraseVectors, load_benchmark
 
 

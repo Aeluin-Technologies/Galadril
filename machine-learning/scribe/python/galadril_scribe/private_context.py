@@ -1,11 +1,20 @@
 """Project supplied documents before protected specialists receive them."""
 
+import asyncio
 import base64
+import hashlib
+import json
+import os
+from pathlib import Path
 
 import httpx
+from galadril_model_client import ModelClient
+from galadril_pipeline.model_contracts import PrivateTarget
+from pydantic import BaseModel
 
 from galadril_scribe.contracts import Attachment, RunRequest
 from galadril_scribe.media import StorageMedia
+from galadril_scribe.model_gateway import model_identity
 from galadril_scribe.redaction import (
     RedactionFailure,
     RedactionRuntime,
@@ -18,14 +27,57 @@ from galadril_scribe.redaction_contracts import (
 )
 
 
-class PrivateContextProcessor:
-    __slots__ = ("model_dir", "runtime")
+class _VerifiedProjection(BaseModel):
+    """No original text, inference result or digest of a document leaves Scribe."""
 
-    def __init__(self, model_dir: str) -> None:
+    verified: bool = True
+
+
+def _snapshot(target: PrivateTarget) -> str:
+    """Check all bytes on the read-only, administrator-owned mount."""
+    root = Path(os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT", ""))
+    directory = root / "platform" / target.artifact.weights
+    if not root.is_absolute() or directory.resolve(strict=True) != directory:
+        raise ValueError("Invalid preprocessing mount")
+    names = {
+        "gliner_config.json",
+        "model.safetensors",
+        "config.json",
+        "tokenizer_config.json",
+        "spm.model",
+    }
+    if {entry.name for entry in directory.iterdir()} != names:
+        raise ValueError("Invalid preprocessing assets")
+    private_model_directory(str(directory))
+    files: dict[str, str] = {}
+    for name in sorted(names):
+        with (directory / name).open("rb") as source:
+            files[name] = hashlib.file_digest(source, "sha256").hexdigest()
+    manifest = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+    if (
+        hashlib.sha256(manifest).hexdigest() != target.artifact.weights
+        or files["spm.model"] != target.artifact.tokenizer
+        or hashlib.sha256(target.runtime.encode()).hexdigest()
+        != target.artifact.preprocessing
+    ):
+        raise ValueError("Private preprocessing identity mismatch")
+    return str(directory)
+
+
+class PrivateContextProcessor:
+    __slots__ = ("model_dir", "runtime", "broker", "gate")
+
+    def __init__(
+        self, model_dir: str, *, broker: ModelClient | None = None
+    ) -> None:
+        self.broker = broker
+        self.gate = asyncio.Lock()
         self.model_dir = model_dir
         self.runtime = RedactionRuntime()
 
     def available(self) -> bool:
+        if self.broker is not None:
+            return bool(os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT"))
         try:
             private_model_directory(self.model_dir)
         except (OSError, ValueError):
@@ -33,7 +85,32 @@ class PrivateContextProcessor:
         return True
 
     async def project_sources(self, sources: PrivateBatch) -> tuple[str, ...]:
-        values = await self.runtime.run_private(sources, self.model_dir)
+        if self.broker is None:
+            values = await self.runtime.run_private(sources, self.model_dir)
+        else:
+            if self.gate.locked():
+                raise RedactionFailure("Private projection capacity exceeded")
+            async with self.gate:
+                plan = await self.broker.resolve(
+                    model_identity(), "scientific", "document.privacy"
+                )
+                if not isinstance(plan.target, PrivateTarget):
+                    raise ValueError("Private preprocessing binding required")
+                try:
+                    directory = await asyncio.to_thread(_snapshot, plan.target)
+                except OSError:
+                    raise ValueError(
+                        "Private preprocessing unavailable"
+                    ) from None
+                values = await self.runtime.run_private(sources, directory)
+                if len(values) != len(sources):
+                    raise ValueError("Private projection incomplete")
+                receipt = await self.broker.invoke(plan, _VerifiedProjection())
+                if (
+                    len(receipt.output) != 1
+                    or receipt.output.get("confirmed") is not True
+                ):
+                    raise ValueError("Private projection release refused")
         if len(values) != len(sources):
             raise RedactionFailure("Private projection incomplete")
         return values

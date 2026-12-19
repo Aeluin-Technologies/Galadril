@@ -24,10 +24,11 @@ from galadril_scribe.contracts import (
     RunRequest,
     Settings,
 )
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 class _GatewayEvent(BaseModel):

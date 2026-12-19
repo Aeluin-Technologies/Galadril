@@ -24,7 +24,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-from galadril_scribe.contracts import Settings
+from galadril_scribe.contracts import ModelConfig, Settings
 from galadril_scribe.runtime import Runtime, create_app
 from galadril_scribe.sandbox import Sandbox
 
@@ -35,7 +35,26 @@ async def serve(
     | None = None,
 ) -> None:
     """Keep transport resources process-scoped and flush exporters on shutdown."""
-    settings = Settings()
+    # Only an injected harness owns its model dependencies. The deployed
+    # service always depends on Gateway, even when legacy variables are set.
+    settings = (
+        Settings()
+        if runtime_factory is not None
+        else Settings(
+            models={
+                "registry": ModelConfig(
+                    provider="registry", model="scribe.generation"
+                )
+            },
+            default_model="registry",
+            openai_api_key=None,
+            chatgpt_enabled=False,
+            chatgpt_encryption_key=None,
+            document_extraction_model=None,
+            web_search_provider="gateway",
+            embedding_encoders={},
+        )
+    )
     logging.basicConfig(level=logging.WARNING)
     structlog.configure(
         logger_factory=structlog.stdlib.LoggerFactory(),

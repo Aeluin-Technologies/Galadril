@@ -10,10 +10,11 @@ from galadril_pipeline.capabilities import Capability
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_sdk import Binding, PluginManifest
 from galadril_scribe.contracts import ModelCatalog, ModelConfig, Settings
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from pydantic import SecretStr
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 @pytest.fixture
@@ -118,7 +119,7 @@ async def test_private_pipeline_validation_checks_version_parameters_and_unknown
 
 
 @pytest.mark.anyio
-async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallback(
+async def test_injected_classifier_cannot_fallback_or_replace_production_bindings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from galadril_plugin_runtime import registry as module
@@ -217,12 +218,15 @@ async def test_plugin_scribe_model_is_selectable_and_can_route_with_native_fallb
                     "instructions": "Choose a branch.",
                 },
             )
-            assert response.status_code == 200
-            assert RoutingDecision.model_validate_json(
-                response.content
-            ) == RoutingDecision(
-                branch="other", model_alias="local", fallback=True
-            )
+            assert response.status_code == 503
+            assert isinstance(runtime.models["local"], TestModel)
+            assert runtime.models["local"].last_model_request_parameters is None
+        from galadril_scribe.runtime import Runtime as ServiceRuntime
+
+        production = ServiceRuntime(settings(), client, plugins=plugins)
+        assert not production.models
+        with pytest.raises(ValueError):
+            production.select_model_options("fixture.model.classifier")
 
 
 @pytest.mark.anyio

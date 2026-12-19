@@ -6,8 +6,8 @@ import httpx
 import pytest
 from e2e_chat_model import app
 from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
-from galadril_scribe.runtime import Runtime
 from pydantic import JsonValue, SecretStr, TypeAdapter
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 

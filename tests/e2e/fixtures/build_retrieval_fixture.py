@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 
 from galadril_scribe.retrieval import Fact
-from galadril_scribe.retrieval_contracts import EmbedTexts
-from galadril_scribe.retrieval_models import (
+from galadril_scribe.retrieval_benchmarks import (
     LegacyTextEmbeddings as LocalEmbeddings,
 )
-from galadril_scribe.retrieval_models import LocalReranker
+from galadril_scribe.retrieval_benchmarks import LocalReranker
+from galadril_scribe.retrieval_contracts import EmbedTexts
 from pydantic import BaseModel, ConfigDict
 
 # The documented direct script invocation must also find the sibling E2E package.
