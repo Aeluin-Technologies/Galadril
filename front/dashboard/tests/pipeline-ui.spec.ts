@@ -1777,3 +1777,187 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
     widget.getByRole("cell", { name: "17", exact: true }),
   ).toHaveCount(0);
 });
+
+test("partitioned discovery keeps signed evidence and lifecycle scoped to access", async ({
+  page,
+}) => {
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        subject: "author",
+        tenant: "tenant",
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        requiresPasskey: false,
+      },
+    }),
+  );
+  await page.routeWebSocket("**/graphql", (socket) =>
+    socket.onMessage(() => {}),
+  );
+  let composed: Definition | undefined;
+
+  const model = "galadril_inference.models.discovery.RobustOutlier";
+  await page.route("**/graphql", (route) => {
+    const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("discoveryHistory")) {
+      const node = "a".repeat(32);
+      const run = "b".repeat(64);
+      const report = {
+        pipeline: variables.id,
+        step: variables.step,
+        model,
+        version: "1.0.0",
+        revision: "abc",
+        generation: "published",
+        data_digest: "d".repeat(64),
+        run_id: run,
+        observed_ms: 1700000000000,
+        event_id: "evt",
+        history_limit: 32,
+        aggregate: { score: 4 },
+        nodes: [
+          {
+            key: node,
+            label: "",
+            size: 5,
+            parent: null,
+            depth: 0,
+            estimate: { values: { score: 4 } },
+            decision: "keep",
+          },
+        ],
+        discovery: {
+          series: "sensor",
+          method: "Median deviation",
+          evaluation: "Absolute score",
+          assumptions: "Comparable measurements",
+          alpha: 0.05,
+          truncated: false,
+          family_size: 1,
+          axes: [{ kind: "category", field: "region" }],
+          findings: [
+            {
+              key: "f".repeat(32),
+              node,
+              phenomenon: "outlier",
+              kind: "score",
+              active: true,
+              value: 4,
+              threshold: 3.5,
+              evidence: { median: 2 },
+              status: "opened",
+              first_run: run,
+              previous_run: null,
+              observations: 1,
+            },
+          ],
+        },
+      };
+      return route.fulfill({
+        json: { data: { discoveryHistory: [JSON.stringify(report)] } },
+      });
+    }
+    if (query.includes("pipelineComposition")) {
+      composed = parseDefinition(variables.definition);
+      return route.fulfill({
+        json: {
+          data: {
+            pipelineComposition: {
+              definition: JSON.stringify(composed),
+              blocks: 2,
+              transfers: 0,
+            },
+          },
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          pipelineDiagnostics: "[]",
+          pipelineCapabilities: { capabilities: [] },
+        },
+      },
+    });
+  });
+  const shell = await page.request.get("/login");
+  await page.route(/\/pipeline\/[^/?]+$/, (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ response: shell })
+      : route.continue(),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "galadril_onboarding_state",
+      JSON.stringify({ isTutorialCompleted: true }),
+    ),
+  );
+  await page.goto("/pipeline/new");
+  await page.getByRole("button", { name: "Add a block", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Model/ }).click();
+  await page.getByRole("button", { name: "Partitioned inference" }).click();
+  const panel = page.locator('[data-ui="pipeline-inspector"]');
+  await panel.getByRole("combobox", { name: "Incoming block" }).click();
+  await page.getByRole("option", { name: "input", exact: true }).click();
+
+  await panel.getByLabel("Installed model ID").fill(model);
+  await panel.getByLabel("GOL row type").fill("test::Row");
+  await panel.getByLabel("GOL transfer target").fill("test::Output");
+  await panel.getByLabel("Model fields").fill("reading");
+  await panel.getByLabel("Field or latitude").fill("region");
+  await panel.getByText("Automatic discovery", { exact: true }).click();
+  await panel.getByLabel("Series ID").fill("sensor");
+  await panel.getByLabel("Parameter name").fill("cutoff");
+  await panel.getByLabel("Parameter value").fill("3.5");
+  await panel
+    .getByRole("button", { name: "Add parameter", exact: true })
+    .click();
+  await panel.getByText("Schedule discovery", { exact: true }).click();
+  await panel.getByLabel("Schedule (UTC)").fill("0 8 * * 1");
+  await expect(
+    panel.getByRole("combobox", { name: "Incoming block" }),
+  ).toHaveCount(0);
+  await panel.getByRole("button", { name: "Apply changes" }).click();
+  await expect
+    .poll(() => composed?.pipeline[0])
+    .toMatchObject({
+      model,
+      input_from: [],
+      params: {
+        trigger: "cron",
+        cron: "0 8 * * 1",
+        partition: {
+          features: ["reading"],
+          axes: [{ kind: "category", field: "region" }],
+          discovery: {
+            series: "sensor",
+            parameters: { cutoff: 3.5 },
+            alpha: 0.05,
+            max_axes: 2,
+            max_depth: 2,
+          },
+        },
+      },
+    });
+  await page
+    .locator('[data-step-kind="inference"]')
+    .getByRole("button", { name: "Configure block" })
+    .click();
+  await panel.getByRole("button", { name: "Explore discoveries" }).click();
+  const dialog = page.getByRole("dialog", { name: "Discoveries" });
+  await expect(dialog.getByText("Comparable measurements")).toBeVisible();
+  await expect(
+    dialog.getByText("Heuristic score", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(dialog.getByText("median", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Inspect partition" }).click();
+  await expect(dialog).toHaveCount(0);
+  await panel.getByRole("button", { name: "View evidence" }).click();
+  await expect(panel.getByText("Comparable measurements")).toBeVisible();
+  await panel.getByRole("button", { name: "Explore discoveries" }).click();
+  await expect(dialog.getByText("Comparable measurements")).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("pengolo-access-invalidated")),
+  );
+  await expect(dialog).toHaveCount(0);
+});

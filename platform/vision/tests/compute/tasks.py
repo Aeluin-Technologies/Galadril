@@ -49,7 +49,7 @@ from galadril_vision.identity.contracts import (
 )
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 
 def _postgres_config(
@@ -1390,6 +1390,10 @@ async def test_sink_missing_receipt_cannot_create_database_effects(
 
     with (
         patch(
+            "galadril_ontology.active_gol_source_object_id",
+            return_value="raw:acme/source/object",
+        ),
+        patch(
             "galadril_ontology.scoped_instance_id", return_value="scoped-event"
         ),
         patch(
@@ -1512,12 +1516,14 @@ async def _sink_record(
     *,
     items: list[dict[str, object]],
     tenant_id: str = "acme",
+    event_only: bool = False,
     raw_payload: dict[str, object] | None = None,
 ) -> list[bool]:
     return await sink_to_db_batch(
         state=PostgresRuntimeState(),
         postgres_config=_postgres_config(),
         resolved_items=[items],
+        event_only=event_only,
         record_ids=["observation"],
         sources=["source"],
         tenant_ids=[tenant_id],
@@ -1533,6 +1539,82 @@ async def _sink_record(
         gol_entity_state_symbol_key="domain::State",
         event_values=[{"source_id": "observation"}],
     )
+
+
+@pytest.mark.anyio
+async def test_partition_event_requires_tenant_bound_admission() -> None:
+    """No partition event may create a link to a caller-selected resource."""
+    with patch(
+        "galadril_vision.compute.tasks.get_pg_stores", new=AsyncMock()
+    ) as storage:
+        with pytest.raises(GolDenied, match="require GOL admission"):
+            await _sink_record(items=[], event_only=True)
+        for source in ("raw:other/a", "raw:acme/", "raw:acme/file#reader"):
+            with (
+                patch(
+                    "galadril_ontology.active_gol_source_object_id",
+                    return_value=source,
+                ),
+                pytest.raises(TenantIsolationError, match="Partition source"),
+            ):
+                await _sink_record(items=[], event_only=True)
+        storage.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_payload", [False, True])
+async def test_partition_event_links_only_the_admitted_source(
+    with_payload: bool,
+) -> None:
+    """Derived event access must survive input stripping without granting raw access."""
+    source = _COMPUTE_REQUEST.source_object_id
+    gateway = _ComputeGateway()
+    runtime = GolRuntimeManager(gateway)
+    records: list[str] = []
+
+    async def write(statement: str, values: tuple[str, str, str]) -> None:
+        assert "INSERT INTO authz_outbox" in statement
+        records.append(values[2])
+
+    conn = MagicMock(
+        execute=write, transaction=MagicMock(return_value=nullcontext())
+    )
+    stores = (
+        MagicMock(
+            spec=PostgresClient,
+            tenant_connection=MagicMock(return_value=nullcontext(conn)),
+        ),
+        MagicMock(spec=VectorStore),
+        MagicMock(spec=GraphStore),
+    )
+    with patch(
+        "galadril_vision.compute.tasks.get_pg_stores", return_value=stores
+    ):
+        async with runtime.bind(
+            _COMPUTE_REQUEST, GolBlockContract(), admission="fixture-admission"
+        ):
+            assert await _sink_record(
+                items=[],
+                event_only=True,
+                raw_payload=_intake_payload(source) if with_payload else None,
+            ) == [True]
+
+    assert len(gateway.batches) == 1
+    (payload,) = records
+    links = TypeAdapter(list[dict[str, str]]).validate_json(
+        payload, strict=True
+    )
+    assert len(links) == 2
+    assert len({link["resource"] for link in links}) == 1
+    assert all(
+        link["resource"].startswith("event:acme/")
+        and link["tenant_id"] == "acme"
+        for link in links
+    )
+    assert {(link["relation"], link["subject"]) for link in links} == {
+        ("source", source),
+        ("parent", "tenant:acme"),
+    }
 
 
 @pytest.mark.anyio

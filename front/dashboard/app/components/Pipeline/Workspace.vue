@@ -637,6 +637,7 @@ onBeforeUnmount(() => clearTimeout(validationTimer));
           :catalog="labels"
           :failed="failure"
           :nodes="nodes"
+          :edges="edges"
           :incoming="incoming?.source ?? ''"
           :branch="incoming?.sourceHandle ?? ''"
           @bind="bind"

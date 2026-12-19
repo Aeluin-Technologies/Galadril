@@ -112,6 +112,16 @@ fn validate_pipeline_internal(
             required_string(params, "gol_transfer_symbol_key", "partition")?;
             partition::validate(plan)?;
         }
+        if let Some(flag) = step.pointer("/params/investigate") {
+            ensure!(
+                step.pointer("/params/partition/discovery")
+                    .is_some_and(Value::is_object),
+                "investigation_requires_discovery"
+            );
+            if flag.as_bool().context("invalid_investigation_flag")? {
+                partition::validate_investigation(steps, id, step)?;
+            }
+        }
         if kind == "causal" &&
             let Some(input) = step.pointer("/params/partition_input")
         {

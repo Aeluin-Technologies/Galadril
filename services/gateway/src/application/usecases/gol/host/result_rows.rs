@@ -38,10 +38,74 @@ fn trajectory<'a>(
     Ok(values)
 }
 
+fn finding_rows(report: &Value, fields: &[String]) -> Result<Vec<Value>> {
+    let findings = report
+        .pointer("/discovery/findings")
+        .and_then(Value::as_array)
+        .filter(|items| (1..=512).contains(&items.len()))
+        .context("Missing findings")?;
+    let mut rows = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let mut row = Map::new();
+        for field in fields {
+            let (target, selector) =
+                field.split_once('=').context("Finding requires an alias")?;
+            ensure!(
+                !target.is_empty() &&
+                    target.len() <= 128 &&
+                    !row.contains_key(target),
+                "Invalid finding target"
+            );
+            let value = match selector {
+                "@observed_ms" => Value::String(
+                    report
+                        .get("observed_ms")
+                        .and_then(Value::as_i64)
+                        .context("Missing timestamp")?
+                        .to_string(),
+                ),
+                "@step" => report.get("step").context("Missing step")?.clone(),
+                _ => {
+                    let key = selector
+                        .strip_prefix("@finding.")
+                        .context("Incompatible projection")?;
+                    let field =
+                        if let Some(metric) = key.strip_prefix("evidence.") {
+                            finding
+                                .get("evidence")
+                                .and_then(|e| e.get(metric))
+                                .filter(|n| n.is_number())
+                        } else {
+                            finding.get(key)
+                        }
+                        .context("Missing finding field")?;
+                    field.clone()
+                },
+            };
+            ensure!(
+                value.is_number() ||
+                    value.is_boolean() ||
+                    value.as_str().is_some_and(|s| s.len() <= 1024),
+                "Unsupported finding field"
+            );
+            row.insert(target.to_owned(), value);
+        }
+        rows.push(Value::Object(row));
+    }
+    Ok(rows)
+}
+
 pub(super) fn result_rows(
     report: &Value,
     fields: &[String],
 ) -> Result<Vec<Value>> {
+    if fields.iter().any(|field| {
+        field
+            .split_once('=')
+            .is_some_and(|(_, selector)| selector.starts_with("@finding."))
+    }) {
+        return finding_rows(report, fields);
+    }
     let aggregate = report.get("aggregate").context("Missing aggregate")?;
     let mut constants = Map::new();
     let mut columns = std::collections::BTreeMap::new();
@@ -137,6 +201,40 @@ mod tests {
     use serde_json::json;
 
     use super::result_rows;
+
+    #[test]
+    fn finding_rows_bind_each_metric_to_its_own_comparison()
+    -> anyhow::Result<()> {
+        let report = json!({"observed_ms":23,"discovery":{"findings":[
+            {"key":"a","value":-3.5,"active":true,"evidence":{"size":9}},
+            {"key":"b","value":0.1,"active":false,"evidence":{"size":8}}
+        ]}});
+        let fields = [
+            "score=@finding.value",
+            "n=@finding.evidence.size",
+            "group=@finding.key",
+            "tick=@observed_ms",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            result_rows(&report, &fields)?,
+            vec![
+                json!({"score":-3.5,"n":9,"group":"a","tick":"23"}),
+                json!({"score":0.1,"n":8,"group":"b","tick":"23"})
+            ]
+        );
+        for invalid in [
+            vec!["x=@finding.probability"],
+            vec!["x=@finding.value", "x=@finding.key"],
+            vec!["x=@finding.value", "y=curve"],
+            vec!["x=@finding.evidence"],
+        ] {
+            let fields =
+                invalid.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(result_rows(&report, &fields).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn aligns_future_ticks_and_never_implicitly_joins_forecasts()

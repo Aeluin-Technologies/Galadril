@@ -1,5 +1,6 @@
 """Unit tests for deterministic streaming route compilation."""
 
+import json
 from itertools import permutations
 
 import pytest
@@ -13,6 +14,7 @@ from galadril_pipeline.config import (
 )
 from galadril_pipeline.events import ResourceClass
 from galadril_pipeline.routing import PipelineRouteTable, RouteCompilationError
+from pydantic import JsonValue, TypeAdapter
 
 
 def _source(identifier: str = "raw") -> Source:
@@ -23,6 +25,59 @@ def _source(identifier: str = "raw") -> Source:
         match_pattern=".*",
         schema_path="schema.avsc",
     )
+
+
+@pytest.mark.parametrize(
+    ("active", "replay", "expected"),
+    [
+        (False, False, ("store",)),
+        (True, False, ("store", "study")),
+        (True, True, ("store",)),
+    ],
+)
+def test_reviewed_investigation_routes(
+    active: bool, replay: bool, expected: tuple[str, ...]
+) -> None:
+    routes = PipelineRouteTable(
+        PipelineConfig.model_validate(
+            {
+                "name": "demo",
+                "sources": [_source().model_dump()],
+                "pipeline": [
+                    {
+                        "type": "inference",
+                        "step": "infer",
+                        "model": "test",
+                        "input_from": ["raw"],
+                        "params": {
+                            "partition": {"discovery": {"series": "screen"}},
+                            "investigate": True,
+                        },
+                    },
+                    {"type": "sink", "step": "store", "input_from": ["infer"]},
+                    {
+                        "type": "causal",
+                        "step": "study",
+                        "input_from": ["infer"],
+                    },
+                ],
+            }
+        )
+    )
+    report = {
+        "investigate": True,
+        "discovery": {"findings": [{"active": active}]},
+        **({"parent_run": "e" * 64} if replay else {}),
+    }
+    output = TypeAdapter(dict[str, JsonValue]).validate_python(
+        {
+            "data": {"prediction": {"partition": report}},
+            "record": {"gol_value": {"partition_report": json.dumps(report)}},
+        }
+    )
+    assert routes.successors("infer", output) == expected
+    with pytest.raises(RouteCompilationError):
+        routes.successors("infer", {**output, "record": {}})
 
 
 def test_source_roundtrip_preserves_parser_semantics_and_ingestion_selectors() -> (

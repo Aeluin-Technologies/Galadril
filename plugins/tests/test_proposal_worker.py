@@ -10,6 +10,7 @@ from galadril_execution_adapter.local import LocalWorkerSession
 from galadril_execution_adapter.wire import Response, serve
 from galadril_plugin_runtime import PluginRegistry
 from galadril_plugin_runtime import registry as module
+from galadril_plugin_sdk.discovery import discovery_signals
 from pydantic import JsonValue, ValidationError
 
 from plugins.proposal_worker import ProposalBinding, ProposalWorker
@@ -99,6 +100,53 @@ def _payload() -> dict[str, JsonValue]:
         "data": ["ab", "cd"],
         "parameters": {"factor": 2},
     }
+
+
+def test_discovery_projection_is_consumable_by_an_isolated_proposal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from galadril_inference.models.discovery import RobustOutlier
+    from galadril_inference.partition import Plan, Snapshot, execute
+
+    report = execute(
+        RobustOutlier(),
+        Plan.model_validate(
+            {
+                "features": ["x"],
+                "version": "1.0.0",
+                "axes": [{"field": "region", "kind": "category"}],
+                "discovery": {"series": "screen"},
+            }
+        ),
+        Snapshot.model_validate(
+            [{"x": x, "region": "north"} for x in [1, 2, 3, 4, 5, 6, 7, 100]]
+        ),
+    )
+    assert report.discovery is not None
+    payload = _payload()
+    payload["data"] = report.discovery.model_dump(mode="json")
+
+    async def propose(
+        data: JsonValue, parameters: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        signals = discovery_signals(data)
+        assert len(signals) == 1 and signals[0].kind == "score"
+        return {"count": len(signals)}
+
+    def load(path: str) -> object:
+        assert path == "galadril_plugins.workbench.count.propose"
+        return propose
+
+    monkeypatch.setattr(module, "_load", load)
+    worker = ProposalWorker(_registry(), _BINDING, "count")
+    worker.load("no-model")
+    try:
+        assert worker.execute("count", payload) == {
+            "type": "completed",
+            "output": {"proposal": {"count": 1}},
+        }
+    finally:
+        worker.drain()
 
 
 def test_proposal_worker_exchanges_existing_execution_frames(

@@ -59,6 +59,7 @@ _QUERY_FIELDS = frozenset(
         "golOntologySymbols",
         "golOntologySchema",
         "ontologyBindings",
+        "discoveryHistory",
         "partitionReports",
         "pipelineCapabilities",
         "pipelineDefinition",
@@ -727,13 +728,14 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
         scenario.outsider_token,
         """
         query UnavailableRuns($pipeline: String!, $run: String!) {
+          history: discoveryHistory(pipelineId: $pipeline, stepId: "infer")
           recent: partitionReports(pipelineId: $pipeline, stepId: "infer")
           exact: partitionReports(pipelineId: $pipeline, stepId: "infer", runId: $run)
         }
         """,
         {"pipeline": PIPELINE_ID, "run": "a" * 64},
     )
-    assert reports == {"recent": [], "exact": []}
+    assert reports == {"recent": [], "exact": [], "history": []}
     await _assert_gateway_tenant_admin(
         gateway, scenario.spicedb, uploader_token
     )

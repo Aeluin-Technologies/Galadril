@@ -100,3 +100,14 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )
+
+py_library(
+    name = "discovery",
+    srcs = ["discovery.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+    ],
+)

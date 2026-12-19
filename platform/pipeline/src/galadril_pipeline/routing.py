@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from galadril_pipeline.config import PipelineConfig, StepType, TriggerType
 from galadril_pipeline.events import ResourceClass
@@ -29,6 +30,47 @@ class StepRoute:
     max_retries: int
 
 
+_OBJECT = TypeAdapter(dict[str, JsonValue])
+
+
+def _investigate(output: Mapping[str, JsonValue]) -> bool:
+    """Match the native dispatcher's persisted discovery decision."""
+    try:
+        data = _OBJECT.validate_python(output.get("data"), strict=True)
+        prediction = _OBJECT.validate_python(
+            data.get("prediction"), strict=True
+        )
+        result = _OBJECT.validate_python(
+            prediction.get("partition"), strict=True
+        )
+        record = _OBJECT.validate_python(output.get("record"), strict=True)
+        event = _OBJECT.validate_python(record.get("gol_value"), strict=True)
+        text = event.get("partition_report")
+        if not isinstance(text, str) or len(text.encode()) > 131072:
+            raise ValueError
+        stored = _OBJECT.validate_json(text, strict=True)
+        if result.get("investigate") is not True or json.dumps(
+            result, sort_keys=True, allow_nan=False
+        ) != json.dumps(stored, sort_keys=True, allow_nan=False):
+            raise ValueError
+        discovery = _OBJECT.validate_python(
+            result.get("discovery"), strict=True
+        )
+        findings = discovery.get("findings")
+        if not isinstance(findings, list) or len(findings) > 512:
+            raise ValueError
+        active = False
+        for item in findings:
+            if not isinstance(item, dict) or not isinstance(
+                flag := item.get("active"), bool
+            ):
+                raise ValueError
+            active |= flag
+        return active and "parent_run" not in result
+    except (ValueError, RecursionError):
+        raise RouteCompilationError("Invalid investigation decision") from None
+
+
 class PipelineRouteTable:
     """Provides constant-time source and step routing without per-event graph walks."""
 
@@ -38,6 +80,7 @@ class PipelineRouteTable:
         "_source_entries",
         "_branches",
         "_filters",
+        "_investigations",
     )
 
     def __init__(self, config: PipelineConfig) -> None:
@@ -128,6 +171,18 @@ class PipelineRouteTable:
                     for label, targets in step.branches.items()
                 }
             )
+        self._investigations: Mapping[str, tuple[str, ...]] = MappingProxyType(
+            {
+                step.step: tuple(
+                    child
+                    for child in mutable_downstream[step.step]
+                    if routes[child].step_type is StepType.SINK
+                )
+                for step in config.pipeline
+                if step.type is StepType.INFERENCE
+                and (step.params.model_extra or {}).get("investigate") is True
+            }
+        )
         self._filters = frozenset(
             step.step
             for step in config.pipeline
@@ -167,6 +222,8 @@ class PipelineRouteTable:
         self, step: str, output: Mapping[str, JsonValue]
     ) -> tuple[str, ...]:
         """Uses the persisted label so replay cannot repeat a model decision."""
+        if step in self._investigations and not _investigate(output):
+            return self._investigations[step]
         if step in self._filters:
             decision = output.get("filter_accepted")
             if not isinstance(decision, bool):

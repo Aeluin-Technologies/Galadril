@@ -168,6 +168,7 @@ impl SearchStore for PgSearchStore {
         tenant: &str,
         pipeline: &str,
         step: &str,
+        limit: u8,
     ) -> Result<Vec<(String, Value)>> {
         let mut tx = self.database.tenant(tenant).await?;
         let rows = sqlx::query_as(
@@ -178,8 +179,14 @@ impl SearchStore for PgSearchStore {
                AND octet_length(properties#>>'{gol_value,partition_report}') BETWEEN 1 AND 131072
                AND octet_length(properties#>>'{gol_value,pipeline_id}') BETWEEN 1 AND 128
                AND octet_length(properties#>>'{gol_value,step_id}') BETWEEN 1 AND 128
-             ORDER BY event_time DESC, event_id LIMIT 8"
-        ).bind(tenant).bind(pipeline).bind(step).fetch_all(&mut *tx).await?;
+             ORDER BY event_time DESC, event_id LIMIT $4"
+        )
+        .bind(tenant)
+        .bind(pipeline)
+        .bind(step)
+        .bind(i64::from(limit.min(32)))
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(rows)
     }

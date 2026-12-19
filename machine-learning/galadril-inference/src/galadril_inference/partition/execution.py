@@ -405,6 +405,26 @@ def execute(
         raise ValueError("Missing observation field")
     identity = ReplayIdentity.bind(meta, limits, plan, snapshot, scope)
     replay = restore_cut(prior, identity, plan, limits, node_bytes)
+    if plan.discovery:
+        from .discovery import DiscoveryModel, scan
+
+        if not isinstance(model, DiscoveryModel):
+            raise ValueError("Model does not support discovery")
+        result = scan(
+            model,
+            plan,
+            plan.discovery,
+            snapshot,
+            limits,
+            spatial,
+            node_bytes,
+            identity.data_digest,
+            identity.replay_digest,
+        )
+        if memo is not None:
+            memo.entries, memo.hits = {}, 0
+        return result
+
     columns = plan.features
     if plan.forecast:
         tick = plan.forecast.tick

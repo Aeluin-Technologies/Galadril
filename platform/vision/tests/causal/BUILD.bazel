@@ -8,6 +8,8 @@ py_test(
     legacy_create_init = False,
     data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "//platform/amarth/src/amarth",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",

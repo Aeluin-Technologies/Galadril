@@ -2,11 +2,12 @@
 import { XMarkIcon } from "@heroicons/vue/24/outline";
 import {
   branchLabels,
+  canInvestigate,
   copyConfig,
   isScheduled,
   partitionEventTarget,
 } from "~/utils/pipeline";
-import type { NodeConfig } from "~/utils/pipeline";
+import type { NodeConfig, GraphEdge } from "~/utils/pipeline";
 import type { EditorNode } from "~/types/pipeline-editor";
 const props = defineProps<{
   pipeline: string;
@@ -15,6 +16,7 @@ const props = defineProps<{
   node: EditorNode;
   catalog: readonly import("~/utils/plugin-blocks").PluginBlock[];
   nodes: EditorNode[];
+  edges: GraphEdge[];
   incoming: string;
   branch: string;
   failed?: boolean;
@@ -49,6 +51,14 @@ const available = ref(!props.node.data.config.capability_id);
 const parent = computed(() =>
   props.nodes.find((node) => node.id === upstream.value),
 );
+const children = computed(() => {
+  const targets = new Set(
+    props.edges
+      .filter((edge) => edge.source === props.node.id)
+      .map((edge) => edge.target),
+  );
+  return props.nodes.filter((node) => targets.has(node.id));
+});
 const reportTarget = computed(() =>
   partitionEventTarget(parent.value, props.node),
 );
@@ -236,6 +246,9 @@ watch(upstream, () => {
           node.data.stepType === 'inference' && draft.params?.partition
         "
         v-model="draft"
+        :can-investigate="
+          canInvestigate(draft.params?.gol_transfer_symbol_key, children)
+        "
         :pipeline="pipeline"
         :revision="revision"
         :pattern="parent?.data.config.match_pattern"

@@ -45,3 +45,13 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_discovery_contract",
+    srcs = ["test_discovery_contract.py"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "@pip//pytest",
+    ],
+)

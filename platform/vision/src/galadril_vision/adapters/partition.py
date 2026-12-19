@@ -18,7 +18,7 @@ from galadril_ontology import (
     read_partition_scope,
     source_object_id,
 )
-from galadril_pipeline.config import PipelineStep, StepType
+from galadril_pipeline.config import PipelineStep, StepType, TriggerType
 from galadril_pipeline.events import PipelineCommand
 from jsonschema.exceptions import ValidationError
 from opentelemetry import trace
@@ -50,7 +50,7 @@ class _Scope(BaseModel):
     overrides: Annotated[
         dict[str, Literal["keep", "merge", "split"]], Field(max_length=128)
     ]
-    request_id: UUID
+    request_id: UUID | None
 
     def replay(
         self, lease: GolLease, config: VisionConfig, step: PipelineStep
@@ -116,17 +116,29 @@ def _prepare_input(
     return plan, project_snapshot(data, plan, lease, selector), control, prior
 
 
-async def run_partition(
+def requires_host_snapshot(step: PipelineStep, config: VisionConfig) -> bool:
+    """Resolve scans and their direct partition investigations at the trusted host."""
+    options: Mapping[str, object] = step.params.model_extra or {}
+    if "partition" not in options:
+        return False
+    plan = Plan.model_validate(options["partition"])
+    if plan.discovery is not None:
+        return True
+    return any(
+        step.input_from == [parent.step]
+        and parent.params.get("investigate") is True
+        for parent in config.pipeline
+    )
+
+
+def _admit_input(
     command: PipelineCommand,
     step: PipelineStep,
     config: VisionConfig,
-    engine: InferenceEngine,
-    record: dict[str, JsonValue],
-    data: object,
+    record: Mapping[str, JsonValue],
     params: Mapping[str, object],
-    memo: Memo,
-) -> dict[str, JsonValue]:
-    """Fail closed on stale pins or withheld fields. Publish one event proposal."""
+) -> tuple[GolLease, str, str, str]:
+    """Bind the input, publication and exact model to the active GOL calculation."""
     lease = active_gol_lease()
     source = active_gol_source_object_id()
     selector = params.get("gol_symbol_key")
@@ -152,11 +164,53 @@ async def run_partition(
         != source
     ):
         raise CommandProcessingError("Partition admission unavailable")
+    return lease, source, selector, step.model
+
+
+async def run_partition(
+    command: PipelineCommand,
+    step: PipelineStep,
+    config: VisionConfig,
+    engine: InferenceEngine,
+    record: dict[str, JsonValue],
+    data: object,
+    params: Mapping[str, object],
+    memo: Memo,
+) -> dict[str, JsonValue]:
+    """Fail closed on stale pins or withheld fields. Publish one event proposal."""
+    lease, source, selector, model = _admit_input(
+        command, step, config, record, params
+    )
     try:
         plan = Plan.model_validate(params["partition"])
-        manifest = await read_partition_scope() if _is_manifest(data) else None
+        if step.params.trigger == TriggerType.CRON:
+            if (
+                plan.discovery is None
+                or command.payload.get("scheduled_for")
+                != command.occurred_at.astimezone(UTC).isoformat()
+            ):
+                raise ValueError("Invalid discovery occurrence")
+            record = {
+                **record,
+                "timestamp": command.occurred_at.astimezone(UTC).isoformat(),
+            }
+        elif "scheduled_for" in command.payload:
+            raise ValueError("Unexpected timer")
+        authoritative = plan.discovery is not None or data is None
+        if authoritative:
+            record = {
+                key: value
+                for key, value in record.items()
+                if key
+                in {"tenant_id", "storage_path", "timestamp", "record_id"}
+            }
+        manifest = (
+            await read_partition_scope()
+            if authoritative or _is_manifest(data)
+            else None
+        )
         plan, rows, control, prior = await run_admitted(
-            step.model,
+            model,
             partial(
                 _prepare_input,
                 data,
@@ -195,16 +249,34 @@ async def run_partition(
             prediction = await predict_with_admission(
                 engine,
                 PredictionRequest(
-                    model_name=step.model, features={"partition_job": job}
+                    model_name=model, features={"partition_job": job}
                 ),
             )
             report = Report.model_validate(
                 prediction.prediction.get("partition")
             )
-            if report.model != step.model or report.version != plan.version:
+            if report.model != model or report.version != plan.version:
                 raise ValueError("Model identity mismatch")
             span.set_attribute("partition.count", len(report.nodes))
             span.set_attribute("partition.reused", memo.hits)
+            discovery = report.discovery
+            if (plan.discovery is None) != (discovery is None):
+                raise ValueError("Unexpected discovery report")
+            if discovery is not None:
+                if (
+                    plan.discovery is None
+                    or discovery.series != plan.discovery.series
+                    or discovery.axes != plan.axes
+                    or discovery.alpha != plan.discovery.alpha
+                ):
+                    raise ValueError("Unbound discovery report")
+                span.set_attribute(
+                    "discovery.family_size", discovery.family_size
+                )
+                span.set_attribute("discovery.truncated", discovery.truncated)
+                span.set_attribute(
+                    "discovery.comparisons", len(discovery.findings)
+                )
         full = _OBJECT.validate_python(
             {
                 **report.model_dump(mode="json"),
@@ -223,7 +295,12 @@ async def run_partition(
             },
             strict=True,
         )
-        if control is not None:
+        if discovery is not None:
+            investigate = params.get("investigate", False)
+            if not isinstance(investigate, bool):
+                raise ValueError("Invalid investigation policy")
+            full["investigate"] = investigate
+        if control is not None and control.request_id is not None:
             full["request_id"] = str(control.request_id)
             if control.prior is not None:
                 full["base_run"] = control.prior.get(
@@ -291,7 +368,10 @@ def partition_event(
     )
     if (
         not isinstance(report, dict)
-        or ("run_id" in report and report["run_id"] != record.get("record_id"))
+        or not isinstance(run := report.get("run_id"), str)
+        or len(run) != 64
+        or any(c not in "0123456789abcdef" for c in run)
+        or run != record.get("record_id")
         or not producer.ontology_required
         or not sink.ontology_required
         or not producer.model

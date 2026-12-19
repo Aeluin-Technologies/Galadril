@@ -1,5 +1,7 @@
 # Galadril Vision
 
+[Automatic discovery](automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
+
 See [Partitioned inference](partition-inference.md) for GOL plans, the model SDK, Studio and replay.
 
 Galadril Vision is a real-time, multi-tenant pipeline for multimodal inference,
