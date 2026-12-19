@@ -2377,6 +2377,29 @@ impl Query {
             .collect())
     }
 
+    /// Return signed reports the caller may currently read.
+    async fn partition_reports(
+        #[graphql(context)] ctx: &AppContext,
+        pipeline_id: String,
+        step_id: String,
+        run_id: Option<String>,
+    ) -> FieldResult<Vec<String>> {
+        ctx.identity
+            .verify_user(&ctx.tenant_id, &ctx.user_id)
+            .await?;
+        ctx.search
+            .partition_reports(
+                (&ctx.tenant_id, &ctx.user_id),
+                &ctx.authz_context,
+                &pipeline_id,
+                &step_id,
+                run_id.as_deref(),
+                &ctx.gol,
+            )
+            .await
+            .map_err(|_| gol::unavailable())
+    }
+
     /// Lists authorized durable pipeline step execution history.
     async fn pipeline_executions(
         #[graphql(context)] ctx: &AppContext,
@@ -4720,7 +4743,7 @@ mod tests {
     fn pipeline_composition_queries_use_native_authorized_contracts()
     -> anyhow::Result<()> {
         let schema = create_schema();
-        let source = "query($definition: JSON!) { pipelineDefinition(pipelineId: \"example\", revisionId: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") { pipelineId definition } pipelineLinkTargets(limit: 100) { pipelineId publishedRevisionId } pipelineComposition(pipelineId: \"draft\", definition: $definition) { definition blocks transfers } }";
+        let source = "query($definition: JSON!) { partitionReports(pipelineId: \"example\",stepId: \"infer\") pipelineDefinition(pipelineId: \"example\", revisionId: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") { pipelineId definition } pipelineLinkTargets(limit: 100) { pipelineId publishedRevisionId } pipelineComposition(pipelineId: \"draft\", definition: $definition) { definition blocks transfers } }";
         let document =
             juniper::parser::parse_document_source(source, &schema.schema)
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;

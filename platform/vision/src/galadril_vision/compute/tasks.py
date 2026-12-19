@@ -1449,6 +1449,7 @@ async def sink_to_db_batch(
     gol_entity_state_symbol_key: str | None = None,
     gol_embedding_symbol_key: str | None = None,
     event_values: list[dict[str, JsonValue]] | None = None,
+    event_only: bool = False,
     execution_fence: ExecutionFence | None = None,
 ) -> list[bool]:
     """Persist a single tenant's resolved observations under GOL write permits.
@@ -1461,6 +1462,7 @@ async def sink_to_db_batch(
         state: Actor-owned PostgreSQL pool and stores.
         postgres_config: Connection settings used when opening the stores.
         resolved_items: Resolved entities grouped by source observation.
+        event_only: Persist a signed observation without entity resolution.
         record_ids: Source record IDs aligned with the observation groups.
         sources: Source labels aligned with the observations.
         tenant_ids: Tenant IDs aligned with the observations.
@@ -1566,7 +1568,9 @@ async def sink_to_db_batch(
         strict=True,
     ):
         observation = _SinkObservationInput(*fields)
-        if not observation.batch:
+        if event_only and observation.batch:
+            raise GolDenied("Unexpected event entities")
+        if not observation.batch and not event_only:
             continue
         observations.append(
             _prepare_sink_observation(

@@ -4,6 +4,7 @@ py_library(
     name = "temporal",
     srcs = [
         "__init__.py",
+        "partition.py",
         "time_series.py",
     ],
     imports = ["../../.."],
@@ -11,6 +12,7 @@ py_library(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
         "@pip//huggingface_hub",
         "@pip//numpy",
         "@pip//structlog",

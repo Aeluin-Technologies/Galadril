@@ -30,6 +30,7 @@ from galadril_inference.common.types import (
 from galadril_inference.core.registry import ModelRegistry
 from galadril_inference.loading.loader import ArtifactLoader
 from galadril_inference.models.base import BaseModel
+from galadril_inference.partition.execution import PartitionModel
 
 logger = get_logger(__name__)
 
@@ -306,6 +307,11 @@ class InferenceEngine:
             )
 
         model = self._registry.get(name)
+
+        if "partition_job" in request.features and not isinstance(
+            model, PartitionModel
+        ):
+            raise ValueError("Model does not support partition execution")
 
         start = time.perf_counter()
         result = model.predict(request)

@@ -350,6 +350,7 @@ async fn live_service(
     registry_endpoint: &str,
 ) -> Result<GolService> {
     Ok(GolService {
+        partition_readers: std::sync::OnceLock::new(),
         registry: galadril_registry::grpc::registry_client_with_key(
             registry_endpoint,
             &KEY,

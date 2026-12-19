@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, metadata};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -44,7 +44,9 @@ use sha2::{Digest, Sha256};
 
 use super::authorization::{Authorization, Permission, QueryContext};
 use super::identity::IdentityService;
+use super::instances::InstanceService;
 use super::relationship_retry;
+use super::search::SearchService;
 use crate::application::ports::control_plane_store::{
     GolDisclosure, GolSummary,
 };
@@ -151,6 +153,7 @@ pub struct GolService {
     backend: Option<Backend>,
     admissions: admission::AdmissionRegistry,
     workers: host::Workers,
+    partition_readers: OnceLock<(Weak<SearchService>, Weak<InstanceService>)>,
     native_settlements: Option<Arc<dyn NativeSettlements>>,
 }
 
@@ -267,6 +270,7 @@ impl GolService {
                 Duration::from_secs(900),
             )?,
             workers: host::Workers::new()?,
+            partition_readers: OnceLock::new(),
             native_settlements: None,
         })
     }
@@ -275,6 +279,30 @@ impl GolService {
     /// instance archives. A disabled runtime has no publication worker.
     pub(crate) fn artifact_bucket(&self) -> Option<&str> {
         self.backend.as_ref().map(|backend| backend.bucket.as_str())
+    }
+
+    pub(crate) fn install_partition_readers(
+        &self,
+        search: &Arc<SearchService>,
+        instances: &Arc<InstanceService>,
+    ) -> Result<()> {
+        self.partition_readers
+            .set((Arc::downgrade(search), Arc::downgrade(instances)))
+            .map_err(|_| anyhow::anyhow!("Duplicate partition readers"))
+    }
+
+    fn scope_search(&self) -> Result<Arc<SearchService>> {
+        self.partition_readers
+            .get()
+            .and_then(|(search, _)| search.upgrade())
+            .context("Search unavailable")
+    }
+
+    fn scope_instances(&self) -> Result<Arc<InstanceService>> {
+        self.partition_readers
+            .get()
+            .and_then(|(_, instances)| instances.upgrade())
+            .context("Instances unavailable")
     }
 
     pub(crate) fn with_native_settlements(

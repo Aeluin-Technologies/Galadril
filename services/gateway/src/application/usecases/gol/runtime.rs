@@ -75,9 +75,32 @@ pub(crate) struct ResumeRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PartitionRead {
+    Scope,
+    Result,
+}
+
+/// Only an operation and the live calculation identity cross the worker
+/// channel.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PartitionRequest {
+    pub tenant_id: String,
+    pub pipeline_id: String,
+    pub pipeline_revision_id: String,
+    pub block_id: String,
+    pub source_object_id: String,
+    pub admission: String,
+    pub context_id: String,
+    pub partition_read: PartitionRead,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 pub(crate) enum RuntimeOpenRequest {
     Open(RuntimeRequest),
+    Partition(PartitionRequest),
     Resume(ResumeRequest),
     Checkpoint(StageCheckpointRequest),
 }
@@ -550,6 +573,8 @@ pub(crate) struct RuntimeSymbol {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeLease {
+    /// Opaque cache namespace that grants no authority.
+    pub computation_scope: String,
     pub tenant_id: String,
     pub ontology_id: String,
     pub ontology_version: String,

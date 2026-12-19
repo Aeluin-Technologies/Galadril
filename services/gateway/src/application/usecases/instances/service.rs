@@ -18,7 +18,7 @@ use crate::application::usecases::pengolo::Principal;
 use crate::domain::instance_workspace::Workspace;
 
 /// Resolve release and workspace against the authenticated tenant on each use.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Installation {
     pub capability_id: String,

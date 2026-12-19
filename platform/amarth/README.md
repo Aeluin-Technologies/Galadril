@@ -84,3 +84,50 @@ result = AmarthRouter().analyze_observation_window(
     target_outcome="TextSentimentChange.sentiment",
 )
 ```
+
+## Reading a persisted partition in Vision
+
+A native `causal` step can select one node of a prior inference report.
+Set `ontology_required: true` and bind the step before publication. Add
+the following parameters to the step alongside its GOL transfer, state and
+derived symbol selectors. Replace the coordinates with the exact deployed
+producer revision, run identifier and node key from the admitted report.
+The alias defines the feature namespace.
+
+```yaml
+params:
+  trigger: on_demand
+  amarth_target_outcome: prior.trend
+  lookback: 7d
+  bucket: 1h
+  partition_input:
+    pipeline: previous_analysis
+    revision: "<published revision>"
+    step: estimate
+    run_id: "<64 lowercase hexadecimal characters>"
+    node: "<32 lowercase hexadecimal characters>"
+    alias: prior
+    tick_unit: s
+```
+
+With no explicit target the runner uses `partition:prior`. For a joint
+analysis, supply an `entity:<id>` target and keep the alias distinct from
+each observed state and modality. A scheduled or on-demand command still
+needs its own live source admission. Gateway resolves the deployment's
+selector before every cache lookup. Cache identity includes the selector and
+the returned report. The observation retains the ESKG event ID for link
+provenance. A missing or mismatched node fails the calculation.
+
+Numeric and vector outputs use the logical observation time in the signed
+report (`observed_ms`, the inference command's UTC time truncated to milliseconds).
+This is independent of the SQL event ordering time and wall-clock completion. Structured fields use
+names such as `prior.detail.values`. Labels and booleans are omitted.
+For a forecast named `trend`, `prior.trend` contains point predictions and
+`prior.trend.q0.5` contains the median when supplied. Lead one occurs at
+`origin + step`. Ticks use the Unix epoch, with units `s`, `ms` or `ns`
+and must map exactly to microseconds within the SDK's integer bounds.
+Only elapsed leads in the slice at or after that logical time are used.
+Use a bucket matching the forecast cadence to avoid averaging adjacent
+leads. No usable points yields an empty slice. Temporal discovery needs
+enough varying samples. A single scalar result cannot establish an effect,
+and links between model predictions alone describe modeled dependencies.

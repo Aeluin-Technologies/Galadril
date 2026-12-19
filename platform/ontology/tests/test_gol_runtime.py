@@ -25,6 +25,8 @@ from galadril_ontology import (
     authorized_gol_reads,
     make_gol_state_effect,
     protected_gol_effects,
+    read_partition_result,
+    read_partition_scope,
 )
 from galadril_ontology.effect_deadline import (
     EFFECT_REQUEST_HEADER,
@@ -136,6 +138,55 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.worker_key_path = Path(directory.name) / "worker-key"
         self.worker_key_path.write_bytes(b"t" * 32)
+
+    def test_computation_scope_never_leaves_the_lease(self) -> None:
+        scope = "f" * 64
+        payload = {
+            **lease().model_dump(),
+            "contextId": "private",
+            "computationScope": scope,
+        }
+        bound = GolLease.model_validate(payload)
+        self.assertEqual(bound.computation_scope, scope)
+        self.assertNotIn(scope, repr(bound))
+        self.assertNotIn(scope, bound.model_dump_json())
+        self.assertNotIn(scope, bound.projection().model_dump_json())
+        with self.assertRaises(ValidationError):
+            GolLease.model_validate({**payload, "computationScope": "invalid"})
+
+    async def test_scope_read_is_bound_to_the_active_lease(self) -> None:
+        async def late_read() -> None:
+            with self.assertRaises(GolDenied):
+                await read_partition_scope()
+
+        def transport(outgoing: httpx.Request) -> httpx.Response:
+            body = _WIRE_OBJECT.validate_json(outgoing.content)
+            self.assertEqual(body["admission"], "opaque")
+            if "partitionRead" in body:
+                self.assertEqual(body["contextId"], "admitted-context")
+                self.assertNotIn("inputs", body)
+                return httpx.Response(200, json={"kind": body["partitionRead"]})
+            return httpx.Response(
+                200,
+                json=lease().model_dump(by_alias=True)
+                | {"contextId": "admitted-context"},
+            )
+
+        async with mock_gateway(
+            transport, worker_key_path=self.worker_key_path
+        ) as client:
+            manager = GolRuntimeManager(client)
+            async with manager.bind(
+                WorkerCredential.request(), admission="opaque"
+            ):
+                self.assertEqual(
+                    await read_partition_scope(), {"kind": "scope"}
+                )
+                self.assertEqual(
+                    await read_partition_result(), {"kind": "result"}
+                )
+                late = asyncio.create_task(late_read())
+            await late
 
     async def test_embedding_requires_a_correlated_remote_profile(self) -> None:
         wire: dict[str, JsonValue] = {

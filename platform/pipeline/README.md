@@ -1,5 +1,7 @@
 # Galadril Pipeline Contracts
 
+See [Partitioned inference](../vision/partition-inference.md) for GOL plans, the model SDK, Studio and replay.
+
 This package contains the immutable Pydantic v2 event contracts, validated
 pipeline configuration, and startup-compiled routing table shared by
 FastStream gateways and Ray actors. It intentionally contains no scheduler or

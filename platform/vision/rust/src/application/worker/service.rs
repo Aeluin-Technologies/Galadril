@@ -204,6 +204,24 @@ pub enum WorkerServiceError {
     Publish(#[from] GolPublishError<BrokerFailure>),
 }
 
+impl WorkerServiceError {
+    /// Whether to retain an unacknowledged Kafka delivery and retry the exact
+    /// command through full admission and ledger recovery under the same
+    /// assignment.
+    #[must_use]
+    pub fn allows_local_redelivery(&self) -> bool {
+        matches!(
+            self,
+            Self::Backpressure |
+                Self::Authorization(GolError::Unavailable) |
+                Self::Publish(
+                    GolPublishError::Authorization(GolError::Unavailable) |
+                        GolPublishError::Completion(GolError::Unavailable)
+                )
+        )
+    }
+}
+
 /// Coordinates native steps, scientific execution and fenced persistence.
 ///
 /// The caller owns command acknowledgement. Partial publication can be

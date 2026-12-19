@@ -12,9 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CoverageMapData } from "@vitest/istanbul-lib-coverage";
 import {
+  BrowserCoverage,
   measureScript,
   resolveSource,
-  writeBrowserProfile,
 } from "./browser-profile.ts";
 import { writeLcov } from "./coverage-report.ts";
 
@@ -285,40 +285,54 @@ await test("the report distinguishes executed, never loaded and unmeasured chunk
           ),
       });
     };
-    await writeBrowserProfile(
-      { get: readMap },
-      [
+    const batch = new BrowserCoverage();
+    for (let i = 0; i < 2; i++)
+      await batch.observe(
+        { get: readMap },
+        [
+          {
+            scriptId: "1",
+            url: `${origin}/_nuxt/executed.js`,
+            source: readFileSync(join(assets, "executed.js"), "utf8"),
+            functions,
+          },
+          {
+            scriptId: "2",
+            url: `${origin}/_nuxt/unmeasured.js`,
+            source: readFileSync(join(assets, "unmeasured.js"), "utf8"),
+            functions: [],
+          },
+        ],
         {
-          scriptId: "1",
-          url: `${origin}/_nuxt/executed.js`,
-          source: readFileSync(join(assets, "executed.js"), "utf8"),
-          functions,
+          origin,
+          workspace,
+          stagedFront: front,
+          directory: artifacts,
+          assets,
+          diagnostics: artifacts,
         },
-        {
-          scriptId: "2",
-          url: `${origin}/_nuxt/unmeasured.js`,
-          source: readFileSync(join(assets, "unmeasured.js"), "utf8"),
-          functions: [],
-        },
-      ],
-      {
-        origin,
-        workspace,
-        stagedFront: front,
-        directory: artifacts,
-        assets,
-        diagnostics: artifacts,
-      },
-    );
+      );
 
-    assert.deepEqual(requested, [`${origin}/_nuxt/executed.js.map`]);
+    assert.equal(
+      readdirSync(artifacts).filter((name) => name.endsWith(".dat")).length,
+      2,
+    );
+    await batch.finish();
+    assert.deepEqual(
+      requested,
+      Array<string>(2).fill(`${origin}/_nuxt/executed.js.map`),
+    );
     const files = readdirSync(artifacts);
-    const report = files.find((file) => file.endsWith(".dat"));
+    const reports = files.filter((file) => file.endsWith(".dat"));
     const diagnostics = files.find((file) => file.endsWith(".json"));
-    assert.ok(report);
+    assert.equal(reports.length, 3);
     assert.ok(diagnostics);
 
-    const lcov = readFileSync(join(artifacts, report), "utf8");
+    const lcov = reports
+      .map((name) => readFileSync(join(artifacts, name), "utf8"))
+      .join("\n");
+    assert.equal(lcov.match(/SF:.*lazy\.ts/g)?.length, 1);
+    assert.equal(lcov.match(/SF:.*executed\.ts/g)?.length, 2);
     const records = lcov.split("end_of_record");
     const executed = records.find((record) => record.includes("executed.ts"));
     const lazy = records.find((record) => record.includes("lazy.ts"));
@@ -370,7 +384,8 @@ await test("decodes inline source maps and records malformed inline maps", async
       writeFileSync(join(sources, `${name}.ts`), code);
     }
 
-    await writeBrowserProfile(
+    const batch = new BrowserCoverage();
+    await batch.observe(
       {
         get: () => {
           throw new Error("Inline maps must not request a remote URL");
@@ -391,6 +406,7 @@ await test("decodes inline source maps and records malformed inline maps", async
         diagnostics: artifacts,
       },
     );
+    await batch.finish();
 
     const files = readdirSync(artifacts);
     const report = files.find((file) => file.endsWith(".dat"));

@@ -11,6 +11,38 @@ from infrastructure.kubernetes import test_ambient
 
 
 class KubectlCommandTest(unittest.TestCase):
+    def test_ingress_starts_only_after_waypoint_and_backends_are_ready(
+        self,
+    ) -> None:
+        manifests: list[dict[str, object]] = [
+            {"kind": "Gateway", "metadata": {"name": "public-gateway"}},
+            {"kind": "Gateway", "metadata": {"name": "api-waypoint"}},
+            {"kind": "Deployment", "metadata": {"name": "gateway"}},
+        ]
+        calls: list[tuple[tuple[str, ...], str]] = []
+
+        def record(*args: str, payload: str = "") -> str:
+            calls.append((args, payload))
+            return ""
+
+        with patch.object(test_ambient, "kubectl", record):
+            test_ambient.apply_mesh(manifests)
+        (_, backends), (waypoint, _), (pods, _), (_, ingress), (gateway, _) = (
+            calls
+        )
+        self.assertIn("api-waypoint", backends)
+        self.assertNotIn("public-gateway", backends)
+        self.assertIn("--for=condition=Programmed", waypoint)
+        self.assertIn(
+            "gateways.gateway.networking.k8s.io/api-waypoint", waypoint
+        )
+        self.assertIn("--for=condition=Ready", pods)
+        self.assertIn("public-gateway", ingress)
+        self.assertIn("ClusterIP", ingress)
+        self.assertIn(
+            "gateways.gateway.networking.k8s.io/public-gateway", gateway
+        )
+
     def test_port_forward_uses_the_port_allocated_by_kubectl(self) -> None:
         self.assertEqual(
             test_ambient.forwarded_port(

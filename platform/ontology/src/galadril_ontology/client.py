@@ -24,7 +24,7 @@ from .errors import GolDenied, GolError, GolUnavailable
 
 _LOGGER = logging.getLogger(__name__)
 _DIAGNOSTIC_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}", re.ASCII)
-type _RpcPhase = Literal["open", "resume", "begin", "finish"]
+type _RpcPhase = Literal["open", "resume", "begin", "finish", "partition"]
 
 _EFFECT = TypeAdapter(dict[str, JsonValue])
 _PROPOSAL = TypeAdapter(
@@ -67,6 +67,41 @@ def _response_failure(response: httpx.Response) -> GolError:
         diagnostic_code=diagnostic_code,
         occurrence_id=occurrence_id,
     )
+
+
+def _validate_effects(
+    effects: Sequence[GolEffect | Mapping[str, object]],
+    *,
+    select_readable: bool,
+    remote_effect: RemoteEffect | None,
+) -> tuple[GolEffect, ...]:
+    """Enforce proposal and completion requirements before opening a permit."""
+    if not effects or len(effects) > 256:
+        raise GolDenied("GOL effect batch unavailable")
+    checked = tuple(
+        effect
+        if isinstance(effect, GolEffect)
+        else GolEffect.model_validate(effect)
+        for effect in effects
+    )
+    if remote_effect is None and any(
+        effect.related_resource is not None for effect in checked
+    ):
+        raise GolDenied("Related resource requires remote completion")
+    if (remote_effect is None or select_readable or len(checked) != 1) and any(
+        effect.embedding_space_id is not None for effect in checked
+    ):
+        raise GolDenied("Embedding requires a single remote effect")
+    for effect in checked:
+        if effect.operation in {"write", "execute"} and (
+            effect.proposal is None or not effect.instance_id
+        ):
+            raise GolDenied("GOL business proposal unavailable")
+        if effect.proposal is not None:
+            proposal = _PROPOSAL.validate_python(effect.proposal, strict=True)
+            if len(orjson.dumps(proposal)) > 128 * 1024:
+                raise GolDenied("GOL business proposal exceeds limit")
+    return checked
 
 
 def _correlate_receipts(
@@ -206,6 +241,31 @@ class GatewayGolClient:
         except ValidationError:
             raise GolUnavailable("GOL runtime unavailable") from None
 
+    async def partition_read(
+        self,
+        request: GolRequest,
+        lease: GolLease,
+        admission: str,
+        operation: Literal["scope", "result"],
+    ) -> dict[str, JsonValue]:
+        """The runtime derives every input selector and grant on the server."""
+        response = await self._post(
+            "/internal/gol/runtime",
+            orjson.dumps(
+                {
+                    **request.model_dump(by_alias=True),
+                    "contextId": lease.context_id,
+                    "admission": admission,
+                    "partitionRead": operation,
+                }
+            ),
+            phase="partition",
+        )
+        try:
+            return _PROPOSAL.validate_json(response, strict=True)
+        except ValidationError:
+            raise GolUnavailable("Invalid partition response") from None
+
     async def resume(
         self, request: GolRequest, lineage: str, command_id: UUID
     ) -> str:
@@ -307,36 +367,12 @@ class GatewayGolClient:
         tuple[tuple[str | None, ...], tuple[bool, ...] | None], None
     ]:
 
-        if not effects or len(effects) > 256:
-            raise GolDenied("GOL effect batch unavailable")
         try:
-            checked = tuple(
-                effect
-                if isinstance(effect, GolEffect)
-                else GolEffect.model_validate(effect)
-                for effect in effects
+            checked = _validate_effects(
+                effects,
+                select_readable=select_readable,
+                remote_effect=remote_effect,
             )
-            if remote_effect is None and any(
-                effect.related_resource is not None for effect in checked
-            ):
-                raise GolDenied("Related resource requires remote completion")
-            if (
-                remote_effect is None or select_readable or len(checked) != 1
-            ) and any(
-                effect.embedding_space_id is not None for effect in checked
-            ):
-                raise GolDenied("Embedding requires a single remote effect")
-            for effect in checked:
-                if effect.operation in {"write", "execute"} and (
-                    effect.proposal is None or not effect.instance_id
-                ):
-                    raise GolDenied("GOL business proposal unavailable")
-                if effect.proposal is not None:
-                    proposal = _PROPOSAL.validate_python(
-                        effect.proposal, strict=True
-                    )
-                    if len(orjson.dumps(proposal)) > 128 * 1024:
-                        raise GolDenied("GOL business proposal exceeds limit")
             scope: dict[str, object] = {
                 **request.model_dump(by_alias=True),
                 "admission": admission,

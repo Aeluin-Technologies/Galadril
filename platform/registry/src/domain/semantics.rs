@@ -1,5 +1,7 @@
 //! Pipeline structure validation; ontology semantics belong to GOL.
 
+mod partition;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context, Result, ensure};
@@ -94,6 +96,32 @@ fn validate_pipeline_internal(
             step.get("capability_id").and_then(Value::as_str).is_none()
         {
             issues.push(format!("missing_inference_model:{id}"));
+        }
+        if let Some(plan) = step.pointer("/params/partition") {
+            ensure!(
+                kind == "inference" &&
+                    step.get("ontology_required").and_then(Value::as_bool) ==
+                        Some(true) &&
+                    step.get("capability_id").is_none_or(Value::is_null),
+                "partition_requires_bound_native_inference"
+            );
+            required_string(step, "model", "partition")?;
+            let params =
+                step.get("params").context("missing partition parameters")?;
+            required_string(params, "gol_symbol_key", "partition")?;
+            required_string(params, "gol_transfer_symbol_key", "partition")?;
+            partition::validate(plan)?;
+        }
+        if kind == "causal" &&
+            let Some(input) = step.pointer("/params/partition_input")
+        {
+            ensure!(
+                step.get("ontology_required").and_then(Value::as_bool) ==
+                    Some(true) &&
+                    step.get("capability_id").is_none_or(Value::is_null),
+                "partition_input_requires_bound_native_consumer"
+            );
+            partition::validate_observation(input)?;
         }
         let dependencies = step
             .get("input_from")

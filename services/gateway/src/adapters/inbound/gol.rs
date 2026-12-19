@@ -42,6 +42,15 @@ pub async fn open(
             Err(failure) => return failure.into_response(),
         };
     match request {
+        RuntimeOpenRequest::Partition(request) => {
+            match services.gol.runtime_partition(request).await {
+                Ok(value) => {
+                    ([(header::CACHE_CONTROL, "no-store")], Json(value))
+                        .into_response()
+                },
+                Err(error) => failure(error),
+            }
+        },
         RuntimeOpenRequest::Open(request) => {
             match services.gol.runtime_open(request).await {
                 Ok(lease) => {

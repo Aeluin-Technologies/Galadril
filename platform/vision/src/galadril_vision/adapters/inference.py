@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
@@ -50,9 +51,16 @@ async def predict_with_admission(
             is drained and its result is discarded before cancellation returns.
         Exception: If native prediction fails while the command is active.
     """
+    return await run_admitted(
+        request.model_name, partial(engine.predict, request)
+    )
+
+
+async def run_admitted[T](model: str, operation: Callable[[], T]) -> T:
+    """Drain blocking work before releasing the owning admission on cancellation."""
     loop = asyncio.get_running_loop()
-    invoke = partial(copy_context().run, engine.predict)
-    native = loop.run_in_executor(None, invoke, request)
+    invoke = partial(copy_context().run, operation)
+    native = loop.run_in_executor(None, invoke)
 
     try:
         return await asyncio.shield(native)
@@ -69,7 +77,7 @@ async def predict_with_admission(
         ):
             logger.warning(
                 "ray_actor_cancelled_prediction_failed",
-                model=request.model_name,
+                model=model,
                 error_type=type(error).__name__,
             )
 
