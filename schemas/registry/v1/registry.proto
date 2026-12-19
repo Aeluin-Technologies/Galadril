@@ -31,6 +31,11 @@ service Registry {
       returns (ListPipelinesResponse);
   rpc GetRuntimePipeline(GetRuntimePipelineRequest) returns (Pipeline);
 
+  // Gateway only. The platform scope is never a tenant identifier.
+  rpc GetModelProfile(GetModelProfileRequest) returns (ModelProfileView);
+  rpc PutModelProfile(PutModelProfileRequest) returns (ModelProfileView);
+  rpc ResolveModel(ResolveModelRequest) returns (ModelResolution);
+
   // Only Gateway can resolve the operator-approved spaces for a tenant.
   rpc ListEmbeddingProfiles(ListEmbeddingProfilesRequest)
       returns (ListEmbeddingProfilesResponse);
@@ -463,6 +468,8 @@ message ListEmbeddingProfilesRequest {
 message ListEmbeddingProfilesResponse {
   string tenant_id = 1;
   repeated bytes profiles_json = 2;
+  // True only for operator-file approvals with no configured model profile.
+  bool operator_catalog = 3;
 }
 
 message ListExecutableCapabilitiesRequest {
@@ -512,4 +519,34 @@ message PluginArchiveReceipt {
   string version = 2;
   string sha256 = 3;
   repeated string files = 4;
+}
+
+message GetModelProfileRequest {
+  string tenant_id = 1;
+  bool platform = 2;
+}
+
+message PutModelProfileRequest {
+  string tenant_id = 1;
+  bool platform = 2;
+  string author = 3;
+  optional string expected_revision = 4;
+  bytes profile_json = 5;
+}
+
+message ModelProfileView {
+  string tenant_id = 1;
+  bool platform = 2;
+  string revision = 3;
+  bytes profile_json = 4;
+}
+
+message ResolveModelRequest {
+  string tenant_id = 1;
+  string capability = 2;
+  string slot = 3;
+}
+
+message ModelResolution {
+  bytes execution_json = 1;
 }

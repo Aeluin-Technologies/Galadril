@@ -48,6 +48,7 @@ struct ServiceConfig {
     embedding_catalog_path: Option<&'static Path>,
     lakefs: LakeFsConfig,
     s3: S3Config,
+    models_bucket: Option<String>,
     gol: Option<GolServiceConfig>,
 }
 
@@ -83,6 +84,7 @@ struct BootstrapS3 {
     secret_key: SecretString,
     region: String,
     bucket: String,
+    models_bucket: Option<String>,
 }
 
 impl ServiceConfig {
@@ -250,7 +252,25 @@ impl ServiceConfig {
                 .context(
                     "Embedding profiles require an approved operator mount",
                 )?;
+        let models_bucket = match lookup("GALADRIL_MODEL_ARTIFACT_ROOT")
+            .as_deref()
+        {
+            None => None,
+            Some("/var/lib/galadril/model-snapshots") => {
+                let bucket =
+                    s3.models_bucket.unwrap_or_else(|| "models".to_owned());
+                ensure!(
+                    bucket != s3.bucket &&
+                        gol.as_ref()
+                            .is_none_or(|cfg| cfg.artifact_bucket != bucket),
+                    "Model artifacts require a dedicated bucket"
+                );
+                Some(bucket)
+            },
+            Some(_) => anyhow::bail!("Invalid Registry model mount"),
+        };
         Ok(Self {
+            models_bucket,
             bind,
             executable_catalog_path,
             embedding_catalog_path,
@@ -286,6 +306,14 @@ async fn main() -> Result<()> {
         let store = LakeFsStore::new(config.lakefs, config.s3)?;
         let artifact_client = store.artifact_client();
         let mut registry = Registry::new(store);
+        if let Some(bucket) = config.models_bucket {
+            let artifacts = galadril_registry::adapters::model_artifacts::S3ModelArtifacts::new(
+                artifact_client.clone(),
+                &bucket,
+                Path::new("/var/lib/galadril/model-snapshots"),
+            )?;
+            registry = registry.with_model_artifacts(Arc::new(artifacts));
+        }
         if let Some(path) = config.embedding_catalog_path {
             let bytes = DeploymentFile::EmbeddingCatalog
                 .read(path)

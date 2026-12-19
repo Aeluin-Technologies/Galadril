@@ -182,10 +182,11 @@ def _validated_tenant(value: str) -> str:
 class RegistryClient:
     """Owns one grpcio channel and exposes only typed Registry operations."""
 
-    __slots__ = ("_channel",)
+    __slots__ = ("_channel", "_uses_tls")
 
     def __init__(self, config: RegistryConfig) -> None:
-        if config.uses_tls:
+        self._uses_tls = config.uses_tls
+        if self._uses_tls:
             self._channel = grpc.aio.secure_channel(
                 config.target, grpc.ssl_channel_credentials()
             )
@@ -279,13 +280,28 @@ class RegistryClient:
         return TenantArtifact(item.tenant_id, item.head_revision_id)
 
     async def delete_tenant(
-        self, tenant_id: str, *, confirmation_tenant_id: str
+        self,
+        tenant_id: str,
+        *,
+        confirmation_tenant_id: str,
+        gateway_key: bytes | None = None,
     ) -> None:
-        """Permanently purges one tenant after an exact GDPR confirmation."""
+        """Purge one tenant after an exact GDPR confirmation.
+
+        Registry requires a Gateway credential. Supply the 32-byte key
+        only over TLS or use a channel authenticated by the Gateway.
+        """
         tenant = _validated_tenant(tenant_id)
         confirmation = _validated_tenant(confirmation_tenant_id)
         if tenant != confirmation:
             raise ValueError("Tenant purge confirmation mismatch")
+        metadata: tuple[tuple[str, str], ...] = ()
+        if gateway_key is not None:
+            if not self._uses_tls or len(gateway_key) != 32:
+                raise ValueError(
+                    "Gateway authentication requires TLS and a 32-byte key"
+                )
+            metadata = (("x-galadril-registry-key", gateway_key.hex()),)
         await self._channel.unary_unary(
             "/galadril.registry.v1.Registry/DeleteTenant",
             request_serializer=_serialize,
@@ -293,7 +309,8 @@ class RegistryClient:
         )(
             registry_pb2.DeleteTenantRequest(
                 tenant_id=tenant, confirmation_tenant_id=confirmation
-            )
+            ),
+            metadata=metadata,
         )
 
     async def list_published_pipelines(

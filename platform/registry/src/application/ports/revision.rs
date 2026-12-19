@@ -15,6 +15,34 @@ pub struct Snapshot {
     pub state: TenantState,
 }
 
+impl Snapshot {
+    /// Resolve a newly saved profile's commit once. The ID is only available
+    /// after persistence, so later non-model writes must retain this marker.
+    ///
+    /// # Errors
+    /// Rejects inconsistent or malformed historical model references.
+    pub fn loaded(
+        revision_id: String,
+        mut state: TenantState,
+    ) -> Result<Self> {
+        if state.model_profile.is_some() {
+            let origin = state
+                .model_profile_revision
+                .get_or_insert_with(|| revision_id.clone());
+            ensure!(
+                crate::domain::identity::valid_revision(origin),
+                "Invalid model profile origin"
+            );
+        } else {
+            ensure!(
+                state.model_profile_revision.is_none(),
+                "Orphan model profile revision"
+            );
+        }
+        Ok(Self { revision_id, state })
+    }
+}
+
 #[derive(Debug)]
 /// Minimal tenant projection that never exposes repositories or object paths.
 pub struct TenantSnapshot {
@@ -48,6 +76,46 @@ pub(crate) fn validate_discovery_page(
 #[async_trait]
 /// Versioned tenant storage and compare-and-swap contract.
 pub trait RevisionStore: Send + Sync {
+    /// Detect the platform namespace without initializing it.
+    ///
+    /// # Errors
+    /// Returns storage errors separately from an absent profile.
+    async fn has_platform_models(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Read the operator-owned namespace outside tenant discovery.
+    ///
+    /// # Errors
+    /// Fails if this store has no platform support or the snapshot is absent.
+    async fn platform_models(
+        &self,
+        _revision: Option<&str>,
+    ) -> Result<Snapshot> {
+        anyhow::bail!("Platform models unavailable")
+    }
+
+    /// Idempotently open the operator namespace for its first write.
+    ///
+    /// # Errors
+    /// Fails if provisioning is unsupported or unavailable.
+    async fn ensure_platform_models(&self) -> Result<()> {
+        anyhow::bail!("Platform models unavailable")
+    }
+
+    /// Compare and swap the operator configuration independently of tenants.
+    ///
+    /// # Errors
+    /// Rejects missing support, stale revisions and unsuccessful commits.
+    async fn commit_platform_models(
+        &self,
+        _expected: &str,
+        _state: &TenantState,
+        _author: &str,
+    ) -> Result<String> {
+        anyhow::bail!("Platform models unavailable")
+    }
+
     /// Enumerates initialized tenants within this Registry's storage
     /// namespace.
     ///

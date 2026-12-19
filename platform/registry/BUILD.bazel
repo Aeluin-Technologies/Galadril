@@ -10,6 +10,14 @@ rust_test(
 )
 
 rust_test(
+    name = "model_profiles_test",
+    srcs = ["tests/model_profiles.rs", "tests/support/memory.rs"],
+    crate_root = "tests/model_profiles.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
+)
+
+rust_test(
     name = "embedding_profiles_test",
     srcs = ["tests/embedding_profiles.rs", "tests/support/memory.rs"],
     crate_root = "tests/embedding_profiles.rs",

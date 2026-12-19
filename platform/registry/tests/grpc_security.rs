@@ -163,6 +163,7 @@ async fn imported_archive_is_tenant_scoped_idempotent_and_inert() -> Result<()>
         .with_gateway_key(&[7; 32])?;
     let manifest = r#"{
         "schema_version":1,"id":"review_fixture","version":"1.0.0",
+        "model_requirements":[{"slot":"analysis.summary","capability":"generation"}],
         "capabilities":[{
             "id":"review_fixture.algorithm.count","plugin_id":"review_fixture",
             "plugin_version":"1.0.0","kind":"algorithm","targets":["pipeline"],
@@ -606,6 +607,20 @@ async fn malformed_or_active_plugin_archives_leave_storage_untouched()
         trailing,
         symlink,
         duplicate,
+        archive_fixture(
+            &[(
+                "plugin.json",
+                r#"{"id":"review-fixture","version":"1.0.0","capabilities":[],"bindings":{},"model_requirements":[{"slot":"summary","capability":"generation"},{"slot":"summary","capability":"ocr"}]}"#,
+            )],
+            false,
+        )?,
+        archive_fixture(
+            &[(
+                "plugin.json",
+                r#"{"id":"review-fixture","version":"1.0.0","capabilities":[],"bindings":{},"model_requirements":[{"slot":"summary","capability":"generation","endpoint":"https://example.org"}]}"#,
+            )],
+            false,
+        )?,
         archive_fixture(
             &[("plugin.json", manifest), ("../escape.json", "{}")],
             false,
@@ -1994,5 +2009,128 @@ async fn dashboard_listing_is_bounded_and_invalid_edits_leave_it_unchanged()
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_control_plane_requires_gateway_and_explicit_scope() -> Result<()>
+{
+    let registry = Arc::new(Registry::new(memory::MemoryStore::default()));
+    registry.put_tenant("a").await?;
+    let service = RegistryGrpc::new(registry).with_gateway_key(&[7; 32])?;
+    assert_eq!(
+        service
+            .delete_tenant(Request::new(proto::DeleteTenantRequest {
+                tenant_id: "a".into(),
+                confirmation_tenant_id: "a".into(),
+            }))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let request = proto::GetModelProfileRequest {
+        tenant_id: "a".into(),
+        platform: false,
+    };
+    assert_eq!(
+        service
+            .get_model_profile(Request::new(request.clone()))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let mut scoped = Request::new(request);
+    scoped
+        .metadata_mut()
+        .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+    let response = service.get_model_profile(scoped).await?.into_inner();
+    assert_eq!(response.tenant_id, "a");
+    assert!(!response.platform);
+    assert!(response.profile_json.is_empty());
+    assert_eq!(response.revision, "0".repeat(20));
+    let mut crossed = Request::new(proto::GetModelProfileRequest {
+        tenant_id: "a".into(),
+        platform: true,
+    });
+    crossed
+        .metadata_mut()
+        .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+    assert_eq!(
+        service
+            .get_model_profile(crossed)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::InvalidArgument)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn operator_profile_is_revision_fenced_and_never_a_tenant() -> Result<()>
+{
+    let store = memory::MemoryStore::default();
+    let registry = Arc::new(Registry::new(store.clone()));
+    let service =
+        RegistryGrpc::new(Arc::clone(&registry)).with_gateway_key(&[7; 32])?;
+    let scope = || proto::GetModelProfileRequest {
+        tenant_id: String::new(),
+        platform: true,
+    };
+    let empty = service
+        .get_model_profile(gateway_request(scope())?)
+        .await?
+        .into_inner();
+    assert!(empty.profile_json.is_empty() && empty.revision.is_empty());
+    assert!(!store.has_platform_models().await?);
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"version":1,"bindings":[],"definitions":[],"connections":[],"deployments":[]}),
+    )?;
+    let request = proto::PutModelProfileRequest {
+        tenant_id: String::new(),
+        platform: true,
+        author: "owner".into(),
+        expected_revision: None,
+        profile_json: bytes,
+    };
+    assert_eq!(
+        service
+            .put_model_profile(Request::new(request.clone()))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    assert!(!store.has_platform_models().await?);
+    let result = service
+        .put_model_profile(gateway_request(request.clone())?)
+        .await?
+        .into_inner();
+    assert!(!result.revision.is_empty());
+    assert_eq!(
+        result,
+        service
+            .get_model_profile(gateway_request(scope())?)
+            .await?
+            .into_inner()
+    );
+    assert_eq!(
+        service
+            .put_model_profile(gateway_request(request)?)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::Aborted)
+    );
+    assert!(
+        registry
+            .list_tenants(100, None)
+            .await?
+            .tenant_ids
+            .is_empty()
+    );
+    assert!(registry.put_tenant(".platform-models").await.is_err());
     Ok(())
 }

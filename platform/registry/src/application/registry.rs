@@ -24,6 +24,11 @@ use crate::domain::state::{PipelineRecord, TenantState};
 const MAX_TENANT_VALIDATIONS: usize = 100;
 const MAX_PROJECTED_SOURCE_SCHEMA_BYTES: usize = 1024 * 1024;
 
+pub(crate) struct EmbeddingSelection {
+    pub(crate) profiles: Vec<EmbeddingProfile>,
+    pub(crate) operator_catalog: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineValidation {
     Draft,
@@ -95,6 +100,9 @@ pub struct Registry<S> {
     pub(crate) store: S,
     pub(crate) executable_capabilities: ExecutableCapabilityCatalog,
     embedding_catalog: EmbeddingCatalog,
+    pub(crate) model_artifacts:
+        Option<std::sync::Arc<dyn super::ports::models::ModelArtifacts>>,
+    pub(crate) tenant_artifact_write: tokio::sync::Mutex<()>,
     pub(crate) gol: Option<crate::application::gol::GolPublicationConfig>,
     pub(crate) gol_locks: [tokio::sync::Mutex<()>; 64],
     pub(crate) archive_import_slots: std::sync::Arc<tokio::sync::Semaphore>,
@@ -110,6 +118,8 @@ where
             store,
             executable_capabilities: ExecutableCapabilityCatalog::default(),
             embedding_catalog: EmbeddingCatalog::default(),
+            model_artifacts: None,
+            tenant_artifact_write: tokio::sync::Mutex::new(()),
             gol: None,
             gol_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             archive_import_slots: std::sync::Arc::new(
@@ -129,17 +139,51 @@ where
         self
     }
 
-    /// Resolves operator approvals only for live, initialized tenants.
+    /// Operator approvals are eligible only before any model configuration.
     pub(crate) async fn embedding_profiles(
         &self,
         tenant: &str,
-    ) -> Result<&[EmbeddingProfile]> {
+    ) -> Result<EmbeddingSelection> {
         ensure!(valid_tenant(tenant), "Invalid embedding tenant");
-        let selection = self.embedding_catalog.for_tenant(tenant);
-        if selection.is_empty() || !self.store.tenant_exists(tenant).await? {
-            return Ok(&[]);
+        if !self.store.tenant_exists(tenant).await? {
+            return Ok(EmbeddingSelection {
+                profiles: Vec::new(),
+                operator_catalog: false,
+            });
         }
-        Ok(selection)
+        let (_, local) = self.model_profile(Some(tenant)).await?;
+        let mut selection = Vec::new();
+        if let Some(profile) = &local {
+            selection = profile.spaces(true)?;
+        }
+        let platform = if local.as_ref().is_some_and(
+            crate::domain::models::ModelProfile::has_embedding_default,
+        ) {
+            None
+        } else {
+            self.model_profile(None).await?.1
+        };
+        if let Some(platform) = &platform {
+            ensure!(
+                platform.valid_platform_bindings(),
+                "Invalid platform model profile"
+            );
+            for space in platform.spaces(true)? {
+                if !selection.contains(&space) {
+                    selection.push(space);
+                }
+            }
+        }
+        let legacy = local.is_none() && platform.is_none();
+        if legacy {
+            selection
+                .extend_from_slice(self.embedding_catalog.for_tenant(tenant));
+        }
+        EmbeddingCatalog::validate_selection(&selection)?;
+        Ok(EmbeddingSelection {
+            operator_catalog: legacy && !selection.is_empty(),
+            profiles: selection,
+        })
     }
 
     /// Installs executable approvals supplied by the deployment host.
@@ -238,6 +282,21 @@ where
             tenant_id == confirmation_tenant_id,
             "tenant purge confirmation mismatch"
         );
+        let _admission = self
+            .model_artifacts
+            .as_ref()
+            .map(|_| self.tenant_artifact_write.try_lock())
+            .transpose()
+            .context("Tenant model import active")?;
+        if let Some(artifacts) = &self.model_artifacts {
+            ensure!(
+                self.store.tenant_exists(tenant_id).await?,
+                "Tenant unavailable"
+            );
+            artifacts.purge(tenant_id).await.map_err(|_| {
+                anyhow::anyhow!("Model artifact erasure failed")
+            })?;
+        }
         self.store.delete_tenant(tenant_id).await
     }
 
@@ -823,6 +882,28 @@ where
             .into_iter()
             .flatten()
         {
+            if step.get("model_requirement").is_some_and(|v| !v.is_null()) {
+                let block = step
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .context("Missing model step")?;
+                let selector = step
+                    .pointer("/params/gol_transfer_symbol_key")
+                    .and_then(Value::as_str)
+                    .context("Missing model selector")?;
+                let key = TenantState::binding_key(pipeline_id, block);
+                ensure!(
+                    state.bindings.get(&key).is_some_and(|binding| {
+                        binding.pipeline_id == pipeline_id &&
+                            binding.block_id == block &&
+                            binding
+                                .symbols
+                                .iter()
+                                .any(|symbol| symbol == selector)
+                    }),
+                    "unbound model selector"
+                );
+            }
             if step.pointer("/params/partition").is_some() {
                 let block_id = step
                     .get("step")

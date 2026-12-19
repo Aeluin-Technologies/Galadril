@@ -687,6 +687,10 @@ pub struct ListEmbeddingProfilesResponse {
     pub tenant_id: ::prost::alloc::string::String,
     #[prost(bytes = "vec", repeated, tag = "2")]
     pub profiles_json: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// True only for operator-file approvals with no configured model
+    /// profile.
+    #[prost(bool, tag = "3")]
+    pub operator_catalog: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListExecutableCapabilitiesRequest {
@@ -772,6 +776,52 @@ pub struct PluginArchiveReceipt {
     pub sha256: ::prost::alloc::string::String,
     #[prost(string, repeated, tag = "4")]
     pub files: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetModelProfileRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub platform: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PutModelProfileRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub platform: bool,
+    #[prost(string, tag = "3")]
+    pub author: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "4")]
+    pub expected_revision:
+        ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bytes = "vec", tag = "5")]
+    pub profile_json: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ModelProfileView {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub platform: bool,
+    #[prost(string, tag = "3")]
+    pub revision: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub profile_json: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResolveModelRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub capability: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub slot: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ModelResolution {
+    #[prost(bytes = "vec", tag = "1")]
+    pub execution_json: ::prost::alloc::vec::Vec<u8>,
 }
 /// Registry decisions carry release metadata only while the activation is
 /// valid.
@@ -1368,6 +1418,82 @@ pub mod registry_client {
             self.inner.unary(req, path, codec).await
         }
 
+        /// Gateway only. The platform scope is never a tenant identifier.
+        pub async fn get_model_profile(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetModelProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelProfileView>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/GetModelProfile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetModelProfile",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        pub async fn put_model_profile(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutModelProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelProfileView>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/PutModelProfile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "PutModelProfile",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        pub async fn resolve_model(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ResolveModelRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelResolution>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ResolveModel",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ResolveModel",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
         /// Only Gateway can resolve the operator-approved spaces for a tenant.
         pub async fn list_embedding_profiles(
             &mut self,
@@ -1873,6 +1999,28 @@ pub mod registry_server {
             &self,
             request: tonic::Request<super::GetRuntimePipelineRequest>,
         ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>;
+        /// Gateway only. The platform scope is never a tenant identifier.
+        async fn get_model_profile(
+            &self,
+            request: tonic::Request<super::GetModelProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelProfileView>,
+            tonic::Status,
+        >;
+        async fn put_model_profile(
+            &self,
+            request: tonic::Request<super::PutModelProfileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelProfileView>,
+            tonic::Status,
+        >;
+        async fn resolve_model(
+            &self,
+            request: tonic::Request<super::ResolveModelRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ModelResolution>,
+            tonic::Status,
+        >;
         /// Only Gateway can resolve the operator-approved spaces for a tenant.
         async fn list_embedding_profiles(
             &self,
@@ -2884,6 +3032,171 @@ pub mod registry_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRuntimePipelineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/GetModelProfile" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetModelProfileSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::GetModelProfileRequest,
+                        > for GetModelProfileSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ModelProfileView;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::GetModelProfileRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::get_model_profile(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetModelProfileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/PutModelProfile" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutModelProfileSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<
+                            super::PutModelProfileRequest,
+                        > for PutModelProfileSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ModelProfileView;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::PutModelProfileRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::put_model_profile(
+                                    &inner, request,
+                                )
+                                .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutModelProfileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ResolveModel" => {
+                    #[allow(non_camel_case_types)]
+                    struct ResolveModelSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::ResolveModelRequest>
+                        for ResolveModelSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::ModelResolution;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ResolveModelRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::resolve_model(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResolveModelSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

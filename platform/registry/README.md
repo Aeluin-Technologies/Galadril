@@ -1,11 +1,126 @@
-# Tenant embedding approvals
+# Model profiles in Registry
 
-Registry grants no embedding access by default. To enable it, mount a read-only
+The Gateway-only RPCs `GetModelProfile`, `PutModelProfile` and `ResolveModel`
+manage versioned configurations and resolve logical operations. Use a tenant
+identity with `platform=false` or the empty identity with `platform=true`.
+Platform scope lives outside tenant discovery and cannot be selected by a
+tenant name. The Gateway authenticates and authorizes the actor independently.
+
+Tenant writes require the exact head returned by the read. The first
+platform write omits `expected_revision`. Subsequent platform writes require
+the current platform revision. Profile writes use the same lakeFS branch
+compare-and-swap and historical snapshots as pipelines. Unrelated tenant
+edits advance the write fence while preserving the original model commit
+in subsequent receipts. The owner supplies a
+closed set of definitions, deployments, connections and bindings. Connections
+accept only opaque credential references. No executable class, source URL or
+runtime package can be selected by a pipeline slot.
+
+An inference step declares a `model_requirement` with a `slot` and a
+`capability`, `ontology_required: true`, and the authorized transfer symbol
+in `params.gol_transfer_symbol_key`. Resolution chooses an exact tenant
+binding first, then a tenant default, then a platform default. An unavailable
+deployment or failed lookup terminates resolution. A plugin manifest may
+enumerate up to 32 distinct slots in `model_requirements`. This declaration
+confers no permissions.
+
+The reserved `document.privacy` slot accepts only an explicit operator
+binding for `scientific`. It never uses a tenant or platform default.
+An operator may stage an unbound private deployment for a rotation.
+Removing the binding disables new resolutions without removing the
+snapshot needed for historical checks. Streaming is disabled. The
+target declares `kind: private`, `runtime: gliner` and an `artifact`, without
+CPU or GPU settings. The definition accepts only `text`, with input schema
+`private-sources` and output schema `pseudonymized-text`. The receipt names
+the `private` provider and `gliner` adapter. The isolated preprocessor
+mounts `$GALADRIL_MODEL_ARTIFACT_ROOT/platform/<weights>/` read-only.
+Neither a Ray target nor a remote provider can receive the original sources.
+
+`ResolveModel` returns `NOT_FOUND` only when no binding applies to a
+valid request. An unavailable deployment, an unknown tenant or a storage
+failure cannot be interpreted as permission to use another model.
+
+The internal plan carries the applicable deployment metadata. Record only
+its `execution` as provenance. The restricted target may carry a Vault handle.
+Reopening an immutable revision checks historical configuration. A live
+execution requires fresh authorization and credential checks.
+
+### Embedding qualification
+
+An embedding binding supplies `deployment` (index), `query_deployment`
+and `embedding_profile`. Both roles are resolved from one revision. A
+version 1 pair has local artifact identities. A version 2 pair contains
+at least one remote encoder. Its `remote_identity_sha256` hashes the
+compact sorted JSON object containing `provider`, `protocol`, `endpoint`,
+`model` and `revision`. This identifies the declaration only. Provider
+weights may change independently. Key rotation and reranking are outside
+the vector-space fingerprint. Changing either encoder contract requires
+a new space and a reindex before its historical data can be searched.
+
+### Importing a local snapshot
+
+Provision a dedicated bucket through `connectors.s3.models_bucket` (default
+`models`). Mount the same persistent volume at
+`GALADRIL_MODEL_ARTIFACT_ROOT=/var/lib/galadril/model-snapshots` in Registry
+and Vision. Registry requires exclusive write access. Vision reads it
+without write permission. Keep the volume unavailable to tenant workloads.
+Grant each uploader write access only to its own staging prefix. Registry
+needs read access to authorized staging prefixes and list/delete access
+for the tenant staging area during erasure. Only the authenticated Gateway
+can invoke `DeleteTenant`, with the exact tenant repeated for confirmation.
+The operation purges the installed tenant directory and dedicated staging
+prefix before deleting its Registry repository. Operator snapshots remain
+separate. Versioned object buckets require independent lifecycle controls
+for noncurrent versions.
+
+1. For a tenant, use scope `tenants/<tenant_id>`. The operator uses
+   `platform`. Select a supported runtime and its exact file set.
+2. Build a compact UTF-8 JSON object mapping relative filenames to lowercase
+   SHA-256 digests of their bytes. Sort keys lexicographically and omit any
+   final newline. The SHA-256 of these canonical bytes is `artifact.weights`.
+3. Upload files under `staging/<scope>/<weights>/` preserving names.
+   Upload the canonical object as `manifest.json` in that prefix last.
+4. Save the profile with its target, runtime and, for Ray, CPU and GPU
+   requests. Supply an `artifact` carrying `version`, `license`, `weights`,
+   `tokenizer`, and `preprocessing`. Registry streams the exact objects and
+   checks every digest. A completed directory is renamed atomically to
+   `<scope>/<weights>` before publishing the profile. Reuse rechecks the
+   installed bytes without re-reading mutable staging objects.
+
+| Runtime | Required files | Tokenizer digest | Preprocessing digest |
+| --- | --- | --- | --- |
+| gliner (private operator only) | `gliner_config.json`, `model.safetensors`, `config.json`, `tokenizer_config.json`, `spm.model` | `spm.model` bytes | UTF-8 runtime name |
+| llama-gguf | `model.gguf` | GGUF bytes | UTF-8 runtime name |
+| qwen3 | `Qwen3-Embedding-0.6B-Q8_0.gguf` | GGUF bytes | UTF-8 runtime name |
+| qwen-reranker | `qwen3-reranker-0.6b-q8_0.gguf` | GGUF bytes | UTF-8 runtime name |
+| bge | `tokenizer.json`, `onnx/model_quantized.onnx` | Tokenizer bytes | UTF-8 runtime name |
+| qwen3-vl (operator only) | Safetensors, tokenizer, config and processor files in the [allowlist](src/adapters/model_artifacts/manifest.rs) | Tokenizer bytes | `processor_config.json` or `preprocessor_config.json` bytes |
+
+For `llama-gguf`, select a ChatML-compatible text generation checkpoint.
+The host supplies the fixed template. The canonical manifest contains only
+`model.gguf`. Declare `capabilities=["generation"]`, `modalities=["text"]`,
+`max_batch=1`, `streaming=false`, a context from 512 to 8192 and `gpus=0`.
+Registry verifies the snapshot and declared constraints. The native runtime
+checks the actual checkpoint when loading it.
+
+Registry admits one import at a time per process, up to 128 MiB/s,
+16 GiB and 256 files per snapshot, and 64 GiB per owner. The Gateway's
+dedicated write client allows 15 minutes. Other Registry calls retain
+their ordinary timeout. A failed profile write may leave an unreferenced
+content-addressed snapshot. Retain historical snapshots required for
+replay and manage storage reclamation separately.
+
+## Legacy tenant embedding approvals
+
+When neither a tenant nor a platform model profile exists, operators can mount a read-only
 operator file at `/etc/galadril/embedding-profiles.json` in Registry and set
 `GALADRIL_EMBEDDING_PROFILES_FILE` to that path. The file is read on startup.
-Invalid configuration stops startup. A missing setting, an unlisted tenant or
-a deleted tenant yields no approved spaces. The Gateway credential is required
+Invalid configuration stops startup. With this file alone, an unlisted tenant or
+a deleted tenant receives no approved spaces. The Gateway credential is required
 for the `ListEmbeddingProfiles` RPC. Gateway still checks caller permissions.
+Any model profile, including an empty one or a generation-only profile,
+disables the operator catalog for the affected tenants. The legacy client
+requires a positive `operator_catalog` marker on the returned profiles.
 
 The following valid manifest grants no access. Replace each empty array with
 the complete profiles approved for that tenant. The file supports up to 1 MiB,

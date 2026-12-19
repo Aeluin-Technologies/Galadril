@@ -17,11 +17,12 @@ class _Deserializer(Protocol):
 class FakeChannel:
     """Returns serialized fixtures while recording the requested RPC paths."""
 
-    __slots__ = ("calls", "responses")
+    __slots__ = ("calls", "metadata", "responses")
 
     def __init__(self, responses: list[bytes]) -> None:
         self.responses = responses
         self.calls: list[str] = []
+        self.metadata: list[tuple[tuple[str, str], ...]] = []
 
     def unary_unary(
         self,
@@ -31,10 +32,14 @@ class FakeChannel:
         response_deserializer: _Deserializer,
     ) -> Callable[[object], object]:
         async def invoke(
-            request: object, *, timeout: float | None = None
+            request: object,
+            *,
+            timeout: float | None = None,
+            metadata: tuple[tuple[str, str], ...] = (),
         ) -> object:
             request_serializer(request)
             self.calls.append(path)
+            self.metadata.append(metadata)
             payload = self.responses.pop(0)
             return response_deserializer(payload)
 
@@ -207,6 +212,42 @@ class RegistryClientTenantTest(unittest.IsolatedAsyncioTestCase):
                 "../foreign", "daily", "revision-1"
             )
         self.assertEqual(channel.calls, [])
+
+    async def test_erasure_uses_a_request_scoped_gateway_key(self) -> None:
+        channel = FakeChannel(
+            [
+                registry_pb2.DeleteTenantResponse().SerializeToString(),
+                registry_pb2.Tenant(tenant_id="tenant_b").SerializeToString(),
+            ]
+        )
+        with patch("grpc.aio.secure_channel", return_value=channel):
+            client = RegistryClient(
+                RegistryConfig(endpoint="https://registry:50052")
+            )
+        with patch("grpc.aio.insecure_channel", return_value=channel):
+            insecure = RegistryClient(RegistryConfig())
+        with self.assertRaises(ValueError):
+            await insecure.delete_tenant(
+                "tenant_a",
+                confirmation_tenant_id="tenant_a",
+                gateway_key=bytes(32),
+            )
+        with self.assertRaises(ValueError):
+            await client.delete_tenant(
+                "tenant_a",
+                confirmation_tenant_id="tenant_a",
+                gateway_key=bytes(31),
+            )
+        await client.delete_tenant(
+            "tenant_a",
+            confirmation_tenant_id="tenant_a",
+            gateway_key=bytes(range(32)),
+        )
+        await client.get_tenant("tenant_b")
+        self.assertEqual(
+            channel.metadata,
+            [(("x-galadril-registry-key", bytes(range(32)).hex()),), ()],
+        )
 
     async def test_tenant_lifecycle_is_typed_and_storage_opaque(self) -> None:
         responses = [

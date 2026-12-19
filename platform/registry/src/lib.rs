@@ -33,6 +33,7 @@ pub mod domain {
     mod installation;
     pub mod marketplace;
     pub(crate) mod mcp_capability;
+    pub mod models;
     pub(crate) mod ontology_binding;
     pub(crate) mod plugin_archive;
     pub(crate) mod plugin_manifest;

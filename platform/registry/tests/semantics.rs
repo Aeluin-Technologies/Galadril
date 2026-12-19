@@ -754,3 +754,80 @@ fn signed_optimization_binds_solver_and_validated_choice() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn logical_model_slots_cannot_select_an_adapter_or_bypass_disclosure()
+-> Result<()> {
+    let binding = [galadril_registry::semantics::PipelineBinding {
+        block_id: "infer",
+        ontology_id: "analysis",
+    }];
+    let graph = json!({
+        "sources":[{"id":"source"}],
+        "pipeline":[{"step":"infer","type":"inference","input_from":["source"],
+            "model_requirement":{"slot":"documents.summary","capability":"generation"},
+            "model":null,"artifact_path":null,"capability_id":null,
+            "capability_version":null,"capability_binding":null,
+            "branches":{},"routing":null,"pipeline_ref":null,"origin":null,
+            "ontology_required":true,"params":{"gol_transfer_symbol_key":"analysis::Report"}}]
+    });
+    validate_pipeline(&graph, &binding)?;
+    assert!(validate_pipeline(&graph, &[]).is_err());
+    for (field, value) in [
+        ("type", json!("resolve")),
+        ("model", json!("provider.model")),
+        ("endpoint_url", json!("https://example.org")),
+        ("provider", json!(null)),
+        ("unknown", json!({})),
+        ("artifact_path", json!("s3://unapproved")),
+        ("capability_id", json!("plugin")),
+        ("ontology_required", json!(false)),
+        (
+            "params",
+            json!({"gol_transfer_symbol_key":"analysis::Report","endpoint":"https://example.org"}),
+        ),
+        (
+            "model_requirement",
+            json!({"slot":"../private","capability":"generation"}),
+        ),
+        (
+            "model_requirement",
+            json!({"slot":"summary","capability":"run"}),
+        ),
+        (
+            "model_requirement",
+            json!({"slot":"summary","capability":"generation","key":"value"}),
+        ),
+    ] {
+        let mut bad = graph.clone();
+        let Some(step) = bad
+            .pointer_mut("/pipeline/0")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            bail!("missing step");
+        };
+        step.insert(field.to_owned(), value);
+        assert!(validate_pipeline(&bad, &binding).is_err(), "{field}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_direct_retrieval_models_before_publication() {
+    for selector in [
+        json!({"model":"qwen_embedding"}),
+        json!({"model":" qwen_embedding "}),
+        json!({"model":"bge_m3"}),
+        json!({"model":"bge_reranker_v2_m3"}),
+        json!({"model":"qwen3_reranker"}),
+        json!({"model":"galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel"}),
+        json!({"model":"other","capability_id":"core.model.bge-reranker"}),
+    ] {
+        let graph = json!({
+            "sources":[{"id":"source"}],
+            "pipeline":[{"step":"infer","type":"inference","input_from":["source"],
+                "model":selector.get("model"),"capability_id":selector.get("capability_id")}]
+        });
+        assert!(validate_pipeline(&graph, &[]).is_err());
+    }
+}

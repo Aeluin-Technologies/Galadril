@@ -1,5 +1,7 @@
 //! Typed gRPC boundary for Registry callers and the service binary.
 
+mod models;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -24,7 +26,7 @@ use crate::application::gol::{
 };
 use crate::application::ports::revision::RevisionStore;
 use crate::application::registry::{
-    PipelineView, PutPipeline, Registry, TenantView,
+    EmbeddingSelection, PipelineView, PutPipeline, Registry, TenantView,
 };
 use crate::domain::activation::{
     CapabilityResolution, CapabilityState, PipelineReleaseRetired,
@@ -95,6 +97,29 @@ impl RegistryClient {
         &self,
         tenant: &str,
     ) -> Result<Vec<EmbeddingProfile>> {
+        Ok(self.embedding_selection(tenant).await?.profiles)
+    }
+
+    /// Return operator-file approvals only if Registry attests their origin.
+    /// Older servers and versioned model profiles grant no legacy access.
+    ///
+    /// # Errors
+    /// Rejects invalid identities, unavailable Registry or invalid profiles.
+    pub async fn legacy_embedding_profiles(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        let selection = self.embedding_selection(tenant).await?;
+        if selection.operator_catalog {
+            return Ok(selection.profiles);
+        }
+        Ok(Vec::new())
+    }
+
+    async fn embedding_selection(
+        &self,
+        tenant: &str,
+    ) -> Result<EmbeddingSelection> {
         ensure!(
             crate::domain::identity::valid_tenant(tenant),
             "Invalid embedding tenant"
@@ -117,7 +142,10 @@ impl RegistryClient {
                 anyhow::anyhow!("Invalid Registry profile response")
             })?;
         EmbeddingCatalog::validate_selection(&profiles)?;
-        Ok(profiles)
+        Ok(EmbeddingSelection {
+            profiles,
+            operator_catalog: response.operator_catalog,
+        })
     }
 
     /// Discovers initialized tenants without accepting event-supplied
@@ -190,19 +218,36 @@ impl RegistryClientConfig {
     ///
     /// Panics if channel setup runs outside a Tokio runtime.
     pub fn connect_lazy(&self) -> Result<RegistryClient> {
-        let mut client = registry_client(&self.endpoint)?;
+        self.channel(std::time::Duration::from_secs(30))
+    }
+
+    /// Build a separate channel for profile writes that may import weights.
+    /// All other operations retain the ordinary 30-second budget.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoints and unreadable or malformed Gateway keys.
+    ///
+    /// # Panics
+    /// Panics if channel setup runs outside a Tokio runtime.
+    pub fn model_writer(&self) -> Result<RegistryClient> {
+        self.channel(std::time::Duration::from_secs(900))
+    }
+
+    fn channel(&self, timeout: std::time::Duration) -> Result<RegistryClient> {
         let path = self.gateway_key_file.clone().or_else(|| {
             std::env::var_os("REGISTRY_GATEWAY_KEY_PATH")
                 .map(std::path::PathBuf::from)
         });
-        if let Some(path) = path {
+        let credential = if let Some(path) = path {
             let key = Zeroizing::new(
                 crate::adapters::deployment_file::DeploymentFile::RegistryKey
                     .read_key(&path)?,
             );
-            client = registry_client_with_key(&self.endpoint, key.as_slice())?;
-        }
-        Ok(client)
+            GatewayCredential::from_key(key.as_slice())?
+        } else {
+            GatewayCredential::default()
+        };
+        registry_channel(&self.endpoint, credential, timeout)
     }
 }
 
@@ -216,13 +261,11 @@ impl RegistryClientConfig {
 ///
 /// Panics if channel setup runs outside a Tokio runtime.
 pub fn registry_client(endpoint: &str) -> Result<RegistryClient> {
-    let endpoint = Endpoint::from_shared(endpoint.to_owned())?
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30));
-    Ok(proto::registry_client::RegistryClient::with_interceptor(
-        endpoint.connect_lazy(),
+    registry_channel(
+        endpoint,
         GatewayCredential::default(),
-    ))
+        std::time::Duration::from_secs(30),
+    )
 }
 
 /// Creates a Gateway-authenticated client; pipeline workloads use
@@ -240,10 +283,21 @@ pub fn registry_client_with_key(
     endpoint: &str,
     key: &[u8],
 ) -> Result<RegistryClient> {
+    registry_channel(
+        endpoint,
+        GatewayCredential::from_key(key)?,
+        std::time::Duration::from_secs(30),
+    )
+}
+
+fn registry_channel(
+    endpoint: &str,
+    credential: GatewayCredential,
+    timeout: std::time::Duration,
+) -> Result<RegistryClient> {
     let endpoint = Endpoint::from_shared(endpoint.to_owned())?
         .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30));
-    let credential = GatewayCredential::from_key(key)?;
+        .timeout(timeout);
     Ok(proto::registry_client::RegistryClient::with_interceptor(
         endpoint.connect_lazy(),
         credential,
@@ -383,7 +437,7 @@ where
         &self,
         request: Request<proto::DeleteTenantRequest>,
     ) -> Result<Response<proto::DeleteTenantResponse>, Status> {
-        let request = request.into_inner();
+        let request = self.checked_gateway_request(request)?;
         self.registry
             .delete_tenant(&request.tenant_id, &request.confirmation_tenant_id)
             .await
@@ -604,17 +658,42 @@ where
         })?))
     }
 
+    async fn get_model_profile(
+        &self,
+        request: Request<proto::GetModelProfileRequest>,
+    ) -> Result<Response<proto::ModelProfileView>, Status> {
+        self.read_models(self.checked_gateway_request(request)?)
+            .await
+    }
+
+    async fn put_model_profile(
+        &self,
+        request: Request<proto::PutModelProfileRequest>,
+    ) -> Result<Response<proto::ModelProfileView>, Status> {
+        self.save_models(self.checked_gateway_request(request)?)
+            .await
+    }
+
+    async fn resolve_model(
+        &self,
+        request: Request<proto::ResolveModelRequest>,
+    ) -> Result<Response<proto::ModelResolution>, Status> {
+        self.resolve_plan(self.checked_gateway_request(request)?)
+            .await
+    }
+
     async fn list_embedding_profiles(
         &self,
         request: Request<proto::ListEmbeddingProfilesRequest>,
     ) -> Result<Response<proto::ListEmbeddingProfilesResponse>, Status> {
         let request = self.checked_gateway_request(request)?;
-        let profiles = self
+        let selection = self
             .registry
             .embedding_profiles(&request.tenant_id)
             .await
             .map_err(domain_status)?;
-        let profiles_json = profiles
+        let profiles_json = selection
+            .profiles
             .iter()
             .map(serde_json::to_vec)
             .collect::<Result<Vec<_>, _>>()
@@ -624,6 +703,7 @@ where
         Ok(Response::new(proto::ListEmbeddingProfilesResponse {
             tenant_id: request.tenant_id,
             profiles_json,
+            operator_catalog: selection.operator_catalog,
         }))
     }
 
