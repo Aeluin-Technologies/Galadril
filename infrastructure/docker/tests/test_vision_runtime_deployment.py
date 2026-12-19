@@ -19,6 +19,38 @@ RAY = ROOT / "kubernetes-overlays/vision-ray"
 
 
 class VisionLocalDeploymentTest(unittest.TestCase):
+    def test_model_workloads_share_only_their_own_keys(self) -> None:
+        services = mapping(load_yaml(ROOT / "docker/models.yaml")["services"])
+        self.assertEqual(
+            set(services), {"registry", "gateway", "scribe", "vision-worker"}
+        )
+        for name, peers in (
+            ("gateway", {"ray", "scribe", "vision"}),
+            ("scribe", {"scribe"}),
+            ("vision-worker", {"vision", "ray"}),
+            ("registry", set[str]()),
+        ):
+            workload = mapping(services[name])
+            self.assertNotIn("ports", workload)
+            keys: set[str] = set()
+            for volume in records(workload["volumes"]):
+                target = str(volume["target"])
+                if target.startswith("/run/model-secrets/"):
+                    self.assertTrue(volume["read_only"])
+                    keys.add(target.split("/")[-1].removesuffix("-key"))
+                if target == "/var/lib/galadril/model-snapshots":
+                    self.assertEqual(volume["read_only"], name != "registry")
+            self.assertEqual(keys, peers)
+        self.assertIn("registry", str(services["scribe"]))
+        policy = load_yaml_documents(
+            ROOT / "kubernetes-overlays/models/transport.yaml"
+        )
+        self.assertEqual(len(policy), 2)
+        self.assertIn(
+            "cluster.local/ns/galadril/sa/api-waypoint", str(policy[1])
+        )
+        self.assertNotIn("public-gateway", str(policy))
+
     def test_compose_separates_local_ingress_worker_relay_and_migrations(
         self,
     ) -> None:

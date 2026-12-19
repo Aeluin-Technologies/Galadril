@@ -1,0 +1,60 @@
+# Merge after streaming.yaml and dashboard.yaml. Never mount the secrets directory.
+x-model-file: &file
+  type: bind
+  bind: {create_host_path: false}
+  read_only: true
+x-scribe: &scribe
+  <<: *file
+  source: ./secrets/model-scribe-key
+  target: /run/model-secrets/scribe-key
+x-vision: &vision
+  <<: *file
+  source: ./secrets/model-vision-key
+  target: /run/model-secrets/vision-key
+x-ray: &ray
+  <<: *file
+  source: ./secrets/model-ray-key
+  target: /run/model-secrets/ray-key
+x-snapshots: &snapshots
+  <<: *file
+  source: ${GALADRIL_MODEL_SNAPSHOT_DIR:?Set the host snapshot directory}
+  target: /var/lib/galadril/model-snapshots
+
+services:
+  registry:
+    environment:
+      GALADRIL_MODEL_ARTIFACT_ROOT: /var/lib/galadril/model-snapshots
+    volumes:
+      - <<: *snapshots
+        read_only: false
+  gateway:
+    environment:
+      GALADRIL_MODEL_PLATFORM_OWNER: ${GALADRIL_MODEL_PLATFORM_OWNER:?Set the owner tenant and user}
+      GALADRIL_MODEL_SCRIBE_KEY_FILE: /run/model-secrets/scribe-key
+      GALADRIL_MODEL_VISION_KEY_FILE: /run/model-secrets/vision-key
+      GALADRIL_MODEL_RAY_KEY_FILE: /run/model-secrets/ray-key
+      GALADRIL_MODEL_RAY_URL: http://127.0.0.1:8409
+      GALADRIL_MODEL_PRIVATE_ROUTES: ${GALADRIL_MODEL_PRIVATE_ROUTES:-[]}
+    volumes: [*scribe, *vision, *ray]
+  scribe:
+    environment:
+      GALADRIL_MODEL_WORKLOAD_KEY_FILE: /run/model-secrets/scribe-key
+      GALADRIL_MODEL_GATEWAY_URL: http://127.0.0.1:8081
+      SCRIBE_MODELS: '{"registry":{"provider":"registry","model":"scribe.generation"}}'
+      GALADRIL_MODEL_ARTIFACT_ROOT: /var/lib/galadril/model-snapshots
+      SCRIBE_DEFAULT_MODEL: registry
+      SCRIBE_OPENAI_API_KEY: ""
+      SCRIBE_DOCUMENT_EXTRACTION_MODEL: ""
+    volumes: [*scribe, *snapshots]
+  vision-worker:
+    image: ${GALADRIL_RAY_WORKER_IMAGE:?Use the native Vision ray_cpu_images or ray_images image}
+    shm_size: 4gb
+    environment:
+      VISION_RAY_JOURNAL_DATABASE_URL: ${VISION_RAY_JOURNAL_DATABASE_URL:?Set the dedicated journal DSN}
+    volumes:
+      - *vision
+      - *ray
+      - *snapshots
+      - <<: *file
+        source: ./secrets/ray-token
+        target: /run/vision-ray/token

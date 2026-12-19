@@ -59,6 +59,12 @@ static_resources:
               - '*'
               routes:
               - match:
+                  path: /model-credentials/v1
+                  headers: [{name: ':method', string_match: {exact: POST}}]
+                request_headers_to_remove: [cookie, traceparent, tracestate, baggage]
+                tracing: {overall_sampling: {numerator: 0, denominator: HUNDRED}}
+                route: {cluster: application, timeout: 60s}
+              - match:
                   path: /plugin-vault/v1
                   headers: [{name: ':method', string_match: {exact: POST}}]
                 request_headers_to_remove: [cookie]

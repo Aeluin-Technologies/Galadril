@@ -25,6 +25,15 @@ q9UU8I5mEovUf86QZ7kOBIjJwqnzD1omageEHWwHdBO6B+dFabmdT9POxg==
 @lru_cache(maxsize=1)
 def identity_files() -> dict[str, bytes]:
     """Shares one short-lived trust root between test clients and containers."""
+    return _identities(provider=False)
+
+
+def provider_identity() -> dict[str, bytes]:
+    """Issue a test-only provider leaf under an independent, ephemeral CA."""
+    return _identities(provider=True)
+
+
+def _identities(*, provider: bool) -> dict[str, bytes]:
     now = datetime.now(UTC)
     authority_key = ec.generate_private_key(ec.SECP256R1())
     authority_name = x509.Name(
@@ -58,14 +67,18 @@ def identity_files() -> dict[str, bytes]:
     ca = authority.public_bytes(serialization.Encoding.PEM)
     files: dict[str, bytes] = {}
     for name in (
-        "gateway",
-        "registry",
-        "intake",
-        "vision",
-        "scribe",
-        "hydra",
-        "document-compiler",
-        "unknown",
+        ("provider",)
+        if provider
+        else (
+            "gateway",
+            "registry",
+            "intake",
+            "vision",
+            "scribe",
+            "hydra",
+            "document-compiler",
+            "unknown",
+        )
     ):
         key = ec.generate_private_key(ec.SECP256R1())
         certificate = (
@@ -94,6 +107,11 @@ def identity_files() -> dict[str, bytes]:
             .add_extension(
                 x509.SubjectAlternativeName(
                     [
+                        x509.DNSName("embeddings.example.test"),
+                        x509.DNSName("mistral.example.test"),
+                    ]
+                    if provider
+                    else [
                         x509.UniformResourceIdentifier(
                             f"spiffe://galadril/{name}"
                         ),

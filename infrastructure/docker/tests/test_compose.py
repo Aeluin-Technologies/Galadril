@@ -155,20 +155,21 @@ class ComposeContractTest(unittest.TestCase):
             "${SCRIBE_INFERENCE_THREADS:-2}",
         )
 
-    def test_document_relations_use_the_configurable_economical_model(
-        self,
-    ) -> None:
+    def test_scribe_cannot_inherit_a_provider_or_credential(self) -> None:
         environment = mapping(
             mapping(services("dashboard.yaml")["scribe"])["environment"]
         )
-        self.assertEqual(
-            environment.get("SCRIBE_DOCUMENT_REMOTE_RELATIONS"),
-            "${SCRIBE_DOCUMENT_REMOTE_RELATIONS:-true}",
-        )
-        self.assertEqual(
-            environment.get("SCRIBE_DOCUMENT_RELATION_MODEL"),
-            "${SCRIBE_DOCUMENT_RELATION_MODEL:-gpt-5.6-terra}",
-        )
+        for field in (
+            "OPENAI_API_KEY",
+            "MODELS",
+            "DEFAULT_MODEL",
+            "EMBEDDING_ENCODERS",
+            "DOCUMENT_EXTRACTION_MODEL",
+            "DOCUMENT_REMOTE_RELATIONS",
+            "DOCUMENT_RELATION_MODEL",
+            "DOCUMENT_RERANKER",
+        ):
+            self.assertNotIn("SCRIBE_" + field, environment)
 
     def test_nuxt_dev_installs_at_the_workspace_root_before_starting_dashboard(
         self,

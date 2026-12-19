@@ -94,6 +94,7 @@ spec:
         paths:
         - /graphql
         - /plugin-vault/v1
+        - /model-credentials/v1
         - /pengolo/files/*
         - /provisioning/organizations
         ports:
@@ -106,6 +107,16 @@ spec:
     - operation:
         methods: [POST]
         paths: [/internal/gol/runtime, /internal/gol/effect]
+        ports: ['8081']
+  - from:
+    - source:
+        principals:
+        - cluster.local/ns/galadril/sa/vision
+        - cluster.local/ns/galadril/sa/scribe
+    to:
+    - operation:
+        methods: [POST]
+        paths: [/internal/models/resolve, /internal/models/execute]
         ports: ['8081']
   - from:
     - source:
@@ -160,6 +171,9 @@ spec:
         - /galadril.registry.v1.Registry/PutAnalyticArtifact
         - /galadril.registry.v1.Registry/GetAnalyticArtifact
         - /galadril.registry.v1.Registry/ListAnalyticArtifacts
+        - /galadril.registry.v1.Registry/GetModelProfile
+        - /galadril.registry.v1.Registry/PutModelProfile
+        - /galadril.registry.v1.Registry/ResolveModel
         - /galadril.registry.v1.Registry/ListEmbeddingProfiles
         - /galadril.registry.v1.Registry/ListExecutableCapabilities
         - /galadril.registry.v1.Registry/ResolveExecutableCapability
