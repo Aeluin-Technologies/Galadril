@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from operator import not_
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -14,7 +15,7 @@ from galadril_pipeline.capabilities import (
     CapabilityTarget,
     PluginId,
 )
-from galadril_pipeline.config import PipelineStep
+from galadril_pipeline.config import ModelRequirement, PipelineStep
 from galadril_pipeline.events import PipelineCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -201,6 +202,9 @@ class PluginManifest(BaseModel):
     ontology_dependencies: dict[OntologyId, OntologyDependency] = Field(
         default_factory=dict, max_length=32
     )
+    model_requirements: tuple[ModelRequirement, ...] = Field(
+        default=(), max_length=32, exclude_if=not_
+    )
     capabilities: tuple[Capability, ...] = Field(max_length=128)
     bindings: dict[str, Binding] = Field(max_length=128)
     document_templates: tuple[str, ...] = Field(default=(), max_length=32)
@@ -214,8 +218,43 @@ class PluginManifest(BaseModel):
         default_factory=dict, max_length=32
     )
 
+    def model_step(
+        self,
+        slot: str,
+        *,
+        step: str,
+        input_from: tuple[str, ...],
+        transfer_symbol: str,
+    ) -> PipelineStep:
+        """Project one manifest requirement into a host-owned inference step.
+
+        The manifest owns the capability. The caller binds the graph inputs
+        and transfer target. Registry resolves the actual implementation at
+        execution time under the workload's authenticated tenant.
+        """
+        requirement = next(
+            (item for item in self.model_requirements if item.slot == slot),
+            None,
+        )
+        if requirement is None:
+            raise ValueError("Undeclared plugin model slot")
+        return PipelineStep.model_validate(
+            {
+                "step": step,
+                "type": "inference",
+                "input_from": input_from,
+                "model_requirement": requirement,
+                "ontology_required": True,
+                "params": {"gol_transfer_symbol_key": transfer_symbol},
+            }
+        )
+
     @model_validator(mode="after")
     def coherent(self) -> PluginManifest:
+        if len({item.slot for item in self.model_requirements}) != len(
+            self.model_requirements
+        ):
+            raise ValueError("Repeated logical model slot")
         for resource in self.document_templates:
             if (
                 not resource.endswith(".json")
@@ -302,6 +341,14 @@ class PluginManifest(BaseModel):
                     "Plugin capability ownership or version mismatch"
                 )
             binding = self.bindings[item.id]
+            if self.model_requirements and (
+                binding.model is not None
+                or item.kind is CapabilityKind.MODEL
+                or item.compatibility.allowed_models
+            ):
+                raise ValueError(
+                    "Logical model requirements exclude direct model bindings"
+                )
             if binding.mcp_provider is not None and (
                 item.kind is not CapabilityKind.MCP
                 or item.targets != (CapabilityTarget.SCRIBE,)

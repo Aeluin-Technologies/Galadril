@@ -57,3 +57,14 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_model_contracts",
+    srcs = ["test_model_contracts.py"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "@pip//pydantic",
+        "@pip//pytest",
+    ],
+)

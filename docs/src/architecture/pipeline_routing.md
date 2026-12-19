@@ -30,15 +30,19 @@ pipeline:
       general: [general-processing]
   - step: legal-processing
     type: inference
-    model: galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel
+    model_requirement: {slot: entity.embedding, capability: embedding}
+    ontology_required: true
+    params: {gol_transfer_symbol_key: "mail::Message"}
     input_from: [classify]
   - step: general-processing
     type: inference
-    model: galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel
+    model_requirement: {slot: entity.embedding, capability: embedding}
+    ontology_required: true
+    params: {gol_transfer_symbol_key: "mail::Message"}
     input_from: [classify]
 ```
 
-Replace the example model with a deployed built-in model or plugin capability.
+Publish the ontology symbol and configure the embedding slot in Registry.
 The regex block preserves the input and adds `branch` plus named `extractions`.
 Expressions compile once; matching runs off the event loop with a time budget.
 A missing field, oversized input or timeout fails the step and follows its retry
@@ -46,46 +50,34 @@ policy. All labels must be declared, and branch destinations must cover exactly
 the immediate streaming consumers. Multiple destinations on one label fork the
 pipeline. Stateful joins remain unsupported.
 
-For model-based decisions, use any alias configured in Scribe, including local
-OpenAI-compatible endpoints and API providers. The block uses the same model
-instances, provider settings and reasoning-effort validation as conversations:
+For model-based decisions, bind `scribe.generation` through Registry. The
+private Scribe endpoint comes from the operator's connector configuration.
+Vision forwards the authenticated tenant and the GOL effect deadline.
 
 ```yaml
 - step: classify
   type: route
   routing: slm
-  model: local-classifier
+  ontology_required: true
   input_from: [mail]
   params:
     field: record.raw_payload.content
+    gol_transfer_symbol_key: "mail::Message"
     instructions: Choose legal for litigation correspondence, general otherwise.
-    fallback_models: [api-backup, another-local-model]
     timeout_seconds: 60
   branches:
     legal: [legal-processing]
     general: [general-processing]
 ```
 
-`model` is a Scribe alias, not a Python class or an environment-selected provider.
-Omit it to use Scribe's default. Vision obtains the private Scribe origin from
-trusted `connectors.scribe_endpoint` (default `http://127.0.0.1:8092` for the
-Compose egress proxy). A Kubernetes mesh bootstrap must use the Scribe Service
-origin, typically `http://scribe:8091`. Provider credentials remain in Scribe.
-
-When `fallback_models` is omitted, Scribe tries the requested/default alias, then
-the current default and remaining configured models in catalog order. An explicit
-list restricts the alternatives; an empty list disables fallback. Missing aliases
-are skipped, including removals between attempts. At most three available models
-are attempted, with one agent model call per attempt and a shared total deadline
-(default 60 seconds, maximum 180). Timeout, connection failure, missing-model
-responses (404/410), throttling and server errors can advance to the next model.
-Authentication/authorization rejection stops the operation. A malformed decision
-or an undeclared branch fails closed; it never creates a destination.
+Scribe makes one classification attempt. Provider failure, timeout, invalid
+JSON or an unknown branch stops the operation. Remove old model aliases,
+reasoning parameters and fallback lists before migrating a route.
 
 The private `POST /pipeline/route` endpoint is restricted to Vision's workload
 identity. It cannot access tools, conversation history, external actions or a
 user's delegated account. Scribe's concurrency budget also applies. Responses
-contain the chosen branch, actual model alias and whether fallback occurred.
+contain the chosen branch, logical alias and a false fallback marker.
 Vision persists this provenance with the step result; completed replays use
 the stored branch and do not call a model again. Regression tests use simulated
 local/API models and never send live provider requests.

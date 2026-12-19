@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal, TypeGuard
 
 from croniter import croniter
 from pydantic import (
@@ -21,6 +21,27 @@ CleanStr = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1),
 ]
+
+
+type ModelCapability = Literal[
+    "generation",
+    "embedding",
+    "reranking",
+    "vision",
+    "ocr",
+    "transcription",
+    "forecast",
+    "scientific",
+]
+ModelSlot = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")]
+
+
+class ModelRequirement(BaseModel):
+    """A logical operation whose implementation belongs to Registry."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+    slot: ModelSlot
+    capability: ModelCapability
 
 
 class StepType(StrEnum):
@@ -199,6 +220,10 @@ class Source(BaseModel):
         return self
 
 
+def _record(value: object) -> TypeGuard[dict[object, object]]:
+    return isinstance(value, dict)
+
+
 class PipelineStep(BaseModel):
     """Schema validation for execution graph steps."""
 
@@ -218,6 +243,7 @@ class PipelineStep(BaseModel):
         default_factory=list,
         description="List of upstream step or source identifiers this step depends on.",
     )
+    model_requirement: ModelRequirement | None = None
     model: CleanStr | None = Field(
         default=None,
         description="Inference model class or Scribe model alias for native SLM routing.",
@@ -242,9 +268,46 @@ class PipelineStep(BaseModel):
         description="Execution parameters passed to the step runtime context.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def validate_logical_source(cls, value: object) -> object:
+        """Reject undeclared routing and retry fields before legacy parsing drops them."""
+        if not _record(value) or value.get("model_requirement") is None:
+            return value
+        if set(value).difference(cls.model_fields):
+            raise ValueError("Unexpected field on a logical model step")
+        params = value.get("params")
+        if _record(params):
+            retry = params.get("retry_policy")
+            if _record(retry) and set(retry).difference(
+                RetryPolicy.model_fields
+            ):
+                raise ValueError("Unexpected logical retry parameter")
+        return value
+
     @model_validator(mode="after")
     def validate_semantics(self) -> PipelineStep:
         """Validates step-specific business constraints."""
+        if self.model_requirement is not None:
+            extra = _SOURCE_PARAMETERS.validate_python(
+                self.params.model_extra or {}, strict=True
+            )
+            symbol = extra.get("gol_transfer_symbol_key")
+            if (
+                self.type is not StepType.INFERENCE
+                or self.model is not None
+                or self.artifact_path is not None
+                or self.capability_id is not None
+                or self.capability_version is not None
+                or not self.ontology_required
+                or set(extra) != {"gol_transfer_symbol_key"}
+                or not isinstance(symbol, str)
+                or not symbol.strip()
+                or len(symbol) > 1024
+                or self.params.trigger is TriggerType.CRON
+                or self.params.retry_policy.max_retries != 0
+            ):
+                raise ValueError("Invalid logical model step")
         if self.capability_binding is not None and (
             self.type is not StepType.ALGORITHM
             or self.capability_id is None
@@ -258,6 +321,7 @@ class PipelineStep(BaseModel):
         if (
             self.type is StepType.INFERENCE
             and self.model is None
+            and self.model_requirement is None
             and self.capability_id is None
         ):
             raise ValueError(
