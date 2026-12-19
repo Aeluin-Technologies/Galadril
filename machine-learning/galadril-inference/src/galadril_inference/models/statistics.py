@@ -21,6 +21,8 @@ from galadril_inference.partition.execution import PartitionModel
 class _Location(PartitionModel):
     """Stateless estimators packaged as versioned CPU model artifacts."""
 
+    scenario_safe = True
+
     def meta(self) -> ModelMeta:
         """Use the installed class identity for ordinary model discovery."""
         return ModelMeta(

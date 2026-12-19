@@ -281,6 +281,18 @@ class InferenceEngine:
         self._registry.set_status(name, ModelStatus.UNLOADED)
         logger.info("model_unloaded", model_name=name)
 
+    def scenario_model(self, name: str) -> PartitionModel:
+        """Borrow only an already loaded, explicitly side-effect-free estimator."""
+        if (
+            name not in self._registry
+            or self._registry.status(name) != ModelStatus.READY
+        ):
+            raise ValueError("Scenario model not ready")
+        model = self._registry.get(name)
+        if not isinstance(model, PartitionModel) or not model.scenario_safe:
+            raise ValueError("Model did not opt into isolated scenarios")
+        return model
+
     def predict(self, request: PredictionRequest) -> PredictionResult:
         """Run a ready model and attach caller correlation and elapsed time.
 

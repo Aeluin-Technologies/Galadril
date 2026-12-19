@@ -4,7 +4,7 @@ import type { ResultRow } from "~/utils/result-tables";
 import { saveState, type Dashboard } from "~/utils/analytics/index";
 import {
   processAxes,
-  processDashboard,
+  reportDashboard,
   compareRows,
 } from "~/utils/boards/process";
 
@@ -114,7 +114,7 @@ const save = async () => {
   const token = ++epoch;
   try {
     const { revision, run } = props.report;
-    const definition = processDashboard(
+    const definition = reportDashboard(
       { pipeline: props.pipeline, step: props.step, revision, run },
       table.value,
       rows.value,
@@ -247,7 +247,7 @@ const save = async () => {
           >{{ t("process.next") }}</UiButton
         >
       </div>
-      <template v-if="report.run">
+      <template v-if="report.run && !report.scenario">
         <p class="text-sm text-muted">{{ t("process.saveHelp") }}</p>
         <NuxtLink
           v-if="saved"

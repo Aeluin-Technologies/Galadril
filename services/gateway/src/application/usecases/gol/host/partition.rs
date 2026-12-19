@@ -16,6 +16,7 @@ struct Report {
     model: String,
     version: String,
     symbol: String,
+    scenario: Option<Value>,
 }
 
 struct SignedProducer {
@@ -97,6 +98,17 @@ impl Publication {
                     Some(report.version.as_str()),
             "Unbound report inference"
         );
+        match (inference.params.get("scenario"), report.scenario.as_ref()) {
+            (Some(plan), Some(record)) => {
+                super::result_rows::check_scenario(record)?;
+                galadril_registry::semantics::validate_scenario_result(
+                    plan,
+                    record.get("plan").context("Missing scenario plan")?,
+                )?;
+            },
+            (None, None) => {},
+            _ => anyhow::bail!("Unbound scenario report"),
+        }
         Ok(())
     }
 }
@@ -186,6 +198,11 @@ impl GolService {
         let definition: Publication =
             serde_json::from_slice(&published.definition_json)?;
         definition.check(&producer.block, record.1, &report)?;
+        if report.scenario.is_some() {
+            galadril_registry::semantics::validate_pipeline_structure(
+                &serde_json::from_slice(&published.definition_json)?,
+            )?;
+        }
         Ok(origin)
     }
 }
@@ -244,6 +261,10 @@ mod tests {
             assert!(published.check(block, "test::Report", &report).is_err());
         }
         assert!(published.check("sink", "test::Wrong", &report).is_err());
+        report.scenario =
+            Some(json!({"version":1,"reference":"c".repeat(64)}));
+        assert!(published.check("sink", "test::Report", &report).is_err());
+        report.scenario = None;
         report.version = "stale".to_owned();
         assert!(published.check("sink", "test::Report", &report).is_err());
         Ok(())

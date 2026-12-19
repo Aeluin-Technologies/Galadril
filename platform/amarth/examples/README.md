@@ -7,3 +7,12 @@ Y = 2X + 3Z + noise. The adjusted unit contrast and the mean under do(X=1)
 should both be near 2. The last unit retains its own residual and Z in the
 counterfactual. This relies on the stated DAG, overlap and additive independent
 errors. The observations alone cannot verify those assumptions.
+
+## paired simulation
+
+Run `bazel test --config=remote //platform/amarth/examples:paired_simulation_test --test_output=all`.
+A noisy production stage feeds a stock accumulator for four ticks. The 5th
+and 95th percentiles over 64 seeded replications should bracket 8. Increasing
+the rate by one raises final stock by exactly four under common random numbers.
+Gaussian innovations quantify process noise only. The model omits capacity
+and parameter uncertainty. The synthetic node and source identifiers are local.

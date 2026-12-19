@@ -34,6 +34,7 @@ use galadril_ontology::export::{
 use galadril_ontology::{Name, Reference};
 use galadril_registry::proto::{GetGolBindingRequest, GolBinding};
 use resource_resolver::ResourceResolverPin;
+pub(crate) use scope::validate_scenario_replay;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;

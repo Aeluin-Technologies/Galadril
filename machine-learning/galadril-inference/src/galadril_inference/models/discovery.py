@@ -95,6 +95,8 @@ def _concentration(
 class _Screen(DiscoveryModel):
     """Discoverable versioned CPU algorithms with no learned artifacts."""
 
+    scenario_safe = True
+
     def meta(self) -> ModelMeta:
         """Use the installed algorithm's fully qualified identity."""
         return ModelMeta(

@@ -977,6 +977,31 @@ _PARTITION_DEPS = [
     ":pipeline_publication",
 ]
 
+py_library(
+    name = "scenario_engine",
+    testonly = True,
+    srcs = ["scenario_engine.py"],
+    imports = ["."],
+    deps = _PARTITION_DEPS + ["@pip//psycopg"],
+)
+
+pipeline_e2e_test(
+    name = "scenario_lab_test",
+    src = "test_scenario_lab.py",
+    intake = True,
+    vision = True,
+    data = ["dashboard/scenario-live.spec.ts", "dashboard/package-lock.json", "dashboard/package.json", "dashboard/wire.ts"],
+    deps = _PARTITION_DEPS + [":e2e_authentication", ":e2e_browser", ":scenario_engine"],
+)
+
+pipeline_e2e_test(
+    name = "scenario_methods_test",
+    src = "test_scenario_methods.py",
+    intake = True,
+    vision = True,
+    deps = _PARTITION_DEPS + [":gol_authoring", ":scenario_engine"],
+)
+
 pipeline_e2e_test(
     name = "partition_inference_test",
     src = "test_partition_inference.py",

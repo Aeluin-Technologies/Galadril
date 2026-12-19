@@ -441,6 +441,10 @@ const propose = (template: ProcessTemplate) => {
         @update:model-value="numeric(key, $event)"
       />
     </details>
+    <ScenarioSettings
+      v-model="config"
+      :feature="features.split(',')[0]?.trim()"
+    />
     <PipelinePartitionExplorer
       v-model="plan"
       :pipeline="pipeline"

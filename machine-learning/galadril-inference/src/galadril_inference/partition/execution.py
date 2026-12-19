@@ -66,6 +66,9 @@ class Job:
 class PartitionModel(BaseModel):
     """Implement batch estimation and declare all cross-partition dependencies."""
 
+    # Re-entry is opt-in. The estimator must be pure and safe to share across trials.
+    scenario_safe: bool = False
+
     @abstractmethod
     def capabilities(self) -> Capabilities:
         """Declare topology, concurrency, batching and fan-in constraints."""

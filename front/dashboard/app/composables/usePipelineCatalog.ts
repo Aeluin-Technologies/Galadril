@@ -271,48 +271,72 @@ export function usePipelineCatalog() {
     );
     return data.pipelineCapabilities.capabilities;
   }
+  async function stagePartition(group: string, body: string, current: number) {
+    const ticket = await query<{
+      requestStagingUpload: { uploadUrl: unknown; stagingKey: unknown };
+    }>(
+      "mutation($group:String){requestStagingUpload(groupId:$group){uploadUrl stagingKey}}",
+      { group },
+    );
+    const { uploadUrl, stagingKey } = ticket.requestStagingUpload;
+    if (
+      current !== epoch ||
+      typeof uploadUrl !== "string" ||
+      typeof stagingKey !== "string" ||
+      !stagingKey
+    )
+      throw new Error("INVALID_STAGING");
+    const url = new URL(uploadUrl, window.location.origin);
+    if (
+      url.protocol !== "https:" &&
+      !(url.protocol === "http:" && window.location.protocol === "http:")
+    )
+      throw new Error("INVALID_UPLOAD");
+    const controller = new AbortController();
+    controllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const response = await fetch(url, {
+        method: "PUT",
+        body,
+        credentials: "omit",
+        redirect: "error",
+        headers: { "Content-Type": "text/plain" },
+        signal: controller.signal,
+      });
+      if (!response.ok || current !== epoch) throw new Error("INVALID_UPLOAD");
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(controller);
+    }
+    return stagingKey;
+  }
+  async function stageScenarioReplay(group: string, body: string) {
+    const data = await query<{ stageScenarioReplay: unknown }>(
+      "mutation($group:String,$body:String!){stageScenarioReplay(groupId:$group,control:$body)}",
+      { group, body },
+    );
+    if (
+      typeof data.stageScenarioReplay !== "string" ||
+      !data.stageScenarioReplay.trim()
+    )
+      throw new Error("INVALID_STAGING");
+    return data.stageScenarioReplay;
+  }
   return {
-    /** Stage a reference-only text object using the authenticated upload workflow. */
-    async submitPartition(name: string, group: string, body: string) {
+    /** Replay controls stay on Gateway. Ordinary partition references use the existing signed upload. */
+    async submitPartition(
+      name: string,
+      group: string,
+      body: string,
+      mode: "partition" | "scenario" = "partition",
+    ) {
       const current = epoch;
-      const ticket = await query<{
-        requestStagingUpload: { uploadUrl: unknown; stagingKey: unknown };
-      }>(
-        "mutation($group:String){requestStagingUpload(groupId:$group){uploadUrl stagingKey}}",
-        { group },
-      );
-      const { uploadUrl, stagingKey } = ticket.requestStagingUpload;
-      if (
-        current !== epoch ||
-        typeof uploadUrl !== "string" ||
-        typeof stagingKey !== "string" ||
-        !stagingKey
-      )
-        throw new Error("INVALID_STAGING");
-      const url = new URL(uploadUrl, window.location.origin);
-      if (
-        url.protocol !== "https:" &&
-        !(url.protocol === "http:" && window.location.protocol === "http:")
-      )
-        throw new Error("INVALID_UPLOAD");
-      const controller = new AbortController();
-      controllers.add(controller);
-      const timer = setTimeout(() => controller.abort(), 30000);
-      try {
-        const response = await fetch(url, {
-          method: "PUT",
-          body,
-          credentials: "omit",
-          redirect: "error",
-          headers: { "Content-Type": "text/plain" },
-          signal: controller.signal,
-        });
-        if (!response.ok || current !== epoch)
-          throw new Error("INVALID_UPLOAD");
-      } finally {
-        clearTimeout(timer);
-        controllers.delete(controller);
-      }
+      const stagingKey =
+        mode === "scenario"
+          ? await stageScenarioReplay(group, body)
+          : await stagePartition(group, body, current);
+      if (current !== epoch) throw new Error("PIPELINE_CANCELLED");
       const result = await query<{ completeUpload: unknown }>(
         "mutation($group:String,$key:String!,$name:String!){completeUpload(groupId:$group,stagingKey:$key,targetName:$name)}",
         { group, key: stagingKey, name },

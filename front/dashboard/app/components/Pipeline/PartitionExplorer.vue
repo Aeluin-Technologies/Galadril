@@ -198,6 +198,22 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
           {{ method.description }}
         </p>
       </details>
+      <LazyScenarioLab
+        v-if="report.scenario"
+        :key="report.run"
+        :report="report"
+        :scenario="report.scenario"
+        :pipeline="pipeline"
+        :step="step"
+        :revision="dashboard ? report.revision : revision"
+        :group="group"
+        :pattern="pattern"
+        @received="received"
+        @denied="
+          clear();
+          status = 'failed';
+        "
+      />
       <PipelineProcessReport
         v-if="Object.keys(report.tables).length"
         :key="report.run || selected"

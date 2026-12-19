@@ -63,3 +63,33 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+py_test(
+    name = "test_scenarios",
+    srcs = ["test_scenarios.py"],
+    legacy_create_init = False,
+    visibility = ["//platform/vision/tests:__pkg__"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:process",
+        "//platform/amarth/src/amarth",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "//platform/vision/src/galadril_vision/adapters",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_distributed_scenarios",
+    size = "large",
+    srcs = ["test_distributed_scenarios.py"],
+    legacy_create_init = False,
+    tags = ["manual"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:statistics",
+        "//machine-learning/galadril-inference/src/galadril_inference/partition",
+        "//platform/amarth/src/amarth",
+        "//platform/vision/src/galadril_vision/adapters",
+        "@pip//pytest",
+        "@pip//ray",
+    ],
+)

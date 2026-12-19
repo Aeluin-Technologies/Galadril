@@ -21,6 +21,7 @@ export interface PipelineReference {
 }
 export interface NodeConfig {
   ontology_required?: boolean;
+  connector?: string;
   topic?: string;
   match_pattern?: string;
   schema_path?: string;
@@ -74,6 +75,7 @@ export interface SourceDefinition {
 }
 export interface StepDefinition {
   ontology_required?: boolean;
+  connector?: string;
   step: string;
   type: string;
   input_from: string[];
@@ -296,7 +298,8 @@ export function copyConfig(config: NodeConfig): NodeConfig {
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function json(value: unknown, depth = 0): value is Json {
+/** Validate the bounded JSON parameter tree used by native blocks. */
+export function json(value: unknown, depth = 0): value is Json {
   if (depth > 32) return false;
   if (value === null || typeof value === "string" || typeof value === "boolean")
     return true;
@@ -357,6 +360,7 @@ function isDefinition(value: unknown): value is Definition {
         return false;
       return [
         "model",
+        "connector",
         "capability_id",
         "capability_version",
         "artifact_path",
@@ -522,6 +526,16 @@ export function definitionFromGraph(
       pipeline_ref: config.pipeline_ref,
       params: config.params ?? {},
     };
+    if (step.type === "sink" && !step.capability_id) {
+      const parent = nodes.find((candidate) => candidate.id === inputs[0]);
+      if (
+        parent?.data.config.params?.scenario &&
+        partitionEventTarget(parent, node)
+      ) {
+        step.ontology_required = true;
+        step.connector = config.connector ?? "postgres";
+      }
+    }
     if (step.type === "route") {
       step.branches = Object.fromEntries(
         branchLabels(config).map((label) => {

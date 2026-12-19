@@ -58,6 +58,7 @@ fn check_table(kind: &str, fields: &[Value]) -> Result<()> {
                     node.bytes()
                         .all(|b| b.is_ascii_digit() ||
                             (b'a'..=b'f').contains(&b)) &&
+                    !name.starts_with("scenario_") &&
                     result_name(name)
             ) && result_name(key),
             "Invalid table column"
@@ -217,6 +218,19 @@ impl Source {
             "Invalid source grain"
         );
         let fields = check_input(&self.input, template)?;
+        let simulated = fields.iter().any(|field| {
+            field
+                .as_str()
+                .is_some_and(|s| s.contains("=@table.scenario_"))
+        });
+        for measure in plan.measures.iter().filter(|m| m.source == self.id) {
+            ensure!(
+                measure.role.is_none() ||
+                    matches!(measure.role, Some(super::Role::Simulated)) ==
+                        simulated,
+                "Incompatible simulation role"
+            );
+        }
         let mut aliases = BTreeSet::new();
         for field in fields {
             let item = selector(field)?;

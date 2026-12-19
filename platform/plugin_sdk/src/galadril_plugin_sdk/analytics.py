@@ -129,7 +129,7 @@ class SourceProjection(_Template):
                 r"@table[.]((?:[0-9a-f]{32}[.])?[a-zA-Z_][a-zA-Z0-9_]{0,127})[.][a-zA-Z_][a-zA-Z0-9_]{0,127}",
                 key,
             )
-            if match is None:
+            if match is None or ".scenario_" in match[1]:
                 raise ValueError("Expected one result table per source")
             tables.add(match[1])
         if len(tables) != 1:
@@ -175,7 +175,15 @@ class AnalyticalMeasure(_Named):
     denominator: Name | None = None
     unit: Unit | None = None
     role: (
-        Literal["observed", "forecast", "lower", "upper", "discovery", "causal"]
+        Literal[
+            "observed",
+            "forecast",
+            "lower",
+            "upper",
+            "discovery",
+            "causal",
+            "simulated",
+        ]
         | None
     ) = None
     non_additive: tuple[Name, ...] | None = Field(
@@ -355,8 +363,17 @@ class DashboardTemplate(_Template):
                 f.id for f in self.fields if f.source == source.id
             }:
                 raise ValueError("Unbound analytics field")
+        simulated = {
+            s.id
+            for s in self.sources
+            if any("=@table.scenario_" in f for f in s.input.fields)
+        }
         for measure in self.measures:
             measure.validate_operands(fields)
+            if measure.role is not None and (measure.role == "simulated") != (
+                measure.source in simulated
+            ):
+                raise ValueError("Incompatible simulation role")
         for hierarchy in self.hierarchies or ():
             hierarchy.validate_levels(fields)
         for relation in self.relations or ():
