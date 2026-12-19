@@ -9,6 +9,22 @@ use vision_orchestration::model::ResourceVector;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn repository_names_and_provisioned_keys_survive_the_wire_boundary()
+-> TestResult {
+    let target = Target::new(b"abc")?;
+    assert_eq!(target.len_bytes(), 3);
+    assert_eq!(
+        target.to_string(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let enrolled = Identity::generate()?.public();
+    let bytes: [u8; 32] =
+        serde_json::from_slice(&serde_json::to_vec(&enrolled)?)?;
+    assert_eq!(PublicKey::from(bytes), enrolled);
+    Ok(())
+}
+
+#[test]
 fn assignments_require_fresh_enrolled_inventory_and_fitting_resources()
 -> TestResult {
     let director = Identity::generate()?;

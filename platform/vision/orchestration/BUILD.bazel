@@ -41,5 +41,8 @@ filegroup(
 rust_test(
     name = "deployment_test",
     srcs = ["tests/deployment.rs"],
-    deps = [":orchestration"],
+    deps = [
+        ":orchestration",
+        "@crates//:serde_json",
+    ],
 )
