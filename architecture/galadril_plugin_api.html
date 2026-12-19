@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-ff5dbe96.js";
+            window.path_to_searchindex_js = "../searchindex-4c983a1d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-662ed299.js"></script>
+        <script src="../toc-203512eb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -262,6 +262,7 @@ publisher, including Galadril. Studio owns navigation and rendering.</p>
 <tr><td><code>actions</code></td><td>Explicit operation names the host can send to the approved extension service.</td></tr>
 <tr><td><code>permission</code></td><td>Live tenant permission required for disclosure and invocation. Use <code>view</code>, <code>ingest</code> or <code>manage</code>.</td></tr>
 <tr><td><code>business_context</code></td><td>Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release.</td></tr>
+<tr><td><code>analytics</code></td><td>Optional analytical templates with unbound source projections, dimensions, measures and host visualization kinds.</td></tr>
 </tbody>
 </table>
 </div>
@@ -313,6 +314,46 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.</p>
+<h3 id="declaring-analytical-templates"><a class="header" href="#declaring-analytical-templates">Declaring analytical templates</a></h3>
+<p>Set <code>frontend[capability_id].analytics</code> on an owned release. A contribution
+with only analytical templates uses empty <code>entries</code> and <code>actions</code>. The plugin
+SDK exports <code>FrontendAnalytics</code>, <code>AnalyticalDashboard</code> and
+<code>DashboardTemplate</code>. The following complete descriptor declares a mean per
+region over a property projected from authorized events.</p>
+<pre><code class="language-json">{
+    "version":1,"permission":"view","actions":[],"entries":[],
+    "analytics":{"visualizations":["chart"],"dashboards":[{
+        "id":"analysis",
+        "definition":{
+            "version":1,"title":"Readings",
+            "sources":[{"id":"obs","label":"Events","grain":"observation",
+                "input":{"kind":"events","fields":["region","reading"]}}],
+            "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+                      {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+            "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+            "widgets":[{"id":"by_region","title":"By region","kind":"chart","rows":["region"],"columns":[],"measures":["avg"]}]
+        }
+    }]}
+}
+</code></pre>
+<p>Declare one to eight dashboards with distinct local frontend IDs. List the
+required host renderers once in <code>visualizations</code>. Supported kinds are
+<code>pivot</code>, <code>chart</code>, <code>map</code>, <code>graph</code>, <code>table</code>, <code>slicer</code> and <code>metric</code>. All
+widgets reference local field and measure IDs. Each source supplies a grain,
+a kind from <code>events</code>, <code>history</code>, <code>instances</code>, <code>pipeline</code> or <code>causal</code>, and
+one to 32 projected field names. Use <code>alias=property</code> to rename a field.
+Use <code>fields</code> as dimensions, optional <code>hierarchies</code> for drill paths and
+<code>relations</code> for declared cross-source joins. Measures support <code>count</code>,
+<code>distinct</code>, <code>sum</code>, <code>mean</code>, <code>ratio</code>, <code>min</code>, <code>max</code> and <code>median</code>. A ratio
+uses two numeric fields of the same unit within one source.</p>
+<p>The approval digest covers the complete descriptor. Registry validates
+the template before approval. Gateway projects it through <code>extensionUi</code>
+only for an active release and a permitted actor. Studio binds the
+source coordinates separately before requesting <code>analyticalSnapshot</code>.
+The template cannot provide IDs for stored records, installation pins,
+time windows, saved selections or executable rendering logic. Each
+snapshot requires fresh source authorization, including requests carrying
+a known snapshot hash.</p>
 <h3 id="declaring-a-business-context"><a class="header" href="#declaring-a-business-context">Declaring a business context</a></h3>
 <p>Set <code>frontend[capability_id].business_context</code> on an owned capability. The SDK
 exports <code>BusinessContext</code> and <code>VaultRequirement</code> for authors who construct a

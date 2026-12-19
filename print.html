@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-ff5dbe96.js";
+            window.path_to_searchindex_js = "searchindex-4c983a1d.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-662ed299.js"></script>
+        <script src="toc-203512eb.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -797,7 +797,8 @@ reading the selected values. The next question starts with no selection.</p>
 <h1 id="dashboard-builder"><a class="header" href="#dashboard-builder">Dashboard Builder</a></h1>
 <p>The <strong>Dashboard Builder</strong> is Galadril’s visual editor for composing monitoring
 views. You can arrange widget previews, configure their presentation and export
-the layout with its access settings as JSON.</p>
+the layout with its access settings as JSON. For live GOL sources, shared
+selections and versioned dashboards, open <a href="#linked-analytics">Linked analytics</a>.</p>
 <div align="center">
     <img src="https://raw.githubusercontent.com/RealHinome/Galadril/refs/heads/gh-pages/images/dashboard-builder.gif" alt="Galadril Dashboard Builder Interface" width="600" />
 </div>
@@ -846,6 +847,1442 @@ empty state until data is available.</p>
 </tbody>
 </table>
 </div>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="linked-analytics"><a class="header" href="#linked-analytics">Linked analytics</a></h1>
+<p>Open <strong>Linked analytics</strong> from Studio navigation or from the <a href="#dashboard-builder">Dashboard Builder</a>.
+Choose <strong>New dashboard</strong>, open an installed template, or open a saved revision.
+A dashboard reads projections under your current identity. Navigating, filtering
+or opening a report does not schedule an inference.</p>
+<h2 id="build-a-view"><a class="header" href="#build-a-view">Build a view</a></h2>
+<ol>
+<li>Under <strong>Sources</strong>, choose a source, enter the identifiers and select properties.
+Each source has one grain, the unit represented by a row. Use distinct sources for
+irregular observations, forecast ticks and findings. For a pipeline, specify the
+deployed pipeline and block, then use <strong>Find signed results</strong> to pick a run.</li>
+<li>Choose the value type, label and unit for each dimension or measure input.
+Choose <strong>UTC milliseconds</strong> only for an epoch value. Keep a year or a generic
+sequence tick as an integer. Assign a semantic identifier to align equivalent
+fields across sources.</li>
+<li>Under <strong>Measures and links</strong>, define aggregation, role, hierarchies and
+relationships. <strong>Widgets</strong> controls axes, measures, width, group and interaction.
+The <strong>Definition</strong> tab edits the same versioned contract. <strong>Apply configuration</strong>
+checks access and live types. A failed projection clears the affected workspace.</li>
+<li>Save a private revision. A tenant administrator with sharing permission can
+share it with the organization. Share a link under <strong>Data, revisions and sharing</strong>.
+A recipient must be able to read each underlying source including related objects.
+Readers can save their own copy. Only the owner can advance the original head.
+A conflicting save retains the editor’s draft for copying.</li>
+</ol>
+<h3 id="a-runnable-definition"><a class="header" href="#a-runnable-definition">A runnable definition</a></h3>
+<p>Replace the three pipeline coordinates below with a published discovery step
+and a run containing findings. Paste this into <strong>Definition</strong>. The first chart
+counts findings by key. The second view exposes the signed values at their
+original grain. A static empty result is never substituted for missing evidence.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "title": "Finding review",
+  "group": "review",
+  "sources": [{
+    "id": "scan", "label": "Signed scan", "grain": "finding",
+    "input": {
+      "kind": "pipeline", "pipeline": "your_pipeline", "step": "your_step",
+      "run": "your_run_id",
+      "fields": ["key=@finding.key", "tick=@observed_ms", "value=@finding.value"]
+    }
+  }],
+  "fields": [
+    {"id":"key","source":"scan","label":"Key","kind":"text","semantic":"finding"},
+    {"id":"tick","source":"scan","label":"Time","kind":"timestamp"},
+    {"id":"value","source":"scan","label":"Estimate","kind":"decimal"}
+  ],
+  "measures": [
+    {"id":"n","source":"scan","label":"Findings","op":"count","field":"key","role":"discovery"},
+    {"id":"mean","source":"scan","label":"Mean estimate","op":"mean","field":"value","role":"discovery"}
+  ],
+  "widgets": [
+    {"id":"keys","kind":"chart","title":"By key","rows":["key"],"columns":[],"measures":["n"]},
+    {"id":"by_time","kind":"pivot","title":"Evidence","rows":["key"],"columns":["tick"],"measures":["mean"]}
+  ]
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source</th><th>Required input in addition to <code>kind</code> and <code>fields</code></th><th>Selectors</th></tr>
+</thead>
+<tbody>
+<tr><td><code>instances</code></td><td><code>installation</code> with <code>capability_id</code>, <code>version</code>, <code>revision</code>, <code>workspace_id</code>, plus <code>ids</code></td><td>Properties, <code>@id</code>, <code>@role.name</code> for relation endpoints</td></tr>
+<tr><td><code>events</code></td><td>Event <code>ids</code>, <code>start_ms</code>, <code>end_ms</code></td><td>Signed properties, <code>@event_ms</code>, <code>@id</code></td></tr>
+<tr><td><code>history</code></td><td>Entity <code>ids</code>, <code>start_ms</code>, <code>end_ms</code></td><td>Signed state properties, <code>@event_ms</code>, <code>@id</code></td></tr>
+<tr><td><code>pipeline</code></td><td><code>pipeline</code>, <code>step</code>, <code>run</code></td><td>Aggregate key, <code>forecast</code>, <code>forecast.q0.1</code>, <code>@tick</code>, <code>@observed_ms</code>, <code>@finding.key</code>, <code>@finding.value</code>, <code>@finding.evidence.&lt;key&gt;</code></td></tr>
+<tr><td><code>causal</code></td><td>Entity <code>ids</code></td><td>Amarth summary fields such as <code>observation_count</code>, <code>causal_links</code> or detailed <code>@estimate.effect_size</code>, <code>@estimate.p_value</code>, <code>@estimate.q_value</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Time windows include the start and exclude the end. All sources can pin
+<code>symbol</code> and <code>revision</code>. Pipeline revision pins the published pipeline.
+The other sources pin the GOL source revision. An alias such as <code>tick=@tick</code>
+creates the global field ID <code>tick</code>. Aliases must be unique across sources.
+A reference uses the relation type and a role uses <code>many: true</code>. An Amarth
+summary and individual estimates require separate sources to avoid multiplying
+the summary. Source availability depends on current GOL and data release policy.</p>
+<h2 id="explore-and-compare"><a class="header" href="#explore-and-compare">Explore and compare</a></h2>
+<ul>
+<li>Pick a slicer value, select a cell, brush a chart or select marks on a graph
+or map. The map uses latitude and longitude in WGS84. The graph takes two
+endpoint dimensions. Visuals also provide keyboard selection and underlying
+values. A chart orders categories, including ticks, at equal spacing.</li>
+<li>Use <strong>Filter</strong> to restrict observations or <strong>Highlight</strong> to keep context.
+<strong>Independent</strong> disables incoming selections for a widget. An <strong>Inference scope</strong>
+constrains the next explicit request. <strong>Compare</strong> builds a separate baseline.
+Saving a selection creates a static set of records or a dynamic set based on
+matching single-valued criteria.</li>
+<li>For a hierarchy, list levels from coarse to fine. Drill into a member and roll
+up using the view controls. Open <strong>Underlying records</strong> for the contributing
+observations and <strong>Explore related records</strong> to follow a declared link.</li>
+<li>Open a second saved dashboard in the same workspace. Matching nonempty
+synchronization groups and a unique compatible semantic field are required
+for both directions. Only values in the receiving projection can propagate.
+Static row positions stay local. Disconnect or clear both boards to reset.</li>
+<li>To overlay series, give each source a compatible x dimension with the same
+semantic ID. Assign roles <code>observed</code>, <code>forecast</code>, <code>lower</code>, <code>upper</code>, <code>discovery</code>
+or <code>causal</code> to measures. Keep units consistent. Uncertainty bands require
+an unambiguous point and bounds per source, unit and coordinate. Aggregating
+quantiles does not yield a valid uncertainty interval for a sum.</li>
+</ul>
+<h2 id="start-a-calculation"><a class="header" href="#start-a-calculation">Start a calculation</a></h2>
+<p>After you select a scope, choose <strong>Run inference</strong>, confirm the source and
+record count, and map aliases to model inputs with <code>target=alias</code>. Choose the
+deployed pipeline, partitioned block and a control file name that matches its
+ingress pattern. Submit once. Studio stages only signed-source coordinates,
+a fingerprint, ordinals and field names. The receiving runtime resolves them
+again and enforces the block’s input schema, authority and information flow.
+All projected fields must be eligible for transfer, even if the mapping uses
+only a subset. Remove ineligible fields from the source first. Amarth
+results support exploration only.</p>
+<p>Choose a deployed detector for an investigation with its published follow-up
+policy. After receiving a partitioned result, use <strong>Run or refine now</strong> to
+replay it and select a split, merge or keep decision. The replay opens the
+original pinned input. A changed input or withdrawn grant prevents reuse.
+An interrupted status poll does not cancel an already submitted pipeline.</p>
+<h2 id="semantics-and-operating-limits"><a class="header" href="#semantics-and-operating-limits">Semantics and operating limits</a></h2>
+<p>Counts include all observations. Distinct counts ignore nulls. Sum, mean,
+median, minimum and maximum operate on non-null numeric observations.
+A ratio divides sums over the rows with both operands present and compatible
+units. A zero denominator yields an unavailable cell. A count uses <code>count</code>,
+a ratio uses <code>1</code>, and the other measures inherit the input unit. Authors
+declare the unit and grain. There is no implicit unit conversion. Use
+<code>nonAdditive</code> to require particular grouping dimensions for a valid result.</p>
+<p>Subtotals aggregate original observations. Multiple role memberships contribute
+once to each matching member and once to the total. Only one multivalued
+dimension can expand a pivot. A functional join checks the uniqueness of its
+target and requires a unique path. One-to-one links also check the source.
+Many-to-many links propagate filters through semi-joins and never duplicate facts.
+The engine uses exact rational arithmetic on the supplied decimal strings.
+Recurring decimals display 18 places with half-even rounding. Source floating
+point precision cannot be recovered.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Boundary</th><th>Limit</th></tr>
+</thead>
+<tbody>
+<tr><td>Definition</td><td>128 KiB, 8 sources, 96 fields, 32 measures, 24 widgets, 12 hierarchies and 12 links</td></tr>
+<tr><td>Source</td><td>64 requested IDs, 32 columns, 512 rows, 1 MiB. Event and history reads admit at most 64 observations</td></tr>
+<tr><td>Gateway</td><td>2 MiB of projections, 3 concurrent sources per request, 4 requests per tenant, 16 per process, 30 seconds</td></tr>
+<tr><td>Pivot</td><td>8 levels on each axis, 8,192 prefixes per axis, 32,768 sparse cells, bounded row visits and 32 cached queries per board</td></tr>
+<tr><td>Saved state</td><td>32 selections and 16 collections with exact source pins. No embedded row values</td></tr>
+</tbody>
+</table>
+</div>
+<p>The visible workspace refreshes every minute when idle. <strong>Refresh</strong> also runs
+on demand. A refresh rechecks access and transfers only changed projections.
+Unchanged projection objects keep eligible aggregates and drill references.
+Static positions expire when evidence changes. Dynamic collections and their
+active comparisons reevaluate in a live session, even after an empty result.
+Range bounds stay in memory. A saved revision encodes only the matching
+positions. Reopening it reconstructs the set of observed values within the
+range, without recovering its original bounds. Reopening an outdated
+revision discards its stale selections
+and displays a warning. A dashboard revision records a specification and pins.
+Input data stays in the source systems. Previously viewed information cannot be recalled
+from a recipient.</p>
+<p>See <a href="#analytical-execution">execution and verification</a> for the
+authorization boundary, protocol and measured costs.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="process-intelligence"><a class="header" href="#process-intelligence">Process intelligence</a></h1>
+<p>Start from an authorized population of occurrences. An occurrence has one
+identity even when it touches several objects. A trace is the view from one
+object. A resource allocation, a trace and a completion have different
+denominators.</p>
+<h2 id="build-a-pipeline"><a class="header" href="#build-a-pipeline">Build a pipeline</a></h2>
+<ol>
+<li>Publish GOL types for the occurrences and result. Use the existing symbol,
+field, transfer and event policies for the tenant. A minimal projection
+for the example below uses these entity bodies.</li>
+</ol>
+<pre><code class="language-gol">entity Operation {
+    field operation_id: String;
+    field verb: String;
+    field participants: List&lt;String&gt;;
+    field finished: i64;
+    field started: i64;
+    field service: String;
+    field cohort: String;
+}
+entity Result {
+    field pipeline_id: String;
+    field step_id: String;
+    field partition_report: String;
+}
+</code></pre>
+<ol start="2">
+<li>In Studio add <strong>Partitioned inference</strong>, select the admitted input and
+transfer symbols, enable discovery and configure the method. An approved
+plugin may propose the ordered roles, implementation, parameters, permitted
+transitions and dashboard. Review the proposal before applying it.
+The plugin has no choice of tenant, source grants, revision or run.
+The following block uses the ontology identifier <code>analysis</code>.</li>
+</ol>
+<pre><code class="language-yaml">model: galadril_inference.models.process.ObjectCentricProcess
+ontology_required: true
+params:
+  gol_symbol_key: "analysis::Operation"
+  gol_transfer_symbol_key: "analysis::Result"
+  partition:
+    version: "1.0.0"
+    features: [operation_id, verb, participants, finished, started, service]
+    axes:
+      - {kind: category, field: cohort}
+    budget: 8
+    discovery:
+      series: access_cycles
+      max_axes: 1
+      max_depth: 1
+      parameters:
+        optional: "start_ms,resource"
+        no_rework: true
+        detail_depth: 1
+</code></pre>
+<ol start="3">
+<li>Connect the native ESKG output directly. Set its GOL symbol, transfer
+and event selectors to <code>analysis::Result</code>. Bind the saved blocks to the
+revision, review, publish and deploy the Vision profiles. Submit a complete
+JSON array to the admitted text source or pin a historical input manifest.
+Serialize GOL i64 values as decimal strings. The source must retain stable
+occurrence IDs, consistent time units and globally distinct object keys.
+Qualify local identifiers with their object type when needed.</li>
+<li>Open <strong>Explore signed results</strong>. Inspect the root graph, select a link
+for its witnesses, search the full paginated tables, and compare with
+another admitted run of the same revision, generation and method.
+Set <code>detail_depth</code> from 1 to 12 to include local graphs and tables down
+to that depth. The default retains only numeric findings in children.
+Use <strong>Process scope</strong> to switch between the full population and an
+evaluated partition. The dashboard pins the current selection.
+Replay a split, keep or merge to explore another cut. A replay has its
+own lineage and leaves live monitoring and investigations unchanged.</li>
+</ol>
+<h2 id="measurements-and-their-limits"><a class="header" href="#measurements-and-their-limits">Measurements and their limits</a></h2>
+<p>The method reads event ID, activity, object ID or list and completion in
+milliseconds, then the fields named by <code>optional</code> in order. Only declare
+roles the population supplies. A scalar state requires one object.
+<code>object_types</code>, <code>qualifiers</code>, joint <code>state</code> and <code>object_ready_ms</code> are ordered
+string lists aligned with the participants. Each readiness value is a
+canonical decimal tick. A single object must retain its type across the run.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Evidence</th><th>Interpretation</th></tr>
+</thead>
+<tbody>
+<tr><td>Completions only</td><td>Activity counts and the order of reported completion times. Equal points remain ambiguous.</td></tr>
+<tr><td><code>start_ms</code></td><td>Processing spans, object elapsed spans, gaps and positive overlaps. A gap alone does not establish waiting.</td></tr>
+<tr><td><code>ready_ms</code> and start</td><td>Wait from readiness to start. With <code>resource</code>, peak queue counts simultaneous admitted waits assigned to that resource.</td></tr>
+<tr><td><code>object_ready_ms</code> and start</td><td>Synchronization spread from first to last participant ready. A shared event alone proves joint participation only.</td></tr>
+<tr><td><code>cost_minor</code> and <code>currency</code></td><td>Nonnegative minor units summed once per event in one three-letter currency.</td></tr>
+<tr><td><code>window_start_ms</code>, <code>window_end_ms</code></td><td>Completions per hour within a declared half-open observation window. Provide a complete population including readiness within the window.</td></tr>
+<tr><td>Window, <code>resource</code>, start and <code>capacity</code></td><td>Declared constant slots per resource. Utilization divides processing time by slot-time. Busy time is the union of occupied intervals. A peak above capacity flags a conflict.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A strictly earlier start and an end at or before the next start establish
+precedence. The graph retains only immediate predecessors per object.
+State transitions follow those edges. Positive intersections count as
+parallel pairs. A repeated activity requires an earlier completed occurrence
+on that object. The variant digest encodes the activity-labelled interval
+order. Display layers can coincide for distinct variants. Long paths show
+their digest and size. Neither object counts across activities nor transition
+counts across participants are additive event totals.</p>
+<p>Use <code>required: "A,B"</code>, <code>expected: "A&gt;B,B&gt;C"</code> and <code>no_rework</code> to check observed
+traces. Requirements apply per object within the selected population.
+A partial window can miss a prerequisite. Use closed cohorts for whole-trace
+claims. The activity wait threshold <code>wait_limit_ms</code> and resource load
+threshold <code>utilization_limit</code> produce bottleneck candidates. With a positive
+<code>horizon_ms</code> up to one window long, the model extrapolates linearly from
+the two half-window load averages at their midpoints. It clips negative
+predictions at zero. This conditional estimate assumes stable capacity and
+a continuing trend. Evaluate it against later observations before acting.</p>
+<p>The discovery score is diagnostic occurrences per event and can exceed one.
+Axis selection favors concentration of processing and wait durations with
+support. Apply the standard discovery axes, including H3 and time windows.
+Overlapping slices describe separate populations. To trigger a direct
+consumer on active live findings, enable <code>params.investigate</code> on the detector
+and retain its direct native sink. No diagnostic establishes causality.</p>
+<h3 id="check-a-timing-calculation"><a class="header" href="#check-a-timing-calculation">Check a timing calculation</a></h3>
+<p>Consider a joint event with two participants ready at 10 and 14 ms, a
+recorded event readiness of 16 ms, a start at 19 ms and a finish at 27 ms.
+Its participant spread is 4 ms, its observed wait is 3 ms and its processing
+span is 8 ms. It contributes one completion and two participations. The
+2 ms between the last participant readiness and the event readiness remain
+unattributed. Without event readiness the wait is unavailable.</p>
+<p>If a second event uses the same resource from 24 to 30 ms, the processing
+sum is 14 ms, busy time is 11 ms and peak occupancy is two. Over a 40 ms
+window with two declared slots, utilization is 14 / 80, or 17.5%. With
+one declared slot, the overlapping service intervals flag a capacity
+conflict even though average utilization is below 100%.</p>
+<h2 id="reuse-signed-evidence"><a class="header" href="#reuse-signed-evidence">Reuse signed evidence</a></h2>
+<p>The root carries named scalar tables. Empty tables are absent. Nodes expose
+numeric summaries. An independent algorithm can supply its own detector
+and tables through the same contracts. See the <a href="../../platform/plugin_sdk/README.html#process-templates">plugin template</a>
+and <a href="../../platform/vision/automatic-discovery.html">discovery lifecycle</a>.</p>
+<p>Save a table to <a href="#linked-analytics">linked analytics</a> or project fields
+such as <code>activity=@table.activities.activity</code> and
+<code>volume=@table.activities.events</code> from the same signed run. Sum volume to
+count occurrences. A row count measures distinct activities. Use independent
+sources for distinct grains. Saved boards reference the producer and results.
+For a child use <code>alias=@table.&lt;node&gt;.activities.events</code>, replacing <code>&lt;node&gt;</code>
+with the exact 32-character lowercase hexadecimal node key. A source must
+stay on one node and table. Missing nodes never fall back to the root.
+Gateway checks the actor, publication, event and input rights again on read.</p>
+<p>For Amarth, add the following selection inside the causal block’s pinned
+<code>params.partition_input</code>. Use a root or detailed child key and original runs of the same
+series in chronological order. Each run contributes one observation at the
+recorded observation time with its event identity.</p>
+<pre><code class="language-yaml">measurement:
+  table: summary
+  columns: [events, processing_ms]
+</code></pre>
+<p>Only single-row tables with exact numeric columns qualify. Gateway removes
+unselected table data before forwarding the selected measurements.
+Amarth still requires enough distinct populated time buckets and its own identification
+assumptions. Replays, missing measurements and revoked evidence fail closed.</p>
+<h2 id="scale-and-validation"><a class="header" href="#scale-and-validation">Scale and validation</a></h2>
+<p>One admitted snapshot is limited to 16,384 rows and 1.5 MiB. An occurrence
+may link up to 32 objects. The implementation charges frontier comparisons
+against a 262,144 work budget per slice. The root supports up to 16 tables
+of 512 rows and 32 columns each, subject to the tighter escaped transfer
+budget. Oversized evidence fails the request. When a complete sibling set
+cannot fit, discovery retains the parent and reports truncation. Reuse
+requires an unchanged authorized scope, implementation, configuration,
+sample and path. Ranking is recomputed. Rejected splits never enter the
+reusable cut.</p>
+<p>For larger populations, use <code>ObjectCentricProcess.batches(plan, components, rows=3000)</code> with an iterable of complete, already admitted <code>Snapshot</code>
+components. The iterator checks unique event IDs and disjoint object sets
+across components. It packs rows subject to the 1.5 MiB limit and bounds
+the identity index to 262,144 keys. Dispatch each resulting snapshot as
+an independent job. Publish any combined totals only after the input is
+exhausted and every job has succeeded. Keep each connected component
+together and never split one trace to meet a size limit. Sum event counts only across disjoint scopes.
+Combine variant counts by digest. Shared resource peaks, queue maxima and
+utilizations require their own complete time scope. A connected component
+that exceeds admission needs a different decomposition or implementation.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/f3ec130c-1968-46d5-bdb2-7008b9a52dc2">BuildBuddy replay</a>
+of the <a href="https://github.com/pm4py/pm4py-core/blob/035cf45457d4b6f66d0324111a2350a6fd52ae06/tests/input_data/helpdesk.xes.gz">pinned Helpdesk XES log</a>
+covered 21,348 completions and 4,580 cases in eight closed batches. It found
+14 activities and 246 variants. In that run the full calculation took
+914 ms in aggregate (126 ms median batch), followed by 333 ms for exact
+in-memory replay. Network access, XES decoding, batch admission and deployment are excluded.
+The benchmark verifies complete counts, transfer sizes, replay equality
+and absence of unsupported processing and wait metrics. Run
+<code>//machine-learning/galadril-inference/benchmarks:process_runtime</code> on BuildBuddy.
+The separate <code>//tests/e2e:process_intelligence_test</code> measures live upload
+and permission operations, checks signed ESKG evidence, opens Studio, saves
+a dashboard and verifies revocation.</p>
+<p>The projection draws on qualified event-object links in
+<a href="https://www.ocel-standard.org/2.0/ocel20_specification.pdf">OCEL 2.0</a>
+and the distinction between synchronization and waiting in
+<a href="https://arxiv.org/abs/2204.10662">OPerA</a>. <a href="https://github.com/process-intelligence-solutions/pm4py/blob/release/docs/source/api.rst">PM4Py</a>
+also supports object-centric directly-follows graphs and Petri nets.
+This method checks explicit trace rules over observed intervals. Full OCEL
+interchange, token replay and Petri-net alignment require separate adapters
+or methods. GOL remains the authoritative data model.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="causal-investigations"><a class="header" href="#causal-investigations">Causal investigations</a></h1>
+<p>An investigation estimates a specified change in an outcome under a stated
+model. Start with a question and an observation unit. A process transition,
+a GOL relationship, a partition dependency and a predictive probability each
+have different meanings. None supplies the assumptions needed to identify an
+intervention.</p>
+<h2 id="configure-a-study"><a class="header" href="#configure-a-study">Configure a study</a></h2>
+<ol>
+<li>Publish the observation, transfer and state contracts for a causal step.
+Add <code>field investigation: Option&lt;String&gt;;</code> to the GOL <code>CausalRun</code> entity.
+Grant the field only to principals allowed to inspect complete evidence.
+This signed JSON document contains the design, method versions and results.
+The existing summary and chatbot release exclude it.</li>
+<li>In Studio’s pipeline editor select the native causal step. Bind the state
+and transfer symbols, choose the schedule, set the target to <code>entity:&lt;id&gt;</code>,
+and specify the bucket and lookback. Use the actual state type and scalar
+names of the published observations. Assign short names without dots to
+the variables used in the graph.</li>
+<li>Apply the investigation, verify the response and publish the bound pipeline.
+The worker accepts the plan from the deployed step. The run command cannot
+supply code, scientific implementations or an alternative graph.</li>
+<li>In Analytics open <strong>Explore causal studies</strong>, enter the entity ID and
+optionally pin the 64-character run key. Choose a graph and scale, follow
+a directed pair or select an evidence type. Save the linked dashboard to
+keep that exact selection. Leave the key empty to follow the latest run.
+Every refresh rechecks entity access, GOL release and the signed scope.
+A missing study on the latest run requires an explicit historical key.</li>
+</ol>
+<p>The following <code>params.investigation</code> compares a measured common cause with a
+competing explanation involving an unobserved one. Set
+<code>amarth_target_outcome</code> to <code>Measurement.y</code>. Choose control and intervention
+values inside observed support.</p>
+<pre><code class="language-json">{
+  "version": 1,
+  "variables": [
+    {"name":"z","feature":"Measurement.z"},
+    {"name":"x","feature":"Measurement.x"},
+    {"name":"m","feature":"Measurement.m"},
+    {"name":"y","feature":"Measurement.y"}
+  ],
+  "treatment":"x", "outcome":"y", "control":0, "intervention":1,
+  "graphs":[
+    {
+      "name":"measured",
+      "assumptions":["causal_sufficiency","linear_additive","independent_errors"],
+      "edges":[
+        {"source":"z","target":"x"}, {"source":"z","target":"y"},
+        {"source":"x","target":"m"}, {"source":"m","target":"y"},
+        {"source":"x","target":"y"}
+      ]
+    },
+    {
+      "name":"hidden", "latent":["u"],
+      "assumptions":["linear_additive","independent_errors"],
+      "edges":[
+        {"source":"u","target":"x"}, {"source":"u","target":"y"},
+        {"source":"x","target":"y"}
+      ]
+    }
+  ],
+  "scales":[1,2], "discovery_lag":2, "resamples":64, "seed":0
+}
+</code></pre>
+<p>For a revision set <code>previous_run</code> to a successful study on the same tenant and
+target. Copy retained and rejected graphs into the new plan. Give rejected
+ones <code>"status":"invalidated"</code>. Vision checks the signed predecessor with a
+fresh read permit and derives a new identity from the admitted evidence,
+plan, occurrence, predecessor and GOL generation. Prior successful runs
+remain intact. An invalidated graph has no new estimates.</p>
+<p>Publication must fit the GOL proposal limit (128 KiB for the complete
+value), the dependency budget (4,096 live obligations) and the existing
+64 KiB transport limit on signed receipts. A receipt that exceeds its
+wire budget as JSON can use a versioned zlib envelope. Gateway authenticates
+the envelope before bounded decompression and rechecks every dependency on
+release. Existing JSON receipts remain readable. Roll out compatible Gateway
+readers before sharing large receipts across replicas. An oversized
+proposal, excess dependencies or an unrepresentable receipt fails closed.
+Each state inherits visibility requirements on the other writes from its
+producer as well as the raw input and schema. In the integration setup,
+<a href="https://app.buildbuddy.io/invocation/73f2b3be-5dbe-4744-b9e4-0bc8d0226b70">160 separately signed uploads</a>
+inherited 10,840 distinct obligations. Gateway denied the operation at
+<code>provenance_budget</code> and no run was persisted. This diagnostic run used
+additional test instrumentation for counts and phase names. The maximum
+number of inputs depends on their lineage. A limit on sample count alone
+cannot guarantee a successful publication. The Gateway boundary test
+verifies the round trip of 4,096 obligations and rejection at 4,097.</p>
+<h2 id="choose-a-defensible-scope"><a class="header" href="#choose-a-defensible-scope">Choose a defensible scope</a></h2>
+<ul>
+<li><code>feature</code> selects <code>observation_type.scalar</code>. A variable’s optional <code>node</code>
+restricts observations to one admitted object. A selection cannot expand
+the ESKG scope. Without a node selector the unit is the mean across selected
+observations in a bucket. Use separate selectors for cross-object effects.</li>
+<li>A <a href="#process-intelligence">process measurement</a> can enter through the
+step’s <code>partition_input</code> alongside ESKG features. Pin the pipeline, revision,
+step, run history, node, alias and measurement table. For example, use
+<code>"measurement":{"table":"summary","columns":["processing_ms","events"]}</code>
+with <code>"alias":"flow"</code> and bind <code>flow.processing_ms</code>. Use a numeric
+single-row table from the same authorized discovery track throughout.
+Each step admits one such track. A series of scalar discovery findings also
+supports <code>alias.value</code> and <code>alias.support</code>. An investigation
+needs an entity target for authorized replay in Studio.</li>
+<li>If one source record captures several independent units together, declare
+their suffixes with <code>"independent_units":["u0","u1"]</code>. In this mode
+<code>Measurement.x</code> and <code>Measurement.y</code> refer to <code>x_u0</code> paired with <code>y_u0</code>
+and <code>x_u1</code> paired with <code>y_u1</code> in that record. Only complete units enter
+the analysis. There is no join across records, objects or source types.
+Supply up to 16 distinct suffixes. The Vision observation path accepts
+up to 16 scalar fields in total. The sample cap applies to individual
+units. Use one scale, no time lags or temporal discovery, and independent
+sampling. Repeated measures on one person are generally dependent.
+Use this mode only when the acquisition itself has a common scope of
+authorization. Never regroup separately governed inputs to change access.</li>
+<li>Each scale is a positive multiplier of the base bucket. Means use the
+admitted observations in each interval. Missing buckets remain missing.
+Variable <code>lag</code> counts elapsed scaled buckets before the response, which
+must be contemporaneous. A parent cannot occur after its child.
+Aggregate effects and individual effects are distinct estimands.</li>
+<li>Search ranks associations over explicitly declared variables and scales.
+Set <code>discovery_lag</code> from 1 to 6 to screen regular time series with
+<a href="https://github.com/jakobrunge/tigramite">Tigramite PCMCI</a>.
+The strongest supported lag per directed pair is retained and ranked by
+adjusted p-value. Interpret the linear partial correlations under the
+documented stationarity, faithfulness and noise assumptions. With
+<code>graphs: []</code> search produces candidates and an identification abstention.
+Review a candidate and the assumptions before including it in a revision.</li>
+<li>Set <code>max_samples</code> to cap the latest occupied buckets (default 4096,
+maximum 8192) and <code>max_candidates</code> for each search (default 6, maximum
+12). To screen objects within the admitted slice, set <code>max_objects</code>
+from 1 to 32. Search takes the most frequently observed objects and
+ranks within-object correlations. A scope row carries a pseudonymous
+<code>sha256:</code> key in <code>detail</code>. Copy the key into <code>node</code> to investigate that
+object with a new run under fresh authorization. The design allows
+2–12 variables, 4 graphs of up to 20 edges each, 3 scales up to 96
+and 32–256 resamples. The worker also enforces joint
+fit, sample and record bounds. Enumeration never searches unrelated
+entities or deployments.</li>
+</ul>
+<h2 id="read-the-evidence"><a class="header" href="#read-the-evidence">Read the evidence</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Evidence</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>Hypothesis</td><td>Submitted direction and assumptions, including invalidated graphs</td></tr>
+<tr><td>Association or discovery</td><td>Pearson correlation or partial correlation at a lag</td></tr>
+<tr><td>Identification</td><td>Conditional on the supplied DAG and assumptions, or an explicit abstention</td></tr>
+<tr><td>Direct, indirect and total</td><td>Contrast under the additive structural equations for the chosen change in treatment</td></tr>
+<tr><td>Intervention</td><td>Mean response under the intervention across observed units</td></tr>
+<tr><td>Counterfactual</td><td>Response for the last complete unit preserving its factual disturbances</td></tr>
+<tr><td>Attribution</td><td>Signed contribution of a node’s fitted disturbance to the latest response deviation from its mean</td></tr>
+<tr><td>Placebo</td><td>Null contrast range after permuting treatment residuals or circularly shifting a series</td></tr>
+<tr><td>Sensitivity</td><td>Absolute contrast change when omitting the adjustment</td></tr>
+<tr><td>Robustness</td><td>Independently fitted backdoor regression contrast or CATE dispersion</td></tr>
+<tr><td>Comparison</td><td>Difference between competing contrasts at one scale, flagging disjoint intervals</td></tr>
+<tr><td>Heterogeneity</td><td>Change in conditional contrast per unit of the modifier</td></tr>
+</tbody>
+</table>
+</div>
+<p>The additive adapter checks the DAG and <a href="https://www.pywhy.org/dowhy/v0.8/user_guide/effect_inference/identify.html">DoWhy identification</a>.
+It fits linear mechanisms and sums products along all directed paths.
+The direct coefficient and remaining paths decompose the contrast when
+there are no interactions. <a href="https://www.pywhy.org/dowhy/v0.13/dowhy.gcm.html">DoWhy GCM</a>
+replays observed disturbances. Joint refits of the equations supply 95%
+percentile intervals. Choose <code>block_size</code> above one for contiguous stationary
+series and justify the block length. The default assumes independent units.
+Intervals describe parameter and resampling uncertainty conditional on the
+graph. They exclude structural uncertainty and future outcome noise.</p>
+<p>With <code>modifier</code> set, supply a pre-treatment predictor of the response.
+<a href="https://www.pywhy.org/EconML/spec/comparison.html">EconML LinearDML</a>
+uses cross-fitting with bounded LightGBM nuisance models. This route needs
+128 complete independent units and linear effect modification. It reports
+the conditional slope, mean contrast and dispersion. It omits decomposition
+and factual replay. The probability column carries a p-value or a PCMCI
+adjusted q-value as indicated by the method. It never indicates the chance
+that a hypothesis is true.</p>
+<p>Shared latent causes, missing assumptions, unsupported contrasts, sparse
+data or singular mechanisms lead to abstention. A private exogenous latent
+disturbance can be absorbed into the noise of its sole child. The checks
+cannot establish causal sufficiency, adequate overlap in every stratum,
+exchangeability across objects or stability across scales. Comparisons
+require identical sets of complete buckets. Disjoint intervals flag
+a disagreement for review. Check cohort composition and missing data
+before interpreting the difference.</p>
+<h2 id="reuse-in-plugins"><a class="header" href="#reuse-in-plugins">Reuse in plugins</a></h2>
+<p>An installed plugin can contribute this dashboard source.</p>
+<pre><code class="language-json">{"id":"study","label":"Evidence","grain":"study_record","input":{
+  "kind":"causal","fields":["model=@study.graph","claim=@study.kind",
+  "decision=@study.status","effect=@study.value","cases=@study.samples"]
+}}
+</code></pre>
+<p>The host supplies the authorized entity and run. Other fields under
+the <code>@study.</code> prefix are <code>run</code>, <code>source</code>, <code>target</code>, <code>method</code>, <code>detail</code>,
+<code>scale</code>, <code>lag</code>, <code>lower</code>, <code>upper</code> and <code>probability</code>. Keep one grain per
+source. Count records and filter by scope. Summing effects across graphs
+or duplicating counts across estimates changes their meaning.</p>
+<p>Scientific packages implement <code>amarth.experiment.ScientificMethod</code> and
+declare capabilities, requirements, assumptions, identification,
+estimation and evaluation in <code>Method</code>. A trusted composition root supplies
+implementations to <code>investigate</code>. The plugin descriptor cannot import code
+into Vision or grant access to evidence.</p>
+<h2 id="verification-and-cost"><a class="header" href="#verification-and-cost">Verification and cost</a></h2>
+<p><a href="https://app.buildbuddy.io/invocation/7368abb4-c445-4c03-bad2-3ef570a68f14">BuildBuddy run 7368abb4</a>
+ran <code>//platform/amarth/tests:test_study</code> on a Linux x86-64 executor.
+This is a fixed-seed synthetic mediation experiment with 500 admitted
+observations, one graph, 64 joint refits and 64 placebo permutations per
+scale. Each configuration warms the in-process scientific libraries once
+and repeats the full calculation seven times on one worker, checking
+identical output. The known unit effect is 6 and the observed estimate
+was 6.0909.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Bucket widths</th><th style="text-align: right">Median</th><th style="text-align: right">Range</th><th style="text-align: right">Report size</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td style="text-align: right">41.33 ms</td><td style="text-align: right">35.14–50.83 ms</td><td style="text-align: right">8,756 bytes</td></tr>
+<tr><td>1 and 2</td><td style="text-align: right">60.35 ms</td><td style="text-align: right">54.82–73.39 ms</td><td style="text-align: right">15,688 bytes</td></tr>
+</tbody>
+</table>
+</div>
+<p>These timings exclude process startup, delivery, authorization, database
+access, report serialization and browser rendering. They cover one small
+model and cannot predict tenant latency or tail performance. Reproduce
+with <code>bazel test --config=ci --nocache_test_results --test_output=all //platform/amarth/tests:test_study</code>.</p>
+<p><a href="https://app.buildbuddy.io/invocation/3f7f7ba5-9702-4e9d-bc0a-1e2cbc3e38d3">A second run</a>
+measured 23.64 ms and 51.78 ms respectively after the calibration test.
+The variation across workers and warm-up histories matters.</p>
+<h3 id="calibration"><a class="header" href="#calibration">Calibration</a></h3>
+<p>The calibration test uses 128 generated data sets with seeds 0 through
+127. It draws 500 independent standard normal values for each of the
+common cause and the three error terms. Each unit follows
+<code>x = z + e1</code>, <code>m = 2x + e2</code> and <code>y = 3x + 1.5 * m + z + 0.1 * e3</code>.
+Increasing x from −0.5 to 0.5 has a total effect of 6. The unadjusted
+population regression would yield 6.5. Both scales reuse the same
+observations and 64 bootstrap refits with resampling seed 0.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Bucket width</th><th style="text-align: right">Units</th><th style="text-align: right">Mean error</th><th style="text-align: right">Mean absolute error</th><th style="text-align: right">Intervals containing 6</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td style="text-align: right">500</td><td style="text-align: right">+0.00866</td><td style="text-align: right">0.03518</td><td style="text-align: right">119/128 (93.0%)</td></tr>
+<tr><td>2</td><td style="text-align: right">250</td><td style="text-align: right">+0.01480</td><td style="text-align: right">0.05587</td><td style="text-align: right">112/128 (87.5%)</td></tr>
+</tbody>
+</table>
+</div>
+<p>The nominal 95% percentile intervals undercovered in this experiment,
+especially after aggregation. Treat them as approximate and evaluate
+coverage for the intended design. The paired alternative graph with a
+shared hidden cause produced 256 abstentions and zero estimates.</p>
+<h3 id="pipeline-checks"><a class="header" href="#pipeline-checks">Pipeline checks</a></h3>
+<p>The same suite exercises a known interaction with a slope of 3, a lagged
+cross-object mechanism, competing hypotheses and hidden confounding.
+<code>//platform/vision/tests/causal:test_runner</code> additionally reconstructs
+32 process reports and checks that a 10 ms change in waiting time yields
+a 30 ms processing contrast on both the original and paired buckets.
+<code>//tests/e2e:causal_investigation_test</code> checks the live publication path
+with opposing direct and mediated effects of +1.5 and −1.25, expected
+total +0.25, signed replay, denial to a second user and Chromium.</p>
+<p><code>//tests/e2e:causal_heterogeneity_test</code> publishes a second pipeline with
+32 acquisitions of five independently randomized units each and six
+unrelated acquisitions. The test verifies both the 32 signed input
+observations and the 160 distinct samples in the estimates. Its response is
+<code>(2 + 3z)x + z + noise</code>, with balanced groups <code>z = ±1</code> and independently
+randomized exposure. It checks both the mean contrast (2) and the slope
+of the conditional effect (3) after cross-fitting, and verifies that no
+mediation or individual counterfactual is inferred from this estimator.</p>
+<p>Both deployed pipelines compare the authorized analytical snapshot with
+the signed run and verify denial for a second user even with a known
+snapshot. The mediation test accepts absolute errors up to 0.05 on
+each contrast. The interaction test accepts 0.55 on the mean and slope.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>BuildBuddy deployment</th><th style="text-align: right">Environment and scenario</th><th style="text-align: right">Scenario phase</th><th style="text-align: right">Signed receipt</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://app.buildbuddy.io/invocation/ea5337bd-0106-4b9c-9398-ec1bab102d61">Mediation and Chromium</a></td><td style="text-align: right">1,060.18 s</td><td style="text-align: right">408.41 s</td><td style="text-align: right">54,910 bytes</td></tr>
+<tr><td><a href="https://app.buildbuddy.io/invocation/83ae5177-7059-4539-93b5-c0488f58c4a5">Effect modification</a></td><td style="text-align: right">839.37 s</td><td style="text-align: right">279.57 s</td><td style="text-align: right">57,971 bytes</td></tr>
+</tbody>
+</table>
+</div>
+<p>The first duration includes image imports, configuration and core startup.
+The scenario phase includes publication, input uploads, ingestion, authorization,
+estimation and assertions. Only the mediation scenario opens Chromium.
+These are single remote Docker runs over synthetic inputs, with no estimate
+of production throughput. Rerun each target with <code>bazel test --config=ci --config=release --nocache_test_results</code> and inspect its
+<code>integration-performance.json</code> artifact.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="scenario-lab"><a class="header" href="#scenario-lab">Scenario Lab</a></h1>
+<p>Compare interventions against the same observations, partition tree and
+scientific assumptions. Each run produces a signed report. The reference
+and earlier results remain available while you retain access to their
+inputs. A run never changes real resource assignments or operational state.</p>
+<h2 id="publish-an-experiment"><a class="header" href="#publish-an-experiment">Publish an experiment</a></h2>
+<ol>
+<li>Publish the input and result types in <a href="#registry-gol-lifecycle">GOL Registry</a>.
+These example entity bodies use the ontology ID <code>analysis</code>. Apply your
+tenant’s <a href="#gol-security-contracts">access policies</a> to symbols,
+fields, execution, transfer and event publication.</li>
+</ol>
+<pre><code class="language-gol">entity Sample {
+    field region: String;
+    field tick: i64;
+    field reading: f64;
+}
+entity Result {
+    field pipeline_id: String;
+    field step_id: String;
+    field partition_report: String;
+}
+</code></pre>
+<ol start="2">
+<li>In Pipeline Builder connect one <a href="#data-sources--routing">text source</a>
+to <strong>Partitioned inference</strong>, then directly to one PostgreSQL event sink.
+Choose a dedicated upload pattern that admits both data and replay files.
+For tenant <code>tenant_a</code> and group <code>default</code>, an example is
+<code>^tenant_a/raw/default/(?:[a-f0-9]{32}/)?trial-[0-9]+\.txt$</code>.
+The two steps below show where to bind the symbols. Use the actual source
+ID in place of <code>observations</code>.</li>
+</ol>
+<pre><code class="language-yaml">pipeline:
+  - step: infer
+    type: inference
+    input_from: [observations]
+    model: galadril_inference.models.statistics.RobustLocation
+    ontology_required: true
+    params:
+      gol_symbol_key: "analysis::Sample"
+      gol_transfer_symbol_key: "analysis::Result"
+      partition:
+        version: "1.0.0"
+        features: [reading]
+        axes: [{field: region, kind: category}]
+        budget: 8
+  - step: sink
+    type: sink
+    input_from: [infer]
+    connector: postgres
+    ontology_required: true
+    params:
+      gol_symbol_key: "analysis::Result"
+      gol_transfer_symbol_key: "analysis::Result"
+      gol_event_symbol_key: "analysis::Result"
+</code></pre>
+<ol start="3">
+<li>Open <strong>Configure Scenario Lab</strong> on the inference step. Choose <strong>Start
+from the first numeric feature</strong> for a starter, or paste the following
+object into <strong>Scientific plan (JSON)</strong>. Choose <strong>Apply to draft</strong>.
+This sets <code>params.scenario</code> alongside <code>params.partition</code>.</li>
+</ol>
+<pre><code class="language-json">{
+  "version": 1, "seed": 7, "horizon": 4, "replications": 32,
+  "workers": 2, "budget": 8192, "levels": [0, 1],
+  "variables": [
+    {"name":"inflow","field":"reading","mutable":true,"min":0,"max":100},
+    {"name":"stock","value":0},
+    {"name":"drain","value":2,"mutable":true,"min":0,"max":20}
+  ],
+  "stages": [{
+    "id":"balance","method":"linear","version":"1",
+    "inputs":{"stock":"stock","inflow":"inflow","drain":"drain"},
+    "outputs":{"result":"stock"},
+    "options":{"weights":{"stock":1,"inflow":1,"drain":-1},"noise":0.2}
+  }],
+  "observe":["stock"],
+  "target":{"variable":"stock","op":"le","threshold":10},
+  "variants":[{"name":"stress","changes":[
+    {"variable":"inflow","value":9,"at":1,"until":4}
+  ]}]
+}
+</code></pre>
+<ol start="4">
+<li>Save, review, <a href="#registry-storage-configuration">publish and deploy</a>
+the pipeline revision with its ontology and <a href="#vision-service">Vision</a>
+workers. The deployment must supply the selected model and versioned
+methods. Upload this JSON array as <code>trial-1.txt</code> in the matching group.
+Encode GOL <code>i64</code> fields as decimal strings.</li>
+</ol>
+<pre><code class="language-json">[
+  {"region":"north","tick":"0","reading":1.0},
+  {"region":"north","tick":"1","reading":3.0},
+  {"region":"south","tick":"2","reading":3.0},
+  {"region":"south","tick":"3","reading":5.0}
+]
+</code></pre>
+<h2 id="compare-and-replay"><a class="header" href="#compare-and-replay">Compare and replay</a></h2>
+<p>Open <strong>Explore signed results</strong> or use <strong>Find scenarios</strong> in Analytics
+with your pipeline ID and step <code>infer</code>. Choose <strong>Open pinned run</strong> to keep
+a link to this exact report. Review <strong>Reference, methods and assumptions</strong>.</p>
+<ul>
+<li>In <strong>Partition</strong>, compare the root with each region. The root starts
+with mean inflow 3. Each tick adds inflow minus drain and a Gaussian
+innovation with standard deviation 0.2. The expected final stocks are
+4 for <code>reference</code> and 28 for <code>stress</code>. Paired draws give a difference
+of 24. The four ticks are simulation steps, independent of input row order.</li>
+<li>In <strong>Edit interventions</strong>, rename <code>stress</code> to <code>alternative</code>, set inflow
+to 4, enter <code>trial-2.txt</code> in <strong>Replay filename</strong> and choose <strong>Run scenarios</strong>.
+The expected final stock is now 8. Open the new pin. Repeat unchanged
+with <code>trial-3.txt</code> to reuse both arms. Use <strong>Duplicate scenario</strong> before
+editing to retain two alternatives in the same comparison.</li>
+<li>Use <strong>Add intervention</strong> to combine changes. For example, set drain
+to 3 from tick 2 through 4 when the previous stock was at least 3.
+A window includes both endpoints. A change targets every selected
+partition unless you choose a specific node. Overlapping assignments
+to the same variable in the same partition are rejected.</li>
+</ul>
+<p>The first input creates the reference. A replay sends one signed run
+coordinate and its data digest, the pipeline revision, step, request ID
+and replacement variants. It cannot change the methods, seed, partition
+cut, inputs or resource limits. A different scientific plan requires a
+new revision. Reuse requires matching reference, method contracts and
+plan outside the variants. The report records <code>base_run</code>, <code>parent_run</code>
+and any reused arms in <code>scenario.reused</code>.</p>
+<p>Studio sends only the bounded control (at most 32 KiB) over its existing
+GraphQL connection. <code>stageScenarioReplay</code> checks the replay envelope and
+ingest authorization, then writes to a new owner-scoped staging key.
+<code>completeUpload</code> binds the staged revision and group to the signed input
+admission. Gateway checks the deployed plan and reauthorizes the evidence
+before execution. Browsers do not need direct access to private object
+storage for replay. Use a new filename matching the dedicated source.</p>
+<h2 id="joint-interventions-and-a-moving-bottleneck"><a class="header" href="#joint-interventions-and-a-moving-bottleneck">Joint interventions and a moving bottleneck</a></h2>
+<p>Use a separate deployment with the same wiring and result type. Replace
+the input body with <code>entity Sample { field x: i64; field z: i64; field reading: f64; }</code>.
+Keep <code>reading</code> as the feature. Set the partition budget to 32 and use
+two category axes, first <code>x</code> then <code>z</code>. Paste this scientific plan.</p>
+<pre><code class="language-json">{
+  "version":1,"seed":7,"horizon":1,"replications":1,"workers":1,"budget":8192,
+  "variables":[
+    {"name":"x","field":"x","mutable":true,"min":-2,"max":2},
+    {"name":"z","field":"z","mutable":true,"min":-2,"max":2},
+    {"name":"y","field":"reading"},
+    {"name":"jobs","value":20},{"name":"interval","value":1},
+    {"name":"first","value":4},{"name":"second","value":2},
+    {"name":"serversA","value":1,"mutable":true,"min":1,"max":4},
+    {"name":"serversB","value":1},{"name":"waitA","value":0},
+    {"name":"waitB","value":0},{"name":"makespan","value":0}
+  ],
+  "stages":[
+    {
+      "id":"joint","method":"intervention","version":"1",
+      "inputs":{"x":"x","z":"z"},"outputs":{"y":"y"},
+      "options":{"edges":[["x","y"],["z","y"]],
+        "assumptions":["causal_sufficiency","independent_errors","linear_additive"]}
+    },
+    {
+      "id":"flow","method":"queue","version":"1",
+      "inputs":{"jobs":"jobs","interval":"interval","first":"first","second":"second",
+        "serversA":"serversA","serversB":"serversB"},
+      "outputs":{"waitA":"waitA","waitB":"waitB","makespan":"makespan"},"options":{}
+    }
+  ],
+  "observe":["y","waitA","waitB","makespan"],
+  "variants":[{"name":"combined","changes":[
+    {"variable":"x","value":1},{"variable":"z","value":1},{"variable":"serversA","value":4}
+  ]}]
+}
+</code></pre>
+<p>Generate the 50 observations below and upload the resulting file to the
+second pipeline’s dedicated source. The root is the default simulation
+scope. Individual cells in this grid lack joint exposure variation.</p>
+<pre><code class="language-sh">uv run --no-project python - &lt;&lt;'PY'
+import json
+from pathlib import Path
+
+rows = [
+    {"x": str(x), "z": str(z), "reading": 2*x + 3*z + error}
+    for error in (-0.5, 0.5)
+    for x in range(-2, 3)
+    for z in range(-2, 3)
+]
+Path("trial-4.txt").write_text(json.dumps(rows), encoding="utf-8")
+PY
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Outcome</th><th style="text-align: right">Reference</th><th style="text-align: right">Combined</th><th>Interpretation</th></tr>
+</thead>
+<tbody>
+<tr><td><code>y</code></td><td style="text-align: right">0</td><td style="text-align: right">5</td><td>Population response at (0, 0) and (1, 1) under the stated causal graph</td></tr>
+<tr><td><code>waitA</code></td><td style="text-align: right">28.5</td><td style="text-align: right">0</td><td>Mean wait at station A</td></tr>
+<tr><td><code>waitB</code></td><td style="text-align: right">0</td><td style="text-align: right">9.5</td><td>Mean wait at station B</td></tr>
+<tr><td><code>makespan</code></td><td style="text-align: right">82</td><td style="text-align: right">44</td><td>Completion time of the last job</td></tr>
+</tbody>
+</table>
+</div>
+<p>Adding three servers at A moves the bottleneck to B. The two stages here
+are independent. The treatment contrast explains only <code>y</code>. The queue
+starts empty each tick, serves regular arrivals in order and assumes
+constant service times. Check those assumptions against measured
+<a href="#process-intelligence">process evidence</a> before applying this model.</p>
+<h2 id="choose-what-the-result-means"><a class="header" href="#choose-what-the-result-means">Choose what the result means</a></h2>
+<ul>
+<li><strong>Simulated</strong> values follow the declared assumptions. <code>spread</code> is the
+standard deviation of an independent initial Gaussian draw per variable
+and partition. The linear stage’s <code>noise</code> adds a new innovation per tick.
+Common random draws pair alternatives within a replication.</li>
+<li><strong>Conditional forecast</strong> uses an existing forecast path covering every
+requested tick. For a partition model returning <code>forecast</code>, declare
+<code>{"name":"path","metric":"forecast"}</code>, a mutable numeric <code>offset</code> and an
+initialized <code>projection</code>. Use method <code>conditional_forecast</code> version <code>"1"</code>,
+inputs <code>{"curve":"path","shift":"offset"}</code>, output
+<code>{"result":"projection"}</code> and empty options. Only the additive shift is
+editable. This operation keeps the fitted path fixed.</li>
+<li><strong>Causal intervention</strong> uses Amarth’s population response under the
+supplied acyclic graph, causal sufficiency, independent errors and
+linear additive mechanisms. The method checks observed variables,
+rank, at least 16 observations and support for one or two treatments.
+These checks cannot establish the assumptions. Inspect
+<a href="#causal-investigations">causal evidence</a> separately. A discovery
+score alone cannot identify an effect.</li>
+<li><strong>Counterfactual</strong> uses the last factual unit in the admitted sample
+and retains its fitted disturbances. In the joint example, replace
+<code>intervention</code> with <code>counterfactual</code> in a new revision. Preserve a
+meaningful input order. The reference still applies the reference
+controls, which can differ from that unit’s observed treatments.</li>
+</ul>
+<h2 id="compose-stages-and-partitions"><a class="header" href="#compose-stages-and-partitions">Compose stages and partitions</a></h2>
+<p>Each variable has one origin, a constant <code>value</code>, a numeric <code>field</code> in
+the admitted projection or a partition <code>metric</code>. A field initializes
+the scalar from the local mean. Scientific methods can also use its
+observations for fitting. Declare bounds for every mutable control.
+The deployed method contract can further restrict writable ports.</p>
+<p>Stages run in order. Connect a stage’s output to a later input by
+naming the same variable. Outputs carry forward to the next tick.
+Other inputs start each tick from their initial values. For delayed
+interaction, each entry in <code>links</code> adds the prior <code>source</code> node’s
+<code>variable</code> times <code>weight</code> to the <code>target</code> node’s <code>into</code> variable from
+tick 2. Use exact partition IDs at selected depths. Changes then
+override inputs before the stages run. Conditions read the previous
+state. Compare like partitions at each resolution. Summing a parent
+with its children or summing overlapping windows counts observations
+more than once.</p>
+<h3 id="reuse-process-measurements-and-a-deployed-estimator"><a class="header" href="#reuse-process-measurements-and-a-deployed-estimator">Reuse process measurements and a deployed estimator</a></h3>
+<p>A scalar <code>metric</code> names a numeric output of the selected node. Use
+<code>summary.processing_ms</code> to read a single-row process table when the
+published model reports durations. A missing measurement, a nonnumeric
+field or an ambiguous row fails the run. Detection scores remain scores.
+For a process scenario, take the published process plan, disable automatic
+investigation, retain only the terminal report sink and add the scientific
+program. The process finding stays inside the experiment, outside the
+operational incident stream.</p>
+<p>For a numerical partition estimator, the following two stages rerun
+the published partition plan on each selected population and then
+compare the estimate with its original value. In the first example, add
+<code>{"name":"base","metric":"location"}</code> and
+<code>{"name":"predicted","value":0}</code> to <code>variables</code>. Replace the stages with
+this array. For four observations and a partition budget of eight, set
+the scenario budget to at least 6,912 work units.</p>
+<pre><code class="language-json">[
+  {"id":"evaluate","method":"partition","version":"1",
+   "inputs":{"reading":"inflow"},"outputs":{"location":"predicted"}},
+  {"id":"compare","method":"linear","version":"1",
+   "inputs":{"after":"predicted","before":"base"},
+   "outputs":{"result":"stock"},
+   "options":{"weights":{"after":1,"before":-1}}}
+]
+</code></pre>
+<p>The <code>partition</code> input keys select feature columns. Each selected column
+takes the supplied value for every row in the local copy. The example
+therefore compares the median of a constant replacement with the factual
+median. Even the reference arm replaces that column with its mean.
+Unselected fields and the original observations are unchanged. Output
+keys name numeric aggregate fields. This stage reuses the loaded model
+and re-evaluates the complete partition plan. Its declared work per
+tick is the larger of the observation count and the node budget.
+It rejects discovery, forecasting, arbitrary overrides and new artifacts.
+Use the dedicated measurement and forecast inputs for those cases.</p>
+<h3 id="provide-a-scientific-implementation"><a class="header" href="#provide-a-scientific-implementation">Provide a scientific implementation</a></h3>
+<p>Only trusted, loaded partition implementations declaring <code>scenario_safe</code>
+may participate. A deployment can implement
+<code>scenario_methods(self) -&gt; tuple[Simulator, ...]</code> on its estimator.
+Each adapter exposes a versioned <code>Method</code> and binds a <code>Stage</code> to a
+thread-safe <code>Kernel</code> in <code>prepare</code>. The host provides numerical columns,
+initial values and optional forecast curves. A kernel consumes named
+ports, previous outputs, a tick and a private seeded generator. Return
+exactly the declared output ports and reject unsupported assumptions.
+The host refuses ambiguous name/version pairs. Plans supply data only.
+Adapters are trusted code and must remain pure. Arbitrary plugin
+executables cannot run as simulation steps.</p>
+<p>Vision distributes independent commands through its existing worker
+pools. Each command keeps its GOL lease, scientific state, fitted kernels
+and bounded replication waves inside one worker. Partitions exchanging
+state advance together. No trial ships a lease or raw data to another
+actor. Cancellation signals the numerical loop, drains active native
+calls and discards results. A single long native call is cooperative only
+at its boundary.</p>
+<h2 id="read-and-reuse-signed-results"><a class="header" href="#read-and-reuse-signed-results">Read and reuse signed results</a></h2>
+<p>Choose <strong>Outcome</strong> and <strong>Explore scenario</strong> for the trajectory,
+distribution and sensitivity of one alternative. Choose <strong>Table to pin</strong>
+and <strong>Save as linked dashboard</strong> to retain the selected table across all
+partitions. <a href="#linked-analytics">Linked analytics</a>, pipeline inputs and
+authorized plugins can select columns with aliases such as
+<code>amount=@table.scenario_outcomes.mean</code>. Pin pipeline, step, revision and
+run. Use one table per source and keep <code>scenario</code>, <code>node</code>, <code>depth</code> and
+<code>metric</code> as comparison coordinates.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Table</th><th>What each row adds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>scenario_outcomes</code></td><td>Final mean, difference from reference, P05, median, P95, replication count and semantics</td></tr>
+<tr><td><code>scenario_trajectory</code></td><td>Tick, mean, P05 and P95</td></tr>
+<tr><td><code>scenario_distribution</code></td><td>Nonempty final-value bin, lower and upper bounds and count</td></tr>
+<tr><td><code>scenario_risk</code></td><td>Target comparison, threshold, fraction reached and fraction missed</td></tr>
+<tr><td><code>scenario_sensitivity</code></td><td>Control variable and final mean minus the mean with all changes to that variable removed</td></tr>
+</tbody>
+</table>
+</div>
+<p>Quantiles summarize replications. Target frequencies require a target
+and varying stochastic <strong>simulated</strong> outcomes. A missing risk table
+means no frequency was reported. Neither causal confidence intervals
+nor statistical scores give predictive probabilities. Sensitivities
+can interact and need not sum to the total change. The Lab compares
+user-specified interventions. It does not choose an optimum.</p>
+<h2 id="isolation-and-capacity"><a class="header" href="#isolation-and-capacity">Isolation and capacity</a></h2>
+<p>Registry restricts the whole graph to the source, inference and
+event sink above. The only simulation output is a signed
+<a href="#eskg-graph-contract-v1">ESKG</a> report. Keep action graphs, live
+investigation triggers, operational writes and external calls outside
+the experiment. A method is a trusted deployment dependency. A plan
+cannot upload executable code.</p>
+<p>The report shares one set of live <a href="#gol-worker-effect-boundary">GOL obligations</a>
+across trials. The receipt interns repeated strings and groups targets
+by ontology, instance, revision and operation. Every distinct dependency
+remains subject to authorization and revocation when reading or reusing
+results. A pin cannot restore revoked access. The existing ceiling of
+4,096 dependencies and 128 KiB limit on the encoded partition event
+still apply. Reduce the scope or output size if the run exceeds a limit.</p>
+<p>The Gateway receipt tests exercise 2,960 distinct field obligations
+across 37 instances. Format 4 carries them in 37 groups and round-trips
+the entire set. At 1,024 replications the same input would imply
+3,031,040 entries if duplicated per trial. Sharing the receipt leaves
+2,960 distinct obligations. This is a count of dependencies, independent
+of their encoded byte lengths. The boundary test signs and verifies
+4,096 and rejects 4,097. New inputs and downstream reads can add
+obligations. Grouping by instance alone or retaining just a digest would
+lose the field-level information needed for live revocation.</p>
+<p>Use up to 8 alternatives, 16 changes each, 12 stages, 8 observed
+variables, 96 ticks, 1,024 replications and 8 workers. The scenario
+budget allows up to 262,144 work units. Multiply selected nodes, ticks,
+replications and total method cost by the number of arms including the
+reference. For sensitivity, count an extra arm per distinct changed
+variable in each alternative with multiple controls. Each table allows
+512 rows. The first example needs 768 work units and 24 trajectory rows.</p>
+<h3 id="measure-performance"><a class="header" href="#measure-performance">Measure performance</a></h3>
+<p>Keep the input digest, plan, seed and method versions fixed. Compare
+initial execution, one changed alternative and an identical replay.
+Record the reused arms, worker count, replications and serialized report
+size. Check that identical runs return the same tables before comparing
+elapsed times. Separate scientific execution time from upload through
+authorized read latency. For deployed coverage use
+<code>//tests/e2e:scenario_lab_test</code> and <code>//tests/e2e:scenario_methods_test</code>
+on BuildBuddy.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/4d0c5295-4a5c-460b-b7c7-677761521b73">BuildBuddy kernel measurement</a>
+ran seven timed calls after warm-up with one scope, a four-tick linear
+recurrence, two simultaneous controls (one conditional), two workers and
+128 paired replications. The two sensitivity paths bring the total to
+2,048 stage calls per full run. Each replay returned the same tables.
+These times exclude GOL admission, transport, storage and rendering.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Amarth operation</th><th style="text-align: right">Median</th><th style="text-align: right">Maximum</th><th style="text-align: right">Serialized result</th></tr>
+</thead>
+<tbody>
+<tr><td>Full simulation</td><td style="text-align: right">21.674 ms</td><td style="text-align: right">29.112 ms</td><td style="text-align: right">7,080 bytes</td></tr>
+<tr><td>Both arms reused</td><td style="text-align: right">0.067 ms</td><td style="text-align: right">0.171 ms</td><td style="text-align: right">7,112 bytes</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <a href="https://app.buildbuddy.io/invocation/1328e4ed-b1aa-4491-b5b3-2ac416da24b9">Ray qualification</a>
+ran two independent resolutions on two actor processes in a single-host
+Ray cluster. The results matched local execution before and after the
+actors exchanged workloads. This checks reproducibility across processes.
+It does not measure multi-host scaling.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/420aff7c-7694-42ed-83e1-fd0ec287c753">deployed joint intervention and queue test</a>
+used 50 input rows and the two methods shown above. The exercise took
+61.94 s, including deployment, ingestion and authorized reads. Environment
+preparation added 180.37 s to load images, 6.45 s for configuration and
+343.05 s for startup. This single run measures integration cost.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/725c9233-a016-4cce-be8e-b06fd92e4e7e">deployed Studio test</a>
+took 124.55 s for the full exercise and 581.22 s including environment
+startup, before teardown. Chromium edited one intervention, opened its
+pinned result after a reload and submitted an unchanged replay. The test
+checked that only the reference was reused after the change, then both
+arms on the next run. It also checked the linked analytical snapshot,
+a fourth computation over the signed trajectory, denial to an outsider
+and loss of access after revoking the original input.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="optimization-studio"><a class="header" href="#optimization-studio">Optimization Studio</a></h1>
+<p>Which feasible intervention changes the outcome most, at what cost, and
+under which assumptions? Optimization Studio searches the intervention
+domains of a <a href="#scenario-lab">Scenario Lab</a> experiment. The only output is
+a signed simulation report. No recommended assignment can be sent to a
+device, a scheduling system or an operational sink.</p>
+<h2 id="start-from-a-measured-opportunity"><a class="header" href="#start-from-a-measured-opportunity">Start from a measured opportunity</a></h2>
+<ol>
+<li>Publish a GOL-bound isolated scenario with a numerical target and
+bounded mutable controls. Follow the first <a href="#publish-an-experiment">Scenario Lab example</a>
+through the original upload. Open <strong>Analytics</strong>, find the pipeline and
+inference step in Scenario Lab and open the pinned run.</li>
+<li>In <strong>Optimization Studio</strong>, inspect the scope, metric, value, priority
+and upstream levers. Vision reads active discovery findings, process
+diagnostics, measured intervention effects, target gaps and empirical
+risks from that authorized report. A leave-one-out effect is conditional
+on the other interventions. Only a declared causal intervention model
+carries causal semantics, subject to its recorded assumptions.</li>
+<li>For an unmet target or nonzero risk, review the proposed problem.
+Vision walks the stage inputs and links backwards, preferring controls
+with measured effects in that scope. It proposes maximizing the observed
+frequency of satisfying the target jointly across selected nodes.
+Without a declared direction there is no automatic preference. A
+proposal never grants write rights or schedules a search.</li>
+<li>Copy the proposed JSON into <strong>Import a proposed problem</strong> in the
+inference step of Pipeline Builder. Alternatively select <strong>Configure
+optimization</strong> to start with a bounded variable. Edit domains, windows,
+conditions, cost, objectives, constraints and validation effort.
+Choose <strong>Apply to draft</strong>. Check domain-specific restrictions such as
+integer capacities in the actual simulator. Save, publish and deploy
+a new revision. Upload the observations to this revision.</li>
+<li>The first run evaluates the reference, comparison variants and a batch
+sequence. Review candidates, violations, cost, gain and the Pareto plot.
+Compare a chosen outcome with the reference across partition levels.
+Inspect the proof and open the exact run link before continuing.</li>
+<li>In <strong>Edit interventions</strong> retain the variants, choose another allowed
+replay filename and select <strong>Run scenarios</strong>. The submission shows
+progress until a new signed checkpoint arrives. Replaying a checkpoint
+extends its search, even if comparison variants change. Replaying a
+completed search reuses its validation as well. Choose a new revision
+for a new objective, simulation method, authority or budget.</li>
+</ol>
+<h2 id="optimize-a-stochastic-multiresolution-experiment"><a class="header" href="#optimize-a-stochastic-multiresolution-experiment">Optimize a stochastic multiresolution experiment</a></h2>
+<p>Use the first Scenario Lab stock example and add this object as
+<code>params.scenario.optimization</code>. The control editor accepts the same object.</p>
+<pre><code class="language-json">{
+  "version": 1, "batch": 2, "evaluations": 2, "validation": 64,
+  "cost_limit": 2,
+  "decisions": [
+    {"name":"drain","variable":"drain","values":[1,2,3,4],"costs":[0,1,2,3]}
+  ],
+  "objectives": [
+    {"name":"peak","direction":"min","measure":{"metric":"stock","level":1,"aggregate":"max"}}
+  ],
+  "constraints": [
+    {"name":"reliability","op":"ge","threshold":0.9,
+     "measure":{"metric":"stock","level":1,"aggregate":"max",
+                "statistic":"success","success":{"op":"le","threshold":6}}}
+  ]
+}
+</code></pre>
+<p>At tick four the expected stock in the higher-inflow region is
+<code>4 × (4 − drain)</code>. The first two candidates miss the reliability limit.
+The first checkpoint is indeterminate. On replay, drain 3 improves the
+worst regional stock by four compared with drain 2. Drain 4 costs too
+much and never enters the simulator. The finalist and reference use
+64 fresh paired draws, independent of the 32 common search draws.
+An empirical probability above 90% is a sample estimate. It cannot
+establish a population guarantee. The validation set is never fed to a
+solver. A failed validation leaves the selection empty without trying a
+runner-up against the same draws.</p>
+<h2 id="move-a-bottleneck"><a class="header" href="#move-a-bottleneck">Move a bottleneck</a></h2>
+<p>In the <a href="#joint-interventions-and-a-moving-bottleneck">two-station example</a>,
+also declare <code>serversB</code> mutable with limits 1 and 2. Keep the queue, joint
+intervention stage, baseline and original variants. Add this problem.</p>
+<pre><code class="language-json">{
+  "version":1,"batch":2,"evaluations":6,
+  "decisions":[
+    {"name":"upstream","variable":"serversA","values":[1,2,4],"costs":[0,1,3]},
+    {"name":"downstream","variable":"serversB","values":[1,2],"costs":[0,1]}
+  ],
+  "objectives":[
+    {"name":"time","direction":"min","measure":{"metric":"makespan"}},
+    {"name":"price","direction":"min","measure":{"metric":"cost"}}
+  ]
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: right">A</th><th style="text-align: right">B</th><th style="text-align: right">Completion time</th><th style="text-align: right">Cost</th><th style="text-align: left">Non-dominated</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: right">1</td><td style="text-align: right">1</td><td style="text-align: right">82</td><td style="text-align: right">0</td><td style="text-align: left">Yes</td></tr>
+<tr><td style="text-align: right">1</td><td style="text-align: right">2</td><td style="text-align: right">82</td><td style="text-align: right">1</td><td style="text-align: left">No</td></tr>
+<tr><td style="text-align: right">2</td><td style="text-align: right">1</td><td style="text-align: right">44</td><td style="text-align: right">1</td><td style="text-align: left">Yes</td></tr>
+<tr><td style="text-align: right">2</td><td style="text-align: right">2</td><td style="text-align: right">43</td><td style="text-align: right">2</td><td style="text-align: left">Yes</td></tr>
+<tr><td style="text-align: right">4</td><td style="text-align: right">1</td><td style="text-align: right">44</td><td style="text-align: right">3</td><td style="text-align: left">No</td></tr>
+<tr><td style="text-align: right">4</td><td style="text-align: right">2</td><td style="text-align: right">25</td><td style="text-align: right">4</td><td style="text-align: left">Yes</td></tr>
+</tbody>
+</table>
+</div>
+<p>At four upstream servers the mean downstream wait rises to 9.5.
+Doubling downstream capacity removes that wait. The last job arrives at
+19 and requires 4 + 2 units of service, so 25 is a physical lower bound.
+This allocation reaches it. The frontier retains all four tradeoffs.
+Utility with equal weights prefers 25 + 4 over the three other sums.</p>
+<h2 id="interpret-the-evidence"><a class="header" href="#interpret-the-evidence">Interpret the evidence</a></h2>
+<ul>
+<li>Each decision commits to one listed value, optionally for a specific
+<code>node</code>, inclusive ticks <code>at</code> through <code>until</code> and a condition <code>when</code> on
+previous state. An absent scope applies the policy jointly to all
+selected nodes. Links carry effects between nodes one tick later.
+Overlapping assignments are rejected. Each cost is paid once, even
+when a condition never fires.</li>
+<li>Select an observed metric or <code>cost</code>. Select one node, a depth, or all
+selected scopes and a tick (default final). Across scopes, <code>aggregate</code>
+is <code>min</code>, <code>max</code> or unweighted <code>mean</code>. Avoid pooling nested populations
+when interpreting a population total. Across replications, <code>statistic</code>
+is the mean, empirical minimum, empirical maximum or fraction meeting
+a threshold. Worst-case protection covers only the evaluated contexts
+and draws. Standard errors describe the underlying sample mean or
+success fraction before target transformation.</li>
+<li>Every outcome constraint is mandatory. A higher utility cannot erase a
+violation. Utility sums positive weighted values for maximization and
+negated values for minimization. A target minimizes absolute deviation.
+Gain always compares with the matching cohort baseline. Choose weights
+in compatible units. Non-dominance uses individual objectives before
+weighting. Ties remain on the frontier.</li>
+<li><code>optimal</code> and <code>infeasible</code> require complete deterministic enumeration
+including proven cost exclusions. <code>pareto</code> denotes a complete
+deterministic frontier. <code>approximate</code> identifies an admissible selection
+with incomplete coverage or sampling uncertainty. <code>indeterminate</code> means
+there is no validated selection and no infeasibility proof. Feasibility
+and membership of the measured frontier remain visible per candidate.</li>
+<li>The report carries the published problem, scenario reference, solver
+version and capabilities, measurements, round ordinals, rejected costs,
+selection, validation and proof digest. Use the authorized ESKG event
+and the pipeline, revision, step, run, problem, proof and ordinal together
+when linking later decisions. A candidate ID alone has no global meaning.
+Preserve the observation and the simulation separately in learning data.
+No LLM computes evidence or ranks policies.</li>
+</ul>
+<p>Reactive Analytics can project the single simulated grain
+<code>@table.scenario_solutions</code>. Example fields are
+<code>arm=@table.scenario_solutions.scenario</code>,
+<code>capacity=@table.scenario_solutions.decision_upstream</code> and
+<code>duration=@table.scenario_solutions.objective_time</code>. A row is one measured
+search candidate. <code>feasible</code>, <code>frontier</code> and <code>selected</code> are integer flags.
+Validation remains a separate cohort in the pinned report. Cross-grain
+joins to actual outcomes are forbidden.</p>
+<h2 id="execution-and-extensions"><a class="header" href="#execution-and-extensions">Execution and extensions</a></h2>
+<p>Registry admits a single GOL input, an inference step and a terminal
+report. Gateway checks deployed bindings, origin, ingest and current
+evidence access before replay and authorized reads. Only variants can
+travel in the replay control. Vision reconstructs memberships and uses
+the already-loaded estimator. Amarth prepares each kernel once, processes
+bounded waves in replica order and checks cancellation before scheduling
+more work. Independent jobs can run on separate Ray actors. One search
+keeps its policy decisions, linked scopes and paired draws on one worker.
+A cancelled or failed invocation publishes no partial recommendation.
+Resume from the last successful authorized report. There is no durable
+checkpoint inside an uncommitted batch.</p>
+<p>The original work budget covers the comparison arms including ablations,
+simulation horizon, scope count, replications and declared method work.
+The optimizer reserves both validation arms first and spends the remaining
+units on batches. The cost cap is independent of this compute quota.
+The hard cap uses exact sums of the canonical decimal representations
+of the admitted costs. Reported costs and numerical objectives use
+floating-point values.
+Use up to eight decisions of 64 values each, a product up to one billion,
+four objectives, eight constraints and eight candidates per wave.
+Each lineage records at most 64 proposals. The enclosing 128 KiB report
+limit still applies. Reduce outcomes, scopes or candidates for large
+reports. Raising the solver limit cannot raise storage or execution quotas.</p>
+<p><code>enumerate</code> walks the product with the last dimension varying fastest.
+<code>adaptive</code> starts with separated coordinates, then reduces axis strides
+around promising assignments with a deterministic fallback. Provide the
+values in a meaningful order. Both use the same simulator and checks.
+Implement an additional <code>amarth.optimization_contract.Solver</code> on a trusted
+estimator through <code>optimization_solvers()</code>. Declare a versioned contract,
+check support and return a bounded tuple of distinct unvisited ordinals
+from the problem and search-only progress. No import path, IO capability,
+authority handle or validation sample is supplied. The engine verifies the
+batch and determines every result status.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Evaluated option</th><th>Fit for these workloads</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="https://highs.dev/">HiGHS</a></td><td>LP, MIP and QP are useful for algebraic subproblems. Arbitrary stage responses lack a certified linearization.</td></tr>
+<tr><td><a href="https://developers.google.com/optimization/cp/cp_solver">OR-Tools CP-SAT</a></td><td>Good for integer scheduling. Mapping stochastic trajectories to integer constraints would change the present problem.</td></tr>
+<tr><td><a href="https://pyomo.readthedocs.io/en/stable/getting_started/solvers.html">Pyomo</a></td><td>An algebraic modeling layer still needs an appropriate solver and a symbolic model.</td></tr>
+<tr><td><a href="https://pymoo.org/algorithms/moo/nsga2.html">pymoo NSGA-II</a></td><td>Population search can approximate larger fronts. These short bounded runs can retain every measured point directly.</td></tr>
+<tr><td><a href="https://optuna.readthedocs.io/en/stable/tutorial/20_recipes/009_ask_and_tell.html">Optuna</a></td><td>Ask/tell fits a future sampler adapter. The current finite search needs no separate study storage.</td></tr>
+<tr><td><a href="https://docs.ray.io/en/latest/tune/index.html">Ray Tune</a></td><td>A trial scheduler would duplicate admission and checkpoint ownership. Vision already distributes authorized jobs.</td></tr>
+</tbody>
+</table>
+</div>
+<p>These are integration assessments. The two built-in traversals need no
+additional numerical runtime. Neither proves a continuous optimum.</p>
+<h2 id="check-the-implementation"><a class="header" href="#check-the-implementation">Check the implementation</a></h2>
+<p>Run the following targets with the repository’s authenticated BuildBuddy
+configuration. The live scenarios require Docker-capable remote workers.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=ci-push --nostamp \
+  //platform/amarth/tests:test_optimization \
+  //platform/vision/tests/adapters:test_scenarios \
+  //platform/vision/tests/adapters:test_distributed_scenarios \
+  //platform/vision/scientific_worker:test_scientific_worker \
+  //platform/registry:semantics_test //front/dashboard:pipeline_test
+bazel test --config=ci --config=ci-push --config=release --nostamp \
+  //tests/e2e:scenario_methods_test //tests/e2e:scenario_lab_test
+</code></pre>
+<p>The independent allocation oracle maximizes <code>3x + 2y</code> for integer choices
+from zero through four with <code>x + y ≤ 5</code>. Allocating four units to x and one
+to y attains 14, the upper bound <code>2 × 5 + 4</code>. Across all cost caps from
+zero through eight, both traversals must match the analytic frontier.</p>
+<p>A <a href="https://app.buildbuddy.io/invocation/0081520c-261a-4897-96ef-bfcc770ae1cf">BuildBuddy measurement</a>
+used 25 assignments, six cost exclusions, 32 search replications, 128
+validation draws, one node, one tick and two worker threads. After warm-up,
+31 repetitions on a Linux x86-64 executor gave these in-process times.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Path</th><th style="text-align: right">Median ms</th><th style="text-align: right">p95 ms</th><th style="text-align: right">Maximum ms</th></tr>
+</thead>
+<tbody>
+<tr><td>Adaptive search</td><td style="text-align: right">22.17</td><td style="text-align: right">22.64</td><td style="text-align: right">23.83</td></tr>
+<tr><td>Reuse completed checkpoint</td><td style="text-align: right">0.50</td><td style="text-align: right">0.58</td><td style="text-align: right">0.65</td></tr>
+</tbody>
+</table>
+</div>
+<p>The test compares candidate evidence on every iteration. These timings
+exclude startup, storage, network, authorization and serialization.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="decision-learning"><a class="header" href="#decision-learning">Decision Learning</a></h1>
+<p>Use <strong>Decision Explorer</strong> in Analytics to follow a choice from a signed
+<a href="#optimization-studio">optimization</a> to its consequences. <strong>Evidence Explorer</strong>
+shows the original search, the protocol, each parent run, forecasts and
+observations. The version you open determines the history you extend.</p>
+<h2 id="run-a-prospective-evaluation"><a class="header" href="#run-a-prospective-evaluation">Run a prospective evaluation</a></h2>
+<ol>
+<li>Open a deployed, isolated <a href="#scenario-lab">Scenario Lab</a> run by
+pipeline and step. Pin the run ID. Inspect active discovery findings,
+process diagnostics, sensitivity, the search proof and feasible
+alternatives. A stochastic search needs a finalist that passed
+independent simulation validation.</li>
+<li>Before intervention, enter the population, outcome, direction, inclusive
+success threshold, cost weight and one to eight node IDs from the
+simulated outcomes. Set the observation horizon and grace period in
+milliseconds. Keep the default observational design unless the actual
+study randomized assignments. Record the evaluation method and version.
+Optionally pin the entity, exact causal study run and graph. The selected
+graph must contain an active hypothesis. The link documents assumptions
+and supplies no identification on its own.</li>
+<li>Choose a filename accepted by this pipeline. Use <strong>Record decision
+event</strong> and open the new signed version. Record the externally approved
+alternative and its rationale. A deterministic study can retain another
+feasible candidate. A stochastic study can retain only the independently
+validated finalist. The original recommendation remains visible.</li>
+<li>After the intervention, record the executed fraction and a reference to
+the external receipt. All three of recommendation, approval and execution
+are distinct. These are attestations. Galadril neither performs the
+intervention nor verifies a physical action or the assignment procedure.
+Avoid confidential text, credentials and direct identifiers.</li>
+<li>Add observations individually, as a JSON array, or by authorized raw
+object key and lowercase SHA-256 of the exact JSON bytes. Use unique
+pseudonymous units and a pre-treatment context. Report the probability
+of assignment to the chosen arm for <strong>both</strong> arms. Use <code>null</code> for an
+unavailable propensity or outcome. A raw input remains revocable.
+Direct entries are declarations under the submitting principal.</li>
+<li>Review prediction errors, missed targets, calibration, causal estimates
+and policy comparisons. Filter diagnostics by scope. Inspect a proposed
+replication when support is inadequate. The policy comparison uses the
+entire cohort even when the diagnostics view is filtered.</li>
+<li>Choose <strong>Freeze revision</strong> before gathering independent evaluation
+outcomes. Submit those fresh units together in one batch. The evaluation
+closes that branch. Open the saved version to inspect both cohorts.
+A historical parent can start a different branch. Register that as a
+separate analysis and disclose repeated comparisons.</li>
+</ol>
+<p>The observation time is UTC in the form and Unix milliseconds in JSON.
+It must follow the execution event (or the freeze for forward evaluation)
+and cannot exceed the server event time. The horizon applies to the time
+of the outcome. The grace interval retains late outcomes for inspection.
+An observation beyond grace is rejected. Missing and late observations
+remain in history and cannot silently turn into successes. Record delayed
+measurements when available and use a separate branch for corrections.</p>
+<p>For the stochastic stock example, add a success measure on the root
+(<code>level: 0</code>) with <code>statistic: "success"</code>, metric <code>stock</code> and success
+condition <code>{"op":"le","threshold":2}</code>. Register that indicator with
+direction <code>min</code> and threshold 2 on the matching root. Replace the sample
+unit, node and timestamp with actual coordinates before recording.</p>
+<pre><code class="language-json">[
+  {"unit":"pilot_01","node":"0123456789abcdef0123456789abcdef",
+   "context":"normal","arm":"chosen","at_ms":1790000000000,
+   "propensity":0.5,"value":4}
+]
+</code></pre>
+<h2 id="read-the-results"><a class="header" href="#read-the-results">Read the results</a></h2>
+<p>The built-in <code>paired_policy</code> version <code>1</code> separates four questions.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Evidence and limits</th></tr>
+</thead>
+<tbody>
+<tr><td>Did the forecast fit?</td><td>Timely observed values by node and arm give the mean, bias (forecast minus observed), MAE, RMSE and empirical success frequency. With attrition these describe respondents only.</td></tr>
+<tr><td>Was the success forecast calibrated?</td><td>The Brier score averages squared probability error. A Wilson 95% interval screens each observed frequency against the fixed simulation estimate. Only a matching single-node stochastic validation measure at the terminal tick with the same indicator, direction and threshold supplies an estimate. A pooled or deterministic hit supplies none.</td></tr>
+<tr><td>What changed because of assignment?</td><td>Within each node and context, the contrast is the chosen mean minus the reference mean in natural units. The overall estimate weights cells by their cohort sizes. Its conditional variance sums squared weights times the sum of the two sample variances divided by their respective arm sizes.</td></tr>
+<tr><td>Which policy has higher value?</td><td>Net utility is the signed outcome (negated for minimization) less the protocol weight times the arm cost. Choose compatible per-unit costs. Decision-focused learning chooses the higher empirical utility per cell, retaining the chosen arm on ties. Compare this rule with always choosing the intervention and always retaining the reference.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Causal comparisons assume random assignment, consistent treatment,
+no interference, positive support, independent units, a fixed cohort mix
+and context measured before assignment. Supply one known probability
+strictly between zero and one per cell. At least two units in each arm of
+every cell are needed to estimate variance. This is no power calculation.
+Count each unit once across resolutions. The estimator abstains for
+observational data, partial implementation, missing or late outcomes,
+missing scope, invalid propensities, insufficient overlap or a change in the
+set of contexts at validation. Changes in relative frequencies within that
+set change the target mix. Review the counts.</p>
+<p>Value of information estimates the gross gain from observing the context
+and scope before choosing an arm, relative to the better constant choice.
+It and regret use a within-cohort oracle and can be optimistic. Subtract
+the cost of obtaining information separately. A gain of the <strong>frozen</strong>
+rule on new units measures a different quantity. The review flag compares
+that gain against the chosen arm with a nominal ±1.96 standard-error band.
+Zero estimated variance, small cohorts and repeated screening warrant
+particular caution. The screen does not correct for multiplicity or
+uncertainty in the simulator.</p>
+<p>The frozen revision also proposes per-arm mean and empirical success
+estimates and conditional response contrasts. Positive MAE, Brier and
+effect-error reductions mean lower loss on the new units. The last compares
+against a noisy trial estimate. A sign reversal flags a mechanism for
+investigation. No graph, simulator or production policy is rewritten.</p>
+<h2 id="reuse-the-evidence"><a class="header" href="#reuse-the-evidence">Reuse the evidence</a></h2>
+<p>Save <strong>Decision evaluation</strong> as an analytical dashboard. The source binds
+the pipeline, revision, step and exact run. A plugin using the analytical
+SDK can declare the same source with measure role <code>evaluated</code>. Use a
+single grain such as <code>arm=@table.decision_metrics.arm</code>,
+<code>node=@table.decision_metrics.node</code> and <code>error=@table.decision_metrics.mae</code>.
+Check the version’s phase before reusing a measure. A learning estimate
+and its forward evaluation live in separate runs. Aggregating a frequency
+or MAE across arms requires the corresponding counts.</p>
+<p>An isolated downstream experiment can bind those fields as signed pipeline
+inputs. An improved policy can suggest a new optimization draft that
+prioritizes evaluated grid values while preserving paired costs, domains,
+constraints and budgets. Review and import it into Pipeline Builder,
+publish a new revision and rerun the search and validation. The ordering
+is a search hint. It cannot implement a contextual policy or promote a model.
+Historical evidence, published knowledge and operational state remain intact.</p>
+<h2 id="reproduce-the-checks"><a class="header" href="#reproduce-the-checks">Reproduce the checks</a></h2>
+<p>Use authenticated BuildBuddy execution with the repository’s CI configuration.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=ci-push --nostamp \
+  //platform/amarth/tests:test_decision //platform/vision/tests/adapters:test_scenarios \
+  //platform/vision/scientific_worker:test_scientific_worker //services/gateway:gateway_test \
+  //platform/registry:registry_test //plugins/tests:frontend_contract_test \
+  //front/dashboard:pipeline_test //front/dashboard:analytics_test
+bazel test --config=ci --config=ci-push --config=release --nostamp \
+  //tests/e2e:decision_discovery_test //tests/e2e:scenario_methods_test \
+  //tests/e2e:scenario_lab_test
+</code></pre>
+<p>The deployed tests use controlled outcomes with known answers. Two detected
+groups have effects −2 and +2 and a separate root cohort has no effect.
+The pooled effect is zero. On new units the frozen rule improves utility by
+2/3 and only the root carries a matching success forecast. Partial
+execution and a missing queue outcome require abstention. In the stock
+pilot the reference is 8 and the chosen outcome is 4 or 12 depending on
+context. A rule using the intervention only in the first context reduces
+average stock by 2 on fresh units. Neither context meets the threshold of 2,
+despite a high predicted chance of success. These checks exercise signed
+pipelines and access revocation with synthetic data. They establish no
+field effectiveness.</p>
+<p>A <a href="https://app.buildbuddy.io/invocation/daae26d3-38c0-4a39-9a68-70c1df60399a">BuildBuddy measurement</a>
+timed 31 warm pairs of learning on 64 units and scoring on 64 later units.
+The median was 0.2468 ms, p95 was 0.2728 ms and the maximum was 0.2729 ms.
+The test checks reproducibility after every pair. These numbers cover the
+in-process estimator and exclude admission, serialization, storage and
+network latency.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="galadril-telemetry-contract"><a class="header" href="#galadril-telemetry-contract">Galadril telemetry contract</a></h1>
 <p>Galadril binaries use OpenTelemetry SDKs and send logs, metrics, and traces to
@@ -7245,6 +8682,193 @@ then keep their draft against that reviewed revision. This action only selects a
 new comparison baseline: a later save still uses compare-and-swap, and validation
 must run again before publication. No ontology branch or merge engine is created.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="analytical-execution"><a class="header" href="#analytical-execution">Analytical execution</a></h1>
+<p><a href="#linked-analytics">Linked analytics</a> is a projection of admitted
+Galadril evidence. Studio owns interactions and bounded materialization.
+Registry owns the versioned definition. Gateway resolves every object under
+the active principal and verifies GOL releases. Vision executes only when the
+user submits a control through the existing pipeline ingress.</p>
+<h2 id="request-lifecycle"><a class="header" href="#request-lifecycle">Request lifecycle</a></h2>
+<ol>
+<li>Studio parses a version 1 definition or instantiates an approved plugin
+template. A template declares source kinds, columns, fields, measures,
+views and the supported widget kinds. It has no installation, object IDs,
+run IDs, saved state or executable renderer. See the <a href="#galadril-plugin-api">plugin API</a>.</li>
+<li>The GraphQL adapter accepts JSON strings over the existing authenticated
+endpoint. The principal, tenant and authorization facts come from the request
+context. The same Registry domain parser checks the definition at Gateway
+entry and persistence. It rejects extra keys, unknown versions and operators,
+duplicate aliases, broken references and invalid unit or grain combinations.</li>
+<li>Gateway asks the existing GOL host for each source. It checks installation
+and endpoint access for instances, time and identity completeness for ESKG,
+event lineage for reports, and signed analysis release for Amarth. It fails
+the whole snapshot on a denied column or source. Projected types, source
+revisions and generation pins constrain combinations. Functional join keys
+must be unique. Two GOL references must target compatible symbols.</li>
+<li>The response carries the source revision, symbol, generation, scalar types,
+aligned observation IDs and the selected columns. Large integers and numeric
+observations travel as decimal strings. The source fingerprint covers the
+tenant, selector, projected data and provenance coordinates. The combined
+fingerprint covers source pins, row counts and declared fields. Changing a
+widget or filtering a pivot does not change observation identity.</li>
+<li>The client validates the snapshot, constructs sparse row and column prefixes
+and aggregates each base observation directly into its applicable cells.
+Semijoins restrict scope before aggregation. Separate accumulators describe
+the current set, comparison set and highlight counts. Drill-through retains
+source ordinals and drill-across traverses declared links. A disconnected
+source cannot be selected as a related record.</li>
+<li>In-flight reads share a promise only inside the current session. A new
+gesture supersedes the pending widget batch. The browser yields between
+queries after an 8 ms slice. The synchronous work of an individual pivot
+remains bounded by its axis, cell and visit limits. Unmounting and access
+invalidation abort pending fetches and clear result and drill references.
+Gateway futures stay attached to the request with a timeout and bounded
+concurrency. No row cache is shared between users.</li>
+</ol>
+<h2 id="api-and-revisions"><a class="header" href="#api-and-revisions">API and revisions</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>GraphQL field</th><th>Arguments</th><th>Result</th></tr>
+</thead>
+<tbody>
+<tr><td><code>analyticalSnapshot</code></td><td><code>definition</code>, optional <code>known</code> map of source ID to fingerprint</td><td>Combined <code>snapshot</code> and changed <code>sources</code>. Every source is read again even when its payload is omitted.</td></tr>
+<tr><td><code>analyticalScope</code></td><td><code>definition</code>, <code>snapshot</code>, <code>selection</code></td><td>Staging <code>inputs</code> after a fresh read and bounds check. No command is dispatched.</td></tr>
+<tr><td><code>analyticalDashboards</code></td><td>Optional <code>after</code> and <code>limit</code></td><td>Up to 20 authorized summaries and an opaque continuation cursor. A page may be empty after live admission.</td></tr>
+<tr><td><code>analyticalDashboard</code></td><td><code>id</code>, optional <code>revision</code> and <code>known</code></td><td>Definition, ownership flag, sharing, revision and parent. Stale selections are removed and signalled by <code>stale</code>. Passing <code>known</code> returns the <code>dashboard</code> and its admitted <code>projection</code> together. Use <code>{}</code> encoded as a string to open a dashboard in one read.</td></tr>
+<tr><td><code>saveAnalyticalDashboard</code></td><td><code>id</code>, <code>definition</code>, <code>shared</code>, optional <code>expected</code></td><td>Mutation returning the stored revision. Omit <code>expected</code> for creation. A stale owner update reports <code>CONFLICT</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>For a scope, send the selection as a JSON-encoded array. For example,
+<code>[{"source":"scan","indices":[0],"fields":["region=key","reading=value","tick"]}]</code>.
+A returned <code>analytical</code> input embeds the validated stored selector, source
+fingerprint, positions and target mappings. The host resolves the original
+projection using the worker’s admission, retains its dependencies and compares
+the complete normalized projection with a fresh analytical read before
+selecting positions. Replay follows the signed original manifest. A fingerprint
+alone is never sufficient for access. Causal rows are read-only.</p>
+<p>The Registry proxies and the Kubernetes AuthorizationPolicy allow only
+the three exact analytical RPC paths on the Gateway route. The local
+loopback proxy uses the same path list. Registry checks the dedicated
+Gateway credential on every RPC, scopes storage by tenant and uses the
+existing revision store and optimistic commit. Each dashboard head has its own
+random revision. Historical lookup resolves the tenant snapshot through the
+owner-controlled history index. Both the current head and the requested
+revision must be visible. Unsharing therefore closes prior shared links.
+The catalog holds up to 1,024 dashboards and 8 MiB including the history
+index. This path inherits the configured backing store’s retention guarantees.</p>
+<h2 id="privacy-and-reproducibility"><a class="header" href="#privacy-and-reproducibility">Privacy and reproducibility</a></h2>
+<p>A user must be entitled to every contributing row, property, membership
+and projected related object before seeing any aggregate. There is no
+aggregate-only privilege. A small cell, an alternate slice or a subtraction
+can therefore describe only observations the caller can already inspect.
+This policy does not provide differential privacy or anonymize deliberately
+shared text. A wider aggregate-only product would require a separate release
+and query history policy. Dashboards never turn a viewer into the owner’s
+principal. Revision links, object IDs, pins, filters and plugin approval grant
+no read or transfer rights.</p>
+<p>Each authorization check applies at request time. Already delivered values
+can remain on a screen until invalidation, refresh or navigation. An explicit
+refresh reopens saved definitions before requesting deltas. A saved state
+contains snapshot-scoped positions. A stale state cannot be restored by
+applying its positions to newly ordered observations. Preserve the underlying
+source releases and evidence when a calculation must be reproducible later.</p>
+<h2 id="engine-choice"><a class="header" href="#engine-choice">Engine choice</a></h2>
+<p>The bottleneck for small projections includes the live authorization path.
+The existing GraphQL endpoint already carries signed, bounded row projections.
+For this workload we retained a typed browser engine with exact arithmetic,
+a bounded dependency-aware query cache and local brushing. No extra service
+or deployment dependency is needed.</p>
+<ul>
+<li><a href="https://docs.rs/datafusion/latest/datafusion/datasource/trait.TableProvider.html">Apache DataFusion’s TableProvider</a>
+supports projection and predicate pushdown. A provider for this system would
+have to preserve live GOL admission even for filter-only columns and
+aggregations. A server-side columnar plan is worth revisiting if authorized
+projections outgrow the row budgets. User SQL and direct table scans are
+outside the present interface.</li>
+<li><a href="https://arrow.apache.org/docs/format/Columnar.html">Arrow columnar format and IPC</a>
+could reduce repeated field names on larger responses. It would also require
+encoding and decoding the current row releases and mapping exact numbers,
+nulls and repeated reference values. The current delta protocol skips
+unchanged projections altogether.</li>
+<li><a href="https://idl.uw.edu/mosaic/core/">Mosaic Core</a> coordinates selections and
+queries across clients. Its standard DuckDB connectors would add a separate
+data execution path. Studio instead links typed predicates over already
+authorized projections and reuses Carbon and its existing chart components.</li>
+</ul>
+<p>This is an architectural comparison. The following measurements concern the
+implemented path only.</p>
+<h2 id="verification-8"><a class="header" href="#verification-8">Verification</a></h2>
+<p>Run the repository’s BuildBuddy configuration. The focused tests are
+<code>//platform/registry:registry_test</code>, <code>//platform/registry:grpc_security_test</code>,
+<code>//services/gateway:gateway_test</code>, <code>//front/dashboard:analytics_test</code>,
+<code>//front/dashboard:analytics_visual_test</code>,
+<code>//front/dashboard:analytical_context_test</code> and
+<code>//front/dashboard:ui_browser_test --test_arg=analytics-ui.spec.ts</code>.
+The last target exercises browser interactions with controlled network
+responses. Live Docker coverage is separate.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Interservice target under <code>//tests/e2e</code></th><th>Evidence</th></tr>
+</thead>
+<tbody>
+<tr><td><code>plugin_instances_test</code></td><td>Approved Prism template, real GOL role IDs, denial after endpoint revocation</td></tr>
+<tr><td><code>pipeline_lifecycle_test</code></td><td>Signed event and state projections, incomplete set, foreign principal and tenant</td></tr>
+<tr><td><code>discovery_test</code></td><td>Deployed detector, revision conflict, real Studio filtering in Chromium, scope transfer and revocation</td></tr>
+<tr><td><code>partition_forecast_test</code></td><td>CPU forecast, eight points and two quantiles from a signed report. Requires network access for weights and data</td></tr>
+<tr><td><code>pipeline_assistant_test</code></td><td>Amarth summary and outsider denial</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <a href="https://app.buildbuddy.io/invocation/967ffacc-2e27-4328-8fb1-200a69c6e192">Amarth scenario</a>
+compared the projection to the signed analysis before checking the outsider
+denial. The <a href="https://app.buildbuddy.io/invocation/2bad57f0-90ac-4630-bba5-8e381d4d7a9c">ESKG and forecast tests</a>
+completed in 678 and 398 seconds inside their respective test runners,
+including application startup. The forecast used the annual sunspot series
+from statsmodels 0.14.4, held out 2001 through 2008 and checked every point
+and both quantiles against the signed report. Mean absolute error was 11.89
+for the CPU forecast and 72.79 for persistence. This is one historical series.
+The analytical projection runs no forecast itself.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/f64b42d6-393f-44b5-9641-efa91399e277">remote benchmark</a>
+ran <code>//front/dashboard:analytics_benchmark_test</code> on Linux x64 and Node 26.5.1.
+This target passed. An unrelated remote transfer failed during that invocation.
+The <a href="https://app.buildbuddy.io/invocation/17550fb1-21cb-439e-93f4-a77b003ea0bc">eleven-target retry</a>
+passed, reusing the benchmark result. Three warm-up iterations preceded 50
+samples in a single process. A deterministic 30,206-byte, 512-row projection
+had eight regions, 64 sites and eight ticks. Four measures produced 2,628
+cells including rollups. Each sample checked the total and the object identity
+of the cached query.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Operation in milliseconds</th><th style="text-align: right">Mean</th><th style="text-align: right">Median</th><th style="text-align: right">P95</th><th style="text-align: right">P99</th></tr>
+</thead>
+<tbody>
+<tr><td>Parse and validate projection</td><td style="text-align: right">1.63</td><td style="text-align: right">1.34</td><td style="text-align: right">3.65</td><td style="text-align: right">4.04</td></tr>
+<tr><td>Materialize a new pivot</td><td style="text-align: right">7.90</td><td style="text-align: right">6.50</td><td style="text-align: right">19.22</td><td style="text-align: right">20.57</td></tr>
+<tr><td>Read an unchanged pivot</td><td style="text-align: right">0.078</td><td style="text-align: right">0.046</td><td style="text-align: right">0.249</td><td style="text-align: right">0.284</td></tr>
+</tbody>
+</table>
+</div>
+<p>Throughput was 104 complete iterations per second, including assertions.
+Process RSS was 99.1 MiB after warm-up and 176.8 MiB at the end, with a
+176.8 MiB peak. This includes the runtime and garbage collection. It does
+not measure retained bytes per pivot or predict browser heap size.</p>
+<p>These timings exclude transport, authorization, DOM and chart rendering. P99
+is the largest observation with this sample size.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/e35b1e6c-895c-4187-b3b8-cdb74220979a">deployed discovery scenario</a>
+measured 59.27 ms for the first two-row GraphQL projection and 58.53 ms
+for an unchanged response, including admission. These are single samples.
+The unchanged response omitted the rows. No latency improvement is inferred.
+An authenticated Chromium session filtered the signed findings and reopened
+the saved dashboard. Exploration left the execution count unchanged. A
+subsequent explicit request admitted one of the two observations. Withdrawal
+of the original grant removed direct and derived observations from the
+available evidence and hid the dashboard. The proxy and route contract tests
+passed in the same invocation.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="runtime-invariant-validation"><a class="header" href="#runtime-invariant-validation">Runtime invariant validation</a></h1>
 <p>The checked expression model lives in <code>galadril_ontology::checked</code>. The semantic
 compiler and syntax operator paths re-export the same types, preserving existing
@@ -8302,7 +9926,7 @@ the bounded bytes and digest before parsing and returns terminal proof for the
 exact request. Mail’s index, message structure and thread semantics belong to
 its plugin. The existing Mail-specific receiver is a residual path to replace
 before enabling the generic binding.</p>
-<h2 id="verification-8"><a class="header" href="#verification-8">Verification</a></h2>
+<h2 id="verification-9"><a class="header" href="#verification-9">Verification</a></h2>
 <p>The shared lifecycle tests cover scoped warm reuse, admission saturation,
 logical cancellation, confirmed process or actor stop, and rejection of
 malformed and uncorrelated replies. Application tests cover exact publication
@@ -8470,6 +10094,7 @@ publisher, including Galadril. Studio owns navigation and rendering.</p>
 <tr><td><code>actions</code></td><td>Explicit operation names the host can send to the approved extension service.</td></tr>
 <tr><td><code>permission</code></td><td>Live tenant permission required for disclosure and invocation. Use <code>view</code>, <code>ingest</code> or <code>manage</code>.</td></tr>
 <tr><td><code>business_context</code></td><td>Optional, versioned limits on the published GOL symbols, document links and vault slots available to this release.</td></tr>
+<tr><td><code>analytics</code></td><td>Optional analytical templates with unbound source projections, dimensions, measures and host visualization kinds.</td></tr>
 </tbody>
 </table>
 </div>
@@ -8521,6 +10146,46 @@ and cached state. A tenant,
 actor or activation change drops mounted extensions, pending requests and
 their state. Revocation prevents new invocations even before the client
 refreshes the catalogue.</p>
+<h3 id="declaring-analytical-templates"><a class="header" href="#declaring-analytical-templates">Declaring analytical templates</a></h3>
+<p>Set <code>frontend[capability_id].analytics</code> on an owned release. A contribution
+with only analytical templates uses empty <code>entries</code> and <code>actions</code>. The plugin
+SDK exports <code>FrontendAnalytics</code>, <code>AnalyticalDashboard</code> and
+<code>DashboardTemplate</code>. The following complete descriptor declares a mean per
+region over a property projected from authorized events.</p>
+<pre><code class="language-json">{
+    "version":1,"permission":"view","actions":[],"entries":[],
+    "analytics":{"visualizations":["chart"],"dashboards":[{
+        "id":"analysis",
+        "definition":{
+            "version":1,"title":"Readings",
+            "sources":[{"id":"obs","label":"Events","grain":"observation",
+                "input":{"kind":"events","fields":["region","reading"]}}],
+            "fields":[{"id":"region","label":"Region","source":"obs","kind":"text"},
+                      {"id":"reading","label":"Reading","source":"obs","kind":"decimal","unit":"m"}],
+            "measures":[{"id":"avg","source":"obs","label":"Mean","field":"reading","op":"mean","unit":"m"}],
+            "widgets":[{"id":"by_region","title":"By region","kind":"chart","rows":["region"],"columns":[],"measures":["avg"]}]
+        }
+    }]}
+}
+</code></pre>
+<p>Declare one to eight dashboards with distinct local frontend IDs. List the
+required host renderers once in <code>visualizations</code>. Supported kinds are
+<code>pivot</code>, <code>chart</code>, <code>map</code>, <code>graph</code>, <code>table</code>, <code>slicer</code> and <code>metric</code>. All
+widgets reference local field and measure IDs. Each source supplies a grain,
+a kind from <code>events</code>, <code>history</code>, <code>instances</code>, <code>pipeline</code> or <code>causal</code>, and
+one to 32 projected field names. Use <code>alias=property</code> to rename a field.
+Use <code>fields</code> as dimensions, optional <code>hierarchies</code> for drill paths and
+<code>relations</code> for declared cross-source joins. Measures support <code>count</code>,
+<code>distinct</code>, <code>sum</code>, <code>mean</code>, <code>ratio</code>, <code>min</code>, <code>max</code> and <code>median</code>. A ratio
+uses two numeric fields of the same unit within one source.</p>
+<p>The approval digest covers the complete descriptor. Registry validates
+the template before approval. Gateway projects it through <code>extensionUi</code>
+only for an active release and a permitted actor. Studio binds the
+source coordinates separately before requesting <code>analyticalSnapshot</code>.
+The template cannot provide IDs for stored records, installation pins,
+time windows, saved selections or executable rendering logic. Each
+snapshot requires fresh source authorization, including requests carrying
+a known snapshot hash.</p>
 <h3 id="declaring-a-business-context"><a class="header" href="#declaring-a-business-context">Declaring a business context</a></h3>
 <p>Set <code>frontend[capability_id].business_context</code> on an owned capability. The SDK
 exports <code>BusinessContext</code> and <code>VaultRequirement</code> for authors who construct a
