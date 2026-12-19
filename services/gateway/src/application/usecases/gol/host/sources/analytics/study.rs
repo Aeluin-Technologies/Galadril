@@ -56,11 +56,37 @@ impl Record {
     }
 }
 
+/// Resolve only a declared, active hypothesis. Estimates, invalidations
+/// and discovery candidates do not supply a causal model for registration.
+pub(in crate::application::usecases::gol::host::sources) fn hypothesis(
+    value: &Value,
+    graph: &str,
+) -> Result<()> {
+    let study = read(value)?;
+    let mut found = false;
+    for record in study.records {
+        if record.graph == graph && record.kind == "hypothesis" {
+            ensure!(record.status == "assumed", "Inactive hypothesis");
+            found = true;
+        }
+    }
+    ensure!(found, "Missing hypothesis");
+    Ok(())
+}
+
 pub(super) fn rows(
     value: &Value,
     run: &str,
     fields: &[String],
 ) -> Result<Vec<Value>> {
+    read(value)?
+        .records
+        .iter()
+        .map(|record| record.project(run, fields))
+        .collect()
+}
+
+fn read(value: &Value) -> Result<Study> {
     let study = value
         .get("investigation")
         .and_then(Value::as_str)
@@ -72,9 +98,5 @@ pub(super) fn rows(
         study.version == 1 && (1..=512).contains(&study.records.len()),
         "Unsupported study"
     );
-    study
-        .records
-        .iter()
-        .map(|record| record.project(run, fields))
-        .collect()
+    Ok(study)
 }

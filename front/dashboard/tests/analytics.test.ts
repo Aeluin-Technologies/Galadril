@@ -990,6 +990,41 @@ test("causal studies keep exact run pins, null evidence and competing models sep
   );
 });
 
+test("decision evidence is pinned and cannot be relabeled as an observation", () => {
+  const definition = reportDashboard(
+    {
+      pipeline: "analysis",
+      step: "infer",
+      run: "a".repeat(64),
+      revision: "b".repeat(64),
+    },
+    "decision_metrics",
+    [
+      {
+        node: "c".repeat(32),
+        arm: "reference",
+        depth: 0,
+        mean: 12,
+        forecast: 9,
+        frequency: 0.66,
+      },
+    ],
+    "Evaluation",
+    (key) => key,
+  );
+  assert.equal(definition.group, "decision");
+  assert.equal(definition.measures[0]?.role, "evaluated");
+  assert.deepEqual(definition.measures[0]?.nonAdditive, ["node", "arm"]);
+  assert.ok(!JSON.stringify(definition).includes("0.66"));
+  for (const role of ["observed", "simulated", "causal"])
+    assert.throws(() =>
+      parseDefinition({
+        ...definition,
+        measures: definition.measures.map((item) => ({ ...item, role })),
+      }),
+    );
+});
+
 test("scenario dashboards pin the run and retain the simulation grain without persisting result values", () => {
   const definition = reportDashboard(
     {

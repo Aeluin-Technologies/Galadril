@@ -2,6 +2,7 @@
 //! No worker-selected paths, principals or queries are accepted on this RPC.
 
 mod inputs;
+mod resolution;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
@@ -10,9 +11,11 @@ use anyhow::{Context, Result, ensure};
 use galadril_registry::proto::GetRuntimePipelineRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use self::inputs::{Branch, Inputs, Source};
+use self::resolution::{Evidence, RawOrigin, Resolution};
 use super::super::runtime::{PartitionRead, PartitionRequest};
 use super::sources::{ModelInput, StoredSource};
 use super::{
@@ -41,9 +44,11 @@ struct Manifest {
     overrides: BTreeMap<String, String>,
     #[serde(default)]
     scenario: Value,
+    #[serde(default)]
+    decision: Value,
 }
 
-fn hexadecimal(value: &str, size: usize) -> bool {
+pub(super) fn hexadecimal(value: &str, size: usize) -> bool {
     value.len() == size &&
         value
             .bytes()
@@ -70,13 +75,22 @@ impl Manifest {
                     matches!(v.as_str(), "split" | "merge" | "keep")),
             "Invalid partition control"
         );
-        if value.pointer("/galadril_partition/scenario").is_some() {
+        let scenario = value.pointer("/galadril_partition/scenario").is_some();
+        let decision = value.pointer("/galadril_partition/decision").is_some();
+        if scenario || decision {
             ensure!(
                 spec.overrides.is_empty() &&
                     matches!(&spec.inputs, Inputs::Replay(branches) if branches.len() == 1) &&
-                    spec.scenario
-                        .as_object()
-                        .is_some_and(|obj| obj.len() == 1) &&
+                    scenario != decision,
+                "Expected one pinned replay and one command"
+            );
+        }
+        if decision {
+            super::decision::validate(&spec.decision)?;
+        }
+        if scenario {
+            ensure!(
+                spec.scenario.as_object().is_some_and(|obj| obj.len() == 1) &&
                     spec.scenario
                         .get("variants")
                         .and_then(Value::as_array)
@@ -110,7 +124,10 @@ pub(crate) fn validate_scenario_replay(body: &str) -> Result<()> {
         field("revision")?,
         field("step")?,
     )?;
-    ensure!(!spec.scenario.is_null(), "Missing scenario");
+    ensure!(
+        !spec.scenario.is_null() || !spec.decision.is_null(),
+        "Missing replay control"
+    );
     Ok(())
 }
 
@@ -315,6 +332,190 @@ impl Selection {
     }
 }
 
+fn validate_source(
+    meta: &std::collections::HashMap<String, String>,
+    tenant: &str,
+    pin: Option<&str>,
+    revision: &str,
+    length: Option<i64>,
+    limit: usize,
+) -> Result<()> {
+    ensure!(
+        meta.get("tenant").is_some_and(|t| t == tenant) &&
+            meta.get("authz-origin").is_some_and(|v| v == "gateway") &&
+            meta.get("authz-gol-admission")
+                .is_some_and(|v| !v.is_empty()) &&
+            pin.is_none_or(|p| p == revision) &&
+            length
+                .and_then(|n| usize::try_from(n).ok())
+                .is_some_and(|n| (1..=limit).contains(&n)),
+        "Invalid source"
+    );
+    Ok(())
+}
+
+fn verify_replay(
+    report: &Value,
+    data_digest: &str,
+    origin: &super::LineageOrigin,
+    revision: &str,
+    subject: &str,
+    issuer: &str,
+) -> Result<()> {
+    ensure!(
+        report.get("data_digest").and_then(Value::as_str) == Some(data_digest) &&
+            origin.pipeline_revision_id == revision &&
+            origin.subject_id == subject &&
+            origin.issuer == issuer,
+        "Different replay scope"
+    );
+    Ok(())
+}
+
+struct Admitted<'a> {
+    service: &'a GolService,
+    worker: &'a Worker,
+    lease: &'a Lease,
+    owner: &'a str,
+}
+
+impl Evidence for Admitted<'_> {
+    async fn raw(
+        &self,
+        key: &str,
+        pin: Option<&str>,
+        expected_digest: Option<&str>,
+        limit: usize,
+    ) -> Result<Value> {
+        let worker = self.worker;
+        let actor = &worker.admission.actor;
+        let backend = self.service.backend()?;
+        let group = raw_group(&actor.tenant, key)?;
+        let floor = ingress_floor(
+            &backend.profile.ingress_floors,
+            &actor.tenant,
+            group,
+        )
+        .context("Unknown source classification")?;
+        worker
+            .admission
+            .context
+            .include_input(&floor.join(&backend.profile.context_floor))?;
+        ensure!(
+            self.service
+                .auth
+                .is_authorized(
+                    &actor.subject_id,
+                    &actor.tenant,
+                    Permission::View,
+                    "raw",
+                    key,
+                    Some(&worker.facts)
+                )
+                .await?,
+            "Raw read denied"
+        );
+        let object = backend
+            .client
+            .get_object()
+            .bucket(&backend.raw_bucket)
+            .key(key)
+            .range(format!("bytes=0-{limit}"))
+            .set_if_match(pin.map(str::to_owned))
+            .send()
+            .await
+            .map_err(|_| RuntimeError::Denied)?;
+        let meta = object.metadata().context("Missing source provenance")?;
+        let revision = object.e_tag().context("Missing revision")?.to_owned();
+        validate_source(
+            meta,
+            actor.tenant.as_ref(),
+            pin,
+            &revision,
+            object.content_length(),
+            limit,
+        )?;
+        let data = object.body.collect().await?.into_bytes();
+        ensure!(data.len() <= limit, "Input exceeds quota");
+        if let Some(expected) = expected_digest {
+            ensure!(
+                format!("{:x}", Sha256::digest(&data)) == expected,
+                "Observation digest mismatch"
+            );
+        }
+        let mut deps = worker
+            .dependencies
+            .lock()
+            .map_err(|_| RuntimeError::Unavailable)?;
+        deps.insert(Dependency {
+            ontology: String::new(),
+            target: String::new(),
+            instance_id: format!("raw:{key}"),
+            revision,
+            operation: Operation::Read,
+        });
+        ensure!(deps.len() <= MAX_DEPENDENCIES, "Dependency limit");
+        Ok(serde_json::from_slice(&data)?)
+    }
+
+    async fn analytical(
+        &self,
+        input: &ModelInput,
+        isolated: bool,
+    ) -> Result<Vec<Value>> {
+        self.service
+            .selected_analytical_rows(self.worker, input, isolated)
+            .await
+    }
+
+    async fn stored(
+        &self,
+        source: &StoredSource,
+        isolated: bool,
+    ) -> Result<Vec<Value>> {
+        self.service
+            .stored_rows(self.worker, source, isolated)
+            .await
+    }
+
+    async fn report(
+        &self,
+        run_id: &str,
+        data_digest: &str,
+    ) -> Result<(Value, RawOrigin)> {
+        let worker = self.worker;
+        let lease = self.lease;
+        ensure!(
+            hexadecimal(run_id, 64) && hexadecimal(data_digest, 64),
+            "Invalid replay"
+        );
+        let (_, report, origin) = self
+            .service
+            .admitted_report(worker, &lease.pipeline, self.owner, run_id)
+            .await?;
+        let actor = &worker.admission.actor;
+        verify_replay(
+            &report,
+            data_digest,
+            &origin,
+            &lease.revision,
+            actor.subject_id.as_ref(),
+            actor.issuer.as_ref(),
+        )?;
+        Ok((
+            report,
+            RawOrigin {
+                object: origin.source_object_id,
+                revision: origin.source_revision,
+            },
+        ))
+    }
+
+    async fn study(&self, link: &mut Value) -> Result<()> {
+        self.service.bind_decision_study(self.worker, link).await
+    }
+}
+
 impl GolService {
     pub(crate) async fn runtime_partition(
         &self,
@@ -414,6 +615,36 @@ impl GolService {
         Ok(result)
     }
 
+    async fn resolve_manifest(
+        &self,
+        worker: &Worker,
+        lease: &Lease,
+        owner: &str,
+        scan: bool,
+        scenario: Option<&Value>,
+    ) -> Result<Value> {
+        let input = &worker.admission.input;
+        let source = input
+            .source_object_id
+            .strip_prefix("raw:")
+            .context("Invalid manifest")?;
+        let evidence = Admitted {
+            service: self,
+            worker,
+            lease,
+            owner,
+        };
+        Resolution {
+            evidence: &evidence,
+            pipeline: &lease.pipeline,
+            revision: &lease.revision,
+            owner,
+            own: owner == lease.block,
+        }
+        .resolve_manifest(source, &input.revision, scan, scenario)
+        .await
+    }
+
     async fn selected_reports(
         &self,
         worker: &Worker,
@@ -507,303 +738,6 @@ impl GolService {
         }
         Ok(graph)
     }
-
-    async fn read_raw_rows(
-        &self,
-        worker: &Worker,
-        key: &str,
-        pin: Option<&str>,
-        limit: usize,
-    ) -> Result<Value> {
-        let actor = &worker.admission.actor;
-        let backend = self.backend()?;
-        let group = raw_group(&actor.tenant, key)?;
-        let floor = ingress_floor(
-            &backend.profile.ingress_floors,
-            &actor.tenant,
-            group,
-        )
-        .context("Unknown source classification")?;
-        worker
-            .admission
-            .context
-            .include_input(&floor.join(&backend.profile.context_floor))?;
-        ensure!(
-            self.auth
-                .is_authorized(
-                    &actor.subject_id,
-                    &actor.tenant,
-                    Permission::View,
-                    "raw",
-                    key,
-                    Some(&worker.facts)
-                )
-                .await?,
-            "Raw read denied"
-        );
-        let object = backend
-            .client
-            .get_object()
-            .bucket(&backend.raw_bucket)
-            .key(key)
-            .range(format!("bytes=0-{limit}"))
-            .set_if_match(pin.map(str::to_owned))
-            .send()
-            .await
-            .map_err(|_| RuntimeError::Denied)?;
-        let meta = object.metadata().context("Missing source provenance")?;
-        let revision = object.e_tag().context("Missing revision")?.to_owned();
-        ensure!(
-            meta.get("tenant")
-                .is_some_and(|t| t == actor.tenant.as_ref()) &&
-                meta.get("authz-origin").is_some_and(|v| v == "gateway") &&
-                meta.get("authz-gol-admission")
-                    .is_some_and(|v| !v.is_empty()) &&
-                pin.is_none_or(|p| p == revision) &&
-                object
-                    .content_length()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .is_some_and(|n| (1..=limit).contains(&n)),
-            "Invalid source"
-        );
-        let data = object.body.collect().await?.into_bytes();
-        ensure!(data.len() <= limit, "Input exceeds quota");
-        let mut deps = worker
-            .dependencies
-            .lock()
-            .map_err(|_| RuntimeError::Unavailable)?;
-        deps.insert(Dependency {
-            ontology: String::new(),
-            target: String::new(),
-            instance_id: format!("raw:{key}"),
-            revision,
-            operation: Operation::Read,
-        });
-        ensure!(deps.len() <= MAX_DEPENDENCIES, "Dependency limit");
-        Ok(serde_json::from_slice(&data)?)
-    }
-
-    async fn load_inputs(
-        &self,
-        worker: &Worker,
-        inputs: Vec<Source>,
-        isolated: bool,
-    ) -> Result<Rows> {
-        let mut seen = BTreeSet::new();
-        let mut rows = Rows::default();
-        for input in inputs {
-            let values = match input {
-                Source::Raw(key) => {
-                    ensure!(seen.insert(key.clone()), "Duplicate object");
-                    let raw = self
-                        .read_raw_rows(
-                            worker,
-                            &key,
-                            None,
-                            MAX_OBJECT - rows.bytes,
-                        )
-                        .await?;
-                    match raw {
-                        Value::Array(items) => items,
-                        value => vec![value],
-                    }
-                },
-                Source::Analytical(input) => {
-                    self.selected_analytical_rows(worker, &input, isolated)
-                        .await?
-                },
-                Source::Stored(source) => {
-                    self.stored_rows(worker, &source, isolated).await?
-                },
-            };
-            rows.extend(values)?;
-        }
-        Ok(rows)
-    }
-
-    async fn resolve_manifest(
-        &self,
-        worker: &Worker,
-        lease: &Lease,
-        owner: &str,
-        scan: bool,
-        scenario: Option<&Value>,
-    ) -> Result<Value> {
-        let admission = &worker.admission;
-        let source = admission
-            .input
-            .source_object_id
-            .strip_prefix("raw:")
-            .context("Invalid manifest")?;
-        let control = self
-            .read_raw_rows(
-                worker,
-                source,
-                Some(&admission.input.revision),
-                if scan || owner != lease.block {
-                    MAX_OBJECT
-                } else {
-                    MAX_MANIFEST
-                },
-            )
-            .await?;
-        if let Value::Array(values) = control {
-            ensure!(scan || owner != lease.block, "Expected manifest");
-            let mut rows = Rows::default();
-            rows.extend(values)?;
-            return Ok(json!({
-                "rows":rows.values, "prior":null, "branches":[],
-                "request_id":null, "overrides":{}
-            }));
-        }
-        ensure!(
-            serde_json::to_vec(&control)?.len() <= MAX_MANIFEST,
-            "Invalid manifest"
-        );
-        let manifest = Manifest::parse(
-            &control,
-            &lease.pipeline,
-            &lease.revision,
-            owner,
-        )?;
-        let isolated = scenario.is_some() && owner == lease.block;
-        if !manifest.scenario.is_null() {
-            ensure!(isolated, "Scenario replay outside isolated step");
-            galadril_registry::semantics::validate_scenario_replay(
-                scenario.context("Missing scenario")?,
-                &manifest.scenario,
-            )?;
-        }
-        let (rows, mut priors) = match manifest.inputs {
-            Inputs::Sources(sources) => (
-                self.load_inputs(worker, sources, isolated).await?,
-                Vec::new(),
-            ),
-            Inputs::Replay(branches) => {
-                self.restore_branches(worker, lease, owner, branches, isolated)
-                    .await?
-            },
-        };
-        if owner != lease.block {
-            return Ok(json!({
-                "rows":rows.values, "prior":null, "branches":[],
-                "request_id":manifest.request_id, "overrides":{}
-            }));
-        }
-        let prior = if priors.is_empty() {
-            None
-        } else {
-            Some(priors.remove(0))
-        };
-        let mut response = json!({
-            "rows":rows.values, "prior":prior, "branches":priors,
-            "request_id":manifest.request_id, "overrides":manifest.overrides
-        });
-        if !manifest.scenario.is_null() {
-            response
-                .as_object_mut()
-                .context("Expected scope")?
-                .insert("scenario".to_owned(), manifest.scenario);
-        }
-        Ok(response)
-    }
-
-    async fn restore_branches(
-        &self,
-        worker: &Worker,
-        lease: &Lease,
-        owner: &str,
-        branches: Vec<Branch>,
-        isolated: bool,
-    ) -> Result<(Rows, Vec<Value>)> {
-        let mut priors = Vec::with_capacity(branches.len());
-        let mut initial = None;
-        for branch in branches {
-            let (report, origin) = self
-                .replay_report(
-                    worker,
-                    lease,
-                    owner,
-                    &branch.run_id,
-                    &branch.data_digest,
-                )
-                .await?;
-            ensure!(
-                report.get("scenario").is_some() == isolated,
-                "Replay scope mismatch"
-            );
-            if isolated {
-                super::result_rows::scenario_record(&report)?;
-            }
-            if report.get("base_run").is_none() {
-                initial = Some(origin);
-            }
-            priors.push(report);
-        }
-        let (base, digest) = common_base(&priors)?;
-        let origin = if let Some(origin) = initial {
-            origin
-        } else {
-            self.replay_report(worker, lease, owner, base, digest)
-                .await?
-                .1
-        };
-        let original = self
-            .read_raw_rows(
-                worker,
-                origin
-                    .source_object_id
-                    .strip_prefix("raw:")
-                    .context("Missing origin")?,
-                Some(&origin.source_revision),
-                MAX_OBJECT,
-            )
-            .await?;
-        let rows = if let Value::Array(values) = original {
-            let mut rows = Rows::default();
-            rows.extend(values)?;
-            rows
-        } else {
-            let base = Manifest::parse(
-                &original,
-                &lease.pipeline,
-                &lease.revision,
-                owner,
-            )?;
-            let Inputs::Sources(sources) = base.inputs else {
-                anyhow::bail!("Nested replay");
-            };
-            self.load_inputs(worker, sources, isolated).await?
-        };
-        Ok((rows, priors))
-    }
-
-    async fn replay_report(
-        &self,
-        worker: &Worker,
-        lease: &Lease,
-        owner: &str,
-        run_id: &str,
-        data_digest: &str,
-    ) -> Result<(Value, super::LineageOrigin)> {
-        ensure!(
-            hexadecimal(run_id, 64) && hexadecimal(data_digest, 64),
-            "Invalid replay"
-        );
-        let (_, report, origin) = self
-            .admitted_report(worker, &lease.pipeline, owner, run_id)
-            .await?;
-        ensure!(
-            report.get("data_digest").and_then(Value::as_str) ==
-                Some(data_digest) &&
-                origin.pipeline_revision_id == lease.revision &&
-                origin.subject_id ==
-                    worker.admission.actor.subject_id.as_ref() &&
-                origin.issuer == worker.admission.actor.issuer.as_ref(),
-            "Different replay scope"
-        );
-        Ok((report, origin))
-    }
 }
 
 fn common_base(reports: &[Value]) -> Result<(&str, &str)> {
@@ -832,6 +766,77 @@ mod tests {
     use serde_json::json;
 
     use super::{Manifest, Rows, raw_group};
+
+    #[test]
+    fn raw_scope_requires_provenance_a_matching_pin_and_bounded_content()
+    -> anyhow::Result<()> {
+        let mut metadata = std::collections::HashMap::from([
+            ("tenant".to_owned(), "org".to_owned()),
+            ("authz-origin".to_owned(), "gateway".to_owned()),
+            ("authz-gol-admission".to_owned(), "lease".to_owned()),
+        ]);
+        super::validate_source(
+            &metadata,
+            "org",
+            Some("rev"),
+            "rev",
+            Some(8),
+            8,
+        )?;
+        for (tenant, pin, length) in [
+            ("other", None, Some(8)),
+            ("org", Some("old"), Some(8)),
+            ("org", None, None),
+            ("org", None, Some(9)),
+            ("org", None, Some(0)),
+        ] {
+            assert!(
+                super::validate_source(
+                    &metadata, tenant, pin, "rev", length, 8
+                )
+                .is_err()
+            );
+        }
+        metadata.remove("authz-gol-admission");
+        assert!(
+            super::validate_source(&metadata, "org", None, "rev", Some(1), 8)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn signed_replay_must_match_the_current_actor_and_revision()
+    -> anyhow::Result<()> {
+        let report = json!({"data_digest":"data"});
+        let origin = super::super::LineageOrigin {
+            issuer: "issuer".into(),
+            subject_id: "user".into(),
+            source_object_id: "raw:key".into(),
+            source_revision: "v".into(),
+            source_marker: [0; 32],
+            pipeline_id: "p".into(),
+            pipeline_revision_id: "r".into(),
+            producer_block: None,
+            pins: std::collections::BTreeMap::new(),
+            handoff: None,
+        };
+        super::verify_replay(&report, "data", &origin, "r", "user", "issuer")?;
+        for (data, rev, user, issuer) in [
+            ("other", "r", "user", "issuer"),
+            ("data", "old", "user", "issuer"),
+            ("data", "r", "other", "issuer"),
+            ("data", "r", "user", "other"),
+        ] {
+            assert!(
+                super::verify_replay(
+                    &report, data, &origin, rev, user, issuer
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_a_direct_authorized_investigation_inherits_the_source_scope()
@@ -983,6 +988,51 @@ mod tests {
             control.replace("infer", " "),
         ] {
             assert!(super::validate_scenario_replay(&body).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decision_staging_requires_one_immutable_parent() -> anyhow::Result<()> {
+        let replay = json!({"kind":"replay","run_id":"a".repeat(64),"data_digest":"b".repeat(64)});
+        let approve = json!({"version":1,"kind":"approve","candidate":"c2","reason":"lower cost"});
+        let raw = json!({"version":1,"kind":"observe","key":"org/raw/group/events.json","sha256":"c".repeat(64)});
+        let check = |decision: &serde_json::Value,
+                     extra: serde_json::Value| {
+            let mut manifest = json!({
+                "pipeline":"p","revision":"r","step":"s",
+                "request_id":"4f9a2c01-c30b-4be2-a9ef-89c27eae368c",
+                "inputs":[replay],"decision":decision
+            });
+            if let (Some(fields), Some(more)) =
+                (manifest.as_object_mut(), extra.as_object())
+            {
+                fields.extend(more.clone());
+            }
+            super::validate_scenario_replay(
+                &json!({"galadril_partition":manifest}).to_string(),
+            )
+        };
+        check(&approve, json!({}))?;
+        check(&raw, json!({}))?;
+        for extra in [
+            json!({"scenario":{"variants":[{}]}}),
+            json!({"inputs":[replay,replay]}),
+            json!({"overrides":{("a".repeat(32)):"split"}}),
+            json!({"inputs":[{"kind":"raw","key":"org/raw/g/events"}]}),
+        ] {
+            assert!(check(&approve, extra).is_err());
+        }
+        for invalid in [
+            json!(null),
+            json!({"version":1,"kind":"freeze","policy":"fake"}),
+            json!({"version":1,"kind":"approve","candidate":"c2","reason":" "}),
+            json!({"version":1,"kind":"execute","fraction":1.1,"receipt":"id"}),
+            json!({"version":1,"kind":"observe","key":"org/raw/g/events"}),
+            json!({"version":1,"kind":"observe","rows":[{"scenario":"reference"}]}),
+            json!({"version":1,"kind":"observe","key":"org/raw/g/events","sha256":"a".repeat(64),"rows":[{}]}),
+        ] {
+            assert!(check(&invalid, json!({})).is_err());
         }
         Ok(())
     }

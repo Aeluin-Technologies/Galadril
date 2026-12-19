@@ -245,6 +245,32 @@ fn study_selector_keeps_one_grain_and_an_optional_exact_pin() -> Result<()> {
 }
 
 #[test]
+fn evaluated_measures_cannot_be_relabelled() -> Result<()> {
+    for role in ["evaluated", "observed", "causal", "simulated"] {
+        let mut dashboard = example();
+        dashboard
+            .pointer_mut("/measures/0")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| anyhow::anyhow!("measure"))?
+            .insert("role".into(), json!(role));
+        if role == "evaluated" {
+            assert!(validate_definition(&dashboard).is_err());
+        }
+        *dashboard
+            .pointer_mut("/sources/0/input")
+            .ok_or_else(|| anyhow::anyhow!("projection"))? = json!({
+            "kind":"pipeline","pipeline":"p","step":"simulate","run":"b".repeat(64),
+            "fields":["region=@table.decision_metrics.node","reading=@table.decision_metrics.forecast"]
+        });
+        assert_eq!(
+            validate_definition(&dashboard).is_ok(),
+            role == "evaluated"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn simulated_outputs_cannot_be_labeled_observed() -> Result<()> {
     for (role, valid) in
         [("simulated", true), ("observed", false), ("causal", false)]

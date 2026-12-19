@@ -286,6 +286,227 @@ def test_review_process_opportunity_before_authorized_search() -> None:
         run("v2")
 
 
+def test_decision_is_an_append_only_protocol_over_the_original_search() -> None:
+    from amarth.decision_memory import advance
+
+    job = _process()
+    model = ObjectCentricProcess()
+    evidence = execute(model, job.plan, job.snapshot)
+    node = evidence.nodes[0].key
+    plan = _experiment()
+    plan["optimization"] = {
+        "version": 1,
+        "decisions": [
+            {"name": "effort", "variable": "factor", "values": [-2, 0]}
+        ],
+        "objectives": [
+            {
+                "name": "time",
+                "direction": "min",
+                "measure": {"metric": "balance"},
+            }
+        ],
+    }
+    result = run_scenario(
+        plan, None, None, model, job, evidence, ("tenant", "revision"), Event()
+    )
+    assert result.optimization and result.optimization.selected == "c0"
+    protocol = {
+        "indicator": "balance",
+        "nodes": [node],
+        "population": "jobs",
+        "objective": "min",
+        "threshold": 5,
+        "horizon_ms": 100,
+        "grace_ms": 10,
+        "cost_weight": 0,
+        "design": "observational",
+        "assumptions": [],
+        "method": "paired_policy",
+        "method_version": "1",
+    }
+
+    def apply(
+        previous: object, stamp: int, kind: str, **payload: object
+    ) -> dict[str, object]:
+        return advance(
+            result,
+            previous,
+            {"version": 1, "kind": kind, **payload},
+            parent=f"{stamp:064x}",
+            request_id=f"00000000-0000-4000-8000-{stamp:012d}",
+            at_ms=stamp,
+        ).model_dump(mode="json")
+
+    study = {
+        "entity": "case",
+        "run": "b" * 64,
+        "graph": "graph",
+        "digest": "f" * 64,
+    }
+    registered = apply(None, 1, "register", protocol=protocol, study=study)
+    assert registered["study"] == study
+    with pytest.raises(ValueError):
+        apply(
+            None,
+            1,
+            "register",
+            protocol=protocol,
+            study={**study, "digest": None},
+        )
+    approved = apply(
+        registered, 2, "approve", candidate="c1", reason="Lower disruption"
+    )
+    executed = apply(approved, 3, "execute", fraction=0.5, receipt="receipt-1")
+    assert approved["approved"] == {
+        "candidate": "c1",
+        "reason": "Lower disruption",
+    }
+    assert executed["study"] == study
+    assert registered["approved"] is None
+    assert executed["proof"] == result.optimization.proof
+    for previous in (None, registered, approved, executed):
+        with pytest.raises(ValueError):
+            apply(previous, 5, "freeze")
+    for candidate in ("c2", "reference", "bogus"):
+        with pytest.raises(ValueError):
+            apply(registered, 2, "approve", candidate=candidate, reason="No")
+    with pytest.raises(ValueError):
+        apply(registered, 2, "register", protocol=protocol)
+    with pytest.raises(ValueError):
+        apply(
+            registered,
+            2,
+            "approve",
+            candidate="c0",
+            reason="Yes",
+            protocol=protocol,
+        )
+    with pytest.raises(ValueError):
+        apply(approved, 3, "execute", fraction=1.1, receipt="receipt-1")
+    row = {
+        "node": node,
+        "unit": "one",
+        "context": "regular",
+        "at_ms": 104,
+        "value": None,
+        "arm": "chosen",
+        "propensity": None,
+    }
+    for at in (0, 3, 114, 200):
+        with pytest.raises(ValueError):
+            apply(executed, 150, "observe", rows=[{**row, "at_ms": at}])
+    for patch in ({"node": "0" * 32}, {"late": False}, {"arm": "simulated"}):
+        with pytest.raises(ValueError):
+            apply(executed, 110, "observe", rows=[{**row, **patch}])
+    observed = apply(executed, 110, "observe", rows=[row])
+    assert observed["samples"] == [{**row, "late": True}]
+    assert executed["samples"] == []
+    with pytest.raises(ValueError):
+        apply(observed, 111, "observe", rows=[row])
+    with pytest.raises(ValueError):
+        apply({**executed, "proof": "e" * 64}, 110, "observe", rows=[row])
+
+
+def test_forward_window_rejects_reuse_and_deterministic_hits_are_not_probabilities() -> (
+    None
+):
+    from amarth.decision_contract import RANDOMIZATION
+    from amarth.decision_memory import Memory, advance
+
+    job = _process()
+    model = ObjectCentricProcess()
+    evidence = execute(model, job.plan, job.snapshot)
+    node = evidence.nodes[0].key
+    plan = _experiment()
+    plan["optimization"] = {
+        "version": 1,
+        "decisions": [
+            {"name": "effort", "variable": "factor", "values": [-2, 0]}
+        ],
+        "objectives": [
+            {
+                "name": "hit",
+                "direction": "max",
+                "measure": {
+                    "metric": "balance",
+                    "level": 0,
+                    "statistic": "success",
+                    "success": {"op": "le", "threshold": 0},
+                },
+            }
+        ],
+    }
+    result = run_scenario(
+        plan, None, None, model, job, evidence, ("tenant", "revision"), Event()
+    )
+
+    def append(
+        previous: Memory | None, stamp: int, kind: str, **payload: object
+    ) -> Memory:
+        return advance(
+            result,
+            previous,
+            {"version": 1, "kind": kind, **payload},
+            parent=f"{stamp:064x}",
+            request_id=f"00000000-0000-4000-8000-{stamp:012d}",
+            at_ms=stamp,
+        )
+
+    protocol = {
+        "indicator": "balance",
+        "nodes": [node],
+        "population": "jobs",
+        "objective": "min",
+        "threshold": 0,
+        "horizon_ms": 100,
+        "grace_ms": 10,
+        "cost_weight": 0,
+        "design": "randomized",
+        "assumptions": list(RANDOMIZATION),
+        "method": "paired_policy",
+        "method_version": "1",
+    }
+    start = append(None, 1, "register", protocol=protocol)
+    chosen = append(start, 2, "approve", candidate="c0", reason="Trial")
+    execution = append(chosen, 3, "execute", fraction=1, receipt="r1")
+
+    def cohort(prefix: str, stamp: int) -> list[dict[str, object]]:
+        return [
+            {
+                "unit": f"{prefix}{i}",
+                "at_ms": stamp,
+                "context": "day",
+                "node": node,
+                "propensity": 0.5,
+                "arm": "chosen" if i % 2 else "reference",
+                "value": i % 2,
+            }
+            for i in range(4)
+        ]
+
+    training = append(execution, 10, "observe", rows=cohort("a", 9))
+    frozen = append(training, 11, "freeze")
+    for invalid in (
+        cohort("a", 12),
+        cohort("b", 10),
+        cohort("b", 11),
+        cohort("b", 14),
+    ):
+        with pytest.raises(ValueError):
+            append(frozen, 13, "observe", rows=invalid)
+    tested = append(frozen, 13, "observe", rows=cohort("b", 12))
+    assert tested.learning == training.evaluation
+    assert tested.evaluation and tested.evaluation.count == 4
+    assert tested.evaluation.review == "improved"
+    assert tested.evaluation.brier_gain is None
+    assert all(f.probability is None for f in tested.forecasts)
+    with pytest.raises(ValueError):
+        append(tested, 16, "observe", rows=cohort("c", 15))
+    with pytest.raises(ValueError):
+        append(tested, 17, "freeze")
+
+
 def test_only_the_terminal_causal_writer_can_attribute_a_mechanism() -> None:
     class Response(Linear):
         contract = Linear.contract.model_copy(

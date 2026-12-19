@@ -979,6 +979,8 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
     node = "1".repeat(32);
   let uploaded: Record<string, unknown> | undefined;
   const stages: string[] = [];
+  const events: Record<string, unknown>[] = [];
+  const ids = ["c", "9", "8", "7"].map((digit) => digit.repeat(64));
   let staged: Record<string, unknown> | undefined;
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
@@ -1020,9 +1022,10 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
       expect(variables).toEqual({
         group: "default",
         key: "staging/replay",
-        name: "scenario-report.txt",
+        name: staged?.decision ? "decision.txt" : "scenario-report.txt",
       });
       uploaded = staged;
+      if (uploaded?.decision) events.push(uploaded);
       return reply("completeUpload", "tenant/raw/default/scenario-report.txt");
     }
     if (!query.includes("partitionReports")) return route.fallback();
@@ -1111,7 +1114,50 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
         revision,
         generation: revision,
         request_id: uploaded?.request_id,
-        run_id: uploaded ? "c".repeat(64) : run,
+        run_id: uploaded?.decision
+          ? ids[events.length]
+          : uploaded
+            ? "c".repeat(64)
+            : run,
+        ...(uploaded?.decision
+          ? {
+              observed_ms: events.length,
+              parent_run: ids[events.length - 1],
+              decision: {
+                version: 1,
+                proof,
+                origin: "c".repeat(64),
+                phase: ["registered", "approved", "executed"][
+                  events.length - 1
+                ],
+                sequence: events.length,
+                samples: [],
+                protocol: record(events[0]?.decision).protocol,
+                approved: events[1]?.decision,
+                execution: events[2]?.decision,
+                forecasts: [
+                  {
+                    node,
+                    depth: 0,
+                    candidate: "c0",
+                    mean: 0,
+                    probability: null,
+                    cost: 0,
+                    origin: "validation",
+                  },
+                ],
+                history: events.map((e, i) => ({
+                  kind: record(e.decision).kind,
+                  run: ids[i],
+                  request_id: e.request_id,
+                  at_ms: i + 1,
+                  count: 0,
+                  source: "control",
+                  digest: "5".repeat(64),
+                })),
+              },
+            }
+          : {}),
         data_digest: data,
         aggregate: { n: 1 },
         nodes: [
@@ -1296,6 +1342,12 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
   const results = lab.locator("[data-scenario-results]");
   const studio = lab.locator("[data-optimization-studio]");
   await expect(studio).toContainText("Approximate result");
+  const decisions = lab.locator("[data-decision-explorer]");
+  await expect(decisions).toContainText("Decision Explorer");
+  await decisions.locator("[data-decision-evidence] > summary").click();
+  await expect(decisions.locator("[data-decision-evidence]")).toContainText(
+    "e".repeat(64),
+  );
   await expect(studio.locator("[data-frontier] svg")).toBeVisible();
   await expect(studio.locator("[data-candidate=c0]")).toContainText(
     "supply = 0",
@@ -1352,6 +1404,107 @@ test("Scenario Lab replays only the signed input and clears simulated results wh
       },
     ],
   });
+  const entry = decisions.locator("[data-decision-entry]");
+  await decisions.locator("[data-decision-entry] > summary").click();
+  const register = entry.getByRole("button", { name: "Record decision event" });
+  await expect(register).toBeDisabled();
+  await entry.getByLabel("Population ID").fill("cohort");
+  await entry.getByLabel("Success threshold").fill("2");
+  await entry.locator("label").filter({ hasText: /Scope/ }).click();
+  await entry.getByLabel("Decision filename").fill("decision.txt");
+  await expect(register).toBeEnabled();
+  await entry
+    .getByText("Link a causal study (optional)", { exact: true })
+    .click();
+  const entity = entry.getByLabel("Study entity");
+  await entity.fill("entity-1");
+  await expect(register).toBeDisabled();
+  await entity.clear();
+  await expect(register).toBeEnabled();
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "registered");
+  expect(uploaded?.inputs).toEqual([
+    { kind: "replay", run_id: "c".repeat(64), data_digest: data },
+  ]);
+  expect(uploaded).not.toHaveProperty("scenario");
+  expect(uploaded).not.toHaveProperty("overrides");
+  expect(uploaded?.decision).not.toHaveProperty("study");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "register",
+    version: 1,
+    protocol: {
+      population: "cohort",
+      indicator: "stock",
+      threshold: 2,
+      nodes: [node],
+      design: "observational",
+      assumptions: [],
+    },
+  });
+  await expect(submit).toHaveCount(0);
+  const openEntry = async () => {
+    await decisions.locator("[data-decision-entry] > summary").click();
+    await entry.getByLabel("Decision filename").fill("decision.txt");
+    await expect(register).toBeDisabled();
+  };
+  await openEntry();
+  await entry
+    .getByRole("combobox", { name: "Record externally approved alternative" })
+    .click();
+  await page.getByRole("option", { name: /^c0/ }).click();
+  await entry.getByLabel("Reason for selection").fill("Pilot");
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "approved");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "approve",
+    candidate: "c0",
+    reason: "Pilot",
+  });
+  await openEntry();
+  const fraction = entry.getByLabel("Executed fraction");
+  await fraction.fill("1.2");
+  await entry.getByLabel("External execution reference").fill("pilot_receipt");
+  await expect(register).toBeDisabled();
+  await fraction.fill("1");
+  await register.click();
+  await expect(decisions).toHaveAttribute("data-phase", "executed");
+  expect(uploaded?.decision).toMatchObject({
+    kind: "execute",
+    fraction: 1,
+    receipt: "pilot_receipt",
+  });
+  await openEntry();
+  await entry.getByLabel("Pseudonymous unit ID").fill("u_1");
+  await entry.getByLabel("Pre-intervention context").fill("morning");
+  await entry.getByLabel("Observed value").fill("3.4");
+  const time = entry.getByLabel("Observation time");
+  await time.fill("1970-01-01T00:00:00.003Z");
+  await expect(register).toBeDisabled();
+  await time.fill("1970-01-01T00:00:00.004Z");
+  await expect(register).toBeEnabled();
+  const source = entry.getByRole("combobox", { name: "Source", exact: true });
+  await source.click();
+  await page.getByRole("option", { name: "Observation batch (JSON)" }).click();
+  const batch = entry.getByLabel("Observation batch (JSON)");
+  const row = {
+    node,
+    unit: "u_2",
+    context: "night",
+    value: null,
+    at_ms: 4,
+    arm: "chosen",
+    propensity: 0.5,
+  };
+  await batch.fill(JSON.stringify([row, row]));
+  await expect(register).toBeDisabled();
+  await batch.fill(JSON.stringify([row]));
+  await expect(register).toBeEnabled();
+  await source.click();
+  await page.getByRole("option", { name: "Authorized raw file" }).click();
+  await entry.getByLabel("Raw object key").fill("observations");
+  await expect(register).toBeDisabled();
+  await entry.getByLabel("SHA-256 of original bytes").fill("e".repeat(64));
+  await expect(register).toBeEnabled();
   await page.evaluate(() =>
     window.dispatchEvent(new Event("pengolo-access-invalidated")),
   );

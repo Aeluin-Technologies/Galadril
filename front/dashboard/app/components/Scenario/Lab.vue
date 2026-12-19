@@ -98,6 +98,20 @@ const control = computed(() => {
         </p>
       </div>
     </details>
+    <LazyDecisionExplorer
+      v-if="scenario.optimization"
+      :key="'decision-' + report.run"
+      :search="scenario.optimization"
+      :report="report"
+      :scopes="scopes"
+      :pipeline="pipeline"
+      :step="step"
+      :revision="revision"
+      :group="group"
+      :pattern="pattern"
+      @received="emit('received', $event)"
+      @denied="emit('denied')"
+    />
     <OptimizationStudio
       :key="report.run"
       :scenario="scenario"
@@ -112,7 +126,7 @@ const control = computed(() => {
       @denied="emit('denied')"
     />
     <PipelinePartitionRun
-      v-if="revision && report.revision === revision"
+      v-if="!report.decision && revision && report.revision === revision"
       :pipeline="pipeline"
       :step="step"
       :revision="revision"
@@ -131,6 +145,6 @@ const control = computed(() => {
         t("scenario.reset")
       }}</UiButton>
     </PipelinePartitionRun>
-    <p v-else>{{ t("scenario.stale") }}</p>
+    <p v-else-if="!report.decision">{{ t("scenario.stale") }}</p>
   </section>
 </template>
