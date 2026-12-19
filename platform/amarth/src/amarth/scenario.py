@@ -1,15 +1,19 @@
 """Execute deterministic paired cohorts on isolated numerical state."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from math import fsum, isfinite
 from random import Random
 from threading import Event
 from types import MappingProxyType
+from typing import Protocol, runtime_checkable
 
 from pydantic import Field
 
+from amarth.optimization import Batch, Experiment, optimize
+from amarth.optimization_contract import Opportunity, Problem, Solver
+from amarth.optimization_scores import projection
 from amarth.scenario_contract import (
     Change,
     Contract,
@@ -29,10 +33,23 @@ from amarth.scenario_methods import scientific_methods
 from amarth.scenario_summary import SampleKey, summarize
 
 
+@runtime_checkable
+class _Randomness(Protocol):
+    """Optional specialization of a stochastic method after binding its options."""
+
+    @property
+    def stochastic(self) -> bool: ...
+
+
 class _Linear(Contract):
     weights: dict[Name, Scalar]
     bias: Scalar = 0
     noise: Scalar = Field(default=0, ge=0)
+
+    @property
+    def stochastic(self) -> bool:
+        """A recurrence without innovations is deterministic."""
+        return self.noise > 0
 
     def advance(
         self,
@@ -105,7 +122,7 @@ def _bind(plan: Plan, methods: tuple[Simulator, ...]) -> tuple[Simulator, ...]:
 
 def _check_limits(
     plan: Plan, scopes: tuple[Scope, ...], methods: tuple[Method, ...]
-) -> None:
+) -> int:
     keys = {s.node for s in scopes}
     if (
         not keys
@@ -147,6 +164,7 @@ def _check_limits(
                 var.max is not None and value > var.max
             ):
                 raise ValueError("Invalid reference value")
+    return runs * plan.replications * sum(m.work for m in methods)
 
 
 def _number(value: float) -> float:
@@ -320,6 +338,7 @@ def _reuse(
         arm: {
             name: selected
             for name, rows in prior.tables.items()
+            if name != "scenario_solutions"
             if (selected := [row for row in rows if row["scenario"] == arm])
         }
         for arm in arms
@@ -334,18 +353,23 @@ def simulate(
     cancel: Event | None = None,
     methods: tuple[Simulator, ...] | None = None,
     prior: Result | None = None,
+    solvers: tuple[Solver, ...] = (),
+    identify: Callable[
+        [tuple[Method, ...], dict[str, Table]],
+        tuple[tuple[Opportunity, ...], Problem | None],
+    ]
+    | None = None,
 ) -> Result:
     """Run bounded waves in replica order. A prior must be reauthorized before reuse."""
     stop = cancel or Event()
     _check(stop)
     adapters = _bind(plan, native_methods() if methods is None else methods)
     contracts = tuple(m.contract for m in adapters)
-    _check_limits(plan, scopes, contracts)
+    committed = _check_limits(plan, scopes, contracts)
     reused = _reuse(plan, reference, contracts, prior)
     trials = tuple(_trials(plan, reused))
-    samples: dict[SampleKey, list[float]] = {}
-    if trials:
-        kernels: dict[str, tuple[Kernel, ...]] = {}
+    kernels: dict[str, tuple[Kernel, ...]] = {}
+    if trials or plan.optimization:
         for scope in scopes:
             _check(stop)
             data = Data(
@@ -359,25 +383,84 @@ def simulate(
                 m.prepare(s, data)
                 for m, s in zip(adapters, plan.stages, strict=True)
             )
-        with ThreadPoolExecutor(max_workers=plan.workers) as pool:
-            for start in range(0, plan.replications, plan.workers):
+    with ThreadPoolExecutor(max_workers=plan.workers) as pool:
+
+        def collect(
+            arms: tuple[_Trial, ...], offset: int, count: int
+        ) -> dict[SampleKey, list[float]]:
+            samples: dict[SampleKey, list[float]] = {}
+            for start in range(offset, offset + count, plan.workers):
                 _check(stop)
                 wave = [
                     pool.submit(
-                        _replicate, plan, scopes, kernels, trials, index, stop
+                        _replicate, plan, scopes, kernels, arms, index, stop
                     )
                     for index in range(
-                        start, min(start + plan.workers, plan.replications)
+                        start, min(start + plan.workers, offset + count)
                     )
                 ]
                 for future in wave:
                     for key, value in future.result().items():
                         samples.setdefault(key, []).append(value)
+            return samples
+
+        def evaluate(
+            batch: Batch, offset: int, count: int
+        ) -> dict[SampleKey, list[float]]:
+            return collect(
+                tuple(_Trial(name, "", changes) for name, changes in batch),
+                offset,
+                count,
+            )
+
+        observed = collect(trials, 0, plan.replications) if trials else {}
+        _check(stop)
+        tables = summarize(plan, scopes, contracts, observed, reused)
+        opportunities, proposal = (
+            identify(contracts, tables) if identify else ((), None)
+        )
+        search = None
+        if plan.optimization:
+            if prior and not prior.optimization:
+                raise ValueError("Missing optimization checkpoint")
+            stochastic = any(v.spread for v in plan.variables) or any(
+                method.stochastic
+                and (not isinstance(kernel, _Randomness) or kernel.stochastic)
+                for row in kernels.values()
+                for method, kernel in zip(contracts, row, strict=True)
+            )
+            unit = len(scopes) * plan.horizon * sum(m.work for m in contracts)
+            run = Experiment(
+                plan,
+                scopes,
+                plan.optimization,
+                evaluate,
+                unit,
+                stochastic,
+                stop,
+            )
+            search = optimize(
+                run,
+                reference,
+                contracts,
+                solvers,
+                opportunities,
+                observed,
+                prior.optimization if prior else None,
+                plan.budget - committed,
+            )
+            if search.candidates:
+                tables["scenario_solutions"] = projection(
+                    search.candidates, search.frontier, search.selected
+                )
     _check(stop)
     return Result(
         reference=reference,
         plan=plan,
         methods=contracts,
-        tables=summarize(plan, scopes, contracts, samples, reused),
+        tables=tables,
         reused=tuple(reused),
+        optimization=search,
+        opportunities=() if search else opportunities,
+        proposal=proposal,
     )

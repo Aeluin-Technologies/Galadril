@@ -24,6 +24,15 @@ test("replay an intervention from the signed reference", async ({
   const lab = page.locator("[data-scenario-lab]");
   const results = lab.locator("[data-scenario-results]");
   await expect(lab).toHaveAttribute("data-run", run, { timeout: 30000 });
+  const studio = lab.locator("[data-optimization-studio]");
+  await expect(studio).toHaveAttribute("data-evaluated", "2");
+  await expect(studio).toHaveAttribute("data-selected", "");
+  const evidence = studio.locator("details[data-optimization-proof]");
+  await evidence.locator("summary").click();
+  await expect(evidence.locator("[data-proof-digest]")).toHaveText(
+    stringField(fixture.proof),
+  );
+  await evidence.locator("summary").click();
   await expect(results).toContainText("stress");
   await expect(results).toContainText("P05");
   await expect(results).toContainText("P95");
@@ -46,6 +55,13 @@ test("replay an intervention from the signed reference", async ({
   await expect(results).toContainText("alternative", { timeout: 120000 });
   await expect(lab).toHaveAttribute("data-run", /^[a-f0-9]{64}$/);
   await expect(lab).not.toHaveAttribute("data-run", run);
+  await expect(studio).toHaveAttribute("data-evaluated", "4");
+  await expect(studio).toHaveAttribute("data-selected", /.+/);
+  const selected = stringField(await studio.getAttribute("data-selected"));
+  await expect(
+    studio.locator("[data-solutions] tbody tr[data-candidate]"),
+  ).toHaveCount(3);
+  await expect(studio.locator("[data-frontier] svg")).toBeVisible();
   const replay = stringField(await lab.getAttribute("data-run"));
   const pin = lab.locator("a[href*='run=" + replay + "']");
   await expect(pin).toHaveAttribute("href", /^\/analytics\?/);
@@ -56,6 +72,7 @@ test("replay an intervention from the signed reference", async ({
   await expect(results).toContainText("alternative");
   await expect(results).not.toContainText("stress");
   await expect(input).toHaveValue("4");
+  await expect(studio).toHaveAttribute("data-selected", selected);
   await filename.fill("e2e-record-02.txt");
   await submit.click();
   await expect(submission).toHaveAttribute(
@@ -68,4 +85,6 @@ test("replay an intervention from the signed reference", async ({
   });
   await expect(lab).toHaveAttribute("data-run", /^[a-f0-9]{64}$/);
   await expect(results).toContainText("alternative");
+  await expect(studio).toHaveAttribute("data-selected", selected);
+  await expect(studio).toHaveAttribute("data-evaluated", "4");
 });

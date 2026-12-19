@@ -1329,6 +1329,117 @@ test("Scenario Lab preserves the event-only sink when a draft is reopened", () =
   assert.equal(saved.pipeline[1]?.capability_id, undefined);
 });
 
+test("optimization preserves conditional interventions, multi-scale goals and hard limits", async () => {
+  const { problemDraft, encodeProblem } =
+    await import("../app/utils/optimization.ts");
+  const ctx = {
+    observe: ["stock"],
+    horizon: 4,
+    levels: [0, 1],
+    variables: [{ name: "stock", bounds: { min: 0, max: 10 } }],
+  };
+  const node = "a".repeat(32);
+  const control = {
+    name: "early",
+    variable: "stock",
+    values: [0, 3],
+    costs: [0, 1],
+    at: 1,
+    until: 2,
+    node,
+    when: { variable: "stock", op: "le", threshold: 1 },
+  };
+  const later = { ...control, name: "late", at: 3, until: 4 };
+  const measure = {
+    metric: "stock",
+    level: 0,
+    tick: 4,
+    aggregate: "min",
+    statistic: "success",
+    success: { op: "ge", threshold: 3 },
+  };
+  const objective = {
+    name: "reliability",
+    direction: "min",
+    target: 1,
+    weight: 2,
+    measure,
+  };
+  const problem = {
+    version: 1,
+    solver: "adaptive",
+    solver_version: "1",
+    evaluations: 4,
+    validation: 32,
+    batch: 2,
+    cost_limit: 1,
+    decisions: [control, later],
+    objectives: [objective],
+    constraints: [
+      {
+        name: "ceiling",
+        op: "le",
+        threshold: 7,
+        measure: { metric: "stock", node, aggregate: "max", statistic: "max" },
+      },
+    ],
+  };
+  const draft = problemDraft(problem, ctx);
+  assert.deepEqual(encodeProblem(draft, ctx), problem);
+  const parallel = { ...later, at: 1, node: "b".repeat(32) };
+  assert.equal(
+    problemDraft({ ...problem, decisions: [control, parallel] }, ctx).decisions
+      .length,
+    2,
+  );
+  for (const patch of [
+    { at: 2 },
+    { at: 2, node: undefined },
+    { at: 4, until: 3 },
+    { costs: [-1, 0] },
+    { costs: [0] },
+    { values: [3, 3] },
+    { values: [1, 11] },
+    { variable: "unknown" },
+    { when: { ...control.when, variable: "missing" } },
+  ])
+    assert.throws(() =>
+      problemDraft(
+        { ...problem, decisions: [control, { ...later, ...patch }] },
+        ctx,
+      ),
+    );
+  for (const patch of [
+    { node },
+    { level: 2 },
+    { tick: 5 },
+    { metric: "cost" },
+    { success: null },
+    { statistic: "mean" },
+  ])
+    assert.throws(() =>
+      problemDraft(
+        {
+          ...problem,
+          objectives: [{ ...objective, measure: { ...measure, ...patch } }],
+        },
+        ctx,
+      ),
+    );
+  for (const patch of [
+    { cost_limit: -1 },
+    { batch: 9 },
+    { validation: 1025 },
+    { evaluations: 65 },
+    { solver_version: "" },
+    { objectives: [{ ...objective, direction: "max" }] },
+    { objectives: [{ ...objective, weight: 0 }] },
+    { objectives: [objective, objective] },
+  ])
+    assert.throws(() => problemDraft({ ...problem, ...patch }, ctx));
+  assert.throws(() => encodeProblem({ ...draft, cost_limit: "Infinity" }, ctx));
+});
+
 test("signed scenarios require complete outcomes and valid probabilities on the admitted partition tree", async () => {
   const { parseScenario, scenarioControl } =
     await import("../app/utils/scenario.ts");
@@ -1379,6 +1490,286 @@ test("signed scenarios require complete outcomes and valid probabilities on the 
     tables: { scenario_outcomes: rows },
   };
   const parsed = required(parseScenario(data, known));
+  const problem = {
+    version: 1,
+    cost_limit: 0,
+    decisions: [
+      { name: "control", variable: "stock", values: [0, 1], costs: [0, 1] },
+    ],
+    objectives: [
+      { name: "cost", direction: "min", measure: { metric: "cost" } },
+    ],
+  };
+  assert.throws(() =>
+    parseScenario({ ...data, plan: { ...plan, optimization: problem } }, known),
+  );
+  assert.throws(() =>
+    parseScenario(
+      {
+        ...data,
+        proposal: {
+          ...problem,
+          decisions: [{ name: "control", variable: "stock", values: [11] }],
+        },
+      },
+      known,
+    ),
+  );
+  assert.throws(() =>
+    parseScenario({ ...data, optimization: { status: "optimal" } }, known),
+  );
+  const { encodeProblem, problemDraft } =
+    await import("../app/utils/optimization.ts");
+  const draft = problemDraft(problem, parsed.plan);
+  assert.deepEqual(
+    problemDraft(encodeProblem(draft, parsed.plan), parsed.plan),
+    draft,
+  );
+  assert.throws(() =>
+    problemDraft({ ...problem, override: true }, parsed.plan),
+  );
+  const baseline = {
+    cost: 0,
+    utility: 0,
+    objectives: { cost: 0 },
+    constraints: {},
+    feasible: true,
+    violations: [],
+    uncertainty: {},
+    success: {},
+    outcomes: [{ node, depth: 0, metric: "stock", value: 0 }],
+  };
+  const candidate = {
+    ...baseline,
+    id: "c0",
+    ordinal: 0,
+    values: { control: 0 },
+    gain: 0,
+  };
+  const projection = {
+    scenario: "c0",
+    cost: 0,
+    utility: 0,
+    ordinal: 0,
+    feasible: 1,
+    frontier: 1,
+    selected: 1,
+    objective_cost: 0,
+    decision_control: 0,
+  };
+  const optimization = {
+    version: 1,
+    problem: "a".repeat(64),
+    solver: {
+      name: "enumerate",
+      version: "1",
+      requirements: [],
+      capabilities: [],
+      guarantees: [],
+      classes: [],
+    },
+    status: "approximate",
+    stochastic: false,
+    cardinality: 2,
+    evaluated: 1,
+    reused: 0,
+    work: 32,
+    exhaustive: false,
+    opportunities: [],
+    candidates: [candidate],
+    frontier: ["c0"],
+    selected: "c0",
+    validation: null,
+    validation_baseline: null,
+    validation_start: 2048,
+    baseline,
+    rounds: [{ start: 0, ordinals: [0], rejected: [], best: "c0" }],
+    proof: "c".repeat(64),
+  };
+  const checkpoint = {
+    ...data,
+    plan: { ...plan, optimization: problem },
+    optimization,
+    tables: { ...data.tables, scenario_solutions: [projection] },
+  };
+  assert.equal(parseScenario(checkpoint, known)?.optimization?.selected, "c0");
+  assert.throws(() =>
+    parseScenario(
+      { ...checkpoint, optimization: { ...optimization, stochastic: true } },
+      known,
+    ),
+  );
+  assert.throws(() =>
+    parseScenario(
+      {
+        ...checkpoint,
+        tables: {
+          ...data.tables,
+          scenario_solutions: [{ ...projection, decision_control: 1 }],
+        },
+      },
+      known,
+    ),
+  );
+  const completed = {
+    ...optimization,
+    status: "optimal",
+    exhaustive: true,
+    evaluated: 2,
+    validation_start: 3072,
+    rounds: [
+      ...optimization.rounds,
+      { start: 1, ordinals: [1], rejected: [1], best: "c0" },
+    ],
+  };
+  const { parseSearch } = await import("../app/utils/optimization.ts");
+  assert.equal(
+    parseSearch(completed, draft, known, [projection])?.status,
+    "optimal",
+  );
+  const excluded = {
+    ...completed,
+    status: "infeasible",
+    selected: null,
+    candidates: [],
+    frontier: [],
+    rounds: [{ start: 0, ordinals: [0, 1], rejected: [0, 1], best: null }],
+  };
+  const costly = problemDraft(
+    {
+      ...problem,
+      decisions: [
+        { name: "control", variable: "stock", values: [0, 1], costs: [1, 2] },
+      ],
+    },
+    parsed.plan,
+  );
+  assert.equal(parseSearch(excluded, costly, known)?.status, "infeasible");
+  const tradeoff = problemDraft(
+    {
+      ...problem,
+      objectives: [
+        ...problem.objectives,
+        { name: "supply", direction: "max", measure: { metric: "stock" } },
+      ],
+    },
+    parsed.plan,
+  );
+  const objectives = { cost: 0, supply: 0 };
+  assert.equal(
+    parseSearch(
+      {
+        ...completed,
+        status: "pareto",
+        baseline: { ...baseline, objectives },
+        candidates: [{ ...candidate, objectives }],
+      },
+      tradeoff,
+      known,
+      [{ ...projection, objective_supply: 0 }],
+    )?.status,
+    "pareto",
+  );
+  const independent = {
+    ...completed,
+    stochastic: true,
+    status: "approximate",
+    validation: {
+      ...candidate,
+      uncertainty: { cost: 0 },
+      success: { cost: 1 },
+    },
+    validation_baseline: baseline,
+  };
+  const sampling = { ...draft, validation: "32" };
+  assert.equal(
+    parseSearch(independent, sampling, known, [projection])?.validation?.id,
+    "c0",
+  );
+  assert.equal(
+    parseSearch(
+      {
+        ...independent,
+        status: "indeterminate",
+        selected: null,
+        validation: { ...candidate, feasible: false, violations: ["limit"] },
+      },
+      sampling,
+      known,
+      [{ ...projection, selected: 0 }],
+    )?.selected,
+    null,
+  );
+  for (const invalid of [
+    { validation: null },
+    { validation_baseline: null },
+    { validation_start: 0 },
+    { validation: { ...candidate, ordinal: 1 } },
+    { validation: { ...candidate, values: { control: 1 } } },
+    { validation: { ...candidate, feasible: false } },
+    { validation: { ...candidate, success: { cost: 1.1 } } },
+    { validation: { ...candidate, uncertainty: { cost: -1 } } },
+    { status: "infeasible" },
+    { status: "optimal" },
+    { status: "pareto" },
+    { frontier: ["c0", "c0"] },
+    { frontier: ["missing"] },
+    { selected: "missing" },
+    { candidates: [candidate, candidate] },
+    { cardinality: 3 },
+    { exhaustive: false },
+    { solver: { ...optimization.solver, version: "2" } },
+    { reused: 3 },
+  ])
+    assert.throws(() =>
+      parseSearch({ ...independent, ...invalid }, sampling, known, [
+        projection,
+      ]),
+    );
+  for (const invalid of [
+    { start: 0 },
+    { ordinals: [] },
+    { ordinals: [1, 1] },
+    { rejected: [0] },
+    { rejected: [] },
+    { rejected: [1, 1] },
+    { best: "unknown" },
+  ])
+    assert.throws(() =>
+      parseSearch(
+        {
+          ...completed,
+          rounds: [
+            ...optimization.rounds,
+            { start: 1, ordinals: [1], rejected: [1], best: "c0", ...invalid },
+          ],
+        },
+        draft,
+        known,
+        [projection],
+      ),
+    );
+  for (const invalid of [
+    { scenario: "unknown" },
+    { ordinal: 1 },
+    { objective_cost: 1 },
+    { utility: 1 },
+    { cost: 1 },
+    { frontier: 0 },
+    { selected: 0 },
+    { feasible: 0 },
+  ])
+    assert.throws(() =>
+      parseSearch(completed, draft, known, [{ ...projection, ...invalid }]),
+    );
+  assert.throws(() =>
+    parseSearch(
+      { ...completed, candidates: [{ ...candidate, values: { control: 1 } }] },
+      draft,
+      known,
+      [{ ...projection, decision_control: 1 }],
+    ),
+  );
   assert.equal(parsed.outcomes[1]?.mean, 1);
   assert.deepEqual(parsed.risk, []);
   assert.throws(() => parseScenario(data, new Map([[node, 1]])));

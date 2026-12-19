@@ -1,3 +1,4 @@
+import { problemDraft, parseSearch, opportunities } from "./optimization.ts";
 import { record, records, text } from "../../shared/records.ts";
 import { resultTables, type ResultRow } from "./result-tables.ts";
 
@@ -235,7 +236,11 @@ export const parseScenarioPlan = (raw: unknown) => {
     })),
   };
   scenarioControl(plan, plan.variants);
-  return plan;
+  return {
+    ...plan,
+    optimization:
+      row.optimization == null ? null : problemDraft(row.optimization, plan),
+  };
 };
 export type ScenarioPlan = ReturnType<typeof parseScenarioPlan>;
 
@@ -310,13 +315,23 @@ export const parseScenario = (
       ) &&
       outcomes.length === scopes.size * scenarios.size * plan.observe.length,
   );
-  for (const table of Object.values(tables))
+  const optimization = parseSearch(
+    value.optimization,
+    plan.optimization,
+    depths,
+    tables.scenario_solutions,
+  );
+  const proposal =
+    value.proposal == null ? null : problemDraft(value.proposal, plan);
+  for (const [tableName, table] of Object.entries(tables)) {
+    if (tableName === "scenario_solutions") continue;
     for (const row of table)
       valid(
         keys.has(JSON.stringify(coordinates(row))) &&
           plan.levels.includes(numeric(row.depth)) &&
           depths.get(text(row.node)) === integer(row.depth, 12, 0),
       );
+  }
   const trajectory = rows("trajectory").map((row) => ({
     ...quantiles(row),
     tick: integer(row.tick, plan.horizon),
@@ -356,6 +371,10 @@ export const parseScenario = (
     reference,
     plan,
     methods,
+    optimization,
+    proposal,
+    opportunities:
+      optimization?.opportunities ?? opportunities(value.opportunities, depths),
     work,
     scopes: [...scopes],
     tables,

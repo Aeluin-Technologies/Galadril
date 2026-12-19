@@ -8,6 +8,16 @@ const run = ref("");
 const reports = shallowRef<PartitionReport[]>([]);
 const status = ref("");
 let epoch = 0;
+const caption = (report: PartitionReport) => {
+  const search = report.scenario?.optimization;
+  return [
+    ...(search
+      ? [t("optimization.title"), t("optimization." + search.status)]
+      : []),
+    report.scenario?.plan.variants.map((item) => item.name).join(", "),
+    report.run,
+  ].join(" · ");
+};
 const clear = () => {
   epoch++;
   catalog.cancel();
@@ -44,9 +54,11 @@ const lookup = async () => {
 <template>
   <details class="bg-layer p-4">
     <summary class="cursor-pointer ui-heading-section">
-      {{ t("scenario.title") }}
+      <span>{{ t("scenario.title") }}</span> ·
+      <span>{{ t("optimization.title") }}</span>
     </summary>
     <p class="mt-3">{{ t("scenario.find") }}</p>
+    <p class="mt-2 text-sm">{{ t("optimization.find") }}</p>
     <div class="mt-4 grid items-end gap-3 md:grid-cols-2">
       <UiInput
         v-model="pipeline"
@@ -79,10 +91,7 @@ const lookup = async () => {
             path: '/analytics',
             query: { pipeline, step, run: report.run },
           }"
-          >{{
-            report.scenario?.plan.variants.map((item) => item.name).join(", ")
-          }}
-          · {{ report.run }}</NuxtLink
+          >{{ caption(report) }}</NuxtLink
         >
       </li>
     </ul>

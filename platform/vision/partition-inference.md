@@ -342,6 +342,48 @@ The Vision span
 labels, features, user IDs or opaque handles. A failed batch aborts publication,
 drains current native work and leaves the previous SDK estimate map intact.
 
+## From a measured gap to an intervention search
+
+[Scenario Lab](../../docs/src/studio/scenario-lab.md) can return a draft
+problem alongside a signed ESKG partition report. Declare a target and
+bounded mutable controls. Vision looks for a missed terminal target on
+the reference arm or a nonzero estimated risk of missing it. It follows
+stage inputs and cross-partition links upstream from the target. It
+prefers controls with measured effects in the affected partition and
+retains up to eight, using their declared endpoints and any constant
+starting value. Review the domains and scientific assumptions before
+publication, especially for discrete simulators with narrower requirements.
+
+The proposed objective maximizes the fraction of replications satisfying
+the target across **all** selected nodes simultaneously. A ceiling uses
+the maximum across nodes, a floor the minimum. The draft requests up to
+16 evaluations per pass and at least 16 independent validation draws.
+Check the deployed work budget before accepting it. Publication of a
+new pipeline revision is required to run the proposal. Replaying a signed
+result can continue a published search but cannot replace its objectives,
+constraints, methods or limits.
+
+The report retains up to 32 ordered signals. Target gaps and risks come
+first. Discovery signals refer to active findings on the same node.
+Look up their kind and uncertainty in the original discovery evidence.
+Diagnostic values come from the upstream variables bound to the
+estimator's metrics or singleton result tables. Sensitivity is measured
+by omitting a control in an existing variant. Only an outcome produced
+by a declared causal intervention stage receives the mechanism label.
+Priorities order review and have no probability interpretation.
+
+A trusted estimator can implement
+`optimization_solvers() -> tuple[Solver, ...]` with the
+[Amarth candidate generator protocol](../amarth/src/amarth/optimization_contract.py).
+The deployment supplies the implementation. A manifest can only select a
+name and version. The worker keeps model state and credentials out of
+candidate proposals. Each job runs under the existing admission lease.
+Independent jobs can occupy distinct [Ray actors](execution_adapter/README.md).
+Replicas within a job share its bounded local worker pool. The signed
+report, including search evidence, remains subject to the 128 KiB event
+limit. Reduce the number of retained alternatives, variables or scopes if
+the projection would exceed it.
+
 ## Verification and cost
 
 Run the following targets on BuildBuddy with the repository's CI credentials.

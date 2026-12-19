@@ -98,6 +98,11 @@ const control = computed(() => {
         </p>
       </div>
     </details>
+    <OptimizationStudio
+      :key="report.run"
+      :scenario="scenario"
+      :scopes="scopes"
+    />
     <ScenarioResults :scenario="scenario" :scopes="scopes" />
     <ScenarioSave
       :pipeline="pipeline"

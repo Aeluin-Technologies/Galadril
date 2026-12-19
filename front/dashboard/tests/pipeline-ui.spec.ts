@@ -1650,11 +1650,90 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
     .getByRole("button", { name: "Start from the first numeric feature" })
     .click();
   await panel.getByLabel("Scenario name", { exact: true }).fill("alternative");
+  await panel.getByRole("button", { name: "Configure optimization" }).click();
+  const values = panel.getByLabel("Allowed values", { exact: true });
+  await values.fill("0,0");
+  await expect(
+    panel.getByRole("button", { name: "Apply to draft", exact: true }),
+  ).toBeDisabled();
+  await values.fill("1,2,3");
+  await panel.getByRole("button", { name: "Add constraint" }).click();
+  await panel.getByLabel("Constraint limit", { exact: true }).fill("9");
   await panel.getByLabel("Intervention value", { exact: true }).fill("4");
   await panel
     .getByRole("button", { name: "Apply to draft", exact: true })
     .click();
   await expect(panel.getByText("Plan applied to draft")).toBeVisible();
+  await panel.getByRole("button", { name: "Remove optimization" }).click();
+  await panel.getByText("Import a proposed problem", { exact: true }).click();
+  const proposal = panel.getByLabel("Proposed problem (JSON)");
+  const review = panel.getByRole("button", { name: "Review in editor" });
+  const early = {
+    name: "early",
+    variable: "reading",
+    at: 1,
+    until: 2,
+    values: [1, 3],
+    costs: [0, 1],
+    when: { variable: "total", op: "le", threshold: 8 },
+  };
+  const late = { ...early, name: "late", at: 3, until: 4 };
+  const proposed = {
+    version: 1,
+    solver: "adaptive",
+    batch: 2,
+    evaluations: 4,
+    validation: 32,
+    cost_limit: 1,
+    decisions: [early, late],
+    objectives: [
+      {
+        name: "reliability",
+        direction: "min",
+        target: 1,
+        weight: 2,
+        measure: {
+          metric: "total",
+          level: 0,
+          tick: 4,
+          statistic: "success",
+          success: { op: "le", threshold: 10 },
+        },
+      },
+      { name: "price", direction: "min", measure: { metric: "cost" } },
+    ],
+    constraints: [
+      {
+        name: "peak",
+        op: "le",
+        threshold: 12,
+        measure: { metric: "total", statistic: "max" },
+      },
+    ],
+  };
+  await proposal.fill(
+    JSON.stringify({ ...proposed, decisions: [early, { ...late, at: 2 }] }),
+  );
+  await review.click();
+  await expect(panel.getByText(/Check the proposal against/)).toBeVisible();
+  await proposal.fill(JSON.stringify(proposed));
+  await review.click();
+  await expect(values).toHaveCount(2);
+  await expect(panel.getByLabel("Solver", { exact: true })).toHaveValue(
+    "adaptive",
+  );
+  const costs = panel.getByLabel("Costs in the same order").last();
+  await expect(costs).toHaveValue("0, 1");
+  await costs.fill("-1, 1");
+  const applyProblem = panel.getByRole("button", {
+    name: "Apply to draft",
+    exact: true,
+  });
+  await expect(applyProblem).toBeDisabled();
+  await costs.fill("0, 2");
+  await applyProblem.click();
+  await expect(panel.getByText("Plan applied to draft")).toBeVisible();
+  await expect(costs).toHaveValue("0, 2");
   await panel.getByRole("button", { name: "Remove plan", exact: true }).click();
   await expect(panel.getByLabel("Scenario name", { exact: true })).toHaveCount(
     0,

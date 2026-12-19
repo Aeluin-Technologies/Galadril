@@ -101,9 +101,8 @@ impl Publication {
         match (inference.params.get("scenario"), report.scenario.as_ref()) {
             (Some(plan), Some(record)) => {
                 super::result_rows::check_scenario(record)?;
-                galadril_registry::semantics::validate_scenario_result(
-                    plan,
-                    record.get("plan").context("Missing scenario plan")?,
+                galadril_registry::semantics::validate_scenario_record(
+                    plan, record,
                 )?;
             },
             (None, None) => {},
