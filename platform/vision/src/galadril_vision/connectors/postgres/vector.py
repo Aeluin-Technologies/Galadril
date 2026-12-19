@@ -66,7 +66,12 @@ INDEXED_OBSERVATIONS: Final[LiteralString] = """
     FROM entity_embeddings
     WHERE tenant_id = %s AND embedding_profile = %s
       AND metadata->'gol_value'->>'embedding_execution_id' = %s
-      AND metadata->'gol_value'->>'embedding_artifact_sha256' = %s
+      AND CASE
+        WHEN NOT (metadata->'gol_value' ? 'embedding_remote_identity_sha256')
+          THEN metadata->'gol_value'->>'embedding_artifact_sha256'
+        WHEN NOT (metadata->'gol_value' ? 'embedding_artifact_sha256')
+          THEN 'remote:' || (metadata->'gol_value'->>'embedding_remote_identity_sha256')
+      END = %s
       AND metadata->'gol_value'->>'model_name' = %s
       AND metadata->'gol_value'->>'model_version' = %s
       AND modality = ANY(%s::text[])
@@ -127,7 +132,8 @@ def indexed_observation_parameters(
         tenant_id,
         profile.space_id,
         profile.index.execution_id,
-        profile.index.artifact_sha256,
+        profile.index.artifact_sha256
+        or f"remote:{profile.index.remote_identity_sha256}",
         profile.index.model,
         profile.index.revision,
         _index_modalities(profile, modality),
@@ -934,6 +940,7 @@ class VectorStore:
             "embedding_profile",
             "embedding_execution_id",
             "embedding_artifact_sha256",
+            "embedding_remote_identity_sha256",
             "profile_id",
             "observation_sha256",
             "gol_value",

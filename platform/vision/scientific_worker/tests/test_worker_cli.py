@@ -8,14 +8,16 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
+from typing import Never
 
 import pytest
 from galadril_execution_adapter import ray_backend
 from galadril_execution_adapter.ray_backend import RaySettings
 from galadril_execution_adapter.wire import Response, StatusResult
 from galadril_execution_adapter.worker import WorkerFactory
-from galadril_scientific_worker import local_cli
+from galadril_scientific_worker import launcher, local_cli
 from galadril_scientific_worker.__main__ import main as ray_main
+from galadril_scientific_worker.profiles import WorkerProfile
 
 
 @pytest.fixture
@@ -169,6 +171,31 @@ def test_ray_cli_passes_valid_deployment_settings_to_one_bridge(
 
     assert ray_main([*launch_arguments, *arguments]) == 0
     assert started == [(expected, ("test-profile",))]
+
+
+def test_distributed_factory_keeps_driver_model_policy(
+    launch_arguments: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The actor factory must not depend on inheriting the driver's environment."""
+    observed: list[frozenset[str]] = []
+
+    def inspect_factory(
+        profile: WorkerProfile, connectors: Path, bindings: frozenset[str]
+    ) -> Never:
+        observed.append(bindings)
+        raise RuntimeError("Captured factory")
+
+    monkeypatch.setattr(launcher, "_create_worker", inspect_factory)
+    monkeypatch.setenv("GALADRIL_MODEL_RAY_BIND", "127.0.0.1:8409")
+    options = launcher.parse_arguments(launch_arguments, modes=("distributed",))
+    factories = launcher.provisioned_factories(
+        options, bindings=frozenset({"e2e_deterministic"})
+    )
+    monkeypatch.delenv("GALADRIL_MODEL_RAY_BIND")
+    with pytest.raises(RuntimeError, match="Captured factory"):
+        factories["test-profile"]()
+    assert observed == [frozenset()]
 
 
 if __name__ == "__main__":

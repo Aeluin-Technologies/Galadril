@@ -31,22 +31,28 @@ bind their RLS context inside each transaction.
 
 ## Registry-approved entity embeddings
 
-Use an ontology-bound `core.model.entity_embedding` inference step with
-`params.embedding_space_id` and `params.gol_transfer_symbol_key`. Point its
-resolver directly at this step and the ESKG sink directly at the resolver.
-Each branch selects exactly one space. Separate branches can index the same
-source in different spaces. The deployed model alias dispatches to Scribe at
-`/pipeline/embed` with mandatory remote effect headers.
+For new inference steps use `model_requirement` with the `entity.embedding`
+slot, the `embedding` capability and `params.gol_transfer_symbol_key`. Bind
+the step to its ontology. Point its resolver directly at this step and the
+ESKG sink directly at the resolver. Each branch selects exactly one space.
+
+Existing `core.model.entity_embedding` publications still require their
+original `params.embedding_space_id`. They resolve the same logical slot
+and reject a changed space before transferring text. Migrate such a
+publication to a logical step before changing its profile. Reindex existing
+sources into the new space before relying on its search results.
 
 Vision admits one bounded inline text per transfer. Gateway resolves the
 tenant's approved space under a retained GOL permit before any text is sent.
 Vision verifies both role fingerprints and the space fingerprint, requires the
-observed Scribe encoder to match the index role, and rejects vectors outside
-the native 1024-dimensional unit sphere. Only text indexing is enabled here.
+observed encoder to match the index role, and rejects vectors outside the
+native 1024-dimensional unit sphere. Only text indexing is enabled here.
 
 The ESKG embedding declaration must admit the string fields
-`embedding_profile`, `embedding_execution_id`, `embedding_artifact_sha256`,
-`model_name` and `model_version` alongside the ordinary observation fields.
+`embedding_profile`, `embedding_execution_id`, `model_name` and
+`model_version` alongside the ordinary observation fields, plus exactly
+one of `embedding_artifact_sha256` for a verified local snapshot or
+`embedding_remote_identity_sha256` for a remote declaration.
 The signed proposal binds these values to the vector. The space identifier
 participates in the embedding row ID. Resolution binds the source entity to
 the admitted tenant, source object and record, independently of space. The
@@ -66,7 +72,7 @@ aborts the transaction. Separate indexing spaces share an existing state only
 when its non-encoder evidence and business identity match.
 
 The PostgreSQL/AGE contract test runs a published inference, resolution and
-fenced sink twice with the same source. It uses isolated Gateway and Scribe
+fenced sink twice with the same source. It uses isolated GOL and model broker
 transports, then verifies the stored proposal, receipt, compatible query and
 tenant isolation. It indexes the same source in a second space with native
 identity matching enabled and verifies one entity with no identity side effects.

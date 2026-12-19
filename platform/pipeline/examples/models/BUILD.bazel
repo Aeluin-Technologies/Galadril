@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+exports_files(["snapshots.json", "tenant-snapshots.json"])
+
+py_library(
+    name = "profiles",
+    srcs = ["profiles.py"],
+    data = ["snapshots.json", "tenant-snapshots.json"],
+    imports = ["."],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_profiles",
+    srcs = ["test_profiles.py", "enroll.py"],
+    main = "test_profiles.py",
+    data = ["pipeline.json"],
+    deps = [":profiles", "//platform/pipeline/src/galadril_pipeline", "@pip//pydantic"],
+)

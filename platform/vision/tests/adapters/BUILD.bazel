@@ -19,8 +19,10 @@ py_library(
     name = "vision_scribe_fixtures",
     srcs = ["vision_scribe_fixtures.py"],
     imports = ["."],
-    visibility = ["//platform/vision/tests:__pkg__"],
+    visibility = ["//platform/vision/tests:__subpackages__"],
     deps = [
+        "//machine-learning/galadril-inference/src/galadril_model_client",
+        "@pip//httpx",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
@@ -38,7 +40,7 @@ py_test(
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",
-        "//platform/vision/src/galadril_vision/adapters:memory",
+        "//platform/vision/src/galadril_vision/adapters",
         "//platform/vision/src/galadril_vision/application",
         "@pip//httpx",
         "@pip//pydantic",
@@ -91,5 +93,25 @@ py_test(
         "//platform/vision/src/galadril_vision/adapters",
         "@pip//pytest",
         "@pip//ray",
+    ],
+)
+
+
+py_test(
+    name = "test_logical_model",
+    srcs = ["test_logical_model.py"],
+    legacy_create_init = False,
+    visibility = ["//platform/vision/tests:__pkg__"],
+    deps = [
+        ":vision_scribe_fixtures",
+        "//machine-learning/galadril-inference/src/galadril_model_client",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/adapters",
+        "//platform/vision/src/galadril_vision/application",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pytest",
     ],
 )

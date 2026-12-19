@@ -9,7 +9,10 @@ from threading import Event
 
 import pytest
 from galadril_inference.common.types import PredictionRequest, PredictionResult
+from galadril_pipeline.config import PipelineStep, StepType
 from galadril_vision.adapters import inference
+from galadril_vision.adapters.builtin import BuiltinStepAdapter
+from vision_scribe_fixtures import scribe_command, scribe_config
 
 
 @pytest.fixture(autouse=True)
@@ -34,9 +37,11 @@ class _Engine:
 
 async def _request_engine(
     endpoint: str = "http://minio:9000",
+    *,
+    model: str = "galadril_inference.models.statistics.RobustLocation",
 ) -> inference.InferenceEngine:
     return await inference.get_inference_engine(
-        model_name="models.Face",
+        model_name=model,
         models_bucket="models",
         models_prefix="face",
         endpoint_url=endpoint,
@@ -312,6 +317,102 @@ async def test_repeated_cancellation_drains_failed_native_prediction(
 def anyio_backend() -> str:
     """Runs async contracts on the production asyncio backend."""
     return "asyncio"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "model",
+    (
+        "qwen_embedding",
+        " qwen_embedding ",
+        "eru",
+        "galadril_inference.models.text.eru.EruExtractorModel",
+        "bge_m3",
+        "bge_reranker_v2_m3",
+        "qwen3_reranker",
+        "galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel",
+    ),
+)
+async def test_retrieval_cannot_load_outside_the_model_broker(
+    model: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def forbidden(**options: object) -> object:
+        pytest.fail("A direct retrieval alias reached the artifact loader")
+
+    monkeypatch.setattr(inference, "S3Loader", forbidden)
+    with pytest.raises(ValueError, match="logical"):
+        await inference.get_inference_engine(
+            model_name=model,
+            models_bucket="models",
+            models_prefix="prefix",
+            endpoint_url=None,
+            access_key=None,
+            secret_key=None,
+            region_name="region",
+        )
+
+
+@pytest.mark.anyio
+async def test_native_inference_passes_only_the_admitted_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+    prediction_engine: inference.InferenceEngine,
+) -> None:
+    command = scribe_command().model_copy(
+        update={
+            "step": "infer",
+            "step_type": StepType.INFERENCE,
+            "admission": "accepted",
+        }
+    )
+    command.payload["record"] = {
+        "record_id": "record",
+        "raw_payload": {"content": "hello", "tenant_id": "forged"},
+    }
+    step = PipelineStep.model_validate(
+        {
+            "step": "infer",
+            "type": "inference",
+            "input_from": ["source"],
+            "model": "models.Face",
+        }
+    )
+
+    async def loaded(
+        self: BuiltinStepAdapter, step: PipelineStep
+    ) -> inference.InferenceEngine:
+        return prediction_engine
+
+    def predict(request: PredictionRequest) -> PredictionResult:
+        assert request.authenticated_tenant == command.tenant_id
+        return PredictionResult(
+            model_name=request.model_name,
+            model_version="1",
+            prediction={"ok": True},
+        )
+
+    monkeypatch.setattr(BuiltinStepAdapter, "prepare_inference_model", loaded)
+    monkeypatch.setattr(prediction_engine, "predict", predict)
+    config = scribe_config()
+    config.runtime_tenant_id = command.tenant_id
+    adapter = BuiltinStepAdapter(config, bindings=frozenset({"models.Face"}))
+    await adapter.execute(command, step)
+    await adapter.close()
+
+
+@pytest.mark.anyio
+async def test_broker_blocks_unrecognized_native_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct loader callers cannot skip the policy by avoiding publication."""
+    monkeypatch.setenv("GALADRIL_MODEL_RAY_BIND", "127.0.0.1:8409")
+
+    def forbidden(**options: object) -> object:
+        pytest.fail("A native fallback reached artifact storage")
+
+    monkeypatch.setattr(inference, "S3Loader", forbidden)
+    with pytest.raises(ValueError, match="logical"):
+        await _request_engine(model="models.Face")
 
 
 if __name__ == "__main__":

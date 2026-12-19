@@ -15,7 +15,30 @@ from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.storage.s3 import S3Loader
 from structlog.stdlib import get_logger
 
+from galadril_vision.adapters.model_policy import (
+    broker_configured,
+    native_allowed,
+)
+
 logger = get_logger(__name__)
+
+_BROKER_ONLY = frozenset(
+    (
+        "qwen_embedding",
+        "bge_m3",
+        "bge_reranker_v2_m3",
+        "qwen3_reranker",
+        "galadril_inference.models.embedding.bgem3.BgeM3Model",
+        "galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel",
+        "galadril_inference.models.embedding.qwen_vl.Qwen3VLEmbeddingModel",
+        "galadril_inference.models.qwen_reranking.QwenRerankerModel",
+        "galadril_inference.models.reranking.BgeRerankerModel",
+        "core.model.bgem3",
+        "core.model.qwen3",
+        "core.model.bge-reranker",
+        "core.model.qwen3-reranker",
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +115,7 @@ async def run_admitted[T](
 async def get_inference_engine(
     *,
     model_name: str,
+    bindings: frozenset[str] = frozenset(),
     models_bucket: str,
     models_prefix: str,
     endpoint_url: str | None,
@@ -103,6 +127,7 @@ async def get_inference_engine(
 
     Args:
         model_name: Model identifier in the configured registry.
+        bindings: Additional native names linked by an isolated test assembly.
         models_bucket: Artifact bucket.
         models_prefix: Artifact prefix within the bucket.
         endpoint_url: Optional custom storage endpoint.
@@ -118,6 +143,11 @@ async def get_inference_engine(
             can still use the pending initialization.
         Exception: If initialization fails. Its entry is evicted for retry.
     """
+    if model_name.strip() in _BROKER_ONLY or (
+        not native_allowed(model_name)
+        and (model_name not in bindings or broker_configured())
+    ):
+        raise ValueError("Inference requires a logical model slot")
     key = EngineKey(
         model_name=model_name,
         bucket=models_bucket,

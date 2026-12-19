@@ -18,7 +18,13 @@ from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
 from galadril_vision.application.errors import CommandProcessingError
 from pydantic import JsonValue, TypeAdapter
-from vision_scribe_fixtures import scribe_command, scribe_config, scribe_lease
+from vision_scribe_fixtures import (
+    broker,
+    local_plan,
+    scribe_command,
+    scribe_config,
+    scribe_lease,
+)
 
 
 def _profile(*, artifact: str = "b") -> EmbeddingProfile:
@@ -52,7 +58,7 @@ def _profile(*, artifact: str = "b") -> EmbeddingProfile:
     )
 
 
-def test_entity_profile_is_owned_by_authorized_scribe_transfer() -> None:
+def test_entity_profile_is_owned_by_authorized_broker_transfer() -> None:
     """The worker forwards only inline text and never trusts caller profiles."""
     profile = _profile()
     index, query = profile.index, profile.query
@@ -95,11 +101,18 @@ def test_entity_profile_is_owned_by_authorized_scribe_transfer() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal calls
+        body = TypeAdapter(dict[str, JsonValue]).validate_json(request.content)
+        assert body["tenant"] == command.tenant_id
+        assert body["slot"] == "entity.embedding"
+        if request.url.path == "/internal/models/resolve":
+            assert "input" not in body
+            return httpx.Response(
+                200, json=local_plan(profile, command.tenant_id)
+            )
         calls += 1
-        assert request.url.path == "/pipeline/embed"
-        assert TypeAdapter(dict[str, JsonValue]).validate_json(
-            request.content
-        ) == {
+        assert request.url.path == "/internal/models/execute"
+        assert body["input"] == {
+            "images": [],
             "execution_id": index.execution_id,
             "texts": ["Hello"],
             "query": False,
@@ -112,9 +125,12 @@ def test_entity_profile_is_owned_by_authorized_scribe_transfer() -> None:
                 EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]
             },
             json={
-                "profile_id": encoder.execution_id,
-                "encoder": encoder.model_dump(mode="json"),
-                "vectors": [[1.0] + [0.0] * (2 if calls == 2 else 1023)],
+                "execution": body["execution"],
+                "output": {
+                    "profile_id": encoder.execution_id,
+                    "encoder": encoder.model_dump(mode="json"),
+                    "vectors": [[1.0] + [0.0] * (2 if calls == 2 else 1023)],
+                },
             },
         )
 
@@ -122,22 +138,31 @@ def test_entity_profile_is_owned_by_authorized_scribe_transfer() -> None:
         nonlocal receipt
         with (
             patch(
-                "galadril_vision.adapters.entity_embedding.active_gol_source_object_id",
+                "galadril_vision.adapters.logical_model.active_gol_source_object_id",
                 return_value="source",
             ),
             patch(
-                "galadril_vision.adapters.entity_embedding.protected_gol_effects",
+                "galadril_vision.adapters.logical_model.protected_gol_effects",
                 new=hold,
             ),
             patch(
-                "galadril_vision.adapters.entity_embedding.active_gol_lease",
+                "galadril_vision.adapters.logical_model.active_gol_lease",
                 return_value=scribe_lease(),
             ) as lease,
         ):
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(respond)
-            ) as client:
-                adapter = EntityEmbeddingStep(scribe_config(), http=client)
+            with broker(respond):
+                adapter = EntityEmbeddingStep(scribe_config())
+                with pytest.raises(CommandProcessingError):
+                    await adapter.execute(
+                        command,
+                        step.model_copy(
+                            update={
+                                "params": step.params.model_copy(
+                                    update={"embedding_space_id": "e" * 64}
+                                )
+                            }
+                        ),
+                    )
                 result = await adapter.execute(command, step)
                 data = result["data"]
                 assert isinstance(data, dict)

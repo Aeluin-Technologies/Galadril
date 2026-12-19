@@ -7,13 +7,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum, unique
+from typing import Self
 from uuid import uuid4
 
 from galadril_ontology import (
     normalize_tenant_id as normalize_tenant_id,
 )
 from galadril_ontology import require_same_tenant as require_same_tenant
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from galadril_vision.common.eskg import GolReference
 
@@ -125,19 +126,39 @@ class EmbeddingProvenance(BaseModel):
 
     embedding_profile: str = Field(pattern=r"^[a-f0-9]{64}$")
     embedding_execution_id: str = Field(pattern=r"^[a-f0-9]{64}$")
-    embedding_artifact_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    embedding_artifact_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$"
+    )
+    embedding_remote_identity_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$"
+    )
     model_name: str = Field(min_length=1, max_length=256)
     model_version: str = Field(min_length=1, max_length=256)
 
+    @model_validator(mode="after")
+    def _identity(self) -> Self:
+        if (self.embedding_artifact_sha256 is None) == (
+            self.embedding_remote_identity_sha256 is None
+        ):
+            raise ValueError("Ambiguous embedding identity")
+        return self
+
     def fields(self) -> dict[str, str]:
         """Project the exact values covered by the ESKG write receipt."""
-        return {
+        fields = {
             "embedding_profile": self.embedding_profile,
             "embedding_execution_id": self.embedding_execution_id,
-            "embedding_artifact_sha256": self.embedding_artifact_sha256,
             "model_name": self.model_name,
             "model_version": self.model_version,
         }
+
+        if self.embedding_artifact_sha256 is not None:
+            fields["embedding_artifact_sha256"] = self.embedding_artifact_sha256
+        elif self.embedding_remote_identity_sha256 is not None:
+            fields["embedding_remote_identity_sha256"] = (
+                self.embedding_remote_identity_sha256
+            )
+        return fields
 
     def check(self, vector: Sequence[float]) -> None:
         """Only native, unit-normalized query-compatible vectors are indexed."""

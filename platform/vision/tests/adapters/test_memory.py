@@ -98,6 +98,7 @@ def test_actor_reuses_owned_http_until_idle_and_then_opens_another_pool(
         allow_close = asyncio.Event()
 
         async def respond(_request: httpx.Request) -> httpx.Response:
+            assert _request.headers["x-galadril-model-tenant"] == "tenant_a"
             return httpx.Response(503)
 
         def open_client(
@@ -280,6 +281,10 @@ def test_native_memory_commits_a_replay_receipt_with_evidence(
                 else {}
             )
             if request.url.path == "/documents/extract":
+                assert (
+                    request.headers["x-galadril-model-tenant"]
+                    == command.tenant_id
+                )
                 data = cast("dict[str, JsonValue]", json.loads(request.content))
                 passages = cast("list[dict[str, JsonValue]]", data["passages"])
                 return httpx.Response(

@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, cast
+from typing import Annotated, cast
 
 import httpx
 import orjson
@@ -144,6 +144,7 @@ def evidence_units(
 class _Transfer:
     tenant_id: str
     effects: tuple[GolEffect, ...]
+    fenced: bool
 
 
 class ScribeTransport:
@@ -234,12 +235,12 @@ class ScribeTransport:
         self,
         http: httpx.AsyncClient,
         payload: dict[str, JsonValue],
-        transfer: _Transfer | None,
+        transfer: _Transfer,
     ) -> bytes:
         async with AsyncExitStack() as scope:
-            headers = None
+            headers = {"x-galadril-model-tenant": transfer.tenant_id}
             remote = None
-            if transfer is not None:
+            if transfer.fenced:
                 deadline = (
                     asyncio.get_running_loop().time() + EFFECT_WINDOW_SECONDS
                 )
@@ -252,11 +253,10 @@ class ScribeTransport:
                         remote_effect=remote,
                     )
                 )
-                headers = remote.request_headers(deadline)
+                headers.update(remote.request_headers(deadline))
 
             return await self._request(
                 http,
-                "/documents/extract",
                 payload,
                 headers,
                 remote,
@@ -265,16 +265,15 @@ class ScribeTransport:
     async def _request(
         self,
         http: httpx.AsyncClient,
-        path: Literal["/pipeline/embed", "/documents/extract"],
         payload: dict[str, JsonValue],
-        headers: dict[str, str] | None,
+        headers: dict[str, str],
         remote: RemoteEffect | None,
     ) -> bytes:
         """Bound response size and verify completion while retaining any permit."""
         endpoint = self._config.connectors.scribe_endpoint.rstrip("/")
         async with http.stream(
             "POST",
-            f"{endpoint}{path}",
+            f"{endpoint}/documents/extract",
             json=payload,
             headers=headers,
             follow_redirects=False,
@@ -367,9 +366,9 @@ class MemorySink(ScribeTransport):
             )
             for symbol in ontology.symbols
         )
-        transfer = _Transfer(tenant_id, transfers) if fenced else None
+        transfer = _Transfer(tenant_id, transfers, fenced)
         async with AsyncExitStack() as scope:
-            if transfer is None:
+            if not transfer.fenced:
                 await scope.enter_async_context(
                     protected_gol_effects(transfers, tenant_id=tenant_id)
                 )

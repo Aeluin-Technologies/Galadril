@@ -150,3 +150,126 @@ bazel test --config=ci --config=ci-test --lockfile_mode=error \
   //platform/vision/scientific_worker:test_local_session \
   //platform/vision/scientific_worker:test_scientific_worker
 ```
+
+## Registry model execution
+
+A logical inference step declares a slot and capability in its published
+pipeline. It uses the reserved `no-model` worker affinity because the Gateway
+resolves the tenant's active binding on every invocation. Only the matching
+source and approved transfer symbol may release a request. The worker verifies
+the completion header and the execution receipt before returning a result.
+
+```json
+{
+  "step": "index",
+  "type": "inference",
+  "input_from": ["source"],
+  "ontology_required": true,
+  "model_requirement": {"slot": "entity.embedding", "capability": "embedding"},
+  "params": {"gol_transfer_symbol_key": "operations::Observation"}
+}
+```
+
+To reindex, replay each authorized source through the same published graph
+after activating the new encoder pair. Use a fresh command and admission for
+each replay. Keep the original record identifier, timestamp and source grants.
+The observation ID includes the target and space ID. A new vector space
+creates a separate row. Retries with identical observations are idempotent.
+A different observation under the same ID conflicts. Old spaces remain
+independent and require their own authorization for searches. A reranker-only
+change does not change the embedding space. The storage contract test
+`//platform/vision/tests/postgres:test_eskg_contract_e2e` exercises this flow
+against PostgreSQL with isolated model and permit transports.
+
+### Operator configuration
+
+Select the existing managed or distributed Ray scientific worker. In the
+operator-owned `runtime.environment` of one driver, configure
+`GALADRIL_MODEL_RAY_BIND` (for example `127.0.0.1:8409`),
+`GALADRIL_MODEL_RAY_KEY_FILE` and `GALADRIL_MODEL_ARTIFACT_ROOT`. The latter
+defaults in deployment examples to `/var/lib/galadril/model-snapshots`.
+Use a read-only mount of the snapshots on every worker node. Restrict
+ingress to Gateway using workload identity and mesh TLS or shared loopback.
+The file contains the private Gateway-to-driver bearer key as exactly 32 raw
+bytes without a line ending. Only the bearer on the wire is hexadecimal. The driver opens its private listener after Ray connects and
+before reading its first command. Closing the parent releases its actors.
+
+On scientific workers that run logical steps, configure
+`GALADRIL_MODEL_GATEWAY_URL` and `GALADRIL_MODEL_WORKLOAD_KEY_FILE` with
+the separate Vision identity. Distributed workers need the same settings
+and mount on their nodes. Never put key contents or provider credentials
+in a publication, process argument or Ray task. A namespace provides
+routing only. Keep the Ray control plane private and authenticated.
+
+Production launchers always require admission, even without any broker
+settings. There is no environment or command-line switch for native model
+loading. Only isolated E2E binaries link their own fixed qualification
+bindings. A broker URL, workload key path, Ray listener address or listener
+key path disables these bindings before serialization and on worker nodes,
+even when the setting is empty.
+
+Publish model inference with `model_requirement`, a GOL transfer symbol
+and `ontology_required`. A historical `ProfiledEmbeddings` publication must
+match the resolved `entity.embedding` space. The Eru extraction bridge
+sends a single structured request to Scribe under the admitted tenant and
+GOL transfer. It loads no local weights and requires terminal evidence plus
+a tenant-bound generation receipt before releasing the graph. The fixed numerical kernels in statistics,
+discovery and process accept partition calculations only. None of these
+exceptions accepts an artifact path.
+
+The broker rejects direct Whisper, SigLIP, GLM OCR, TimesFM and other
+weight-backed selectors, including partitioned TimesFM. Migrate each to
+a logical binding with compatible input and output contracts. There is no
+automatic conversion of legacy payloads, local artifact paths or partition
+plans to other model APIs. Test-only native fixtures use independent workers
+without the broker settings.
+
+The actor verifies every snapshot asset before loading local weights and
+checks the file identities around each invocation. Only installed runtimes
+are usable. The managed CPU path uses explicit actor placement and one
+native call per actor. Concurrent requests for a busy actor receive a
+capacity error. Actor instances belong to a tenant, immutable deployment,
+profile revision and encoder role. A changed binding retires the previous
+actor once idle. Under resource pressure the driver evicts idle actors in
+order of least recent use. Every authenticated Gateway request must carry
+one `x-galadril-model-deadline` header in Unix milliseconds. The driver
+limits model execution to the remaining window and its own timeout,
+retires actors after uncertain results and discards late outputs. Keep
+Gateway and Vision clocks synchronized. Set `GALADRIL_MODEL_RAY_MAX_RESIDENTS` to cap the pool (default
+two, bounded by the driver worker limit). Size the cluster to leave space
+for the calling scientific worker and its separate model actor.
+
+For multi-document indexing and reindexing, the driver converts an
+authorized request of up to 32 documents into a Ray Data dataset. Only
+document position, text and optional image bytes encoded as base64 enter
+these blocks. No plan, credentials, tenant or actor handle enters the
+dataset. Ordered Arrow batches contain up to eight documents. The driver
+checks each row against the admitted request before invoking the same
+leased model actor. Prefetching is disabled and each receipt is verified
+before the next batch starts. A failed batch aborts the whole operation.
+Query and single-document requests bypass dataset construction.
+
+For generation, `llama-gguf` accepts a single
+`model.gguf` with the fixed Qwen ChatML text format, CPU execution, 512 to
+8192 context tokens, batch size one and no streaming or tools. The adapter
+passes token IDs to llama.cpp and never evaluates a supplied chat template.
+
+### Live qualification artifacts
+
+`//platform/vision/scientific_worker:test_model_ray_live` is an explicit
+network test. It stages the following public files in a temporary directory,
+verifies their SHA-256 digests and runs repeated requests through Ray. No
+weights are committed. The source cards for
+[Qwen generation](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a)
+and [Qwen embeddings](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/tree/370f27d7550e0def9b39c1f16d3fbaa13aa67728)
+declare Apache-2.0, as does the tenant [Qwen replacement reranker](https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/tree/a02f48bb4f057028298c21fa033da2b30d7742d5). The [ONNX conversion](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX/tree/6f5ff65298512715a1e669753bc754d2bc8f367b)
+identifies [BAAI BGE reranker](https://huggingface.co/BAAI/bge-reranker-v2-m3/tree/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e)
+as its Apache-2.0 base. The conversion declares no separate license.
+
+| Runtime | File | SHA-256 |
+| --- | --- | --- |
+| llama-gguf | Qwen3-0.6B-Q8_0.gguf mapped to model.gguf | `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031` |
+| qwen3 | Qwen3-Embedding-0.6B-Q8_0.gguf | `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439` |
+| bge | onnx/model_quantized.onnx | `912fc1215c2dbff6499700534bd8d31253af01573861abbfc43afd1fab6cce5d` |
+| bge | tokenizer.json | `8bf8afbfd11306bd872018c53bfdf2e160a56f8edbcf49933324404791c148d3` |
+| qwen-reranker | qwen3-reranker-0.6b-q8_0.gguf | `22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48` |

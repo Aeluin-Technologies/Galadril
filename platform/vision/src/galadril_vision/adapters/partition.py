@@ -307,7 +307,7 @@ def _simulate(
 
 
 async def _predict_partition(
-    engine: InferenceEngine, model: str, job: Job
+    engine: InferenceEngine, model: str, job: Job, tenant_id: str
 ) -> Report:
     """Bind the prediction to the exact model and discovery plan before publication."""
     plan = job.plan
@@ -319,7 +319,9 @@ async def _predict_partition(
         prediction = await predict_with_admission(
             engine,
             PredictionRequest(
-                model_name=model, features={"partition_job": job}
+                model_name=model,
+                features={"partition_job": job},
+                authenticated_tenant=tenant_id,
             ),
         )
         report = Report.model_validate(prediction.prediction.get("partition"))
@@ -487,7 +489,7 @@ async def run_partition(
             else None
         )
         job = Job(plan, rows, spatial, memo, scope, prior=prior)
-        report = await _predict_partition(engine, model, job)
+        report = await _predict_partition(engine, model, job, command.tenant_id)
         discovery = report.discovery
         full = _OBJECT.validate_python(
             {

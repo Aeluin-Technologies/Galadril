@@ -529,6 +529,7 @@ def _profile(
         "embedding_profile",
         "embedding_execution_id",
         "embedding_artifact_sha256",
+        "embedding_remote_identity_sha256",
     }.intersection(source):
         return None
     profile = EmbeddingProvenance.model_validate(

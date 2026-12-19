@@ -1,13 +1,16 @@
-"""One real Vision indexing branch with isolated Gateway and Scribe transports."""
+"""One real Vision indexing branch with isolated model and GOL transports."""
 
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
 import pytest
+from galadril_model_client import ModelClient
 from galadril_ontology import (
     GolBlockContract,
     GolEffect,
@@ -23,19 +26,21 @@ from galadril_ontology.effect_deadline import (
 )
 from galadril_pipeline.capabilities import builtin_catalog
 from galadril_pipeline.config import StepType
-from galadril_pipeline.embedding_profiles import EmbeddingProfile
+from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_vision.adapters.builtin import (
     BuiltinStepAdapter,
     builtin_validator,
 )
 from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
+from galadril_vision.adapters.logical_model import LogicalModelStep
 from galadril_vision.application.execution import execute_bound_step
 from galadril_vision.common.config import PostgresConnectorConfig, VisionConfig
 from galadril_vision.common.exceptions import VectorSearchError
 from galadril_vision.connectors.postgres.client import PostgresClient
 from galadril_vision.connectors.postgres.vector import VectorStore
 from pydantic import JsonValue, TypeAdapter
+from vision_scribe_fixtures import broker, local_plan
 from vision_sink_fixtures import SinkPermitGateway, claim_sink
 
 _REVISION = "e" * 32
@@ -88,11 +93,18 @@ class _BranchGateway(SinkPermitGateway):
 
     def embed(self, request: httpx.Request) -> httpx.Response:
         """Respond only while the matching transfer remains open."""
+        body = _JSON.validate_json(request.content)
+        assert body["tenant"] == "tenant-a"
+        assert body["slot"] == "entity.embedding"
+        if request.url.path == "/internal/models/resolve":
+            assert not self.transferring and "input" not in body
+            return httpx.Response(
+                200, json=local_plan(self.profile, "tenant-a")
+            )
         assert self.transferring and request.headers[EFFECT_DEADLINE_HEADER]
-        assert (
-            request.url.path == "/pipeline/embed" and request.method == "POST"
-        )
-        assert _JSON.validate_json(request.content) == {
+        assert request.url.path == "/internal/models/execute"
+        assert body["input"] == {
+            "images": [],
             "texts": ["profiled observation"],
             "query": False,
             "purpose": "entity",
@@ -104,9 +116,12 @@ class _BranchGateway(SinkPermitGateway):
                 EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]
             },
             json={
-                "profile_id": self.profile.index.execution_id,
-                "encoder": self.profile.index.model_dump(mode="json"),
-                "vectors": [self.vector],
+                "execution": body["execution"],
+                "output": {
+                    "profile_id": self.profile.index.execution_id,
+                    "encoder": self.profile.index.model_dump(mode="json"),
+                    "vectors": [self.vector],
+                },
             },
         )
 
@@ -151,10 +166,18 @@ class _BranchGateway(SinkPermitGateway):
                 value["embedding_execution_id"]
                 == self.profile.index.execution_id
             )
-            assert (
-                value["embedding_artifact_sha256"]
-                == self.profile.index.artifact_sha256
-            )
+            if self.profile.index.artifact_sha256 is not None:
+                assert (
+                    value["embedding_artifact_sha256"]
+                    == self.profile.index.artifact_sha256
+                )
+                assert "embedding_remote_identity_sha256" not in value
+            else:
+                assert (
+                    value["embedding_remote_identity_sha256"]
+                    == self.profile.index.remote_identity_sha256
+                )
+                assert "embedding_artifact_sha256" not in value
             assert value["model_name"] == self.profile.index.model
             assert value["model_version"] == self.profile.index.revision
             assert value["embedding"] == self.vector
@@ -165,7 +188,10 @@ class _BranchGateway(SinkPermitGateway):
 
 
 def _publication(
-    postgres: PostgresConnectorConfig, profile: EmbeddingProfile
+    postgres: PostgresConnectorConfig,
+    profile: EmbeddingProfile,
+    *,
+    logical: bool = False,
 ) -> VisionConfig:
     (capability,) = (
         item
@@ -216,11 +242,25 @@ def _publication(
                     "step": "index",
                     "input_from": ["source"],
                     "type": capability.step_type,
-                    "capability_id": capability.id,
-                    "capability_version": capability.plugin_version,
-                    "model": capability.model_class,
                     "ontology_required": True,
-                    "params": params,
+                    **(
+                        {
+                            "model_requirement": {
+                                "slot": "entity.embedding",
+                                "capability": "embedding",
+                            },
+                            "params": {
+                                "gol_transfer_symbol_key": "operations::Observation"
+                            },
+                        }
+                        if logical
+                        else {
+                            "capability_id": capability.id,
+                            "capability_version": capability.plugin_version,
+                            "model": capability.model_class,
+                            "params": params,
+                        }
+                    ),
                 },
                 {
                     "step": "resolve",
@@ -255,7 +295,7 @@ async def _deliver(
     client: PostgresClient,
     config: VisionConfig,
     manager: GolRuntimeManager,
-    indexer: EntityEmbeddingStep,
+    indexer: EntityEmbeddingStep | LogicalModelStep,
     builtin: BuiltinStepAdapter,
     *,
     changed_state: bool = False,
@@ -339,10 +379,8 @@ async def check_profiled_branch(
     transport = _BranchGateway(profile)
     manager = GolRuntimeManager(transport)
     builtin = BuiltinStepAdapter(config)
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(transport.embed)
-    ) as http:
-        indexer = EntityEmbeddingStep(config, http=http)
+    with broker(transport.embed):
+        indexer = EntityEmbeddingStep(config)
         try:
             for _ in range(2):
                 await _deliver(client, config, manager, indexer, builtin)
@@ -366,10 +404,8 @@ async def check_profiled_branch(
     second_transport = _BranchGateway(golden)
     second_transport.vector = [1.0] + [0.0] * 1023
     second_builtin = BuiltinStepAdapter(second_config)
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(second_transport.embed)
-    ) as http:
-        second_indexer = EntityEmbeddingStep(second_config, http=http)
+    with broker(second_transport.embed):
+        second_indexer = EntityEmbeddingStep(second_config)
         try:
             await _deliver(
                 client,
@@ -486,11 +522,14 @@ async def check_profiled_branch(
             (entity, profile.space_id),
         )
 
+    rebound = await _reindex(client, postgres, golden, entity)
     store = VectorStore(client, postgres)
     for tenant, space, expected in (
         ("tenant-a", profile, [(entity, 1.0)]),
         ("tenant-b", profile, []),
         ("tenant-a", golden, [(entity, 0.0)]),
+        ("tenant-a", rebound, [(entity, 1.0)]),
+        ("tenant-b", rebound, []),
     ):
         request = GolRequest(
             tenantId=tenant,
@@ -517,3 +556,143 @@ async def check_profiled_branch(
                 )
                 == expected
             )
+
+
+def _remote_profile(version: str) -> EmbeddingProfile:
+    encoder = Encoder.declare_remote(
+        model="fixture/remote",
+        revision=version,
+        remote_identity_sha256=version * 64,
+        modalities=("text",),
+        preprocessing="text",
+        tokenizer="remote",
+        pooling="mean",
+        normalization="l2",
+        parameters={"dimensions": "1024"},
+        instruction="",
+    )
+    return EmbeddingProfile.create(
+        query=encoder, index=encoder, dimension=1024, metric="cosine"
+    )
+
+
+class _RebindingGateway(_BranchGateway):
+    """Serve two immutable revisions to one unchanged logical publication."""
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = _JSON.validate_json(request.content)
+        assert body["tenant"] == "tenant-a"
+        assert body["slot"] == "entity.embedding"
+        encoder = self.profile.index
+        if request.url.path.endswith("/resolve"):
+            assert "input" not in body
+            route = {
+                "execution": {
+                    "tenant": "tenant-a",
+                    "slot": "entity.embedding",
+                    "capability": "embedding",
+                    "model": encoder.model,
+                    "adapter": "api",
+                    "deployment": "api",
+                    "revision": encoder.revision,
+                    "profile_revision": encoder.revision * 32,
+                    "provider": "vendor",
+                    "remote_weights_unverified": True,
+                    "execution_id": str(uuid4()),
+                    "origin": "tenant_binding",
+                    "contract_sha256": encoder.execution_id,
+                },
+                "target": {"kind": "remote"},
+                "definition": {
+                    "id": "remote",
+                    "model": encoder.model,
+                    "capabilities": ["embedding"],
+                    "modalities": ["text"],
+                    "input_schema": "text",
+                    "output_schema": "vector",
+                    "max_batch": 1,
+                    "context": 4096,
+                    "streaming": False,
+                    "partition": "none",
+                    "composition": "single",
+                },
+            }
+            return httpx.Response(
+                200,
+                json={
+                    **route,
+                    "query": route,
+                    "embedding_profile": self.profile.model_dump(mode="json"),
+                },
+            )
+        assert self.transferring and request.headers[EFFECT_DEADLINE_HEADER]
+        assert body["input"] == {
+            "texts": ["profiled observation"],
+            "query": False,
+            "execution_id": encoder.execution_id,
+            "purpose": "entity",
+            "images": [],
+        }
+        return httpx.Response(
+            200,
+            headers={
+                EFFECT_COMPLETE_HEADER: request.headers[EFFECT_REQUEST_HEADER]
+            },
+            json={
+                "execution": body["execution"],
+                "output": {
+                    "profile_id": encoder.execution_id,
+                    "encoder": encoder.model_dump(mode="json"),
+                    "vectors": [self.vector],
+                },
+            },
+        )
+
+
+async def _reindex(
+    client: PostgresClient,
+    postgres: PostgresConnectorConfig,
+    previous: EmbeddingProfile,
+    entity: str,
+) -> EmbeddingProfile:
+    """Replay the authorized source into a new space, preserving the previous rows."""
+    config = _publication(postgres, previous, logical=True)
+    first, second = _remote_profile("a"), _remote_profile("b")
+    gateway = _RebindingGateway(first)
+    manager = GolRuntimeManager(gateway)
+    builtin = BuiltinStepAdapter(config)
+    try:
+        with TemporaryDirectory() as work:
+            key = Path(work) / "key"
+            key.write_bytes(bytes.fromhex("a" * 64))
+            broker = ModelClient(
+                "http://gateway", key, httpx.MockTransport(gateway.handle)
+            )
+            with patch.object(ModelClient, "configured", return_value=broker):
+                for space in (first, second, second):
+                    gateway.profile = space
+                    gateway.vector = (
+                        _VECTOR if space == second else [1.0] + [0.0] * 1023
+                    )
+                    await _deliver(
+                        client, config, manager, LogicalModelStep(), builtin
+                    )
+    finally:
+        await builtin.close()
+    original, replacement, replay = gateway.writes
+    assert original.instance_id != replacement.instance_id
+    assert replacement == replay
+    async with client.tenant_connection("tenant-a") as connection:
+        cursor = await connection.execute(
+            """
+            SELECT embedding_profile, metadata->'gol_value'->>'embedding_remote_identity_sha256'
+            FROM entity_embeddings WHERE entity_id=%s AND embedding_profile IN (%s,%s)
+            ORDER BY embedding_profile
+            """,
+            (entity, first.space_id, second.space_id),
+        )
+        assert await cursor.fetchall() == sorted(
+            (space.space_id, space.index.remote_identity_sha256)
+            for space in (first, second)
+        )
+    return second

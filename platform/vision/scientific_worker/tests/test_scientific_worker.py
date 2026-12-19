@@ -280,7 +280,9 @@ def bound_worker(
     _FixtureModel.predictions = 0
     _FixtureModel.unloads = 0
     gateway = _Gateway()
-    worker = PublishedWorker(_PROFILE, _config(), gateway)
+    worker = PublishedWorker(
+        _PROFILE, _config(), gateway, bindings=frozenset({_MODEL_NAME})
+    )
     try:
         yield worker, gateway
     finally:
@@ -340,6 +342,129 @@ def test_profiled_embedding_worker_uses_scribe_without_local_weights(
         worker.load(model)
         with pytest.raises(WorkerBindingError):
             worker.load(_MODEL_NAME)
+    finally:
+        worker.drain()
+    assert gateway.closed
+
+
+@pytest.mark.parametrize("configured", [True, False])
+@pytest.mark.parametrize(
+    "model",
+    (
+        "whisper",
+        "siglip",
+        "galadril_inference.models.text.glm_ocr.GlmOcrModel",
+        "galadril_inference.models.temporal.partition.PartitionTimesFM",
+        "galadril_inference.models.statistics.Untrusted",
+        "/tmp/external",
+        "arbitrary",
+        _MODEL_NAME,
+    ),
+)
+def test_broker_blocks_native_selection_before_loading(
+    monkeypatch: pytest.MonkeyPatch, model: str, configured: bool
+) -> None:
+    """Absent and partial broker configuration are equally strict."""
+    if configured:
+        monkeypatch.setenv("GALADRIL_MODEL_GATEWAY_URL", "")
+    config = _config()
+    config.pipeline[0].model = model
+    config.pipeline[0].ontology_required = True
+    config.pipeline[0].params = {"gol_transfer_symbol_key": "test::Sample"}
+    with pytest.raises(WorkerBindingError, match="logical"):
+        PublishedWorker(_PROFILE, config, _Gateway())
+    with pytest.raises(ValueError, match="logical"):
+        builtin.BuiltinAdapterFactory()(config)
+
+
+@pytest.mark.parametrize(
+    ("model", "extra"),
+    (
+        ("eru", {"artifact_path": "/tmp/external"}),
+        ("eru", {"params": {"model": "other"}}),
+        ("eru", {"params": {"model_class": "custom.Code"}}),
+        ("eru", {"params": {"endpoint": "remote"}}),
+        ("eru", {"capability_id": "core.model.whisper"}),
+        (
+            "galadril_inference.models.statistics.RobustLocation",
+            {"params": {"partition": {}, "artifact_path": "/tmp/external"}},
+        ),
+    ),
+)
+def test_broker_rejects_rebinding_native_exceptions(
+    model: str, extra: dict[str, JsonValue]
+) -> None:
+    """Native exceptions cannot select arbitrary model implementations."""
+    config = _config()
+    config.pipeline[0] = PipelineStepConfig.model_validate(
+        {
+            **config.pipeline[0].model_dump(),
+            "model": model,
+            "ontology_required": True,
+            "params": {"gol_transfer_symbol_key": "test::Sample"},
+            **extra,
+        }
+    )
+    with pytest.raises(WorkerBindingError):
+        PublishedWorker(_PROFILE, config, _Gateway())
+
+
+@pytest.mark.parametrize(
+    "model",
+    (
+        "eru",
+        "galadril_inference.models.text.eru.EruExtractorModel",
+        "galadril_inference.models.statistics.RobustLocation",
+        "galadril_inference.models.discovery.RobustOutlier",
+        "galadril_inference.models.process.ObjectCentricProcess",
+    ),
+)
+def test_broker_preserves_only_fixed_native_calculations_and_eru(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """Do not execute weights in this binding test."""
+    monkeypatch.setenv("GALADRIL_MODEL_WORKLOAD_KEY_FILE", "/missing")
+    config = _config()
+    step = config.pipeline[0]
+    step.model = model
+    step.ontology_required = True
+    step.params = {"gol_transfer_symbol_key": "test::Sample"}
+    if "eru" not in model:
+        step.params.update({"gol_symbol_key": "test::Sample", "partition": {}})
+    worker = PublishedWorker(_PROFILE, config, _Gateway())
+    worker.drain()
+
+
+def test_logical_model_survives_publication_without_local_artifact() -> None:
+    """A Registry slot requires admission and cannot be rebound to a model path."""
+    config = _config()
+    config.pipeline[0] = PipelineStepConfig.model_validate(
+        {
+            "step": "embed",
+            "type": "inference",
+            "input_from": ["source"],
+            "model_requirement": {
+                "slot": "entity.embedding",
+                "capability": "embedding",
+            },
+            "ontology_required": True,
+            "params": {"gol_transfer_symbol_key": "operations::Text"},
+        }
+    )
+    step = config.to_pipeline_config().pipeline[0]
+    assert step.model_requirement is not None
+    assert step.model_requirement.slot == "entity.embedding"
+    gateway = _Gateway()
+    worker = PublishedWorker(_PROFILE, config, gateway)
+    try:
+        worker.load(NO_MODEL)
+        with pytest.raises(WorkerBindingError):
+            worker.load(_MODEL_NAME)
+        with pytest.raises(WorkerBindingError, match="admission"):
+            worker.execute("embed", _command(admission=None))
+        result = worker.execute("embed", _command(admission="denied"))
+        assert result["type"] == "failed"
+        assert len(gateway.requests) == 1
     finally:
         worker.drain()
     assert gateway.closed
@@ -1215,6 +1340,161 @@ class _PartitionGateway(_Gateway):
                 },
             }
         )
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    [
+        "matching",
+        "missing",
+        "foreign",
+        "oversize",
+        "untrusted",
+        "tenant",
+        "slot",
+        "missing_receipt",
+        "oversized_receipt",
+        "duplicate_receipt",
+    ],
+)
+def test_eru_bridge_holds_the_admitted_transfer(
+    monkeypatch: pytest.MonkeyPatch, confirmation: str
+) -> None:
+    """One bounded Scribe call must settle inside GOL, without loading GLiNER."""
+    config = _config()
+    step = config.pipeline[0]
+    model = "galadril_inference.models.text.eru.EruExtractorModel"
+    step.model = model
+    step.ontology_required = True
+    step.params = {"gol_transfer_symbol_key": "test::Sample"}
+    if confirmation == "untrusted":
+        config.connectors.scribe_endpoint = "https://other.invalid"
+    events: list[str] = []
+
+    class Gateway(_PartitionGateway):
+        @asynccontextmanager
+        async def protected_remote(
+            self,
+            request: GolRequest,
+            selected: GolLease,
+            admission: str,
+            *,
+            effects: Sequence[GolEffect],
+            remote_effect: RemoteEffect,
+        ) -> AsyncGenerator[tuple[str | None, ...]]:
+            (effect,) = effects
+            assert effect.operation == "transfer"
+            assert effect.destination == "llm"
+            assert effect.target == "test::Sample"
+            assert effect.purpose == "extraction"
+            events.append("permit")
+            try:
+                yield (None,)
+            finally:
+                events.append(
+                    "complete" if remote_effect.settled else "pending"
+                )
+
+    async def forbidden(*args: object, **kwargs: object) -> Never:
+        pytest.fail("Eru must never prepare a local inference engine")
+
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        assert events == ["permit"]
+        assert str(request.url) == "http://127.0.0.1:8092/pipeline/generate"
+        assert request.headers["x-galadril-model-tenant"] == _PROFILE.tenant_id
+        assert request.headers["x-galadril-effect-deadline"].isdecimal()
+        assert b"hello" in request.content
+        proof = request.headers[EFFECT_REQUEST_HEADER]
+        events.append("request")
+        headers: dict[str, str] = (
+            {}
+            if confirmation == "missing"
+            else {
+                EFFECT_COMPLETE_HEADER: "0" * 32
+                if confirmation == "foreign"
+                else proof
+            }
+        )
+        if confirmation != "missing_receipt":
+            headers["x-galadril-model-execution"] = json.dumps(
+                {
+                    "tenant": "forged"
+                    if confirmation == "tenant"
+                    else _PROFILE.tenant_id,
+                    "slot": "other"
+                    if confirmation == "slot"
+                    else "scribe.generation",
+                    "capability": "generation",
+                    "origin": "tenant_binding",
+                    "profile_revision": "b" * 32,
+                    "execution_id": str(uuid4()),
+                    "deployment": "hosted",
+                    "model": "managed",
+                    "revision": "v1",
+                    "provider": "ray",
+                    "adapter": "llama-gguf",
+                    "contract_sha256": "a" * 64,
+                    "remote_weights_unverified": False,
+                }
+            )
+        receipt_header = "x-galadril-model-execution"
+        if confirmation == "oversized_receipt":
+            headers[receipt_header] += " " * 2048
+        if confirmation == "oversize":
+            return httpx.Response(200, headers=headers, content=b"x" * 1048577)
+        fields = list(headers.items())
+        if confirmation == "duplicate_receipt":
+            fields.append((receipt_header, headers[receipt_header]))
+        return httpx.Response(
+            200, headers=fields, json={"entities": [], "relations": []}
+        )
+
+    client = httpx.AsyncClient
+
+    def transport(**kwargs: object) -> httpx.AsyncClient:
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return client(transport=httpx.MockTransport(dispatch))
+
+    monkeypatch.setattr(
+        BuiltinStepAdapter, "prepare_inference_model", forbidden
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", transport)
+    worker = PublishedWorker(_PROFILE, config, Gateway())
+    try:
+        worker.load(model)
+        assert (
+            worker.execute("embed", _command(admission="denied"))["type"]
+            == "failed"
+        )
+        assert not events
+        result = worker.execute("embed", _command())
+        if confirmation == "matching":
+            assert result["type"] == "completed"
+            output = _JSON_OBJECT.validate_python(result["output"])
+            data = _JSON_OBJECT.validate_python(output["data"])
+            assert data["model_name"] == "managed"
+            assert data["model_version"] == "v1"
+            receipt = _JSON_OBJECT.validate_python(data["model_execution"])
+            assert receipt["tenant"] == _PROFILE.tenant_id
+            assert data["prediction"] == {"entities": [], "relations": []}
+            assert events == ["permit", "request", "complete"]
+        else:
+            assert result["type"] == "failed"
+            if confirmation == "untrusted":
+                assert not events
+            elif confirmation in {
+                "tenant",
+                "slot",
+                "missing_receipt",
+                "oversized_receipt",
+                "duplicate_receipt",
+            }:
+                assert events == ["permit", "request", "complete"]
+            else:
+                assert events == ["permit", "request", "pending"]
+    finally:
+        worker.drain()
 
 
 def _check_partition_sink(

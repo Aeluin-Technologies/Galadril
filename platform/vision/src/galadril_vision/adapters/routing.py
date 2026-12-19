@@ -244,8 +244,9 @@ class SlmRouter:
                     deadline, reserve_seconds=_SCRIBE_TRANSPORT_MARGIN_SECONDS
                 )
                 if remote is not None and deadline is not None
-                else None
+                else {}
             )
+            headers["x-galadril-model-tenant"] = command.tenant_id
             decision = await self._request_decision(
                 request, headers=headers, remote=remote
             )
