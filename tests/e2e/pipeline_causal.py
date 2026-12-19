@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
+from functools import partial
 
 from assertions import eventually, require_json_object, require_mapping
 from clients import (
@@ -17,6 +19,7 @@ from clients import (
     SpiceDBProbe,
     WorkerRequest,
     capture_tempo_failure,
+    causal_upload_committed,
     consume_lineage,
     publish_causal_command,
     read_causal_cohort,
@@ -66,6 +69,7 @@ async def run_causal_cohort(
     evidence: Callable[[int], dict[str, float]] | None = None,
 ) -> tuple[str, dict[str, object]]:
     """Submit subjects and six decoys, then resolve one signed analysis."""
+    deadline = time.monotonic() + 1800.0
     first_source_key: str | None = None
     for index in range(subjects + 6):
         cohort = "alpha" if index < subjects else "decoy"
@@ -115,10 +119,18 @@ async def run_causal_cohort(
         assert promoted.get("completeUpload") == raw_key
         if index == 0:
             first_source_key = raw_key
+        # Separate event-time buckets and bound outstanding source authority
+        # independently of the speed of the Vision workers.
         await asyncio.sleep(1.0)
+        await eventually(
+            partial(causal_upload_committed, raw_key),
+            timeout_seconds=deadline - time.monotonic(),
+            description=f"causal sink and grants for observation {index + 1}",
+            abort_on=(PipelineExecutionError,),
+        )
     alpha_entity = await eventually(
         lambda: read_causal_cohort(subjects=subjects),
-        timeout_seconds=1800.0,
+        timeout_seconds=deadline - time.monotonic(),
         description=f"{subjects} concordant and 6 decoy Gateway observations",
         abort_on=(PipelineExecutionError,),
     )

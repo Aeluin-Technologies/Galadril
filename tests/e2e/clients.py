@@ -734,6 +734,37 @@ async def read_trial_states(
     )
 
 
+async def causal_upload_committed(source_key: str) -> bool:
+    """Release the next observation only after this sink and its grants settle."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT step, status, error, NOT EXISTS (
+                SELECT 1 FROM authz_outbox WHERE tenant_id = %s
+            )
+            FROM pipeline_executions
+            WHERE tenant_id = %s AND pipeline LIKE %s
+              AND (status = 'failed' OR (
+                  step = 'sink' AND status = 'completed'
+                  AND result->'output'->'record'->>'storage_path' = %s
+              ))
+            """,
+            (
+                TENANT_ID,
+                TENANT_ID,
+                f"%/{PIPELINE_ID}/%",
+                f"s3://lake/{source_key}",
+            ),
+        )
+        rows = await _fetch_probe_rows(cursor)
+    require_pipeline_execution_not_failed(
+        [(step, status, error) for step, status, error, _ in rows]
+    )
+    return len(rows) == 1 and rows[0][3] is True
+
+
 async def read_causal_cohort(*, subjects: int = 30) -> str | None:
     """Waits for resolved cohorts within Amarth's closed one-second buckets."""
     async with await psycopg.AsyncConnection.connect(
