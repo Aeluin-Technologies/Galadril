@@ -133,6 +133,13 @@ defineSlots<{
       {{ data.config.model }}
     </p>
     <p
+      v-if="data.config.model_requirement"
+      class="break-all px-3 pb-2 text-xs text-muted"
+    >
+      {{ data.config.model_requirement.capability }} ·
+      {{ data.config.model_requirement.slot }}
+    </p>
+    <p
       v-if="issues?.length"
       class="flex items-center gap-1 border-t border-danger/20 bg-danger-subtle px-3 py-1.5 text-xs text-danger"
     >
