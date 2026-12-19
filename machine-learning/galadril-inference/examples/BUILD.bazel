@@ -16,15 +16,18 @@ py_library(
     ],
     imports = ["."],
     deps = [
+        "//machine-learning/eru/src/eru/common",
         "//machine-learning/galadril-inference/src/galadril_inference",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/core",
         "//machine-learning/galadril-inference/src/galadril_inference/loading",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//httpx",
         "@pip//huggingface_hub",
         "@pip//numpy",
         "@pip//opencv_python_headless",
         "@pip//pydantic",
-        "@pip//structlog",
     ],
 )
 

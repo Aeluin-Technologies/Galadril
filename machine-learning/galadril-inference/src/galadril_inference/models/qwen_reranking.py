@@ -5,9 +5,8 @@ from __future__ import annotations
 import hashlib
 import math
 import threading
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -20,22 +19,15 @@ from galadril_inference.common.types import (
 from galadril_inference.models.base import BaseModel, validate_model_schema
 from galadril_inference.models.reranking import Features
 
+if TYPE_CHECKING:
+    from llama_cpp import Llama
+
 _REPO = "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF"
 _REVISION = "a02f48bb4f057028298c21fa033da2b30d7742d5"
 _FILE = "qwen3-reranker-0.6b-q8_0.gguf"
 _PREFIX = '<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n'
 _SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 _TASK = "Given a question, retrieve passages that contain evidence answering the question."
-
-
-class Context(Protocol):
-    def tokenize(
-        self, text: bytes, *, add_bos: bool = False, special: bool = False
-    ) -> list[int]: ...
-    def reset(self) -> None: ...
-    def eval(self, tokens: Sequence[int]) -> None: ...
-    def sample(self, *, temp: float, logits_processor: object) -> int: ...
-    def close(self) -> None: ...
 
 
 class _Capture:
@@ -54,7 +46,7 @@ class _Capture:
         if self.yes >= len(scores) or self.no >= len(scores):
             raise ValueError("Invalid judge token IDs")
         self.score = QwenRerankerModel.relevance(
-            float(scores[self.yes]), float(scores[self.no])
+            scores.item(self.yes), scores.item(self.no)
         )
         return scores
 
@@ -71,7 +63,7 @@ class QwenRerankerModel(BaseModel):
     )
 
     def __init__(self) -> None:
-        self._ctx: Context | None = None
+        self._ctx: Llama | None = None
         self._lock = threading.RLock()
         self._prefix: list[int] = []
         self._suffix: list[int] = []
@@ -112,7 +104,7 @@ class QwenRerankerModel(BaseModel):
             local_dir=target_path,
         )
 
-    def load(self, artifact_path: str) -> None:
+    def load(self, artifact_path: str, *, local_snapshot: bool = False) -> None:
         from llama_cpp import Llama
 
         with self._lock:
@@ -120,20 +112,19 @@ class QwenRerankerModel(BaseModel):
                 return
             path = Path(artifact_path) / _FILE
             if not path.is_file():
+                if local_snapshot:
+                    raise ValueError("Incomplete immutable reranker")
                 self.download(artifact_path)
             with path.open("rb") as source:
                 checksum = hashlib.file_digest(source, "sha256").hexdigest()
-            context = cast(
-                Context,
-                Llama(
-                    model_path=str(path),
-                    n_ctx=4096,
-                    n_batch=128,
-                    n_ubatch=128,
-                    n_gpu_layers=0,
-                    logits_all=False,
-                    verbose=False,
-                ),
+            context = Llama(
+                model_path=str(path),
+                n_ctx=4096,
+                n_batch=128,
+                n_ubatch=128,
+                n_gpu_layers=0,
+                logits_all=False,
+                verbose=False,
             )
             yes = context.tokenize(b"yes", add_bos=False, special=False)
             no = context.tokenize(b"no", add_bos=False, special=False)
@@ -172,7 +163,7 @@ class QwenRerankerModel(BaseModel):
                 query=len(query),
                 suffix=len(self._suffix),
             )
-            scores = []
+            scores: list[float] = []
             for document in features.documents:
                 tokens = context.tokenize(
                     document.encode(), add_bos=False, special=False

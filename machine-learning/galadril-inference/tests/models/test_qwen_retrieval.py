@@ -36,10 +36,14 @@ class Context:
         return self.decode_prefix(tokens)
 
     def embed(
-        self, text: str, *, normalize: bool = False, truncate: bool = True
+        self,
+        text: str | list[str],
+        *,
+        normalize: bool = False,
+        truncate: bool = True,
     ) -> object:
         assert normalize is False and truncate is False
-        self.inputs.append(text)
+        self.inputs.extend([text] if isinstance(text, str) else text)
         return self.output
 
     def close(self) -> None:
@@ -151,6 +155,28 @@ def test_query_instructions_and_document_vectors_share_explicit_profile(
     assert result.prediction["pooling"] == "last"
     assert "vision" not in instance.meta().description.lower()
     assert "multimodal" not in instance.meta().description.lower()
+
+
+def test_resident_batch_preserves_alignment_and_counts_input_tokens(
+    model: LoadModel,
+) -> None:
+    instance, context = model([[3.0, 4.0], [0.0, 1.0], [3.0, 4.0]], "pooled")
+    texts = ("first", "second", "first")
+    results, tokens = instance.pooled_batch(
+        texts, dimensions=2, instruction="retrieve"
+    )
+    assert tokens == context.token_count * 3
+    assert context.inputs == [
+        f"Instruct: retrieve\nQuery: {text}" for text in texts
+    ]
+    assert results[0] == results[2] == pytest.approx((0.6, 0.8))
+    assert results[1] == (0.0, 1.0)
+    context.output = [[1.0, 0.0]]
+    with pytest.raises(ValueError):
+        instance.pooled_batch(texts, dimensions=2, instruction="")
+    context.token_count = 40000
+    with pytest.raises(ValueError):
+        instance.pooled_batch(texts, dimensions=2, instruction="")
 
 
 def test_late_chunking_pools_contextual_token_spans_and_preserves_locations(

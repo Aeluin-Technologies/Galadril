@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -66,16 +67,23 @@ class PredictionRequest:
         features: Model-owned input values. Models parse their own feature schema.
         request_id: Correlation ID for tracing. Auto-generated if omitted.
         timestamp: When the request was created.
+        authenticated_tenant: Workload-authorized owner from the command envelope.
+            Model inputs and pipeline parameters cannot supply this identity.
     """
 
     model_name: str
     features: Mapping[str, object]
     request_id: str = field(default_factory=_request_id)
     timestamp: datetime = field(default_factory=_utcnow)
+    authenticated_tenant: str | None = None
 
     def __post_init__(self) -> None:
         if not self.model_name:
             raise ValueError("PredictionRequest.model_name cannot be empty.")
+        if self.authenticated_tenant is not None and not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,64}", self.authenticated_tenant
+        ):
+            raise ValueError("Invalid prediction tenant")
 
 
 @dataclass(frozen=True, slots=True)

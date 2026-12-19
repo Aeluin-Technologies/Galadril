@@ -160,7 +160,7 @@ class _OrtRuntime(Protocol):
 
     def InferenceSession(
         self,
-        path: str,
+        path: str | bytes,
         /,
         *,
         sess_options: _SessionOptions,
@@ -193,7 +193,7 @@ def run_tensors(
 
 
 def create_session(
-    model_path: str | Path,
+    model_path: str | Path | bytes,
     *,
     device: str | None = None,
     provider_options: Sequence[Mapping[str, str]] | None = None,
@@ -234,7 +234,7 @@ def create_session(
         )
 
     session = ort.InferenceSession(
-        str(model_path),
+        model_path if isinstance(model_path, bytes) else str(model_path),
         sess_options=options,
         providers=list(providers),
         provider_options=list(provider_options)
