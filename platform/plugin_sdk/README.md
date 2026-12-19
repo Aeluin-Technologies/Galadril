@@ -82,3 +82,26 @@ Use `galadril_plugin_sdk.approval.bind_ontology(manifest, capability_id, listing
 package=package_root)` to add the owner's approval fields. Supply the directory
 containing `plugin.json`. Call the helper without `package` on a consumer.
 Submit both entries in the same [operator catalog](../../docs/src/architecture/plugin-installation.md#shared-package-publication).
+
+## Discovery projections
+
+A published algorithm can use the version 1 input path
+`data.prediction.partition.discovery` on a direct detector edge. Select that
+projection in the approved binding. The worker receives a value, without
+authority to fetch a different run. The scientific implementation remains
+outside the plugin environment.
+
+```python
+from galadril_plugin_sdk.discovery import discovery_signals
+
+def summarize(projection: object) -> dict[str, int]:
+    """Propose a count over active comparisons in one approved scope."""
+    return {"count": len(discovery_signals(projection))}
+```
+
+Set `active_only=False` to include explicit inactive comparisons. The
+decoder checks the kind, metric ranges, comparison count, identities and
+family adjustment. It does not interpret missing data, select a new scope
+or release an effect. Use [the investigation policy](../vision/automatic-discovery.md)
+to limit dispatch to active live reports. Use the existing proposal and
+host approval paths for writes.

@@ -843,7 +843,12 @@ async def _partition_evidence(
         payload = await read_partition_result()
         projection = asyncio.create_task(
             asyncio.to_thread(
-                project_result, source, payload, window_start, window_end
+                project_result,
+                source,
+                payload,
+                window_start,
+                window_end,
+                analysis_bucket=bucket,
             )
         )
         try:
@@ -1142,9 +1147,11 @@ class AmarthCausalRunner:
             ) = await self._graph_window(
                 spec, entity_id, window_start, window_end
             )
-        if predictions and not standalone:
+        if predictions:
             event_ids = tuple(
-                dict.fromkeys((*event_ids, predictions[0].graph_node_id))
+                dict.fromkeys(
+                    (*event_ids, *(row.graph_node_id for row in predictions))
+                )
             )
             if (
                 len(event_ids) > spec.max_events

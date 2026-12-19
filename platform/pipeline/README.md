@@ -1,5 +1,7 @@
 # Galadril Pipeline Contracts
 
+[Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
+
 See [Partitioned inference](../vision/partition-inference.md) for GOL plans, the model SDK, Studio and replay.
 
 This package contains the immutable Pydantic v2 event contracts, validated

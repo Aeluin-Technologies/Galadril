@@ -4,6 +4,7 @@ import type { GolSymbol } from "~/types/ontology";
 import { settings } from "~/utils/partition";
 
 defineProps<{
+  canInvestigate: boolean;
   pipeline: string;
   step: string;
   revision?: string | null;
@@ -32,6 +33,57 @@ const overrides = computed(
 );
 const update = (change: Record<string, Json>) => {
   plan.value = { ...plan.value, ...change };
+};
+const incompatible = computed(
+  () =>
+    !!plan.value.crossed ||
+    !!plan.value.forecast ||
+    Object.entries(policy.value).some(
+      ([key, value]) => key !== "min_samples" && value != null,
+    ),
+);
+const investigate = (enabled: boolean | undefined) => {
+  const params = { ...config.value.params };
+  if (enabled) params.investigate = true;
+  else delete params.investigate;
+  config.value = { ...config.value, params };
+};
+const schedule = (enabled: boolean | undefined) => {
+  if (enabled) {
+    setParams({ trigger: "cron", cron: "" });
+    return;
+  }
+  const params = { ...config.value.params };
+  delete params.trigger;
+  delete params.cron;
+  config.value = { ...config.value, params };
+};
+const toggleDiscovery = (enabled: boolean | undefined) => {
+  if (enabled)
+    update({
+      discovery: {
+        series: "",
+        parameters: {},
+        alpha: 0.05,
+        max_axes: 2,
+        max_depth: 2,
+      },
+      overrides: {},
+    });
+  else {
+    const next = { ...plan.value };
+    delete next.discovery;
+    const params = { ...config.value.params };
+    delete params.investigate;
+    if (params.trigger === "cron") {
+      delete params.trigger;
+      delete params.cron;
+    }
+    config.value = {
+      ...config.value,
+      params: { ...params, partition: { ...next, overrides: {} } },
+    };
+  }
 };
 const forecast = computed(() => settings(plan.value.forecast));
 const toggleForecast = (enabled: boolean | undefined) => {
@@ -177,12 +229,54 @@ const chooseFeatures = (value: string | undefined) => {
       @update:model-value="chooseFeatures"
     />
     <UiCheckbox
+      :label="t('pipeline.discovery.enable')"
+      :disabled="incompatible && !plan.discovery"
+      :help="incompatible ? t('pipeline.discovery.incompatible') : undefined"
+      :model-value="!!plan.discovery"
+      @update:model-value="toggleDiscovery"
+    />
+    <template v-if="plan.discovery">
+      <UiCheckbox
+        :label="t('pipeline.discovery.schedule')"
+        :model-value="config.params?.trigger === 'cron'"
+        :help="t('pipeline.discovery.scheduleHelp')"
+        @update:model-value="schedule"
+      />
+      <UiInput
+        v-if="config.params?.trigger === 'cron'"
+        required
+        :label="t('pipeline.review.fields.cron')"
+        :help="t('pipeline.fieldHelp.cron')"
+        :model-value="String(config.params.cron ?? '')"
+        @update:model-value="setParams({ cron: $event ?? '' })"
+      />
+      <PipelineDiscoverySettings
+        :model-value="settings(plan.discovery)"
+        @update:model-value="update({ discovery: $event, overrides: {} })"
+      />
+      <UiCheckbox
+        :label="t('pipeline.discovery.investigate')"
+        :help="
+          t(
+            canInvestigate
+              ? 'pipeline.discovery.investigateHelp'
+              : 'pipeline.discovery.requires',
+          )
+        "
+        :model-value="config.params?.investigate === true"
+        :disabled="!canInvestigate && config.params?.investigate !== true"
+        @update:model-value="investigate"
+      />
+    </template>
+    <UiCheckbox
+      v-if="!plan.discovery"
       :label="t('pipeline.partition.crossed')"
       :disabled="axes.length < 2"
       :model-value="plan.crossed === true"
       @update:model-value="update({ crossed: $event === true, overrides: {} })"
     />
     <UiCheckbox
+      v-if="!plan.discovery"
       :label="t('pipeline.partition.predict')"
       :model-value="!!plan.forecast"
       @update:model-value="toggleForecast"
@@ -283,13 +377,15 @@ const chooseFeatures = (value: string | undefined) => {
       </summary>
       <p class="my-2 text-sm text-muted">{{ t("pipeline.partition.help") }}</p>
       <UiInput
-        v-for="key in [
-          'min_samples',
-          'heterogeneity',
-          'uncertainty',
-          'loss',
-          'interval_width',
-        ]"
+        v-for="key in plan.discovery
+          ? ['min_samples']
+          : [
+              'min_samples',
+              'heterogeneity',
+              'uncertainty',
+              'loss',
+              'interval_width',
+            ]"
         :key="key"
         type="number"
         :step="key === 'min_samples' ? 1 : 'any'"
@@ -316,7 +412,7 @@ const chooseFeatures = (value: string | undefined) => {
     <PipelinePartitionExplorer
       v-model="plan"
       :pipeline="pipeline"
-      :revision="revision"
+      :revision="config.params?.trigger === 'cron' ? null : revision"
       :pattern="pattern"
       :group="group"
       :step="step"

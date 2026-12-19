@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1264,6 +1265,18 @@ def _check_partition_sink(
             "record": {**record, "record_id": "0" * 64},
         }
         assert sink.execute("store", invocation)["type"] == "failed"
+        encoded = event["partition_report"]
+        assert isinstance(encoded, str)
+        missing = _JSON_OBJECT.validate_json(encoded)
+        missing.pop("run_id")
+        command["payload"] = {
+            "record": {
+                **record,
+                "gol_value": {**event, "partition_report": json.dumps(missing)},
+            },
+            "data": {"prediction": {"partition": missing}},
+        }
+        assert sink.execute("store", invocation)["type"] == "failed"
         for bad in (
             None,
             {**event, "step_id": "other"},
@@ -1282,6 +1295,142 @@ def _check_partition_sink(
         assert len(writes) == 1
     finally:
         sink.drain()
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_published_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scheduled: bool
+) -> None:
+    """A signed observation and its follow-up decision use one evaluated cut."""
+    from galadril_inference.storage.local import LocalLoader
+
+    def artifacts(**_options: object) -> LocalLoader:
+        return LocalLoader(tmp_path)
+
+    monkeypatch.setattr(inference, "S3Loader", artifacts)
+    monkeypatch.setattr(inference, "_INFERENCE_ENGINES", {})
+    config = _config()
+    model = "galadril_inference.models.discovery.RobustOutlier"
+    config.pipeline[0] = PipelineStepConfig(
+        step="embed",
+        type="inference",
+        input_from=["source"],
+        model=model,
+        ontology_required=True,
+        params={
+            "gol_symbol_key": "test::Sample",
+            "gol_transfer_symbol_key": "test::Sample",
+            "investigate": True,
+            **({"trigger": "cron", "cron": "0 * * * *"} if scheduled else {}),
+            "partition": {
+                "version": "1.0.0",
+                "features": ["value"],
+                "axes": [{"kind": "category", "field": "tick"}],
+                "discovery": {"series": "pressure"},
+            },
+        },
+    )
+    control: dict[str, JsonValue] = {
+        "prior": None,
+        "overrides": {},
+        "request_id": None,
+    }
+
+    class Reader(_PartitionGateway):
+        async def partition_read(
+            self,
+            request: GolRequest,
+            selected: GolLease,
+            admission: str,
+            operation: str,
+        ) -> dict[str, JsonValue]:
+            assert active_gol_lease() is selected
+            assert (request.block_id, admission, operation) == (
+                "embed",
+                "accepted",
+                "scope",
+            )
+            return control
+
+    worker = PublishedWorker(_PROFILE, config, Reader())
+    try:
+        worker.load(model)
+        command = _command(record_id="observation")
+        payload = command["payload"]
+        assert isinstance(payload, dict)
+        record = payload["record"]
+        assert isinstance(record, dict)
+        output: dict[str, JsonValue] = {}
+        clock = "2026-01-01T00:00:00+00:00"
+        if scheduled:
+            command["occurred_at"] = clock
+            payload.pop("data")
+            payload["scheduled_for"] = clock
+            record.clear()
+            record.update(
+                tenant_id=_PROFILE.tenant_id,
+                storage_path="s3://raw/tenant_a/raw/source.txt",
+            )
+        for last in (8, 100):
+            rows = [
+                {"lat": 4, "lon": 0, "tick": "1", "value": v}
+                for v in [1, 2, 3, 4, 5, 6, 7, last]
+            ]
+            control["rows"] = _JSON_OBJECT.validate_json(
+                json.dumps({"input": rows})
+            )["input"]
+            if not scheduled:
+                record["raw_payload"] = {"content": "untrusted inline content"}
+            result = worker.execute("embed", command)
+            assert result["type"] == "completed", result
+            output = _JSON_OBJECT.validate_python(result["output"])
+            stored = _JSON_OBJECT.validate_python(output["record"])
+            event = _JSON_OBJECT.validate_python(stored["gol_value"])
+            encoded = event["partition_report"]
+            assert isinstance(encoded, str)
+            report = _JSON_OBJECT.validate_json(encoded)
+            discovery = _JSON_OBJECT.validate_python(report["discovery"])
+            assert discovery["series"] == "pressure"
+            findings = discovery["findings"]
+            assert isinstance(findings, list) and findings
+            first = _JSON_OBJECT.validate_python(findings[0])
+            assert first["kind"] == "score"
+            assert first["active"] is (last == 100)
+            assert report["run_id"] == stored["record_id"]
+            assert report["investigate"] is True
+            assert (
+                "raw_payload" not in discovery and "raw_payload" not in stored
+            )
+            if scheduled:
+                assert stored["timestamp"] == clock
+                assert report["observed_ms"] == 1767225600000
+        proposal = Report.model_validate(
+            {k: report[k] for k in Report.model_fields if k in report}
+        )
+        assert proposal.discovery
+        wrong_series = proposal.discovery.model_copy(update={"series": "other"})
+        with monkeypatch.context() as patches:
+            for replacement in (None, wrong_series):
+                forged = proposal.model_copy(update={"discovery": replacement})
+                reply = PredictionResult(
+                    proposal.model,
+                    proposal.version,
+                    {"partition": forged.model_dump(mode="json")},
+                )
+                predictor = AsyncMock(return_value=reply)
+                patches.setattr(partition, "predict_with_admission", predictor)
+                assert worker.execute("embed", command)["type"] == "failed"
+                predictor.assert_awaited_once()
+        if scheduled:
+            for value in (None, "2026-01-02T00:00:00Z", "2026-01-01T00:00:00"):
+                payload["scheduled_for"] = value
+                assert worker.execute("embed", command)["type"] == "failed"
+        else:
+            payload["scheduled_for"] = command["occurred_at"]
+            assert worker.execute("embed", command)["type"] == "failed"
+    finally:
+        worker.drain()
+    _check_partition_sink(config, output, monkeypatch)
 
 
 def test_published_partition_inference(
@@ -1420,7 +1569,9 @@ def test_published_partition_inference(
                 partition, "active_gol_source_object_id", lambda: "raw:other"
             )
             assert worker.execute("embed", command)["type"] == "failed"
-        prediction_fields = {key: report[key] for key in Report.model_fields}
+        prediction_fields = {
+            key: report[key] for key in Report.model_fields if key in report
+        }
         for changes in (
             {"model": "wrong"},
             {"aggregate": {f"v{i}": [1.0] * 1024 for i in range(40)}},

@@ -18,6 +18,8 @@ struct Observation<'a> {
     step: &'a str,
     revision: &'a str,
     run_id: &'a str,
+    #[serde(default, borrow)]
+    previous_runs: Vec<&'a str>,
     node: &'a str,
     alias: &'a str,
     tick_unit: &'a str,
@@ -30,6 +32,7 @@ struct Observation<'a> {
 pub(super) fn validate_observation(value: &Value) -> Result<()> {
     let input =
         Observation::deserialize(value).context("invalid_partition_input")?;
+    let mut runs = BTreeSet::from([input.run_id]);
     ensure!(
         value.is_object() &&
             [input.pipeline, input.step, input.revision]
@@ -40,6 +43,11 @@ pub(super) fn validate_observation(value: &Value) -> Result<()> {
                         !id.chars().any(char::is_control)
                 }) &&
             valid_sha256(input.run_id) &&
+            input.previous_runs.len() <= 31 &&
+            input
+                .previous_runs
+                .iter()
+                .all(|id| valid_sha256(id) && runs.insert(*id)) &&
             input.node.len() == 32 &&
             input
                 .node
@@ -53,7 +61,7 @@ pub(super) fn validate_observation(value: &Value) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Category,
@@ -64,7 +72,7 @@ enum Kind {
     H3,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(deny_unknown_fields)]
 struct Axis<'a> {
     kind: Kind,
@@ -130,6 +138,50 @@ fn bounded(value: &Value, key: &str, max: u64) -> bool {
         .is_none_or(|v| v.as_u64().is_some_and(|n| (1..=max).contains(&n)))
 }
 
+fn parameters(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.len() <= 16 &&
+            fields.iter().all(|(key, item)| {
+                field_name(key) &&
+                    match item {
+                        Value::Bool(_) => true,
+                        Value::Number(number) => {
+                            number.as_f64().is_some_and(f64::is_finite)
+                        },
+                        Value::String(text) => {
+                            (1..=128).contains(&text.chars().count())
+                        },
+                        _ => false,
+                    }
+            })
+    })
+}
+
+fn discovery(value: &Value) -> bool {
+    value
+        .get("series")
+        .and_then(Value::as_str)
+        .is_some_and(field_name) &&
+        value.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "series" |
+                        "parameters" |
+                        "alpha" |
+                        "max_axes" |
+                        "max_depth"
+                )
+            })
+        }) &&
+        bounded(value, "max_axes", 12) &&
+        bounded(value, "max_depth", 12) &&
+        value.get("parameters").is_none_or(parameters) &&
+        value.get("alpha").is_none_or(|alpha| {
+            alpha.as_f64().is_some_and(|n| n > 0.0 && n < 1.0)
+        })
+}
+
 fn policy(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| {
         fields.iter().all(|(name, score)| match name.as_str() {
@@ -176,6 +228,7 @@ pub(super) fn validate(plan: &Value) -> Result<()> {
                 "axes" |
                 "crossed" |
                 "forecast" |
+                "discovery" |
                 "workers" |
                 "batch" |
                 "budget" |
@@ -202,6 +255,8 @@ pub(super) fn validate(plan: &Value) -> Result<()> {
         .get("axes")
         .and_then(Value::as_array)
         .context("invalid_partition_axes")?;
+    let detector = plan.get("discovery").filter(|spec| !spec.is_null());
+    let mut candidates = BTreeSet::new();
     ensure!(
         (1..=12).contains(&axes.len()) &&
             plan.get("crossed").is_none_or(|value| {
@@ -213,13 +268,30 @@ pub(super) fn validate(plan: &Value) -> Result<()> {
                 .get("kind")
                 .is_some_and(Value::is_string) &&
                 Axis::deserialize(axis)
-                    .is_ok_and(|value| value.valid())),
+                    .is_ok_and(|value| value.valid() &&
+                        (detector.is_none() ||
+                            candidates.insert(value)))),
         "invalid_partition_axes"
     );
     ensure!(
         plan.get("forecast").is_none_or(forecast),
         "invalid_partition_forecast"
     );
+    if let Some(spec) = detector {
+        ensure!(
+            discovery(spec) &&
+                plan.get("forecast").is_none_or(Value::is_null) &&
+                plan.get("crossed").and_then(Value::as_bool) != Some(true) &&
+                plan.get("policy").and_then(Value::as_object).is_none_or(
+                    |fields| {
+                        fields.iter().all(|(key, value)| {
+                            key == "min_samples" || value.is_null()
+                        })
+                    }
+                ),
+            "invalid_partition_discovery"
+        );
+    }
     ensure!(
         bounded(plan, "workers", 8) &&
             bounded(plan, "batch", 64) &&
@@ -228,5 +300,43 @@ pub(super) fn validate(plan: &Value) -> Result<()> {
             plan.get("overrides").is_none_or(overrides),
         "invalid_partition_policy"
     );
+    Ok(())
+}
+
+/// Require a durable result route and an independent follow-up route.
+///
+/// # Errors
+/// Rejects missing direct consumers or a sink with a different GOL target.
+pub(super) fn validate_investigation(
+    steps: &[Value],
+    id: &str,
+    producer: &Value,
+) -> Result<()> {
+    let mut persisted = false;
+    let mut dispatched = false;
+    let target = producer.pointer("/params/gol_transfer_symbol_key");
+    for child in steps {
+        let Some(inputs) = child.get("input_from").and_then(Value::as_array)
+        else {
+            continue;
+        };
+        if !inputs.iter().any(|input| input.as_str() == Some(id)) ||
+            child
+                .pointer("/params/trigger")
+                .is_some_and(|trigger| trigger.as_str() != Some("manual"))
+        {
+            continue;
+        }
+        if child.get("type").and_then(Value::as_str) != Some("sink") {
+            dispatched = true;
+            continue;
+        }
+        persisted |= inputs.len() == 1 &&
+            child.get("ontology_required").and_then(Value::as_bool) ==
+                Some(true) &&
+            child.get("capability_id").is_none_or(Value::is_null) &&
+            child.pointer("/params/gol_event_symbol_key") == target;
+    }
+    ensure!(persisted && dispatched, "missing_investigation_routes");
     Ok(())
 }

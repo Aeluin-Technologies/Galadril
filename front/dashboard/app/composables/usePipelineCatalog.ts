@@ -320,6 +320,20 @@ export function usePipelineCatalog() {
       if (typeof result.completeUpload !== "string" || !result.completeUpload)
         throw new Error("INVALID_COMPLETION");
     },
+    async discoveryHistory(id: string, step: string) {
+      const response = await query<{ discoveryHistory: unknown }>(
+        "query($id:String!,$step:String!){discoveryHistory(pipelineId:$id,stepId:$step)}",
+        { id, step },
+      );
+      const rows = response.discoveryHistory;
+      if (!Array.isArray(rows) || rows.length > 32)
+        throw new Error("INVALID_HISTORY");
+      return rows.map((row: unknown) => {
+        if (typeof row !== "string" || row.length > 262144)
+          throw new Error("INVALID_OBSERVATION");
+        return row;
+      });
+    },
     async partitionReports(id: string, step: string, run?: string) {
       if (run && !/^[a-f0-9]{64}$/.test(run)) throw new Error("INVALID_RUN");
       const response = await query<{ partitionReports: unknown }>(

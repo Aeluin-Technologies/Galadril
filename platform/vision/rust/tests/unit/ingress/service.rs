@@ -11,6 +11,54 @@ use crate::publication::{PublicationCatalog, PublicationId, ResourceClass};
 const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
+fn retrospective_exploration_never_triggers_a_live_investigation() {
+    let report = json!({"investigate":true,"parent_run":"a".repeat(64),"discovery":{"findings":[{"active":true}]}});
+    let output = Map::from_iter([
+        ("data".into(), json!({"prediction":{"partition":report}})),
+        (
+            "record".into(),
+            json!({"gol_value":{"partition_report":report.to_string()}}),
+        ),
+    ]);
+    assert_eq!(active_discovery(&output), Ok(false));
+}
+
+#[test]
+fn investigation_rejects_an_unbound_or_mismatched_event() {
+    let active = json!({
+        "investigate":true, "discovery":{"findings":[{"active":true}]}
+    });
+    let inactive = json!({
+        "investigate":true, "discovery":{"findings":[{"active":false}]}
+    });
+    let disabled = json!({
+        "investigate":false, "discovery":{"findings":[{"active":true}]}
+    });
+    for (prediction, encoded) in [
+        (&active, inactive.to_string()),
+        (&inactive, active.to_string()),
+        (&disabled, disabled.to_string()),
+        (&active, "{".to_owned()),
+        (&active, " ".repeat(128 * 1024) + &active.to_string()),
+    ] {
+        let output = Map::from_iter([
+            (
+                "data".to_owned(),
+                json!({"prediction":{"partition":prediction}}),
+            ),
+            (
+                "record".to_owned(),
+                json!({"gol_value":{"partition_report":encoded}}),
+            ),
+        ]);
+        assert_eq!(
+            active_discovery(&output),
+            Err(PublicationError::InvalidDecision),
+        );
+    }
+}
+
+#[test]
 fn the_same_observation_and_result_replay_the_same_command_ids()
 -> Result<(), Box<dyn Error>> {
     let identity = PublicationId::new("tenant", "mail", REVISION)?;

@@ -4,7 +4,10 @@ from .contracts import (
     Axis,
     Capabilities,
     ConfidenceInterval,
+    DiscoveryReport,
+    DiscoveryRequest,
     Estimate,
+    Finding,
     Forecast,
     ForecastRequest,
     Methods,
@@ -18,13 +21,20 @@ from .contracts import (
     Values,
     Work,
 )
+from .discovery import Comparison, Detector, DiscoveryModel, Signal
 from .execution import Job, Memo, PartitionModel, execute
 
 __all__ = [
     "Axis",
     "Capabilities",
+    "Comparison",
     "ConfidenceInterval",
+    "Detector",
+    "DiscoveryModel",
+    "DiscoveryReport",
+    "DiscoveryRequest",
     "Estimate",
+    "Finding",
     "Forecast",
     "ForecastRequest",
     "Job",
@@ -36,6 +46,7 @@ __all__ = [
     "Policy",
     "Quantile",
     "Report",
+    "Signal",
     "Snapshot",
     "Structure",
     "Values",
