@@ -189,11 +189,11 @@ class GatewayClient:
 
     __slots__ = ("_client",)
 
-    def __init__(self) -> None:
+    def __init__(self, *, read_timeout: float = 30.0) -> None:
         # Authentication and body-limit rejections may intentionally stop
         # reading request bodies, so boundary tests must not reuse the socket.
         self._client = httpx.AsyncClient(
-            timeout=30.0,
+            timeout=httpx.Timeout(30.0, read=read_timeout),
             verify=gateway_tls_context(),
             limits=httpx.Limits(max_keepalive_connections=0),
         )
@@ -319,7 +319,9 @@ class RegistryFixtures:
         """Closes the Registry HTTP/2 channel."""
         await self._channel.close()
 
-    async def get_runtime_pipeline(self, revision_id: str) -> bytes:
+    async def get_runtime_pipeline(
+        self, revision_id: str, *, tenant_id: str = TENANT_ID
+    ) -> bytes:
         """Verifies the exact revision Vision will resolve at startup."""
         response = await self._channel.unary_unary(
             "/galadril.registry.v1.Registry/GetRuntimePipeline",
@@ -327,7 +329,7 @@ class RegistryFixtures:
             response_deserializer=_pipeline,
         )(
             registry_pb2.GetRuntimePipelineRequest(
-                tenant_id=TENANT_ID,
+                tenant_id=tenant_id,
                 pipeline_id=PIPELINE_ID,
                 revision_id=revision_id,
             )
@@ -1530,7 +1532,12 @@ def _observe_cpu_notification(
 
 
 def _consume_cpu_result(
-    offset: int, pipeline: str, source_key: str, step: str, stopped: Event
+    offset: int,
+    pipeline: str,
+    source_key: str,
+    step: str,
+    stopped: Event,
+    tenant: str,
 ) -> tuple[int, StepResult]:
     consumer = Consumer(
         {
@@ -1560,7 +1567,7 @@ def _consume_cpu_result(
                 )
             result = StepResult.model_validate_json(body)
             if (
-                result.tenant_id != TENANT_ID
+                result.tenant_id != tenant
                 or result.pipeline != pipeline
                 or result.step != step
             ):
@@ -1592,12 +1599,17 @@ def _consume_cpu_result(
 
 
 async def consume_cpu_result(
-    offset: int, pipeline: str, source_key: str, *, step: str = "infer"
+    offset: int,
+    pipeline: str,
+    source_key: str,
+    *,
+    step: str = "infer",
+    tenant: str = TENANT_ID,
 ) -> tuple[int, StepResult]:
     """Starts at the exact next offset without waiting for a group rebalance."""
     return await _run_kafka_consumer(
         lambda stopped: _consume_cpu_result(
-            offset, pipeline, source_key, step, stopped
+            offset, pipeline, source_key, step, stopped, tenant
         )
     )
 
@@ -1721,6 +1733,7 @@ def _consume_lineage(
     correlation_id: str,
     timeout_seconds: float,
     stopped: Event,
+    tenant: str,
 ) -> list[dict[str, object]]:
     """Consumes one correlated lineage chain from its production Kafka topic."""
     consumer = Consumer(
@@ -1751,7 +1764,7 @@ def _consume_lineage(
             if not isinstance(decoded, dict):
                 continue
             event = require_mapping(decoded, "lineage event")
-            if event.get("tenant_id") != TENANT_ID:
+            if event.get("tenant_id") != tenant:
                 continue
             if event.get("correlation_id") != correlation_id:
                 continue
@@ -1784,11 +1797,13 @@ async def consume_lineage(
     expected_statuses: Mapping[str, frozenset[str]],
     correlation_id: str,
     timeout_seconds: float,
+    *,
+    tenant: str = TENANT_ID,
 ) -> list[dict[str, object]]:
     """Consume only the scoped lineage and close the consumer on cancellation."""
     return await _run_kafka_consumer(
         lambda stopped: _consume_lineage(
-            expected_statuses, correlation_id, timeout_seconds, stopped
+            expected_statuses, correlation_id, timeout_seconds, stopped, tenant
         )
     )
 

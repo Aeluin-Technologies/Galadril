@@ -80,6 +80,7 @@ class GatewayScenario:
     spicedb: SpiceDBProbe
     uploader_token: str
     outsider_token: str
+    tenant_id: str = TENANT_ID
 
 
 @asynccontextmanager

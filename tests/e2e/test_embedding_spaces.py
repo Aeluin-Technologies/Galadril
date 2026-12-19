@@ -105,12 +105,14 @@ async def _seed_observations(data: Benchmark) -> None:
             )
             assert response.encoder == space.index
             (vector,) = response.vectors
-            pin = {
+            artifact = space.index.artifact_sha256
+            assert artifact is not None
+            pin: dict[str, str] = {
                 "model_name": space.index.model,
                 "model_version": space.index.revision,
                 "embedding_profile": space.space_id,
                 "embedding_execution_id": space.index.execution_id,
-                "embedding_artifact_sha256": space.index.artifact_sha256,
+                "embedding_artifact_sha256": artifact,
             }
             receipt = {"gol_receipt": f"fixture-{uuid4().hex}"}
             rows: tuple[tuple[str, dict[str, str], dict[str, str]], ...] = (

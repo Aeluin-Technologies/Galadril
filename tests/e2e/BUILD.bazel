@@ -1423,3 +1423,61 @@ js_test(
     data = ["dashboard/wire.ts"],
     entry_point = "dashboard/wire.test.ts",
 )
+
+pipeline_e2e_test(
+    name = "model_profiles_test",
+    src = "test_model_profiles.py",
+    deps = [
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":model_admission",
+    ],
+)
+
+py_library(
+    name = "model_admission",
+    testonly = True,
+    srcs = ["model_admission.py"],
+    imports = ["."],
+    deps = [":e2e_clients", ":gateway_scenario", "@pip//httpx", "@pip//pydantic", "@pip//pytest"],
+)
+
+pipeline_e2e_test(
+    name = "model_runtime_test",
+    src = "test_model_runtime.py",
+    intake = True,
+    scribe = True,
+    vision_database = True,
+    extra_images = ["vision_native_ingress", "vision_native_ray_cpu_fixture"],
+    data = ["environment/models.yaml", "environment/model_peer.py", "//platform/vision/rust:sql/ray_runtime_journal.sql"],
+    environment = {"GALADRIL_E2E_MODEL_RUNTIME": "1"},
+    tags = ["manual", "requires-network"],
+    deps = [
+        ":e2e_assertions",
+        ":e2e_clients",
+        ":gateway_scenario",
+        ":chatbot_support",
+        ":model_admission",
+        ":pipeline_ingestion",
+        ":pipeline_publication",
+        ":vision_cpu_fixture",
+        "//platform/pipeline/examples/models:profiles",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//aioboto3",
+        "@pip//huggingface_hub",
+    ],
+)
+
+pipeline_e2e_test(
+    name = "remote_models_test",
+    src = "test_remote_models.py",
+    scribe = True,
+    data = ["environment/models.yaml", "environment/model_peer.py"],
+    environment = {"GALADRIL_E2E_MODEL_RUNTIME": "1"},
+    deps = [
+        ":gateway_scenario",
+        ":model_admission",
+        "//platform/pipeline/examples/models:profiles",
+        "//platform/pipeline/src/galadril_pipeline",
+    ],
+)

@@ -442,6 +442,7 @@ services:
     pull_policy: never
     network_mode: service:api-proxy
     environment:
+      GALADRIL_MODEL_PLATFORM_OWNER: debug_tenant:e2e_uploader
       GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
       EXTENSION_SERVICES_FILE: !reset null
       REGISTRY_GATEWAY_KEY_PATH: /run/registry-secrets/gateway-key

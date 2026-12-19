@@ -3129,6 +3129,22 @@ def test_gol_package_profiles_match_their_deployed_authority(
     assert mailbox["compartments"] == ["Mailbox"]
 
 
+def test_model_runtime_admits_only_the_second_indexing_source() -> None:
+    with tarfile.open(
+        fileobj=io.BytesIO(configuration_archive(model_runtime=True))
+    ) as bundle:
+        entry = bundle.extractfile("application/gol-runtime.json")
+        assert entry is not None
+        floors = require_mapping(
+            _json_object(entry.read(), "GOL")["ingress_floors"], "floors"
+        )
+        assert (
+            floors["isolated_e2e_tenant/default"]
+            == floors["debug_tenant/default"]
+        )
+        assert "other_tenant/default" not in floors
+
+
 def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
     with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as first:
         first_key = first.extractfile("gol-secrets/gol-effect-key")

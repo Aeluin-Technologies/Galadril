@@ -174,7 +174,7 @@ async def upload_fixture_text(
         trace_id=_GATEWAY_TRACE_ID,
     )
     nonce = staging_key.rsplit("/", 1)[-1]
-    object_key = f"{TENANT_ID}/raw/default/{nonce}/{target_name}"
+    object_key = f"{scenario.tenant_id}/raw/default/{nonce}/{target_name}"
     assert complete_data.get("completeUpload") == object_key
 
     return object_key

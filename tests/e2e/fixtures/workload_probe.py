@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -35,6 +36,16 @@ class Call(BaseModel):
 
 def probe(role: Literal["scribe", "vision"]) -> None:
     """Use a fixed operator mount in the isolated Compose project."""
+    if role == "vision" and sys.argv[1:] == ["--wait-model-listener"]:
+        # Kafka membership precedes Ray initialization in the Rust controller.
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", 8409), timeout=2):
+                    raise SystemExit(0)
+            except OSError:
+                time.sleep(0.25)
+        raise TimeoutError("Managed Ray model listener did not start")
     if sys.argv[1:] != ["--test-model"]:
         return
     call = Call.model_validate_json(sys.stdin.buffer.read(1_048_576))
