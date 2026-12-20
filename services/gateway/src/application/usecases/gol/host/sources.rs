@@ -479,15 +479,16 @@ impl GolService {
             .partition_run(&actor.tenant, pipeline, step, run)
             .await?;
         let evidence = Evidence::event(&event, &props)?;
-        let origin = self
-            .verify_partition_origin(
-                (&actor.tenant, &actor.subject_id),
-                &worker.facts,
-                (&event, evidence.key, evidence.encoded),
-                evidence.value,
-                (pipeline, step),
-            )
-            .await?;
+        // A composed report can reach both authorization passes through
+        // several nested selectors. Keep each pass off the caller's stack.
+        let origin = Box::pin(self.verify_partition_origin(
+            (&actor.tenant, &actor.subject_id),
+            &worker.facts,
+            (&event, evidence.key, evidence.encoded),
+            evidence.value,
+            (pipeline, step),
+        ))
+        .await?;
         let additions = BTreeSet::from([
             pin("event", &event, String::new()),
             pin("pipeline", pipeline, origin.pipeline_revision_id.clone()),
@@ -502,8 +503,12 @@ impl GolService {
             ],
             additions,
         )?;
-        self.recheck_dependencies(worker, &mut BTreeMap::new(), None)
-            .await?;
+        Box::pin(self.recheck_dependencies(
+            worker,
+            &mut BTreeMap::new(),
+            None,
+        ))
+        .await?;
         let mut report: Value =
             serde_json::from_str(text(evidence.value, "partition_report")?)?;
         let object = report.as_object_mut().context("Invalid report")?;
@@ -633,8 +638,10 @@ impl GolService {
                 fields,
             } => {
                 validate_selection(std::slice::from_ref(run), fields)?;
-                let (_, report, _) =
-                    self.admitted_report(worker, pipeline, step, run).await?;
+                let (_, report, _) = Box::pin(
+                    self.admitted_report(worker, pipeline, step, run),
+                )
+                .await?;
                 ensure!(
                     isolated || report.get("scenario").is_none(),
                     "Simulation input requires an isolated scenario"

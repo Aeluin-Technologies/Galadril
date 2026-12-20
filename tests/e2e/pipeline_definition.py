@@ -12,17 +12,7 @@ def pipeline_fixture(
         "version": 1,
         "name": pipeline_id,
         "sources": [
-            {
-                "id": "e2e_text",
-                "topic": "e2e.raw",
-                "match_pattern": (
-                    rf"^{tenant_id}/raw/default/(?:[a-f0-9]{{32}}/)?"
-                    r"(?:e2e-record(?:-[0-9]{2,3})?|e2e-failing-record)\.txt$"
-                ),
-                "schema_path": "schemas/avro/text.avsc",
-                "parser": "text",
-                "source_kind": "e2e_fixture",
-            },
+            _text_source(tenant_id),
             {
                 "id": "e2e_empirical",
                 "topic": "e2e.raw",
@@ -150,4 +140,50 @@ def pipeline_fixture(
                 },
             },
         ],
+    }
+
+
+def _text_source(tenant_id: str) -> dict[str, object]:
+    return {
+        "id": "e2e_text",
+        "topic": "e2e.raw",
+        "match_pattern": (
+            rf"^{tenant_id}/raw/default/(?:[a-f0-9]{{32}}/)?"
+            r"(?:e2e-record(?:-[0-9]{2,3})?|e2e-failing-record)\.txt$"
+        ),
+        "schema_path": "schemas/avro/text.avsc",
+        "parser": "text",
+        "source_kind": "e2e_fixture",
+    }
+
+
+def attachment_source(tenant_id: str, symbol: str) -> dict[str, object]:
+    """Bind the primary trigger and independent evidence to the same GOL step."""
+    common = {
+        "ontology_id": "e2e.lifecycle",
+        "symbol_key": f"e2e.lifecycle::{symbol}",
+        "max_bytes": 1_048_576,
+        "formats": [{"media_type": "text/plain", "extensions": ["txt"]}],
+    }
+    return {
+        **_text_source(tenant_id),
+        "group_id": "default",
+        "content_types": ["text/plain"],
+        "ingestion_block": "infer",
+        "ingestion": {
+            **common,
+            "destination": "observations",
+            "effects": ["store", "read"],
+        },
+        "secondary_ingestion": {
+            "match_pattern": (
+                rf"^{tenant_id}/raw/default/[a-f0-9]{{32}}/"
+                r"(?:active|quiet|sample-(?:north|south)|cycle-(?:first|second)|decision-outcomes|observations)\.txt$"
+            ),
+            "contract": {
+                **common,
+                "destination": "evidence",
+                "effects": ["attach"],
+            },
+        },
     }

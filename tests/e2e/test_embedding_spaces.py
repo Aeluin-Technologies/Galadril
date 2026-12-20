@@ -12,6 +12,7 @@ from clients import (
     POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
+    GraphQLOperationError,
     RelationshipSpec,
     authenticated_token,
     vision_database_ready,
@@ -21,9 +22,10 @@ from galadril_scribe.retrieval_contracts import EmbedTexts
 from gateway_scenario import (
     GatewayScenario,
     gateway_scenario,
+    provision_document_contract,
     require_nonempty_string_field,
 )
-from pengolo_library import upload_pengolo_file
+from pengolo_library import execute_pengolo_mutation, upload_pengolo_file
 from retrieval_benchmark import (
     Benchmark,
     CachedEmbedder,
@@ -275,6 +277,67 @@ async def _check_documents(scenario: GatewayScenario, data: Benchmark) -> None:
         assert hit.get("similarity") == pytest.approx(expected, abs=1e-4)
 
 
+async def _check_tenant_and_generation(scenario: GatewayScenario) -> None:
+    """The same account in another tenant needs a separate publication and grants."""
+    token = authenticated_token(UPLOADER_ID, tenant_id=_OTHER)
+    query = "query { uploadDestinations { scope } }"
+
+    async def library_visible() -> bool:
+        result = await scenario.gateway.execute(token, query)
+        return any(
+            require_mapping(row, "logical destination").get("scope")
+            == "library"
+            for row in require_sequence(
+                result.get("uploadDestinations"), "destinations"
+            )
+        )
+
+    assert not await library_visible()
+    await provision_document_contract(
+        scenario.gateway, scenario.spicedb, token, _OTHER
+    )
+    assert await library_visible()
+    other = await upload_pengolo_file(
+        scenario.gateway,
+        content=b"Isolated library content",
+        name="recording.txt",
+        tenant=_OTHER,
+    )
+    file_id = require_nonempty_string_field(other, "id")
+    with pytest.raises(GraphQLOperationError):
+        await execute_pengolo_mutation(
+            scenario.gateway, "pengoloDownload", {"id": file_id}
+        )
+    key = "-".join(
+        part.encode().hex()
+        for part in (
+            _OTHER,
+            "galadril.ingestion",
+            "LibraryDocument",
+            "ingestion:library",
+        )
+    )
+    writer = RelationshipSpec(
+        "gol_resource", key, "writers", "user", UPLOADER_ID
+    )
+    reader = RelationshipSpec(
+        "gol_resource", key, "readers", "user", UPLOADER_ID
+    )
+    await scenario.spicedb.delete(writer)
+    await scenario.spicedb.delete(reader)
+    assert not await library_visible()
+    with pytest.raises(GraphQLOperationError):
+        await execute_pengolo_mutation(
+            scenario.gateway, "pengoloDownload", {"id": file_id}, tenant=_OTHER
+        )
+    await scenario.spicedb.touch(reader)
+    assert not await library_visible()
+    response = await execute_pengolo_mutation(
+        scenario.gateway, "pengoloDownload", {"id": file_id}, tenant=_OTHER
+    )
+    assert require_mapping(response, "authorized receipt").get("url")
+
+
 async def test_embedding_spaces() -> None:
     """Select one compatible space and retain independent evidence permissions."""
     async with gateway_scenario(
@@ -291,6 +354,7 @@ async def test_embedding_spaces() -> None:
         await _seed_observations(data)
         await _check_entities(scenario, data)
         await _check_documents(scenario, data)
+        await _check_tenant_and_generation(scenario)
 
 
 if __name__ == "__main__":

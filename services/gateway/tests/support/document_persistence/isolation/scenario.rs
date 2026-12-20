@@ -27,6 +27,7 @@ pub(super) struct Scenario {
 impl Scenario {
     pub(super) fn scope(&self) -> IndexScope<'_> {
         IndexScope {
+            upload_pin: "contract",
             tenant: "tenant_a",
             owner: "alice",
             input: &self.input,
@@ -39,6 +40,7 @@ impl Scenario {
             .list_scoped(RecordQuery {
                 tenant,
                 collection: Collection::File,
+                upload_pin: Some("contract"),
                 project: None,
                 owner: "alice",
                 search: "",
@@ -74,7 +76,7 @@ async fn document_index_is_tenant_scoped_published_and_bound_to_live_source_cont
         expires_at: Some(now() + 60000),
         revision: 1,
         updated_at: 0,
-        data: json!({"name":"unknown.txt","mime":"text/plain","checksum":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","status":"ready"}),
+        data: json!({"uploadPolicy":"contract","uploadContext":"private-context","name":"unknown.txt","mime":"text/plain","checksum":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","status":"ready"}),
     };
     for tenant in ["tenant_a", "tenant_b"] {
         files

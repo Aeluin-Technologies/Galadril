@@ -20,9 +20,14 @@ use crate::application::ports::document_index::{
 use crate::application::ports::embedding_profiles::{
     EmbeddingProfile, EmbeddingProfiles,
 };
-use crate::application::ports::pengolo_store::PengoloObjects;
+use crate::application::ports::iam_store::IamStore;
+use crate::application::ports::pengolo_store::{PengoloObjects, PengoloStore};
+use crate::application::ports::upload_policy::{DocumentClaim, UploadPolicy};
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
+};
+use crate::application::usecases::pengolo::{
+    project_privacy, visible_project,
 };
 use crate::domain::document_retrieval::{
     Feature, GraphReference, IndexStage, SearchHit, SearchInput, SearchMode,
@@ -90,7 +95,14 @@ impl std::fmt::Display for ProfileChange {
     }
 }
 
+struct Projects {
+    store: Arc<dyn PengoloStore>,
+    iam: Arc<dyn IamStore>,
+}
+
 pub struct DocumentRetrieval {
+    projects: Option<Projects>,
+    upload_policy: Arc<dyn UploadPolicy>,
     lexical_only: bool,
     /// Index owned by this service and borrowed for scheduling and retrieval.
     pub index: Box<dyn DocumentIndex>,
@@ -566,6 +578,50 @@ fn extend_graph_view(
 }
 
 impl DocumentRetrieval {
+    pub(crate) fn with_projects(
+        mut self,
+        store: Arc<dyn PengoloStore>,
+        iam: Arc<dyn IamStore>,
+    ) -> Self {
+        self.projects = Some(Projects { store, iam });
+        self
+    }
+
+    async fn private_project(
+        &self,
+        tenant: &str,
+        owner: &str,
+        project: &str,
+        context: &QueryContext,
+    ) -> Result<bool> {
+        let projects = self
+            .projects
+            .as_ref()
+            .context("Project authorization unavailable")?;
+        let source = visible_project(
+            projects.store.as_ref(),
+            projects.iam.as_ref(),
+            tenant,
+            owner,
+            project,
+        )
+        .await?;
+        ensure!(
+            self.authorization
+                .is_authorized(
+                    owner,
+                    tenant,
+                    Permission::View,
+                    "project",
+                    project,
+                    Some(context)
+                )
+                .await?,
+            "Project access denied"
+        );
+        project_privacy(self.agent.as_ref(), &source).await
+    }
+
     /// A queued lease cannot preserve access after the owner loses the source
     /// scope.
     async fn authorize_index(
@@ -573,24 +629,65 @@ impl DocumentRetrieval {
         tenant: &str,
         job: &IndexJob,
     ) -> Result<()> {
-        let context = QueryContext::default();
-        for (kind, id) in std::iter::once(("tenant", tenant))
-            .chain(job.file.project_id.as_deref().map(|id| ("project", id)))
-        {
+        use chrono::Timelike as _;
+        let context = QueryContext {
+            hour_utc: i64::from(chrono::Utc::now().hour()),
+            ..QueryContext::default()
+        };
+        let data = &job.file.data;
+        ensure!(
+            self.authorization
+                .is_authorized(
+                    &job.file.owner_id,
+                    tenant,
+                    Permission::View,
+                    "tenant",
+                    tenant,
+                    Some(&context)
+                )
+                .await?,
+            "Document indexing access denied"
+        );
+        if let Some(id) = &job.file.project_id {
+            let private = self
+                .private_project(tenant, &job.file.owner_id, id, &context)
+                .await?;
             ensure!(
-                self.authorization
-                    .is_authorized(
-                        &job.file.owner_id,
-                        tenant,
-                        Permission::View,
-                        kind,
-                        id,
-                        Some(&context)
-                    )
-                    .await?,
-                "Document indexing access denied"
+                data.get("privateContext").and_then(Value::as_bool) ==
+                    Some(private),
+                "Project privacy changed"
             );
         }
+        let pin = data.get("uploadPolicy").and_then(Value::as_str);
+        let pin = pin.context("Document requires verified ingestion")?;
+        let text = |field: &str| {
+            data.get(field)
+                .and_then(Value::as_str)
+                .context("Missing admitted document metadata")
+        };
+        let live = self
+            .upload_policy
+            .document(
+                tenant,
+                &job.file.owner_id,
+                &context,
+                DocumentClaim {
+                    scope: if job.file.project_id.is_some() {
+                        "project"
+                    } else {
+                        "library"
+                    },
+                    name: text("originalName")?,
+                    mime: text("mime")?,
+                    size: data
+                        .get("size")
+                        .and_then(Value::as_i64)
+                        .context("Missing size")?,
+                },
+            )
+            .await?;
+        ensure!(pin == live, "Document ingestion policy changed");
+        self.index.renew(tenant, job).await?;
         Ok(())
     }
 
@@ -647,8 +744,11 @@ impl DocumentRetrieval {
         objects: Arc<dyn PengoloObjects>,
         authorization: Arc<dyn Authorization>,
         profiles: Arc<dyn EmbeddingProfiles>,
+        upload_policy: Arc<dyn UploadPolicy>,
     ) -> Self {
         Self {
+            projects: None,
+            upload_policy,
             index,
             agent,
             objects,
@@ -699,6 +799,28 @@ impl DocumentRetrieval {
             input
         };
         let parameters = input.parameters();
+        let source_scope = if parameters.project_id.is_some() {
+            "project"
+        } else {
+            "library"
+        };
+        let current_pin = || async {
+            if let Some(id) = &parameters.project_id {
+                let private =
+                    self.private_project(tenant, owner, id, context).await?;
+                ensure!(
+                    !private ||
+                        (parameters.mode == SearchMode::Lexical &&
+                            !parameters.include_eskg),
+                    "Project privacy changed"
+                );
+            }
+            self.upload_policy
+                .read_pin(tenant, owner, context, source_scope)
+                .await
+        };
+        let pin = current_pin().await?;
+        ensure!(!pin.is_empty(), "Missing document read authorization");
         let mut warnings = Vec::new();
         let embedding = if parameters.mode == SearchMode::Lexical {
             None
@@ -722,6 +844,7 @@ impl DocumentRetrieval {
         let vector = embedding.as_ref().map(|(_, v)| v.as_slice());
         let effective = input.for_index(vector.is_some());
         let scope = IndexScope {
+            upload_pin: &pin,
             tenant,
             owner,
             input: &effective,
@@ -732,6 +855,7 @@ impl DocumentRetrieval {
         let recognized = if parameters.mode == SearchMode::Hipporag2 &&
             !candidates.facts.is_empty()
         {
+            ensure!(current_pin().await? == pin, "Document contract changed");
             self.expand_recognized(scope, &mut candidates, &mut warnings)
                 .await
         } else {
@@ -770,6 +894,7 @@ impl DocumentRetrieval {
                 parameters.mode,
                 SearchMode::Hybrid | SearchMode::Hipporag2
             ) {
+            ensure!(current_pin().await? == pin, "Document contract changed");
             self.rank_candidates(
                 scope,
                 context,
@@ -808,6 +933,7 @@ impl DocumentRetrieval {
             self.ensure_approved(tenant, std::slice::from_ref(space))
                 .await?;
         }
+        ensure!(current_pin().await? == pin, "Document contract changed");
         Ok(SearchPage {
             hits: candidates.hits,
             warnings,
@@ -1036,7 +1162,7 @@ impl DocumentRetrieval {
             "Invalid source checksum length"
         );
 
-        let mut stream = self.objects.read(key).await?;
+        let mut stream = self.objects.read(key, &job.checksum).await?;
         let mut content = Vec::new();
         let mut digest = Sha256::new();
         while let Some(chunk) = stream.next().await {
@@ -1123,6 +1249,7 @@ impl DocumentRetrieval {
         if private {
             request.insert("pseudonymized".into(), Value::Bool(true));
         }
+        self.authorize_index(tenant, job).await?;
         let parsed: Parsed = serde_json::from_value(
             self.agent
                 .tenant_document_operation(
@@ -1225,6 +1352,7 @@ impl DocumentRetrieval {
             self.index
                 .progress(tenant, job, IndexStage::Publishing, 95)
                 .await?;
+            self.authorize_index(tenant, job).await?;
             return self.index.publish(tenant, job, None, &warnings).await;
         };
 
@@ -1245,6 +1373,7 @@ impl DocumentRetrieval {
             let mut pending = warnings.clone();
             pending.truncate(MAX_INDEX_WARNINGS - 1);
             pending.push("enrichment_pending".into());
+            self.authorize_index(tenant, job).await?;
             self.index.checkpoint(tenant, job, &pending).await?;
         }
         let profiles = self.document_profiles(tenant, image.is_some()).await?;
@@ -1272,6 +1401,7 @@ impl DocumentRetrieval {
                     .await?;
                 reported = percent;
             }
+            self.authorize_index(tenant, job).await?;
             let extraction_complete =
                 self.extract_passage(tenant, unit, &mut warnings).await?;
             let units = std::slice::from_ref(unit);
@@ -1303,7 +1433,6 @@ impl DocumentRetrieval {
                         .chain(facts.iter().map(String::as_str))
                         .collect();
                     self.authorize_index(tenant, job).await?;
-                    self.index.renew(tenant, job).await?;
                     let Ok(vectors) = self
                         .embeddings(
                             tenant,
@@ -1340,7 +1469,6 @@ impl DocumentRetrieval {
                 self.index.complete(tenant, job, units, &profiles).await?;
             }
         }
-        self.authorize_index(tenant, job).await?;
         self.ensure_approved(tenant, &profiles).await?;
         let primary = profiles
             .iter()
@@ -1350,6 +1478,7 @@ impl DocumentRetrieval {
         self.index
             .progress(tenant, job, IndexStage::Publishing, 95)
             .await?;
+        self.authorize_index(tenant, job).await?;
         self.index.publish(tenant, job, primary, &warnings).await
     }
 

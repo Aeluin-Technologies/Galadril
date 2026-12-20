@@ -25,6 +25,7 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//platform/vision:__subpackages__"],
     deps = [
+        "//platform/ingestion/delivery",
         "//platform/registry",
         "//platform/telemetry",
         "//platform/vision/orchestration",

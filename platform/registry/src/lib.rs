@@ -30,6 +30,7 @@ pub mod domain {
     pub mod frontend;
     pub mod gol;
     pub mod identity;
+    pub mod ingestion;
     mod installation;
     pub mod marketplace;
     pub(crate) mod mcp_capability;

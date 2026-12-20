@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import ssl
 import time
 from collections.abc import (
@@ -17,7 +19,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import Event
 from typing import Protocol, cast, runtime_checkable
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4, uuid5
 
 import aioboto3
@@ -624,6 +626,19 @@ async def prepare_ray_journal(
         await connection.execute(schema, prepare=False)
 
 
+async def delivery_settled(tenant: str, object_key: str) -> bool | None:
+    """Wait for the exact journal entry after the broker acknowledgement."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """SELECT ticket->>'state', jsonb_array_length(ticket->'delivery_hash')
+               FROM ingestion_uploads WHERE tenant_id=%s AND object_key=%s""",
+            (tenant, object_key),
+        )
+        return True if await cursor.fetchone() == ("published", 32) else None
+
+
 async def read_pipeline_state() -> DerivedPipelineState | None:
     """Returns terminal DB state only when all steps and authz outbox completed."""
     async with await psycopg.AsyncConnection.connect(
@@ -631,10 +646,14 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
     ) as connection:
         cursor = await connection.execute(
             """
-            SELECT entity_id, state_value
-            FROM entity_states
-            WHERE tenant_id = %s
-            ORDER BY event_time DESC
+            SELECT state.entity_id, state.state_value
+            FROM entity_states AS state
+            JOIN eskg_events AS event
+              ON event.tenant_id = state.tenant_id
+             AND event.event_id = state.event_id
+             AND event.event_time = state.event_time
+            WHERE state.tenant_id = %s AND state.state_type = 'E2E_OBSERVATION'
+            ORDER BY state.event_time DESC
             LIMIT 1
             """,
             (TENANT_ID,),
@@ -1302,21 +1321,109 @@ async def vision_runtime_ready(
     return True
 
 
-async def upload_presigned(
-    url: str, content: bytes, *, content_type: str = "text/plain"
-) -> None:
-    """Uploads through the exact URL returned by Gateway against local MinIO."""
-    parsed = urlsplit(url)
-    local_url = urlunsplit(
-        (parsed.scheme, "127.0.0.1:19000", parsed.path, parsed.query, "")
+def upload_declaration(
+    content: bytes,
+    name: str,
+    mime: str = "text/plain",
+    *,
+    request_id: str | None = None,
+) -> dict[str, object]:
+    """Bind the byte identity before asking for the scoped capability."""
+    return {
+        "name": name,
+        "size": len(content),
+        "mime": mime,
+        "checksum": base64.b64encode(hashlib.sha256(content).digest()).decode(),
+        "idempotencyKey": request_id or str(uuid4()),
+    }
+
+
+RESERVE_UPLOAD = """
+    mutation RequestUpload($group: String, $file: UploadDeclaration!) {
+      requestStagingUpload(groupId: $group, declaration: $file) {
+        uploadUrl stagingKey headers { name value }
+      }
+    }
+"""
+
+
+@dataclass(frozen=True, repr=False)
+class StagingTicket:
+    """Transport details are short lived and never belong in the test report."""
+
+    key: str
+    url: str
+    headers: dict[str, str]
+
+    async def put(self, content: bytes) -> int:
+        """Use the same HTTPS ingress and signed headers as Studio."""
+        parsed = urlsplit(self.url)
+        assert parsed.scheme == "https"
+        assert parsed.netloc == "127.0.0.1:18080"
+        assert parsed.path.startswith("/staging/")
+        async with httpx.AsyncClient(
+            verify=gateway_tls_context(), timeout=30
+        ) as client:
+            response = await client.put(
+                self.url, content=content, headers=self.headers
+            )
+            return response.status_code
+
+
+async def reserve_upload(
+    gateway: GatewayClient,
+    token: str,
+    declaration: Mapping[str, object],
+    *,
+    group: str = "default",
+    trace_id: str | None = None,
+) -> StagingTicket:
+    """Parse only the Gateway-issued staging ticket."""
+    result = await gateway.execute(
+        token,
+        RESERVE_UPLOAD,
+        {"group": group, "file": declaration},
+        trace_id=trace_id,
     )
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.put(
-            local_url,
-            content=content,
-            headers={"content-type": content_type, "host": parsed.netloc},
+    ticket = require_mapping(result["requestStagingUpload"], "upload")
+    headers: dict[str, str] = {}
+    for pair in require_sequence(ticket["headers"], "headers"):
+        field = require_mapping(pair, "signed header")
+        key = field["name"]
+        value = field["value"]
+        assert isinstance(key, str) and isinstance(value, str)
+        assert key in ("content-type", "if-none-match") or key.startswith(
+            "x-amz-"
         )
-        response.raise_for_status()
+        assert key not in headers
+        headers[key] = value
+    url = ticket["uploadUrl"]
+    staging = ticket["stagingKey"]
+    assert isinstance(url, str) and isinstance(staging, str)
+    assert headers.get("if-none-match") == "*"
+    return StagingTicket(staging, url, headers)
+
+
+async def stage_upload(
+    gateway: GatewayClient,
+    token: str,
+    content: bytes,
+    name: str,
+    *,
+    group: str = "default",
+    mime: str = "text/plain",
+    trace_id: str | None = None,
+) -> str:
+    """Stage a single file through the normal direct transfer protocol."""
+    ticket = await reserve_upload(
+        gateway,
+        token,
+        upload_declaration(content, name, mime),
+        group=group,
+        trace_id=trace_id,
+    )
+    assert await ticket.put(content) in (200, 201, 204)
+    return ticket.key
 
 
 async def read_s3_object(key: str) -> S3ObjectEvidence | None:

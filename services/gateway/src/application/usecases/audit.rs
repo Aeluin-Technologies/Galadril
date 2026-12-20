@@ -43,6 +43,8 @@ pub enum AuditAction {
     DeleteOntology,
     RequestStagingUpload,
     CompleteUpload,
+    CancelUpload,
+    ValidateUploadRecords,
     SetDataDomainGrant,
     SetExecutableCapabilityActivation,
     ImportPluginArchive,
@@ -90,6 +92,8 @@ impl AuditAction {
             Self::SaveOntologyDraft => "save_ontology_draft",
             Self::DeleteOntology => "delete_ontology",
             Self::RequestStagingUpload => "request_staging_upload",
+            Self::CancelUpload => "cancel_upload",
+            Self::ValidateUploadRecords => "validate_upload_records",
             Self::CompleteUpload => "complete_upload",
             Self::SetDataDomainGrant => "set_data_domain_grant",
             Self::SetExecutableCapabilityActivation => {

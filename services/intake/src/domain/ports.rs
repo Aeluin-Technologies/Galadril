@@ -94,6 +94,28 @@ impl PipelineIdentity {
         &self.revision_id
     }
 
+    pub(crate) fn select(
+        &self,
+        publications: Vec<PublishedPipeline>,
+    ) -> Result<PublishedPipeline> {
+        ensure!(
+            publications
+                .iter()
+                .all(|p| p.identity.tenant_id() == self.tenant_id()),
+            "Foreign publication"
+        );
+        let mut candidates = publications
+            .into_iter()
+            .filter(|p| p.identity.pipeline_id() == self.pipeline_id());
+        let target =
+            candidates.next().context("Missing admitted deployment")?;
+        ensure!(
+            candidates.next().is_none() && &target.identity == self,
+            "Ambiguous or stale deployment"
+        );
+        Ok(target)
+    }
+
     /// Returns the canonical identity consumed by Vision command routing.
     pub fn execution_identity(&self) -> String {
         format!(
@@ -143,6 +165,21 @@ pub trait PipelineCatalog: Send + Sync {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<PublishedPipeline>>;
+
+    /// Resolve one immutable deployment for a trusted delivery permit.
+    /// A bounded page may establish membership but cannot be used to infer
+    /// a destination. Implementations must reject revisions outside the page.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing, stale or ambiguous publications.
+    async fn pinned(
+        &self,
+        pin: &PipelineIdentity,
+    ) -> Result<PublishedPipeline> {
+        let publications = self.published(pin.tenant_id()).await?;
+        pin.select(publications)
+    }
 }
 
 /// Driving endpoint for underlying background consumers.
@@ -192,31 +229,51 @@ impl PublishedAvro {
     }
 }
 
-/// Driven messaging port.
+/// A deterministic payload error. Dependency errors must not carry this
+/// marker.
+#[derive(Debug)]
+pub struct InvalidRecord;
+impl std::fmt::Display for InvalidRecord {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("Invalid ingestion record")
+    }
+}
+impl std::error::Error for InvalidRecord {}
+
+/// Prepare the exact wire bytes of a complete object before any send.
 #[async_trait]
 pub trait EventProducer: Send + Sync {
-    /// Publishes raw/structured records.
-    async fn publish(
+    /// Resolve a mounted writer and encode one record without publishing.
+    async fn encode(
         &self,
         topic: &str,
         schema_path: Option<&str>,
         key: &str,
         payload: &serde_json::Value,
         identity: &PipelineIdentity,
-    ) -> Result<()>;
+    ) -> Result<Vec<u8>>;
 
-    /// Publishes a plugin record under its immutable Avro writer, retaining
-    /// the broker's tenant, pipeline and revision scope.
-    async fn publish_versioned(
+    /// Verify the immutable plugin writer and encode one record.
+    async fn encode_versioned(
         &self,
-        _topic: &str,
-        _schema: &PublishedAvro,
-        _key: &str,
-        _payload: &serde_json::Value,
-        _identity: &PipelineIdentity,
-    ) -> Result<()> {
-        anyhow::bail!("Producer does not support published Avro releases");
-    }
+        topic: &str,
+        schema: &PublishedAvro,
+        key: &str,
+        payload: &serde_json::Value,
+        identity: &PipelineIdentity,
+    ) -> Result<Vec<u8>>;
+
+    /// Send only the prepared frame under its admitted release identity.
+    async fn deliver(
+        &self,
+        topic: &str,
+        key: &str,
+        encoded: &[u8],
+        identity: &PipelineIdentity,
+    ) -> Result<()>;
 }
 
 /// Multi-tenant tenancy boundaries.
@@ -323,6 +380,10 @@ impl AuthzHints {
 
 /// Gateway-authenticated facts obtained from one immutable object head.
 pub struct ObjectMetadata {
+    /// Digest supplied by Gateway during authenticated promotion.
+    pub sha256: String,
+    /// Exact byte length from the storage HEAD response.
+    pub size: i64,
     /// Gateway authorization attached during raw object finalization.
     pub authorization: AuthzHints,
     /// Storage HTTP validator for the finalized object bytes.
@@ -350,11 +411,36 @@ impl ObjectMetadata {
                 (reported.is_empty() || reported == actual),
             "Storage notification and finalized object versions disagree"
         );
+        ensure!(
+            (1..=32 * 1024 * 1024).contains(&self.size) &&
+                self.sha256.len() == 64 &&
+                self.sha256
+                    .bytes()
+                    .all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')),
+            "Missing admitted content identity"
+        );
+        event.size = self.size;
         event.e_tag.clone_from(&self.e_tag);
         event.content_type = self.content_type.clone().unwrap_or_default();
         Ok(())
     }
 }
+
+/// A late creation notification refers to an immutable key verified absent
+/// from the configured, available bucket. Never use for an ambiguous lookup.
+#[derive(Debug)]
+pub struct RetiredObject;
+
+impl std::fmt::Display for RetiredObject {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str("Object no longer present")
+    }
+}
+
+impl std::error::Error for RetiredObject {}
 
 /// Driven port for remote binary interactions.
 #[async_trait]

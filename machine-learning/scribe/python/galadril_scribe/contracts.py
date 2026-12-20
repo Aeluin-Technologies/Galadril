@@ -1,5 +1,6 @@
 """Bounded wire contracts; model arguments cannot carry authority."""
 
+import re
 from decimal import Decimal
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -39,6 +40,7 @@ class Attachment(BaseModel):
     url: str = Field(default="", max_length=8192)
     media_type: str | None = Field(default=None, max_length=128)
     trusted_storage: bool = False
+    sha256: Digest | None = None
     text: str = Field(default="", max_length=65536)
 
     @model_validator(mode="after")
@@ -48,6 +50,20 @@ class Attachment(BaseModel):
                 raise ValueError("Invalid text document")
         elif not self.url or self.text:
             raise ValueError("Invalid media reference")
+        elif self.trusted_storage:
+            if (
+                self.sha256 is None
+                or not self.media_type
+                or not re.fullmatch(
+                    r"[a-z0-9.+-]+/[a-z0-9.+-]+", self.media_type
+                )
+            ):
+                raise ValueError("Missing or invalid storage identity")
+            family = self.media_type.partition("/")[0]
+            if (self.kind == "image") != (family == "image") or (
+                self.kind == "audio"
+            ) != (family == "audio"):
+                raise ValueError("Storage type does not match attachment")
         return self
 
 

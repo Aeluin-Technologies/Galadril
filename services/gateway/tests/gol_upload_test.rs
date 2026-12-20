@@ -12,6 +12,12 @@ pub mod identity;
 pub mod key;
 #[path = "../src/application/test_support.rs"]
 pub mod test_support;
+#[path = "../src/domain/upload.rs"]
+pub mod upload;
+#[path = "../src/application/ports/upload_journal.rs"]
+pub mod upload_journal;
+#[path = "../src/application/ports/upload_policy.rs"]
+pub mod upload_policy;
 #[path = "../src/application/ports/upload_store.rs"]
 pub mod upload_store;
 #[path = "../src/application/usecases/uploads.rs"]
@@ -20,13 +26,16 @@ pub mod uploads;
 pub mod user_directory;
 
 pub mod domain {
-    pub use crate::key;
+    pub use crate::{key, upload};
 }
 
 pub mod application {
     pub use crate::test_support;
     pub mod ports {
-        pub use crate::{audit_store, upload_store, user_directory};
+        pub use crate::{
+            audit_store, upload_journal, upload_policy, upload_store,
+            user_directory,
+        };
     }
     pub mod usecases {
         pub use crate::{audit, identity, uploads};

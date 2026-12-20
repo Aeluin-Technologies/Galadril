@@ -159,7 +159,10 @@ async def _upload(
                 "Checksum must bind the actual bytes"
             )
         uploaded = await client.put(url, content=content, headers=headers)
-        uploaded.raise_for_status()
+        if uploaded.status_code not in (200, 201, 204):
+            raise AssertionError(
+                f"Staging transfer failed ({uploaded.status_code})"
+            )
         if probe_integrity:
             duplicate = await client.put(url, content=content, headers=headers)
             assert duplicate.status_code == 412, "Uploads must be immutable"

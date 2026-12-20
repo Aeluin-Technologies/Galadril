@@ -47,7 +47,7 @@ async fn document_candidate_plans_compare_indexed_tie_breakers() -> Result<()>
         INSERT INTO pengolo_records
             (tenant_id, kind, id, owner_id, expires_at, revision, updated_at, data)
         VALUES ('tenant_a', 'file', repeat('a',32), 'alice', 9223372036854775807,
-                1, 0, jsonb_build_object('status','ready','checksum','fixture',
+                1, 0, jsonb_build_object('status','ready','checksum','fixture','uploadPolicy','contract',
                     'retrieval',jsonb_build_object('revision',repeat('b',32))));
         INSERT INTO retrieval_units
             (tenant_id, source_id, source_checksum, revision, id, ordinal, text, location, facts)
@@ -71,12 +71,13 @@ async fn document_candidate_plans_compare_indexed_tie_breakers() -> Result<()>
 
     let input = SearchInput::parse(json!({"query":"charte"}))?;
     let scope = || IndexScope {
+        upload_pin: "contract",
         tenant: "tenant_a",
         owner: "alice",
         input: &input,
     };
     let score = "u.text <@> to_bm25query($9,'retrieval_units_bm25')";
-    let distance = "f.ann_1024 <=> ($11::real[]::vector(1024))";
+    let distance = "f.ann_1024 <=> ($12::real[]::vector(1024))";
     let vector_scope = SCOPE.replacen(
         "FROM retrieval_units u",
         "FROM retrieval_units u JOIN retrieval_features f ON f.tenant_id=u.tenant_id AND f.unit_id=u.id AND f.revision=u.revision",
@@ -99,7 +100,7 @@ async fn document_candidate_plans_compare_indexed_tie_breakers() -> Result<()>
         let semantic = format!(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
              SELECT jsonb_build_object({HIT},'similarity',1-({distance}),'rankScore',0.)
-             {vector_scope} AND f.profile_id=$10 AND f.index_execution_id=$12 AND f.dimensions=cardinality($11::real[])
+             {vector_scope} AND f.profile_id=$11 AND f.index_execution_id=$13 AND f.dimensions=cardinality($12::real[])
              AND f.dimensions=1024 AND f.ordinal=-1
              ORDER BY ({distance}) ASC{tie_breaker} LIMIT 64"
         );
@@ -120,7 +121,7 @@ async fn document_candidate_plans_compare_indexed_tie_breakers() -> Result<()>
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
              SELECT jsonb_build_object('passage_id',u.id,'ordinal',f.ordinal,
                  'fact',u.facts->f.ordinal,'similarity',1-({distance}))
-             {vector_scope} AND f.profile_id=$10 AND f.index_execution_id=$12 AND f.dimensions=cardinality($11::real[])
+             {vector_scope} AND f.profile_id=$11 AND f.index_execution_id=$13 AND f.dimensions=cardinality($12::real[])
              AND f.dimensions=1024 AND f.ordinal>=0
              ORDER BY ({distance}) ASC{tie_breaker}{fact_tie_breaker} LIMIT 64"
         );

@@ -24,8 +24,8 @@ from clients import (
     publish_causal_command,
     read_causal_cohort,
     read_causal_state,
+    stage_upload,
     statuses_by_step,
-    upload_presigned,
 )
 
 _CAUSAL_TRACE_ID = "42124a3e76ba4ef19303cb50267a8c2d"
@@ -86,24 +86,13 @@ async def run_causal_cohort(
             separators=(",", ":"),
         ).encode("utf-8")
         name = f"e2e-record-{index:02d}.txt"
-        upload_data = await gateway.execute(
+        staging_key = await stage_upload(
+            gateway,
             token,
-            "mutation { requestStagingUpload { uploadUrl stagingKey } }",
+            content,
+            name,
             trace_id=_CAUSAL_TRACE_ID if index == 0 else None,
         )
-        staged = require_mapping(
-            upload_data.get("requestStagingUpload"),
-            "GraphQL requestStagingUpload",
-        )
-        upload_url = staged.get("uploadUrl")
-        staging_key = staged.get("stagingKey")
-        assert isinstance(upload_url, str) and upload_url, (
-            "Missing staging upload URL"
-        )
-        assert isinstance(staging_key, str) and staging_key, (
-            "Missing staging key"
-        )
-        await upload_presigned(upload_url, content)
         promoted = await gateway.execute(
             token,
             """

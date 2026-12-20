@@ -92,6 +92,7 @@ onUnmounted(() => {
     </div>
 
     <UtilsCommandBar />
+    <UploadTransfers />
     <AdministrationPasskeySetup />
   </div>
 </template>

@@ -1,4 +1,11 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import {
+  test,
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cookies, record as object, stringField } from "./wire.ts";
 
@@ -67,6 +74,35 @@ async function expectCompletedGeneration(
   return title;
 }
 
+/** Observe the real ingress PUT without recording the signed URL or any credential. */
+const submitEvidence = async (
+  page: Page,
+  input: Locator,
+  name: string,
+  text: string,
+) => {
+  const buffer = Buffer.from(text);
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (item) =>
+        item.request().method() === "PUT" &&
+        new URL(item.url()).pathname.startsWith("/staging/"),
+      { timeout: 30000 },
+    ),
+    input.setInputFiles({ name, mimeType: "text/plain", buffer }),
+  ]);
+  expect(new URL(response.url()).origin).toBe(new URL(page.url()).origin);
+  expect(response.ok()).toBe(true);
+  const headers = await response.request().allHeaders();
+  expect("authorization" in headers || "cookie" in headers).toBe(false);
+  expect(headers["content-type"]).toBe("text/plain");
+  expect(headers["if-none-match"]).toBe("*");
+  expect(
+    headers["x-amz-checksum-sha256"] ===
+      createHash("sha256").update(buffer).digest("base64"),
+  ).toBe(true);
+};
+
 test("real Pengolo generation survives browser reload", async ({
   page,
   context,
@@ -105,17 +141,16 @@ test("real Pengolo generation survives browser reload", async ({
   await expect(
     page.getByRole("button", { name: "Model", exact: true }),
   ).toHaveText(String(model.model || model.alias));
-  await page
-    .locator(".p-composer")
-    .getByLabel("Attach files", { exact: true })
-    .setInputFiles({
-      name: "Evidence.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from(
-        "Confidential operational evidence for the authorized library.",
-      ),
-    });
-  await expect(page.locator(".p-composer")).toContainText("Evidence.txt");
+  await submitEvidence(
+    page,
+    page.locator(".p-composer").getByLabel("Attach files", { exact: true }),
+    "Browser evidence.txt",
+    "Confidential operational evidence for the authorized library.",
+  );
+  await expect(page.locator(".p-composer")).toContainText(
+    "Browser evidence.txt",
+    { timeout: 60000 },
+  );
   await page
     .getByRole("button", { name: "Add files and tools", exact: true })
     .click();
@@ -197,16 +232,15 @@ test("real Pengolo generation survives browser reload", async ({
     name: "File library",
     exact: true,
   });
-  await library.locator('input[type="file"]').setInputFiles({
-    name: "Shared evidence.txt",
-    mimeType: "text/plain",
-    buffer: Buffer.from(
-      "Evidence shared only with the authorized project role.",
-    ),
-  });
+  await submitEvidence(
+    page,
+    library.locator('input[type="file"]'),
+    "Shared evidence.txt",
+    "Evidence shared only with the authorized project role.",
+  );
   await expect(
     library.getByText("Shared evidence.txt", { exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 60000 });
   if (
     !(await project
       .getByRole("button", {

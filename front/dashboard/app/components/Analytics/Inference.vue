@@ -47,7 +47,13 @@ const deployed = computed(() =>
   pipelines.value.find((item) => item.pipeline_id === pipeline.value),
 );
 const steps = ref<
-  { value: string; label: string; group: string; pattern: string }[]
+  {
+    value: string;
+    label: string;
+    group: string;
+    pattern: string;
+    sourceId: string;
+  }[]
 >([]);
 const step = ref("");
 const target = computed(() =>
@@ -81,10 +87,12 @@ watch([pipeline, isolated], async () => {
     const result = await catalog.read(pipeline.value, revision);
     if (token !== epoch) return;
     steps.value = result.definition.pipeline.flatMap((item) => {
-      const input = result.definition.sources.find((source) =>
+      const matches = result.definition.sources.filter((source) =>
         item.input_from.includes(source.id),
       );
+      const [input] = matches;
       if (
+        matches.length !== 1 ||
         !input ||
         item.type !== "inference" ||
         !item.params?.partition ||
@@ -99,6 +107,7 @@ watch([pipeline, isolated], async () => {
             item.model,
             ...(item.params.scenario ? [t("scenario.title")] : []),
           ].join(" · "),
+          sourceId: input.id,
           group: input.group_id || "default",
           pattern: input.match_pattern,
         },
@@ -122,6 +131,7 @@ const poll = async (token: number, request: string, attempt: number) => {
           item.revision === deployed.value?.published_revision_id,
       );
     if (match) {
+      catalog.processed(request);
       report.value = match;
       status.value = "received";
       return;
@@ -186,6 +196,12 @@ const submit = async () => {
           overrides: {},
         },
       }),
+      {
+        pipelineId: pipeline.value,
+        revisionId: revision,
+        sourceId: target.value?.sourceId,
+        requestId: request,
+      },
     );
     if (token !== epoch) return;
     status.value = "waiting";
@@ -260,6 +276,7 @@ const locked = computed(() =>
       :pipeline="pipeline"
       :step="step"
       :revision="deployed.published_revision_id"
+      :source-id="target?.sourceId"
       :pattern="target?.pattern"
       :group="target?.group"
       :report="report"
@@ -272,6 +289,7 @@ const locked = computed(() =>
       :step="step"
       :run="report.run"
       :group="target?.group"
+      :source-id="target?.sourceId"
       :pattern="target?.pattern"
       dashboard
     />

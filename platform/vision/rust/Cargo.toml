@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+galadril-ingestion-delivery = { path = "../../ingestion/delivery" }
 secrecy = "0.10"
 apache-avro = "0.21"
 moka = { version = "0.12", features = ["future"] }

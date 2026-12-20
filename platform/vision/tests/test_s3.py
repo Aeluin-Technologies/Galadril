@@ -1,6 +1,7 @@
 """Unit tests targeting the asynchronous S3 client layer."""
 
 import asyncio
+import hashlib
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -91,14 +92,17 @@ async def test_cancelled_connection_keeps_no_partial_context(
 
 
 class _Body:
+    payload = b"raw_file_payload"
+
     async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *_args: object) -> None:
         return None
 
-    async def read(self) -> bytes:
-        return b"raw_file_payload"
+    async def read(self, amt: int = 1024) -> bytes:
+        result, self.payload = self.payload[:amt], self.payload[amt:]
+        return result
 
 
 @dataclass(slots=True)
@@ -167,6 +171,14 @@ class _Client:
             "Body": _Body(),
             "ContentType": "application/x-yaml",
             "ContentLength": 16,
+            "Metadata": {
+                "tenant": "tenant",
+                "authz-origin": "gateway",
+                "authz-resource": f"raw:{Key}",
+                "ingestion-sha256": hashlib.sha256(
+                    b"raw_file_payload"
+                ).hexdigest(),
+            },
         }
 
 
@@ -241,3 +253,30 @@ def anyio_backend() -> str:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+
+
+@pytest.mark.anyio
+async def test_scientific_read_rejects_replaced_bytes_before_decode(
+    sdk: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admission = s3.AdmittedObject(
+        "tenant",
+        hashlib.sha256(b"raw_file_payload").hexdigest(),
+        16,
+        "application/x-yaml",
+    )
+    async with S3Client(bucket="default-bucket") as client:
+        assert await client.get_object_with_metadata(
+            "tenant/source", max_bytes=16, admission=admission
+        ) == (b"raw_file_payload", "application/x-yaml")
+        monkeypatch.setattr(_Body, "payload", b"raw_file_payloaX")
+        with pytest.raises(ValueError, match="digest"):
+            await client.get_object_with_metadata(
+                "tenant/source", max_bytes=16, admission=admission
+            )
+        monkeypatch.setattr(_Body, "payload", b"raw_file_payloadX")
+        with pytest.raises(ValueError, match="Incomplete"):
+            await client.get_object_with_metadata(
+                "tenant/source", max_bytes=16, admission=admission
+            )
+    assert len(sdk.reads) == 3

@@ -164,6 +164,11 @@ def test_pipeline_probe_rejects_a_malformed_outbox_count(
         async def fetchone(self) -> tuple[object, ...]:
             if "authz_outbox" in self.query:
                 return (0.25,)
+            assert "JOIN eskg_events" in self.query
+            assert "event.event_id = state.event_id" in self.query
+            assert "event.tenant_id = state.tenant_id" in self.query
+            assert "event.event_time = state.event_time" in self.query
+            assert "state.state_type = 'E2E_OBSERVATION'" in self.query
             return ("entity", {"label": "example"})
 
         async def fetchall(self) -> list[tuple[str, str, str, None]]:
@@ -2457,7 +2462,7 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.method == "PUT":
-            assert request.url.path == "/lake/staging"
+            assert request.url.path == "/staging/input"
             return httpx.Response(200)
         query = _json_object(request.content, "GraphQL request").get("query")
         assert isinstance(query, str)
@@ -2467,7 +2472,10 @@ def test_pipeline_failure_correlation_accepts_otlp_trace_ids(
                 json={
                     "data": {
                         "requestStagingUpload": {
-                            "uploadUrl": "http://127.0.0.1:19000/lake/staging",
+                            "uploadUrl": "https://127.0.0.1:18080/staging/input",
+                            "headers": [
+                                {"name": "if-none-match", "value": "*"}
+                            ],
                             "stagingKey": f"{tenant}/staging/nonce",
                         }
                     }
@@ -2921,6 +2929,34 @@ def test_postgres_uses_an_init_process_for_healthcheck_children() -> None:
     assert "init: true" in postgres
 
 
+def test_ingestion_authorities_are_isolated_by_workload() -> None:
+    """A worker must not be able to issue a fresh ingress handoff or permit."""
+    subjects = {
+        "ingestion-secrets/intake-key": {"gateway", "intake"},
+        "ingestion-delivery/kafka-key": {"vision-cpu-ingress", "intake"},
+        "gol-handoff-secrets/issuer-key": {"gateway", "vision-cpu-ingress"},
+    }
+    compose = E2E_COMPOSE.read_text(encoding="utf-8")
+    services = compose.split("\nvolumes:", 1)[0].split("\nservices:", 1)[1]
+    chunks = re.split(r"^  ([a-z0-9-]+):\s*$", services, flags=re.MULTILINE)
+    mounts = dict(zip(chunks[1::2], chunks[2::2], strict=True))
+    with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as bundle:
+        distinct: set[bytes] = set()
+        for path, workloads in subjects.items():
+            entry = bundle.extractfile(path)
+            assert entry is not None
+            value = entry.read()
+            assert len(value) == 32
+            distinct.add(value)
+            target = "/run/" + path.split("/")[0]
+            assert {
+                name
+                for name, service in mounts.items()
+                if f"target: {target}" in service
+            } == workloads
+        assert len(distinct) == len(subjects)
+
+
 def test_configuration_archive_contains_required_runfiles() -> None:
     """Ensures the daemon receives every file previously bind-mounted."""
     archive = configuration_archive()
@@ -3189,7 +3225,9 @@ def test_gol_effect_receipts_use_an_isolated_ephemeral_key() -> None:
     compose = E2E_COMPOSE.read_text(encoding="utf-8")
     assert compose.count("source: e2e-gol-secrets") == 1
     assert compose.count("source: e2e-registry-secrets") == 2
-    assert compose.count("source: e2e-worker-secrets") == 2
+    assert compose.count("source: e2e-worker-secrets") == 3
+    for channel in ("ingestion-secrets", "ingestion-delivery"):
+        assert compose.count(f"source: e2e-{channel}") == 2
 
 
 def test_spicedb_probe_allowed_supports_canonical_resources(

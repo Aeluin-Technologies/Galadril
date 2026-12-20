@@ -59,7 +59,7 @@ from galadril_vision.compute.tasks import (
     resolve_entities_batch,
     sink_to_db_batch,
 )
-from galadril_vision.connectors.s3.client import S3Client
+from galadril_vision.connectors.s3.client import AdmittedObject, S3Client
 from galadril_vision.identity.licorne import LicorneActorRuntime
 
 if TYPE_CHECKING:
@@ -371,6 +371,7 @@ class BuiltinStepAdapter:
                 "Raw object bucket is outside the configured tenant store"
             )
         _require_tenant_storage_key(key, tenant_id)
+        admission = _admitted_object(record, storage_path, tenant_id)
 
         if self._s3_client is None:
             self._s3_client = S3Client(
@@ -381,18 +382,14 @@ class BuiltinStepAdapter:
                 aws_region=store.region_name,
             )
 
-        if partitioned:
-            (
-                content,
-                stored_mime_type,
-            ) = await self._s3_client.get_object_with_metadata(
-                key, max_bytes=4_194_304
-            )
-        else:
-            (
-                content,
-                stored_mime_type,
-            ) = await self._s3_client.get_object_with_metadata(key)
+        (
+            content,
+            stored_mime_type,
+        ) = await self._s3_client.get_object_with_metadata(
+            key,
+            max_bytes=4_194_304 if partitioned else 32 * 1024 * 1024,
+            admission=admission,
+        )
 
         effective_mime_type = stored_mime_type or mime_type
         decoded = (
@@ -664,6 +661,34 @@ def _required_object(
             f"Command payload '{key}' must be an object"
         )
     return value
+
+
+def _admitted_object(
+    record: dict[str, JsonValue], uri: str, tenant: str
+) -> AdmittedObject:
+    """Bind the host-selected raw reference before any fetch or decoding."""
+    ref = _required_object(record, "payload_ref")
+    digest, size, media = (
+        ref.get("content_hash"),
+        ref.get("size_bytes"),
+        ref.get("media_type"),
+    )
+    if (
+        ref.get("uri") != uri
+        or ref.get("hash_algorithm") != "SHA256"
+        or not isinstance(digest, str)
+        or len(digest) != 64
+        or not all(c in "0123456789abcdef" for c in digest)
+        or not isinstance(size, int)
+        or isinstance(size, bool)
+        or size <= 0
+        or not isinstance(media, str)
+        or not media
+    ):
+        raise CommandProcessingError(
+            "Missing or invalid Intake content identity"
+        )
+    return AdmittedObject(tenant, digest, size, media)
 
 
 def _require_tenant_storage_key(key: str, tenant_id: str) -> None:

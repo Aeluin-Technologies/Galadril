@@ -92,6 +92,9 @@ pub struct StagedFile<'a> {
 }
 
 pub struct RecordQuery<'a> {
+    /// A file query without a live, readable document generation returns no
+    /// rows.
+    pub upload_pin: Option<&'a str>,
     pub tenant: &'a str,
     pub collection: Collection,
     pub project: Option<&'a str>,
@@ -109,6 +112,13 @@ pub struct SignatureMetadata {
     pub id: String,
     pub label: String,
     pub created_at: i64,
+}
+
+/// Reauthorizes a checked copy before committing visibility and scheduling
+/// jobs.
+#[async_trait::async_trait]
+pub trait DocumentRelease: Send + Sync {
+    async fn release(&self) -> Result<()>;
 }
 
 #[async_trait::async_trait]
@@ -171,6 +181,7 @@ pub trait PengoloStore: Send + Sync {
         temporary: bool,
         file: &StagedFile<'_>,
         objects: &dyn PengoloObjects,
+        release: Option<&dyn DocumentRelease>,
     ) -> Result<Record>;
     /// Renews durable retention only after an authorized content read.
     async fn refresh_file_retention(
@@ -321,10 +332,12 @@ pub trait PengoloObjects: Send + Sync {
     ) -> Result<(String, std::collections::BTreeMap<String, String>)>;
     async fn finalize(&self, file: &StagedFile<'_>) -> Result<i64>;
     async fn delete_staging(&self, key: &str) -> Result<()>;
-    async fn read(&self, key: &str) -> Result<FileChunks>;
+    /// Refuse a changed content identity before releasing any response bytes.
+    async fn read(&self, key: &str, checksum: &str) -> Result<FileChunks>;
     async fn download_url(
         &self,
         key: &str,
+        checksum: &str,
         ttl_seconds: u64,
     ) -> Result<String>;
     async fn delete(&self, key: &str) -> Result<()>;

@@ -1,5 +1,11 @@
 filegroup(
     name = "configuration",
-    srcs = glob(["*.json", "*.cedar", "*.cedarschema", "*.yaml"]),
+    srcs = glob(["*.gol", "*.json", "*.cedar", "*.cedarschema", "*.yaml"]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "ingestion",
+    srcs = ["ingestion.gol", "ingestion.json"],
     visibility = ["//visibility:public"],
 )

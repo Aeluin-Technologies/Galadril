@@ -21,6 +21,7 @@ spec:
       serviceAccountName: gateway
       automountServiceAccountToken: false
       securityContext:
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
         runAsUser: 1000
@@ -29,6 +30,10 @@ spec:
         image: ghcr.io/aeluin-technologies/galadril-gateway:latest
         imagePullPolicy: IfNotPresent
         env:
+        - name: GALADRIL_INGESTION_KEY_FILE
+          value: /run/ingestion-secrets/intake-key
+        - name: GOL_HANDOFF_AUTHORITY_KEY_PATH
+          value: /run/gol-handoff-secrets/issuer-key
         - name: GALADRIL_VAULT_KEYS
           valueFrom:
             secretKeyRef: {name: gateway-plugin-vault, key: GALADRIL_VAULT_KEYS, optional: true}
@@ -75,8 +80,17 @@ spec:
             cpu: 100m
             memory: 128Mi
           limits:
-            memory: 512Mi
+            memory: 1536Mi
         volumeMounts:
+        - name: ingestion-secrets
+          mountPath: /run/ingestion-secrets
+          readOnly: true
+        - name: gol-handoff-secrets
+          mountPath: /run/gol-handoff-secrets
+          readOnly: true
+        - name: inspection-socket
+          mountPath: /run/inspection
+          readOnly: true
         - name: gol-worker-key
           mountPath: /run/gol-worker-secrets
           readOnly: true
@@ -117,7 +131,68 @@ spec:
         envFrom:
         - secretRef:
             name: gateway-runtime
+      - name: upload-antivirus
+        image: clamav/clamav:1.5.5-debian@sha256:e079692100c1c8b4d615dcecf9f198f192193cd384c66575680859823868676a
+        command: ["/bin/sh", "-ec"]
+        args:
+        - |
+          cat >/tmp/clamd.conf <<'POLICY'
+          Foreground yes
+          DatabaseDirectory /var/lib/clamav
+          LocalSocket /run/inspection/clamd.sock
+          LocalSocketMode 0660
+          FixStaleSocket yes
+          MaxThreads 2
+          MaxQueue 8
+          CommandReadTimeout 5
+          ReadTimeout 20
+          StreamMaxLength 32M
+          MaxFileSize 32M
+          MaxScanSize 100M
+          MaxRecursion 5
+          MaxFiles 256
+          MaxScanTime 15000
+          AlertExceedsMax yes
+          AlertEncrypted yes
+          AlertBrokenExecutables yes
+          ConcurrentDatabaseReload no
+          LogTime no
+          LogClean no
+          TemporaryDirectory /tmp
+          POLICY
+          exec clamd --config-file=/tmp/clamd.conf
+        securityContext:
+          runAsUser: 10001
+          runAsGroup: 1000
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {memory: 1Gi, cpu: 250m}
+          limits: {memory: 3Gi, cpu: "2"}
+        volumeMounts:
+        - name: inspection-socket
+          mountPath: /run/inspection
+        - name: inspection-scratch
+          mountPath: /tmp
+        readinessProbe:
+          exec:
+            command: ["/bin/sh", "-ec", "test -S /run/inspection/clamd.sock"]
+          periodSeconds: 5
       volumes:
+      - name: ingestion-secrets
+        secret:
+          secretName: ingestion-secrets
+          defaultMode: 0440
+      - name: gol-handoff-secrets
+        secret:
+          secretName: gol-handoff-secrets
+          defaultMode: 0440
+      - name: inspection-socket
+        emptyDir: {medium: Memory, sizeLimit: 1Mi}
+      - name: inspection-scratch
+        emptyDir: {sizeLimit: 256Mi}
       - name: gol-worker-key
         secret:
           secretName: gol-worker-key

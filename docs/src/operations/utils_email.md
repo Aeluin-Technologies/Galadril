@@ -175,8 +175,8 @@ Keep the credential bridge key separate from the extension service key.
 3. Select folders and choose either all available messages or new messages
    only. The worker opens folders read-only and uses `BODY.PEEK`. Removing a
    local connection leaves the provider's messages in place.
-4. In Pipelines add **Read incoming emails**, select the connection, publish
-   the pipeline and enable pipeline collection in the mailbox settings.
+4. Configure the pipeline source as described below, publish the pipeline
+   and enable pipeline collection in the mailbox settings.
 
 Passwords and refresh tokens are write-only. The account audit records
 access to the username and authentication method. Pipeline definitions
@@ -212,6 +212,35 @@ historical ingestion to include messages collected before the initial boundary.
 The worker finalizes each authorized attachment before publishing the primary
 message envelope. Use Intake and pipeline status to verify Kafka delivery and
 downstream persistence separately from mailbox synchronization.
+
+## Publish a mailbox source with attachments
+
+Generate one source for the account ID displayed by the connector. Use the
+32 lowercase hexadecimal digits of the mailbox ID and the name of the
+first consuming step. The generator reads the installed Utils manifest and
+writes only a source declaration. It needs no mailbox credential.
+
+```sh
+uv run --package galadril-plugin-utils python plugins/utils/deploy/ingestion.py \
+  --mailbox "$MAILBOX_ID" --consumer message
+```
+
+In the pipeline definition, use the result as one entry in `sources`.
+The consumer named `message` must include `mail` in `input_from` and use
+`communication.mail::Message` as its `gol_transfer_symbol_key`. Bind that
+symbol on the consuming block in the approved `communication.mail` package.
+Review and publish the resulting revision. Keep a single matching active
+route per mailbox. Regenerate both matchers when changing accounts. A
+pipeline with only the primary matcher cannot ingest attached messages.
+
+The primary JSON envelope is limited to 768 KiB. Only this object can
+trigger the pipeline. The secondary contract accepts up to 32 separately
+inspected parts per message, each at most 12 MiB, named with the mailbox,
+occurrence and a zero-based ordinal. The supported part formats are plain
+text, CSV, PDF, PNG, JPEG and WebP. An unsupported part stops delivery of
+that occurrence before the collector advances its checkpoint. The
+declaration belongs to the pipeline revision and leaves the Utils 1.1.0
+approval and package identity unchanged.
 
 When authorizing secondary document extraction, the operator must populate
 `related_resource_bindings` and `ingress_floors` in the Gateway GOL runtime

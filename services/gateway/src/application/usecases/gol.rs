@@ -4,6 +4,7 @@ mod admission;
 pub(crate) mod analytics;
 mod effect_scope;
 mod host;
+pub mod ingestion;
 pub(crate) mod instances;
 mod native_settlement;
 mod receipts;

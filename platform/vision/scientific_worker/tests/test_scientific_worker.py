@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
@@ -62,6 +63,7 @@ from galadril_vision.connectors.postgres.vector import (
     IdentityCandidate,
     VectorStore,
 )
+from galadril_vision.connectors.s3.client import AdmittedObject
 from pydantic import JsonValue, TypeAdapter
 
 _PROFILE = WorkerProfile(
@@ -2151,17 +2153,33 @@ def test_published_partition_inference(
             )
             storage.setattr(builtin.S3Client, "get_object_with_metadata", read)
             record["raw_payload"] = {}
+            assert worker.execute("embed", command)["type"] == "failed"
+            read.assert_not_awaited()
+            body = content.encode()
+            digest = hashlib.sha256(body).hexdigest()
+            record["payload_ref"] = {
+                "uri": record["storage_path"],
+                "hash_algorithm": "SHA256",
+                "content_hash": digest,
+                "size_bytes": len(body),
+                "media_type": "application/json",
+            }
             for _ in range(2):
                 remote = worker.execute("embed", command)
                 assert remote["type"] == "completed", remote
                 read.assert_awaited_with(
-                    "tenant_a/raw/source.txt", max_bytes=4_194_304
+                    "tenant_a/raw/source.txt",
+                    max_bytes=4_194_304,
+                    admission=AdmittedObject(
+                        "tenant_a", digest, len(body), "application/json"
+                    ),
                 )
             assert read.await_count == 2
             record["storage_path"] = "s3://unrelated/tenant_a/raw/source.txt"
             assert worker.execute("embed", command)["type"] == "failed"
             assert read.await_count == 2
             record["storage_path"] = "s3://raw/tenant_a/raw/source.txt"
+            del record["payload_ref"]
             record["raw_payload"] = original
 
         def output_id(value: object) -> str:

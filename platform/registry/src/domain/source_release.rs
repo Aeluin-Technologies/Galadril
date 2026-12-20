@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use apache_avro::Schema;
+use apache_avro::schema::{RecordSchema, ResolvedSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,17 +74,7 @@ impl TryFrom<SourceReleaseWire> for SourceRelease {
         );
         let (source_schema, schema) =
             SourceSchema::compile_avro(&wire.avro_json)?;
-        let Schema::Record(root) = schema else {
-            anyhow::bail!("Source release schema requires a record");
-        };
-        ensure!(
-            root.lookup.contains_key("authz") &&
-                (root.lookup.contains_key("observation") ||
-                    ["id", "source", "storage_path"]
-                        .iter()
-                        .all(|field| root.lookup.contains_key(*field))),
-            "Source release schema omits the host ingestion envelope"
-        );
+        validate_envelope(&schema, &wire.parser)?;
         Ok(Self {
             artifact_sha256: wire.artifact_sha256,
             schema_path: wire.schema_path,
@@ -166,6 +157,171 @@ impl SourceRelease {
         source.insert(
             SOURCE_SCHEMA_DOCUMENT_FIELD.to_owned(),
             Value::String(self.avro_json.clone()),
+        );
+        Ok(())
+    }
+}
+
+/// Intake writes the envelope by field name. Avro silently drops fields
+/// absent from the writer, even if they are mandatory for Vision admission.
+fn validate_envelope(schema: &Schema, parser: &str) -> Result<()> {
+    let Schema::Record(root) = schema else {
+        anyhow::bail!("Source release schema requires a record");
+    };
+    let resolved = ResolvedSchema::try_from(schema)?;
+    let writer = EnvelopeRecord {
+        record: root,
+        resolved: &resolved,
+    };
+    writer.child("authz")?.validate_authorization()?;
+    if root.lookup.contains_key("observation") {
+        return writer.child("observation")?.validate_observation();
+    }
+
+    // Only inline parsers can use Vision's legacy path. Reference-only
+    // records need the full payload identity before any bytes are fetched.
+    ensure!(
+        matches!(
+            parser,
+            "csv" |
+                "tsv" |
+                "json" |
+                "ndjson" |
+                "jsonl" |
+                "text" |
+                "sensor_json"
+        ),
+        "Reference source requires an observation payload"
+    );
+    writer.strings(&["id", "source", "storage_path"])
+}
+
+struct EnvelopeRecord<'a> {
+    record: &'a RecordSchema,
+    resolved: &'a ResolvedSchema<'a>,
+}
+
+impl<'a> EnvelopeRecord<'a> {
+    fn resolve(&self, schema: &'a Schema) -> Result<&'a Schema> {
+        let schema = match schema {
+            Schema::Union(union) => match union.variants() {
+                [value] | [Schema::Null, value] | [value, Schema::Null] => {
+                    value
+                },
+                _ => anyhow::bail!("Ambiguous ingestion envelope union"),
+            },
+            other => other,
+        };
+        if let Schema::Ref { name } = schema {
+            let name = name.fully_qualified_name(&self.record.name.namespace);
+            return self
+                .resolved
+                .get_names()
+                .get(&name)
+                .copied()
+                .context("Unknown ingestion envelope reference");
+        }
+        Ok(schema)
+    }
+
+    fn field(&self, name: &str) -> Result<&'a Schema> {
+        let field = self
+            .record
+            .lookup
+            .get(name)
+            .and_then(|index| self.record.fields.get(*index))
+            .filter(|field| field.name == name)
+            .with_context(|| {
+                format!("Missing ingestion envelope field {name}")
+            })?;
+        self.resolve(&field.schema)
+    }
+
+    fn child(&self, name: &str) -> Result<Self> {
+        let Schema::Record(record) = self.field(name)? else {
+            anyhow::bail!("Expected ingestion record {name}");
+        };
+        Ok(Self {
+            record,
+            resolved: self.resolved,
+        })
+    }
+
+    fn strings(&self, names: &[&str]) -> Result<()> {
+        for name in names {
+            ensure!(
+                matches!(self.field(name)?, Schema::String),
+                "Expected ingestion string {name}"
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_authorization(&self) -> Result<()> {
+        self.strings(&[
+            "tenant",
+            "source_principal",
+            "execution_identity",
+            "authentication_provenance",
+            "delegation_id",
+            "requested_permission",
+            "requested_resource",
+            "gol_admission",
+        ])?;
+        let Schema::Array(tuples) = self.field("tuples")? else {
+            anyhow::bail!("Expected ingestion authorization tuples");
+        };
+        let Schema::Record(record) = self.resolve(&tuples.items)? else {
+            anyhow::bail!("Expected ingestion tuple record");
+        };
+        Self {
+            record,
+            resolved: self.resolved,
+        }
+        .strings(&["resource", "relation", "subject"])
+    }
+
+    fn validate_observation(&self) -> Result<()> {
+        self.strings(&["observation_id"])?;
+        ensure!(
+            matches!(
+                self.field("input_type")?,
+                Schema::String | Schema::Enum(_)
+            ),
+            "Invalid observation input type"
+        );
+        for name in ["event_time", "ingestion_time"] {
+            ensure!(
+                matches!(
+                    self.field(name)?,
+                    Schema::Long | Schema::TimestampMillis
+                ),
+                "Expected millisecond timestamp for {name}"
+            );
+        }
+        self.child("source")?.strings(&[
+            "source_id",
+            "source_kind",
+            "bucket",
+            "object_key",
+        ])?;
+        self.child("lineage")?.strings(&[
+            "ingestion_id",
+            "source_event_id",
+            "correlation_id",
+            "schema_version",
+            "idempotency_key",
+        ])?;
+        let payload = self.child("payload")?;
+        payload.strings(&[
+            "uri",
+            "media_type",
+            "content_hash",
+            "hash_algorithm",
+        ])?;
+        ensure!(
+            matches!(payload.field("size_bytes")?, Schema::Long),
+            "Expected observation payload size in bytes"
         );
         Ok(())
     }

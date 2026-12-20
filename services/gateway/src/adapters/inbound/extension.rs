@@ -23,7 +23,7 @@ use crate::application::usecases::authorization::{
 use crate::application::usecases::identity::IdentityService;
 use crate::application::usecases::pipelines::PipelineService;
 use crate::application::usecases::uploads::{
-    UploadDestination, UploadService,
+    Origin, StageScope, UploadDestination, UploadService,
 };
 use crate::domain::capabilities::CapabilityExecution;
 use crate::domain::validate_tenant_id;
@@ -427,6 +427,7 @@ async fn authorize_request(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IngestionRequest {
+    declaration: Option<crate::domain::upload::Declaration>,
     tenant: String,
     user: String,
     operation: IngestionOperation,
@@ -443,7 +444,7 @@ enum IngestionOperation {
 }
 
 enum Ingestion<'a> {
-    Stage,
+    Stage(&'a crate::domain::upload::Declaration),
     Complete(UploadDestination<'a>),
 }
 
@@ -454,12 +455,16 @@ impl IngestionRequest {
             &self.operation,
             self.staging.as_deref(),
             self.name.as_deref(),
+            self.declaration.as_ref(),
         ) {
-            (IngestionOperation::Stage, None, None) => Ok(Ingestion::Stage),
+            (IngestionOperation::Stage, None, None, Some(declaration)) => {
+                Ok(Ingestion::Stage(declaration))
+            },
             (
                 IngestionOperation::Complete,
                 Some(staging_key),
                 Some(target_name),
+                None,
             ) if staging_key.len() <= 2048 && target_name.len() <= 255 => {
                 Ok(Ingestion::Complete(UploadDestination {
                     staging_key,
@@ -530,13 +535,17 @@ async fn ingest_request(
 
     let command = input.command()?;
     let context = callback_query_context();
+    let origin = Origin {
+        issuer: &binding.issuer,
+        capability: Some((&binding.capability, &binding.version)),
+    };
     let result = match command {
-        Ingestion::Stage => uploads
-            .request_staging_upload(principal.tenant, principal.user, &context, Some(&binding.group))
+        Ingestion::Stage(declaration) => uploads
+            .request_staging_upload(principal.tenant, principal.user, &context, StageScope{group:Some(&binding.group),origin},declaration.clone())
             .await
-            .map(|staging| json!({"data":{"requestStagingUpload":{"uploadUrl":staging.upload_url,"stagingKey":staging.staging_key}}})),
+            .map(|staging| json!({"data":{"requestStagingUpload":{"stageStatus":staging.stage_status,"uploadUrl":staging.upload_url,"stagingKey":staging.staging_key,"headers":staging.headers.into_iter().map(|(name,value)|json!({"name":name,"value":value})).collect::<Vec<_>>()}}})),
         Ingestion::Complete(destination) => uploads
-            .complete_upload(principal.tenant, principal.user, &binding.issuer, &context, destination)
+            .complete_upload(principal.tenant, principal.user, origin, &context, destination)
             .await
             .map(|key| json!({"data":{"completeUpload":key}})),
     };
@@ -579,7 +588,11 @@ mod tests {
         use super::{Ingestion, IngestionRequest, json};
 
         for (fields, valid) in [
-            (json!({"operation":"stage"}), true),
+            (json!({"operation":"stage"}), false),
+            (
+                json!({"operation":"stage","declaration":crate::domain::upload::Declaration::fixture("record.dat")}),
+                true,
+            ),
             (json!({"operation":"stage","name":"record.dat"}), false),
             (json!({"operation":"complete","staging":"staged"}), false),
             (

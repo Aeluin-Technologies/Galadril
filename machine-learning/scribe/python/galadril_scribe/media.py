@@ -1,8 +1,8 @@
 """Download authorized storage without exposing signed URLs to inference providers."""
 
 import asyncio
+import hashlib
 from collections.abc import Sequence
-from typing import Literal
 
 import httpx
 from pydantic_ai._ssrf import build_url_with_ip, validate_and_resolve_url
@@ -26,20 +26,18 @@ UNAVAILABLE_ATTACHMENT = (
 
 
 def content(text: str, attachments: Sequence[Attachment]) -> list[UserContent]:
-    """Pass short-lived media references to the provider without copying bytes."""
+    """Handle only text and ordinary external media at this synchronous boundary."""
     result: list[UserContent] = [text]
     for attachment in attachments:
-        # Only Gateway-created S3 references may cross the private storage boundary.
-        download: bool | Literal["allow-local"] = (
-            "allow-local" if attachment.trusted_storage else True
-        )
+        if attachment.trusted_storage and attachment.kind != "text":
+            raise MediaFailure("Storage references require verified download")
         match attachment.kind:
             case "image":
                 result.append(
                     ImageUrl(
                         attachment.url,
                         media_type=attachment.media_type,
-                        force_download=download,
+                        force_download=True,
                     )
                 )
             case "audio":
@@ -47,7 +45,7 @@ def content(text: str, attachments: Sequence[Attachment]) -> list[UserContent]:
                     AudioUrl(
                         attachment.url,
                         media_type=attachment.media_type,
-                        force_download=download,
+                        force_download=True,
                     )
                 )
             case "document":
@@ -55,7 +53,7 @@ def content(text: str, attachments: Sequence[Attachment]) -> list[UserContent]:
                     DocumentUrl(
                         attachment.url,
                         media_type=attachment.media_type,
-                        force_download=download,
+                        force_download=True,
                     )
                 )
             case "text":
@@ -74,6 +72,17 @@ class MediaUnavailable(MediaFailure):
     """Missing or temporarily unavailable storage must not invalidate chat history."""
 
 
+async def _verify(attachment: Attachment, data: bytes, mime: str) -> None:
+    """Check all bytes, including cache hits, against this reference's pin."""
+    if (
+        not data
+        or mime != attachment.media_type
+        or (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
+        != attachment.sha256
+    ):
+        raise MediaFailure("Storage object identity mismatch")
+
+
 class StorageMedia:
     __slots__ = ("client", "remaining", "cache", "unavailable")
 
@@ -85,7 +94,15 @@ class StorageMedia:
 
     async def download(self, attachment: Attachment) -> BinaryContent:
         """Pin DNS and preserve the signed authority, including nondefault ports."""
+        if (
+            not attachment.trusted_storage
+            or attachment.kind == "text"
+            or not attachment.sha256
+            or not attachment.media_type
+        ):
+            raise MediaFailure("Missing trusted storage identity")
         if cached := self.cache.get(attachment.url):
+            await _verify(attachment, cached.data, cached.media_type)
             return cached
         async with asyncio.timeout(30):
             resolved = await validate_and_resolve_url(
@@ -113,14 +130,30 @@ class StorageMedia:
                         status_code=response.status_code,
                     )
                     raise MediaUnavailable("Storage object unavailable")
-                if (
-                    response.headers.get("content-encoding", "identity")
-                    != "identity"
+                if response.headers.get_list("content-encoding") not in (
+                    [],
+                    ["identity"],
                 ):
                     raise MediaFailure("Storage content encoding rejected")
                 limit = min(25 * 1024 * 1024, self.remaining)
-                if int(response.headers.get("content-length", "0")) > limit:
-                    raise MediaFailure("Storage object exceeds context budget")
+                declared: int | None = None
+                match response.headers.get_list("content-length"):
+                    case []:
+                        pass
+                    case [length] if (
+                        len(length) <= 10
+                        and length.isascii()
+                        and length.isdecimal()
+                        and int(length) <= limit
+                    ):
+                        declared = int(length)
+                    case _:
+                        raise MediaFailure("Storage object length rejected")
+                match response.headers.get_list("content-type"):
+                    case [mime]:
+                        media_type = mime.strip().lower()
+                    case _:
+                        raise MediaFailure("Storage object type rejected")
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):
                     if len(body) + len(chunk) > limit:
@@ -128,11 +161,11 @@ class StorageMedia:
                             "Storage object exceeds context budget"
                         )
                     body.extend(chunk)
-                if not body or not attachment.media_type:
-                    raise MediaFailure("Storage object metadata unavailable")
-                result = BinaryContent(
-                    bytes(body), media_type=attachment.media_type
-                )
+                if declared is not None and declared != len(body):
+                    raise MediaFailure("Storage object length mismatch")
+                data = bytes(body)
+                await _verify(attachment, data, media_type)
+                result = BinaryContent(data, media_type=attachment.media_type)
                 self.remaining -= len(body)
                 self.cache[attachment.url] = result
                 return result

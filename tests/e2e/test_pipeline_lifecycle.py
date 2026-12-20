@@ -32,7 +32,9 @@ async def test_gateway_upload_reaches_authorized_gateway_access() -> None:
     ) as scenario:
         await start_streaming_pipeline(scenario)
         state, object_key, source_raw_id = await ingest_record(
-            scenario, check_upload_boundaries=True
+            scenario,
+            check_upload_boundaries=True,
+            restart_before_consumption=True,
         )
         await assert_ingestion_access(
             scenario, state, object_key, source_raw_id

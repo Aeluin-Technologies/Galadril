@@ -1,4 +1,4 @@
-//! Sanitization and S3 key construction for HTTP uploads.
+//! Validation of HTTP upload path components.
 
 use anyhow::{Result, bail};
 
@@ -6,12 +6,11 @@ const MAX_TENANT_LEN: usize = 64;
 const MAX_GROUP_LEN: usize = 64;
 const MAX_NAME_LEN: usize = 255;
 
-/// Validated upload components and the associated audit key.
+/// Validated components borrowed from the upload declaration.
 #[derive(Debug)]
 pub struct SanitizedUpload<'a> {
     group_id: &'a str,
     object_name: &'a str,
-    s3_key: String,
 }
 
 impl<'a> SanitizedUpload<'a> {
@@ -22,14 +21,9 @@ impl<'a> SanitizedUpload<'a> {
     pub fn object_name(&self) -> &'a str {
         self.object_name
     }
-
-    pub fn s3_key(&self) -> &str {
-        &self.s3_key
-    }
 }
 
-/// Trims and validates upload components and constructs the tenant-scoped
-/// audit key. An absent group selects `default`.
+/// Trims and validates upload components. An absent group selects `default`.
 ///
 /// # Errors
 ///
@@ -41,16 +35,13 @@ pub fn sanitize_upload_request<'a>(
     group_id: Option<&'a str>,
     name: &'a str,
 ) -> Result<SanitizedUpload<'a>> {
-    let tenant_id = sanitize_component(tenant_id, MAX_TENANT_LEN, true)?;
+    sanitize_component(tenant_id, MAX_TENANT_LEN, true)?;
     let group_id = sanitize_upload_group(group_id)?;
     let object_name = sanitize_component(name, MAX_NAME_LEN, false)?;
-
-    let s3_key = format!("{tenant_id}/raw/{group_id}/{object_name}");
 
     Ok(SanitizedUpload {
         group_id,
         object_name,
-        s3_key,
     })
 }
 
@@ -128,11 +119,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_builds_key() -> anyhow::Result<()> {
+    fn sanitization_borrows_valid_components() -> anyhow::Result<()> {
         let group = String::from("g1");
         let name = String::from("file.bin");
         let upload = sanitize_upload_request("t1", Some(&group), &name)?;
-        assert_eq!(upload.s3_key(), "t1/raw/g1/file.bin");
+        assert_eq!(upload.object_name(), "file.bin");
         assert_eq!(upload.group_id().as_ptr(), group.as_ptr());
         assert_eq!(upload.object_name().as_ptr(), name.as_ptr());
         Ok(())
@@ -186,7 +177,7 @@ mod tests {
     fn sanitize_defaults_group() -> anyhow::Result<()> {
         let s = sanitize_upload_request("t1", None, "file.bin")?;
         assert_eq!(s.group_id, "default");
-        assert_eq!(s.s3_key, "t1/raw/default/file.bin");
+        assert_eq!(s.object_name(), "file.bin");
         Ok(())
     }
 }

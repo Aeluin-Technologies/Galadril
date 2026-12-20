@@ -4,17 +4,27 @@ from __future__ import annotations
 
 import json
 import sys
+from uuid import uuid4
 
+import httpx
 import pytest
 from assertions import eventually
 from clients import (
+    GATEWAY_URL,
     PIPELINE_ID,
     TENANT_ID,
+    UPLOADER_ID,
     consume_cpu_ingress,
+    gateway_tls_context,
     vision_runtime_ready,
 )
+from galadril_plugin_runtime.ingestion import (
+    IngestionClient,
+    IngestionError,
+    IngestionRoute,
+    IngestionSettings,
+)
 from gateway_scenario import gateway_scenario
-from pipeline_ingestion import upload_fixture_text
 from pipeline_publication import publish_fixture_pipeline
 from vision_cpu_fixture import (
     VISION_CPU_GROUPS,
@@ -51,11 +61,43 @@ async def test_promoted_source_admits_one_vision_command() -> None:
                 timeout_seconds=300.0,
                 description="Rust Vision ingress and inference consumers",
             )
-            source_key = await upload_fixture_text(
-                scenario,
-                b'{"customer_id":1042,"source_row":1}',
-                "e2e-record.txt",
+            deployment = IngestionSettings(
+                gateway_url=GATEWAY_URL,
+                storage_origins=(GATEWAY_URL.removesuffix("/graphql"),),
+                tenant_id=TENANT_ID,
+                subject=UPLOADER_ID,
+                group_id="default",
+                route=IngestionRoute(
+                    pipeline_id=PIPELINE_ID,
+                    revision_id=publication.revision,
+                    source_id="e2e_text",
+                ),
             )
+
+            async def credential() -> str:
+                return scenario.uploader_token
+
+            request_id = uuid4()
+            payload = b'{"customer_id":1042,"source_row":1}'
+            async with httpx.AsyncClient(
+                verify=gateway_tls_context(), trust_env=False
+            ) as http:
+                client = IngestionClient(deployment, http, credential)
+
+                async def submit(body: bytes) -> str:
+                    return (
+                        await client.upload(
+                            body,
+                            name="e2e-record.txt",
+                            content_type="text/plain",
+                            request_id=request_id,
+                        )
+                    ).key
+
+                source_key = await submit(payload)
+                assert await submit(payload) == source_key
+                with pytest.raises(IngestionError):
+                    await submit(payload + b" ")
             proof = await consume_cpu_ingress(
                 f"{TENANT_ID}/{PIPELINE_ID}/{publication.revision}", source_key
             )

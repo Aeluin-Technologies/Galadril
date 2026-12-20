@@ -5,7 +5,7 @@ import re
 import pytest
 from galadril_pipeline.config import PipelineConfig
 from galadril_pipeline.routing import PipelineRouteTable
-from pipeline_definition import pipeline_fixture
+from pipeline_definition import attachment_source, pipeline_fixture
 
 
 def test_empirical_pipeline_routes_are_streaming_safe() -> None:
@@ -113,3 +113,25 @@ def test_investigation_requires_a_bound_consumer_before_publication() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
+
+
+def test_attachment_only_source_never_triggers_a_command() -> None:
+    graph = pipeline_fixture("tenant", "pipeline")
+    original = PipelineConfig.model_validate(graph)
+    graph["sources"] = [attachment_source("tenant", "E2EEntity")]
+    graph["pipeline"] = [
+        step for step in original.pipeline if step.step == "infer"
+    ]
+    config = PipelineConfig.model_validate(graph)
+    (source,) = config.sources
+    secondary = source.secondary_ingestion
+    assert secondary is not None
+    assert secondary.contract.effects == ("attach",)
+    for name in ("active", "decision-outcomes", "cycle-first", "sample-south"):
+        key = f"tenant/raw/default/{'a' * 32}/{name}.txt"
+        assert not re.fullmatch(source.match_pattern, key)
+        assert re.fullmatch(secondary.match_pattern, key)
+        assert not re.fullmatch(secondary.match_pattern, "other/" + key)
+    assert not re.fullmatch(
+        secondary.match_pattern, f"tenant/raw/default/{'a' * 32}/e2e-record.txt"
+    )

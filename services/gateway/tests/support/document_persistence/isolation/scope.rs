@@ -23,6 +23,19 @@ impl Scenario {
         let passage_ids = ["b".repeat(64)];
         let links = index.graph_links(self.scope(), &passage_ids).await?;
         assert_eq!(links.len(), 1);
+        let stale = IndexScope {
+            upload_pin: "different",
+            ..self.scope()
+        };
+        assert!(index.graph_links(stale, &passage_ids).await?.is_empty());
+        assert!(
+            index
+                .candidates(stale, Some(&[1., 0.]), Some(profile))
+                .await?
+                .hits
+                .is_empty()
+        );
+        assert!(index.candidates(stale, None, None).await?.hits.is_empty());
         assert_eq!(
             links.first().map(|link| link.entity_id.as_str()),
             Some("entity")

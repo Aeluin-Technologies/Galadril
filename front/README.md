@@ -20,6 +20,93 @@ For interactive dashboard development, use `pnpm dev` from `dashboard/`.
 Use Bazel for automated verification, including `bazel test //...` from the
 repository root. Follow the dashboard instructions for validation limitations.
 
+## Uploading and following files
+
+Use **Quick search or actions** → **Upload a document or image** to select a
+published pipeline source or your personal library. Registry supplies the
+destination, revision, accepted extensions, media types, required metadata and
+effects. Studio shows the required fields for the chosen destination. Each
+value applies to the whole selection. Choose a separate batch for different
+metadata. Gateway binds the actor and tenant and checks the published revision
+again. A projection is only a picker hint.
+
+**Upload to pipeline** on the main pipeline page shows the exact published
+revision, even if an unpublished draft exists. On a plugin page the same
+action shows only authorized sources for the matching capability and version.
+Both refresh the catalog when opened. Source fields `ingestion`,
+`ingestion_block` and `secondary_ingestion` survive graph and plugin edits
+without becoming free-form model parameters. Secondary attachments remain
+outside the general picker.
+
+In **Library**, project views, Pengolo and plugin record editors, the active
+workspace determines the scope. Choose files with the keyboard or drop several
+files onto that workspace. A temporary conversation keeps its own session.
+A plugin record receives admitted Library IDs only. Cancelling a record edit
+keeps already admitted Library documents. Each conversation accepts up to
+eight attachments. Documents in a private processing context are further
+restricted to UTF-8 text or CSV up to 65,536 bytes, or PDF up to 16 MiB.
+
+Open **Transfers** while using Studio to inspect individual files. It stays
+available during client-side navigation. Studio limits work to two concurrent
+files and keeps at most 32 entries. It deletes local transfer state on logout,
+identity changes and access invalidation. The queue lives in the current tab.
+Reloading or closing the page loses pending retries. Check Library or the
+pipeline's results before submitting a fresh batch after a reload.
+
+| Display | Evidence |
+| --- | --- |
+| Transferring | Byte progress when the browser reports it. A same-origin PUT omits session cookies and only reports completion. |
+| Transferred · Verifying file | The PUT finished. Admission remains unconfirmed. |
+| Verified and admitted | Gateway confirmed the admission or recovered the same receipt. |
+| Admitted · Processing | An authorized Library snapshot reports indexing underway. |
+| Indexed | Library confirms the document is ready for retrieval. |
+| Processed | The partition report matches the submitted request and revision. |
+
+**Cancel** aborts an active PUT and requests cleanup of a known reservation.
+A lost reservation response leaves cleanup to the server's expiry mechanism.
+Once verification begins, the control no longer offers cancellation.
+**Retry** reuses the declaration identity, asks for a fresh signature after
+an interrupted PUT, and skips retransmission when the PUT already succeeded.
+A retry starts a new PUT from the first byte if necessary. Only Gateway can
+confirm that an existing staged object matches the declaration. A reservation
+marked `reserved` permits a PUT. The client resumes `verifying`, `promoting`
+and `admitted` reservations via completion alone.
+
+Studio checks filenames, extensions, media types and size before reservation.
+Hidden names starting with a dot are invalid in all scopes. Explicit quota,
+destination and access refusals have distinct messages. An unclassified
+Gateway refusal asks the user to check access and requirements. Retry is
+available on interrupted transfers or unresolved verification. The UI never
+displays internal error details or signed storage locations.
+
+The application queue in [upload.ts](dashboard/app/services/upload.ts)
+depends on reservation, admission and discard functions. [ingestion.ts](dashboard/app/services/ingestion.ts)
+and [libraryTransfer.ts](dashboard/app/services/libraryTransfer.ts) implement
+those functions. The [browser transport](dashboard/app/services/uploadTransport.ts)
+requires an immutable PUT, the exact declared content type and SHA-256 header.
+For raw uploads it also compares the URL path with the encoded staging key.
+The Pinia store retains presentation data only. Keep signed
+URLs, object keys, checksums, document contents and transfer capabilities out of
+browser storage, navigation parameters and telemetry. Scenario replay stays
+on Gateway and uses the caller's target name.
+
+Studio sends PUT requests only to `/staging/` on its own origin by default.
+The ingress must forward that path to the dedicated staging bucket. To use
+a separate storage host, set `NUXT_PUBLIC_UPLOAD_STORAGE_ORIGIN` to its exact
+HTTPS origin, for example `https://objects.example.org`, without a trailing
+slash, path or wildcard. Configure Gateway's public S3 endpoint to match.
+The storage host must accept browser CORS preflights and PUTs from Studio
+with all signed headers, without cookies. It must **never redirect**.
+Cross-origin byte progress uses XMLHttpRequest, which follows redirects before
+the client can verify the response URL. Restrict browser CSP `connect-src`
+at the deployment boundary to required origins including the storage host
+and Studio's WebSocket origin. The dashboard's broader HTTPS default alone
+does not enforce this restriction.
+
+Run `//front/dashboard:upload_test` for transfer lifecycle contracts and
+`//front/dashboard:ui_browser_test` for the keyboard, drop, retry,
+cancellation, access invalidation and accessibility checks.
+
 ## Plugin instance pages
 
 A release can declare a `business_context` beside its frontend `entries`.

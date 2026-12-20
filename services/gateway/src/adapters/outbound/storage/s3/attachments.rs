@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -81,8 +82,51 @@ impl S3Uploader {
     }
 }
 
+/// A storage client by itself cannot sign reads of raw attachments.
+struct AdmittedAttachments {
+    storage: Arc<S3Uploader>,
+    journal: Arc<dyn crate::application::ports::upload_journal::UploadJournal>,
+}
+
+async fn admitted_attachment(
+    journal: &dyn crate::application::ports::upload_journal::UploadJournal,
+    tenant: &str,
+    key: &str,
+) -> Result<crate::domain::upload::Session> {
+    use crate::domain::upload::State;
+    let (ticket, _) = journal
+        .by_object(tenant, key)
+        .await?
+        .context("Attachment not admitted")?;
+    anyhow::ensure!(
+        ticket.tenant == tenant &&
+            ticket.object == key &&
+            !ticket.object_etag.is_empty() &&
+            matches!(
+                ticket.state,
+                State::Admitted | State::Publishing | State::Published
+            ),
+        "Attachment not admitted"
+    );
+    Ok(ticket)
+}
+
+impl S3Uploader {
+    pub(crate) fn admitted_attachments(
+        self: Arc<Self>,
+        journal: Arc<
+            dyn crate::application::ports::upload_journal::UploadJournal,
+        >,
+    ) -> impl AttachmentStore {
+        AdmittedAttachments {
+            storage: self,
+            journal,
+        }
+    }
+}
+
 #[async_trait::async_trait]
-impl AttachmentStore for S3Uploader {
+impl AttachmentStore for AdmittedAttachments {
     /// Validates tenant metadata and returns read-only, short-lived S3 URLs.
     async fn resolve_for_scribe(
         &self,
@@ -94,49 +138,45 @@ impl AttachmentStore for S3Uploader {
         let presigning = PresigningConfig::expires_in(expires_in)?;
         let mut resolved = Vec::with_capacity(attachments.len());
         for attachment in attachments {
-            let object_key = Self::validate_tenant_object_key(
+            let object_key = S3Uploader::validate_tenant_object_key(
                 &attachment.object_key,
                 tenant_id,
             )?;
-            let head = self
-                .client
-                .head_object()
-                .bucket(&self.destination_bucket)
-                .key(object_key)
-                .send()
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to validate attachment object {object_key:?}"
-                    )
-                })?;
-            let metadata = head.metadata().context(
-                "Attachment is missing Gateway authorization metadata",
-            )?;
-            if metadata.get("purpose").map(String::as_str) == Some("pengolo") ||
-                metadata.get("tenant").map(String::as_str) !=
-                    Some(tenant_id) ||
-                metadata.get("authz-origin").map(String::as_str) !=
-                    Some("gateway")
-            {
-                bail!("Attachment authorization metadata is invalid");
-            }
-            Self::validate_attachment_metadata(
+            let ticket = admitted_attachment(
+                self.journal.as_ref(),
+                tenant_id,
+                object_key,
+            )
+            .await?;
+            let (etag, version) = self
+                .storage
+                .proven_copy(&ticket)
+                .await?
+                .context("Attachment unavailable")?;
+            anyhow::ensure!(
+                ticket.object_etag == etag,
+                "Attachment revision changed"
+            );
+            S3Uploader::validate_attachment_metadata(
                 attachment,
-                head.content_type(),
-                head.content_length(),
+                Some(&ticket.file.mime),
+                Some(ticket.file.size),
             )?;
             let url = self
+                .storage
                 .client
                 .get_object()
-                .bucket(&self.destination_bucket)
+                .bucket(&self.storage.destination_bucket)
                 .key(object_key)
+                .set_version_id(version)
                 .presigned(presigning.clone())
                 .await
                 .context("Failed to sign attachment download")?
                 .uri()
                 .to_string();
             resolved.push(AgentAttachment {
+                sha256: ticket.file.digest_hex()?,
+                media_type: ticket.file.mime,
                 kind: match attachment.kind {
                     AttachmentKind::Image => AttachmentKind::Image,
                     AttachmentKind::Audio => AttachmentKind::Audio,
@@ -146,5 +186,53 @@ impl AttachmentStore for S3Uploader {
             });
         }
         Ok(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::ports::upload_journal::UploadJournal;
+    use crate::application::ports::upload_journal::fixture::Journal;
+    use crate::domain::upload::{Session, State};
+
+    #[tokio::test]
+    async fn url_signing_requires_an_admitted_ticket_even_after_external_authorization()
+    -> Result<()> {
+        let journal = Journal::default();
+        let mut row = Session::fixture();
+        row.object = "tenant/raw/group/nonce/document.pdf".into();
+        row.staging = "tenant/owner/group/nonce".into();
+        row.object_etag = "revision".into();
+        journal.reserve(&row, &Default::default()).await?;
+        for state in [
+            State::Reserved,
+            State::Verifying,
+            State::Promoting,
+            State::Rejected,
+            State::Cancelled,
+        ] {
+            row.state = state;
+            journal.save(&mut row).await?;
+            assert!(
+                admitted_attachment(&journal, &row.tenant, &row.object)
+                    .await
+                    .is_err()
+            );
+        }
+        row.state = State::Admitted;
+        journal.save(&mut row).await?;
+        assert!(
+            admitted_attachment(&journal, "other", &row.object)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            admitted_attachment(&journal, &row.tenant, &row.object)
+                .await?
+                .object,
+            row.object
+        );
+        Ok(())
     }
 }

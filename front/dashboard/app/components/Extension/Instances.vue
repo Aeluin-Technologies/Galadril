@@ -240,6 +240,7 @@ const cancel = () => {
             </div>
             <ExtensionAttachments
               v-if="context.documents"
+              :key="draft.id"
               v-model:documents="draft.documents"
               v-model:transfer="draft.transfer"
               v-model:uploading="uploading"

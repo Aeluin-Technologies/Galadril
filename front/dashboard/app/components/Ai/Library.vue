@@ -95,7 +95,7 @@ onDeactivated(() => {
 async function showPreview(file: FileRecord, signing = false) {
   preview.value = { url: "", file, signing };
 }
-const fileInput = ref<HTMLInputElement | null>(null);
+const fileInput = useTemplateRef<{ open: () => void }>("fileInput");
 const refresh = async () => {
   if (!active.value || !account.value || !visible.value) return;
   try {
@@ -192,13 +192,13 @@ watch(
 onBeforeUnmount(() => {
   active.value = false;
 });
-async function upload(event: Event) {
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement)) return;
-  const files = Array.from(input.files ?? []);
-  input.value = "";
-  await uploads.importFiles(files, props.projectId ?? null);
-}
+const { accept, description } = useUploadFormats(
+  () => props.projectId ?? null,
+  () => false,
+  () => !props.picker && visible.value,
+);
+const upload = (files: File[]) =>
+  uploads.importFiles(files, props.projectId ?? null);
 
 async function download(file: FileRecord) {
   try {
@@ -231,20 +231,17 @@ async function download(file: FileRecord) {
         v-if="!picker"
         variant="secondary"
         type="button"
-        :disabled="library.uploading > 0"
-        @click="fileInput?.click()"
+        @click="fileInput?.open()"
+        >{{ t("transfers.upload") }}</UiButton
       >
-        {{ library.uploading ? "Uploading…" : "Upload files" }}</UiButton
-      ><input
+      <UploadPicker
         ref="fileInput"
-        hidden
-        type="file"
-        multiple
-        :aria-label="$t('documents.upload')"
-        accept=".pdf,.txt,.csv,.png,.jpg,.jpeg,.webp"
-        @change="upload"
+        :label="t('documents.upload')"
+        :accept="accept"
+        @files="upload"
       />
     </div>
+    <p v-if="!picker && description" class="p-muted">{{ description }}</p>
     <details v-if="!picker" class="p-muted">
       <summary>Search options</summary>
       <label

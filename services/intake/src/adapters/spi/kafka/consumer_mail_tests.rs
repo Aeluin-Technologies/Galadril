@@ -63,6 +63,24 @@ impl PipelineCatalog for MailFixture {
 struct FinalizedMailFixture;
 
 #[async_trait]
+impl crate::domain::permits::IngestionPermit for FinalizedMailFixture {
+    async fn authorize(
+        &self,
+        request: &crate::domain::permits::PermitRequest<'_>,
+    ) -> Result<Option<crate::domain::permits::DeliveryPermit>> {
+        if request.object_key == ATTACHMENT {
+            return Ok(None);
+        }
+        Ok(Some(crate::domain::permits::DeliveryPermit {
+            pipeline_id: "incoming-mail".into(),
+            revision_id: "revision-1".into(),
+            source_id: "mail".into(),
+            gol_admission: request.gol_admission.into(),
+        }))
+    }
+}
+
+#[async_trait]
 impl BlobStorage for FinalizedMailFixture {
     async fn download_file(&self, key: &str, e_tag: &str) -> Result<Bytes> {
         anyhow::ensure!(
@@ -83,7 +101,10 @@ impl BlobStorage for FinalizedMailFixture {
             MESSAGE | UNADMITTED => "application/json",
             _ => return Err(anyhow!("Unexpected fixture key")),
         };
+        use sha2::Digest;
         Ok(ObjectMetadata {
+            size: i64::try_from(RAW_FIXTURE.len())?,
+            sha256: format!("{:x}", sha2::Sha256::digest(RAW_FIXTURE)),
             e_tag: "\"event-version\"".to_owned(),
             content_type: Some(content_type.to_owned()),
             authorization: AuthzHints {
@@ -151,7 +172,7 @@ async fn mail_notification_commits_only_the_admitted_avro_message()
     })
     .collect();
     let producer =
-        KafkaProducerAdapter::new(&brokers, &registry, schemas).await?;
+        KafkaProducerAdapter::fixture(&brokers, &registry, schemas).await?;
     let intake = IngestionService::new(
         Box::new(FinalizedMailFixture),
         Box::new(producer),
@@ -161,6 +182,7 @@ async fn mail_notification_commits_only_the_admitted_avro_message()
             }),
             4,
         ),
+        Box::new(FinalizedMailFixture),
     );
     let consumer = KafkaConsumerAdapter::new(
         &brokers,

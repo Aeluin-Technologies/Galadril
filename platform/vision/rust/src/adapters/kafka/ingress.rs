@@ -102,7 +102,8 @@ impl IngressError {
     fn is_rejected_record(&self) -> bool {
         matches!(
             self,
-            Self::Frame |
+            Self::Authorization(GolError::DeliveryRetired) |
+                Self::Frame |
                 Self::SourceSchema |
                 Self::Normalization(_) |
                 Self::Admission(
@@ -309,6 +310,7 @@ struct CachedSchema {
 }
 
 struct IngressDecoder {
+    delivery: galadril_ingestion_delivery::DeliveryKey,
     schema_registry: SrSettings,
     schemas: TrustedSchemas,
     cache: Cache<u32, Arc<CachedSchema>>,
@@ -326,6 +328,33 @@ impl IngressDecoder {
             .get(&identity)
             .ok_or(AdmissionError::UnknownPublication)?;
         let bytes = message.payload().ok_or(IngressError::Frame)?;
+        let tags = message
+            .headers()
+            .into_iter()
+            .flat_map(Headers::iter)
+            .filter(|header| {
+                header
+                    .key
+                    .eq_ignore_ascii_case(galadril_ingestion_delivery::HEADER)
+            })
+            .map(|header| header.value);
+        if !self.delivery.accepts(
+            galadril_ingestion_delivery::Frame {
+                topic: message.topic(),
+                key: message.key().ok_or(IngressError::Frame)?,
+                tenant: identity.tenant_id(),
+                pipeline: identity.pipeline_id(),
+                revision: identity.revision_id(),
+                payload: bytes,
+            },
+            tags,
+        ) {
+            tracing::warn!(
+                event.name = "ingestion.delivery.rejected",
+                "Invalid Intake delivery signature"
+            );
+            return Err(AdmissionError::InvalidHeaders.into());
+        }
         let (schema_id, mut datum) = confluent_frame(bytes)?;
         let schema = self.load_schema(schema_id, bytes).await?;
 
@@ -475,6 +504,8 @@ impl IngressKafka {
                 .build()
                 .map_err(|_| IngressError::Configuration)?;
         let decoder = IngressDecoder {
+            delivery: galadril_ingestion_delivery::DeliveryKey::load()
+                .map_err(|_| IngressError::Configuration)?,
             schema_registry,
             schemas,
             cache: Cache::new(schema_capacity.get()),
@@ -589,17 +620,26 @@ impl IngressKafka {
         {
             Ok(commands) => {
                 let published = commands.len();
+                let mut outcome = IngressOutcome::Published(published);
                 for command in commands {
-                    publish_entry(
+                    if let Err(error) = publish_entry(
                         catalogue,
                         gate,
                         publisher,
                         command,
                         occurred_at,
                     )
-                    .await?;
+                    .await
+                    {
+                        if !error.is_rejected_record() {
+                            return Err(error);
+                        }
+                        tracing::warn!(error = %error, "ingress.delivery.retired");
+                        outcome = IngressOutcome::Rejected;
+                        break;
+                    }
                 }
-                IngressOutcome::Published(published)
+                outcome
             },
             Err(error) if error.is_rejected_record() => {
                 tracing::warn!(error = %error, "ingress.record.rejected");
@@ -736,15 +776,15 @@ fn entry_input_digest(
     command: &PipelineCommand,
     has_issuer: bool,
 ) -> Result<Option<CommandInputDigest>, IngressError> {
-    let resolver = route.requires_resolver_input_attestation();
-    if resolver && !has_issuer {
+    let scientific = route.requires_scientific_entry_digest();
+    if scientific && !has_issuer {
         return Err(GolError::Denied.into());
     }
     let native = route.capability_id().is_none() &&
         (matches!(route.kind(), StepKind::Forward | StepKind::Filter) ||
             (route.kind() == StepKind::Route &&
                 route.routing() == Some(RoutingStrategy::Metadata)));
-    if has_issuer && (resolver || native) {
+    if has_issuer && (scientific || native) {
         return Ok(Some(CommandInputDigest::calculate(command)?));
     }
     Ok(None)

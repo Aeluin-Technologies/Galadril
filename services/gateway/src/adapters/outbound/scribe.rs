@@ -154,7 +154,18 @@ impl ScribeAgent {
     fn attachments(
         attachments: &[crate::application::ports::conversation_agent::AgentAttachment],
     ) -> Vec<serde_json::Value> {
-        attachments.iter().map(|attachment| json!({"kind": attachment.kind.as_str(), "url": attachment.url})).collect()
+        attachments
+            .iter()
+            .map(|attachment| {
+                json!({
+                    "kind": attachment.kind.as_str(),
+                    "url": attachment.url,
+                    "trusted_storage": true,
+                    "sha256": attachment.sha256,
+                    "media_type": attachment.media_type
+                })
+            })
+            .collect()
     }
 }
 
@@ -594,6 +605,24 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_durable_evidence_pins_media_for_scribe() {
+        let media = crate::application::ports::conversation_agent::AgentAttachment {
+            kind: crate::application::ports::conversation_store::AttachmentKind::Image,
+            url: "https://example.invalid/file".into(),
+            media_type: "image/png".into(),
+            sha256: "a".repeat(64),
+        };
+        let request = ScribeAgent::attachments(std::slice::from_ref(&media));
+        assert_eq!(
+            request,
+            vec![json!({
+                "kind":"image", "url":media.url, "media_type":"image/png",
+                "trusted_storage":true, "sha256":media.sha256
+            })]
+        );
+    }
 
     #[tokio::test]
     async fn private_routes_use_the_configured_prefix_without_chat_services()

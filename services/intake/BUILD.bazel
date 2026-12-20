@@ -20,7 +20,9 @@ rust_library(
     deps = all_crate_deps(
         normal = True,
     ) + [
+        "//platform/ingestion/delivery",
         "//platform/registry",
+        "//platform/ingestion/structured",
         "//platform/telemetry",
     ],
 )

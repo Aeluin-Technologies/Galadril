@@ -16,7 +16,7 @@ use schema_registry_converter::schema_registry_common::{
 use serde_json::Value;
 
 use super::{AvroJson, avro_publication_error};
-use crate::domain::ports::PublishedAvro;
+use crate::domain::ports::{InvalidRecord, PublishedAvro};
 
 const MAX_CACHED_WRITERS: u64 = 32;
 const SCHEMA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,13 +51,7 @@ impl SourceWriters {
             )
             .await
             .map_err(|error| anyhow!("{error}"))?;
-        let datum = to_value(AvroJson(payload))
-            .map_err(|_| anyhow!("intake.avro.record_value"))?
-            .resolve(&writer.schema)
-            .map_err(|_| anyhow!("intake.avro.record_resolution"))?;
-        let bytes = to_avro_datum(&writer.schema, datum)
-            .map_err(|_| anyhow!("intake.avro.record_encoding"))?;
-        Ok(get_payload(writer.id, bytes))
+        writer.encode(payload)
     }
 
     async fn register_exact(
@@ -101,5 +95,41 @@ impl SourceWriters {
             id: registration.id,
             schema,
         }))
+    }
+}
+
+impl Writer {
+    fn encode(&self, payload: &Value) -> Result<Vec<u8>> {
+        let datum = to_value(AvroJson(payload))
+            .map_err(|_| InvalidRecord)?
+            .resolve(&self.schema)
+            .map_err(|_| InvalidRecord)?;
+        let bytes =
+            to_avro_datum(&self.schema, datum).map_err(|_| InvalidRecord)?;
+        Ok(get_payload(self.id, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mismatched_records_never_disclose_payloads_or_trigger_infrastructure_retries()
+    -> Result<()> {
+        let writer = Writer {
+            id: 42,
+            schema: Schema::parse_str(
+                r#"{"type":"record","name":"Reading","fields":[{"name":"value","type":"long"}]}"#,
+            )?,
+        };
+        assert!(!writer.encode(&serde_json::json!({"value":42}))?.is_empty());
+        let Err(error) =
+            writer.encode(&serde_json::json!({"value":"private-data"}))
+        else {
+            anyhow::bail!("wrong type accepted")
+        };
+        assert!(error.is::<InvalidRecord>());
+        assert!(!format!("{error:?}").contains("private-data"));
+        Ok(())
     }
 }

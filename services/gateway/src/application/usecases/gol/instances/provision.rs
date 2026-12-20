@@ -1,6 +1,6 @@
 //! Create-only writer grants for a host-selected identity. The operator
 //! controls the authoring project and source for each installation.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use galadril_ontology::instance::DefinitionPin;
 use uuid::Uuid;
 
@@ -40,16 +40,11 @@ impl GolService {
             &id.to_string(),
             &pin.target()?,
         )?;
-        let source = format!(
-            "{}/gol-authoring/{}",
-            actor.tenant, scope.installation_id
-        );
         let ontology = pin.ontology_id.as_str();
         for (permission, kind, key) in [
             (Permission::View, "tenant", actor.tenant),
             (Permission::Edit, "project", project.as_str()),
             (Permission::Edit, "ontology", ontology),
-            (Permission::View, "raw", source.as_str()),
         ] {
             ensure!(
                 self.auth
@@ -65,6 +60,16 @@ impl GolService {
                 "Authoring unavailable"
             );
         }
+        let source = self
+            .auth
+            .authoring_source(
+                actor.user,
+                actor.tenant,
+                Uuid::parse_str(&scope.installation_id)?,
+                actor.context,
+            )
+            .await?
+            .context("Authoring unavailable")?;
         self.backend()?
             .provider
             .reserve_writer(

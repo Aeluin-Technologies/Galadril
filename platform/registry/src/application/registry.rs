@@ -869,6 +869,20 @@ where
         validation: PipelineValidation,
     ) -> Result<()> {
         validate_pipeline(definition, &bindings_for(state, pipeline_id))?;
+        for route in
+            crate::domain::ingestion::PublishedIngestion::explicit(definition)?
+        {
+            let key = TenantState::binding_key(pipeline_id, &route.block_id);
+            ensure!(
+                state.bindings.get(&key).is_some_and(|pin| {
+                    pin.pipeline_id == pipeline_id &&
+                        pin.block_id == route.block_id &&
+                        pin.ontology_id == route.contract.ontology_id &&
+                        pin.symbols.contains(&route.contract.symbol_key)
+                }),
+                "Missing ingestion GOL binding"
+            );
+        }
         self.executable_capabilities
             .for_tenant(tenant)
             .validate(definition)?;

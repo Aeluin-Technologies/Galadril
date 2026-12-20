@@ -1,34 +1,34 @@
 # Intake service
 
-Intake service is a Rust binary located in `services/intake/`. Its sole
-responsibility is ingestion.
+Intake consumes S3 notifications and emits admitted observations. Gateway
+owns the upload journal and Registry owns the published source contract.
+See [File admission and recovery](secure_uploads.md) for deployment settings
+and [Published ingestion contracts](ingestion_contracts.md) for authoring.
 
-## Initialization Phase
+## Event processing
 
-At startup, Intake reads trusted settings from `connectors.yaml`, loads local
-Avro schemas, and connects to Kafka, S3, and the Registry gRPC API.
-Pipeline routing definitions come only from published, non-deleted tenant
-revisions returned by Registry. Compiled routes expire after five seconds.
-See [pipeline storage](../configuration/pipeline_storage.md).
+1. Read the actual object metadata. Validate the tenant partition, delegation,
+   issuer, authenticated storage marker, size and digest. A missing object
+   requires consistent absence in the configured bucket before Intake can
+   retire a late notification.
+2. Obtain a read permit from Gateway for this attempt. A raw key match alone
+   cannot select a pipeline. Use the authorized tenant, pipeline, immutable
+   revision and source. A secondary attachment never triggers a separate run.
+3. Load the published deployment, read the object conditionally and check its
+   digest. Validate the whole batch against the parser and pinned writer
+   schema before sending any observations. A deterministic failure closes the
+   attempt through the rejected phase.
+4. Renew the grant during delivery. Send each observation with tenant, pipeline
+   and revision headers and a MAC over its exact envelope. Vision verifies the
+   envelope and reopens the GOL authority for the first block. Authentication
+   and authorization are repeated before execution and delivery.
+5. Acknowledge the delivery in Gateway after the broker confirms publication.
+   An interruption can replay a prefix of the batch. Maintain stable identifiers
+   and consume idempotently. Keep the notification offset uncommitted on
+   dependency failure.
 
-## The Event Loop
-
-The service continuously listens to the S3 bucket notification topic. When a
-file arrives:
-
-1. **Authorization**: It extracts the exact tenant partition from the object key
-   and asks Registry to verify the tenant's S3 marker for that request.
-2. **Routing**: It compares the tenant-scoped path with every published source
-   rule. A shared source can produce one route for each matching immutable
-   pipeline publication.
-3. **Parsing**: It downloads the tenant object once and selects the configured
-   parser for each route.
-4. **Emitting**: It publishes the parsed record with mandatory
-   `galadril-tenant-id`, `galadril-pipeline-id`, and
-   `galadril-pipeline-revision` Kafka headers. Vision rejects missing,
-   malformed, or conflicting identity metadata.
-
-S3 keys are partitioned as `<tenant>/raw/...` and tenant comparison is exact and
-case-sensitive. Intake does not create PostgreSQL temporary state. Components
-that use PostgreSQL set the tenant transaction context before accessing tables
-protected by row-level security.
+Intake does not write PostgreSQL transaction state directly. Gateway uses
+tenant-scoped transactions and a generation check to arbitrate competing
+deliveries. A storage event can arrive before promotion commits. The permit
+endpoint returns a retry during that window and a terminal refusal when the
+object is ineligible.

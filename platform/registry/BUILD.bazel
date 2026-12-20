@@ -45,6 +45,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "galadril_registry",
+    compile_data = ["//infrastructure/gol:ingestion"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
     deps = ["//platform/ontology/rust:ontology"] + all_crate_deps(normal = True),
@@ -61,7 +62,7 @@ rust_test(
 rust_test(
     name = "utils_approval_test",
     srcs = ["tests/support/memory.rs", "tests/utils_approval.rs"],
-    data = ["//plugins/tests:utils_approval_fixture"],
+    data = ["//plugins/tests:utils_approval_fixture", "//plugins/tests:utils_ingestion_fixture"],
     crate_root = "tests/utils_approval.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [":registry"] + all_crate_deps(normal = True, normal_dev = True),
@@ -131,7 +132,7 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = glob(["tests/unit/**/*.rs"]),
+    compile_data = glob(["tests/unit/**/*.rs"]) + ["//infrastructure/gol:ingestion", "//schemas:avro_schema"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )
@@ -139,6 +140,7 @@ rust_test(
 rust_test(
     name = "domain_test",
     srcs = ["tests/domain.rs"],
+    compile_data = ["//schemas:avro_schema"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [":registry"] + all_crate_deps(
         normal = True,

@@ -13,6 +13,7 @@ const props = defineProps<{
   step: string;
   revision: string;
   group?: string;
+  sourceId?: string;
   pattern?: string;
   report?: PartitionReport;
   replayOnly?: boolean;
@@ -152,6 +153,7 @@ const poll = async (ticket: number, id: string, attempt: number) => {
           match.scenario.reference !== props.report?.scenario?.reference)
       )
         throw new Error("INVALID_REPLAY");
+      catalog.processed(id);
       state.value = "received";
       emit("received", match);
       return;
@@ -230,7 +232,14 @@ const submit = async () => {
       name,
       group,
       body,
-      isolated.value ? "scenario" : "partition",
+      isolated.value
+        ? "scenario"
+        : {
+            pipelineId: props.pipeline,
+            revisionId: props.revision,
+            sourceId: props.sourceId,
+            requestId: id,
+          },
     );
     if (ticket !== epoch) return;
     state.value = "waiting";

@@ -24,6 +24,7 @@ import {
   resourceOptions,
   pluginConfig,
   sourceConfig,
+  sourceParameters,
 } from "../app/utils/plugin-blocks.ts";
 import { reviewChanges } from "../app/utils/pipeline-review.ts";
 
@@ -2156,6 +2157,74 @@ test("editing a pipeline keeps the logical model and rejects provider overrides"
   ]) {
     assert.throws(() =>
       graphFromDefinition({ ...value, pipeline: [{ ...step, ...invalid }] }),
+    );
+  }
+});
+
+test("authored ingestion declarations survive graph history and plugin source edits", () => {
+  const ingestion = {
+    destination: "evidence",
+    ontology_id: "case",
+    symbol_key: "case::File",
+    max_bytes: 1024,
+    formats: [{ media_type: "text/plain", extensions: ["txt"] }],
+    metadata: ["title"],
+    effects: ["store"],
+    model_requirements: [{ slot: "extract", capability: "generation" }],
+  };
+  const secondary_ingestion = {
+    match_pattern: "secondary.*",
+    contract: {
+      ...ingestion,
+      destination: "attachments",
+      effects: ["attach"],
+      model_requirements: [],
+    },
+  };
+  const source = {
+    id: "source",
+    topic: "raw",
+    match_pattern: "primary.*",
+    schema_path: "text.avsc",
+    ingestion,
+    ingestion_block: "load",
+    secondary_ingestion,
+    content_types: ["text/plain"],
+    group_id: "inbox",
+  };
+  const graph = graphFromDefinition({
+    name: "Case",
+    sources: [source],
+    pipeline: [],
+  });
+  const node = required(graph.nodes[0]);
+  assert.equal(node.data.config.params?.ingestion, undefined);
+  const draft = copyConfig(node.data.config);
+  draft.ingestion?.formats[0]?.extensions.push("md");
+  assert.deepEqual(node.data.config.ingestion, ingestion);
+  node.data.config = sourceConfig(
+    node.data.config,
+    sourceParameters(node.data.config),
+    {},
+  );
+  const result = required(
+    definitionFromGraph("Case", graph.nodes, graph.edges, true).sources[0],
+  );
+  assert.deepEqual(result.ingestion, ingestion);
+  assert.equal(result.ingestion_block, "load");
+  assert.deepEqual(result.secondary_ingestion, secondary_ingestion);
+  for (const malformed of [
+    { ingestion: "no" },
+    { ingestion: { ...ingestion, formats: [null] } },
+    { secondary_ingestion: { contract: null } },
+    { ingestion_block: 3 },
+  ]) {
+    assert.throws(() =>
+      graphFromDefinition({
+        name: "Case",
+        sources: [{ ...source, ...malformed }],
+        pipeline: [],
+      }),
     );
   }
 });

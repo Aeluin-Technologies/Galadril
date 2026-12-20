@@ -1,5 +1,5 @@
 import type { Json, NodeConfig, StepKind } from "./pipeline";
-import { sourceKeys } from "./pipeline.ts";
+import { sourceKeys, ingestionFields } from "./pipeline.ts";
 
 export interface PluginBlock {
   id: string;
@@ -186,6 +186,7 @@ export function sourceConfig(
     }
   }
   return {
+    ...ingestionFields({ ...config, ...parameters }),
     capability_id: config.capability_id,
     capability_version: config.capability_version,
     params: Object.fromEntries(

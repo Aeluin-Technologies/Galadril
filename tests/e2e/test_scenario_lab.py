@@ -360,7 +360,7 @@ async def _reject_relaxed_budget(
         host.uploader_token,
         """
         mutation ChangeBudget($control: String!) {
-          stageScenarioReplay(groupId: "default", control: $control)
+          stageScenarioReplay(groupId: "default", control: $control, targetName: "e2e-record.txt")
         }
         """,
         {"control": json.dumps(control)},

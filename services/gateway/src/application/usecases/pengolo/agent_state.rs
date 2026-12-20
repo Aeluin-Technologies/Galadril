@@ -384,6 +384,7 @@ impl PengoloService {
                 crate::application::ports::pengolo_store::RecordQuery {
                     tenant: actor.tenant,
                     collection: Collection::Chat,
+                    upload_pin: None,
                     project: current.project_id.as_deref(),
                     owner: actor.user,
                     search: "",

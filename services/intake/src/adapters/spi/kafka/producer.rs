@@ -21,7 +21,9 @@ use serde::de::DeserializeOwned;
 use serde::ser::Error as _;
 use serde::{Serialize, Serializer};
 
-use crate::domain::ports::{EventProducer, PipelineIdentity, PublishedAvro};
+use crate::domain::ports::{
+    EventProducer, InvalidRecord, PipelineIdentity, PublishedAvro,
+};
 use crate::telemetry::current_w3c_carrier;
 
 #[path = "source_writer.rs"]
@@ -34,6 +36,7 @@ mod source_release_tests;
 
 /// Maps filenames, full names, or paths to schema subject names.
 pub struct KafkaProducerAdapter {
+    delivery: galadril_ingestion_delivery::DeliveryKey,
     producer: FutureProducer,
     encoder: AvroEncoder<'static>,
     resolution_cache: HashMap<String, String>,
@@ -65,6 +68,35 @@ impl KafkaProducerAdapter {
         registry_url: &str,
         raw_schemas: Vec<(PathBuf, String)>,
     ) -> Result<Self> {
+        let delivery = tokio::task::spawn_blocking(
+            galadril_ingestion_delivery::DeliveryKey::load,
+        )
+        .await??;
+        Self::with_delivery_key(brokers, registry_url, raw_schemas, delivery)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn fixture(
+        brokers: &str,
+        registry_url: &str,
+        raw_schemas: Vec<(PathBuf, String)>,
+    ) -> Result<Self> {
+        Self::with_delivery_key(
+            brokers,
+            registry_url,
+            raw_schemas,
+            galadril_ingestion_delivery::DeliveryKey::from_bytes(&[37; 32]),
+        )
+        .await
+    }
+
+    async fn with_delivery_key(
+        brokers: &str,
+        registry_url: &str,
+        raw_schemas: Vec<(PathBuf, String)>,
+        delivery: galadril_ingestion_delivery::DeliveryKey,
+    ) -> Result<Self> {
         let config = ClientConfig::new()
             .set("bootstrap.servers", brokers)
             .set("message.timeout.ms", "5000")
@@ -91,6 +123,7 @@ impl KafkaProducerAdapter {
         );
 
         Ok(Self {
+            delivery,
             producer,
             encoder,
             resolution_cache,
@@ -446,11 +479,13 @@ impl Serialize for AvroJson<'_> {
 fn avro_publication_error(error: &SRCError) -> anyhow::Error {
     // Registry errors can embed HTTP destinations, schema text or raw values.
     let reason = match error.error.as_str() {
-        "Could not transform to apache_avro value" => {
-            "intake.avro.record_value"
+        "Could not transform to apache_avro value" |
+        "Failed to resolve" |
+        "Could not get Avro bytes"
+            if !error.retriable =>
+        {
+            return InvalidRecord.into();
         },
-        "Failed to resolve" => "intake.avro.record_resolution",
-        "Could not get Avro bytes" => "intake.avro.record_encoding",
         "failed to parse Avro schema" => "intake.avro.schema_definition",
         name if name.starts_with("Supplied raw value ") => {
             "intake.avro.schema_definition"
@@ -469,14 +504,14 @@ fn avro_publication_error(error: &SRCError) -> anyhow::Error {
 
 #[async_trait]
 impl EventProducer for KafkaProducerAdapter {
-    async fn publish(
+    async fn encode(
         &self,
-        topic: &str,
+        _topic: &str,
         schema_ref: Option<&str>,
-        key: &str,
+        _key: &str,
         payload: &serde_json::Value,
-        identity: &PipelineIdentity,
-    ) -> Result<()> {
+        _identity: &PipelineIdentity,
+    ) -> Result<Vec<u8>> {
         let encoded = if let Some(reference) = schema_ref {
             let target_fullname = self
                 .resolution_cache
@@ -494,24 +529,21 @@ impl EventProducer for KafkaProducerAdapter {
         } else {
             serde_json::to_vec(payload)?
         };
-        self.send_encoded(topic, key, &encoded, identity).await
+        Ok(encoded)
     }
 
-    async fn publish_versioned(
+    async fn encode_versioned(
         &self,
-        topic: &str,
+        _topic: &str,
         schema: &PublishedAvro,
-        key: &str,
+        _key: &str,
         payload: &serde_json::Value,
-        identity: &PipelineIdentity,
-    ) -> Result<()> {
-        let encoded = self.source_writers.encode(schema, payload).await?;
-        self.send_encoded(topic, key, &encoded, identity).await
+        _identity: &PipelineIdentity,
+    ) -> Result<Vec<u8>> {
+        self.source_writers.encode(schema, payload).await
     }
-}
 
-impl KafkaProducerAdapter {
-    async fn send_encoded(
+    async fn deliver(
         &self,
         topic: &str,
         key: &str,
@@ -534,6 +566,18 @@ impl KafkaProducerAdapter {
                 value: Some(header_value),
             });
         }
+        let tag = self.delivery.sign(galadril_ingestion_delivery::Frame {
+            topic,
+            key: key.as_bytes(),
+            tenant: identity.tenant_id(),
+            pipeline: identity.pipeline_id(),
+            revision: identity.revision_id(),
+            payload: encoded,
+        });
+        headers = headers.insert(Header {
+            key: galadril_ingestion_delivery::HEADER,
+            value: Some(tag.as_ref()),
+        });
         let record = FutureRecord::to(topic)
             .key(key)
             .payload(encoded)
@@ -723,6 +767,7 @@ mod tests {
             &observation_ids(&event),
             &TraceMetadata::default(),
             0,
+            &"a".repeat(64),
         )?;
         let raw_resource = format!("raw:{}", event.key);
         let object = record
@@ -828,14 +873,14 @@ mod tests {
 
     #[async_trait]
     impl EventProducer for EventProducerMock {
-        async fn publish(
+        async fn encode(
             &self,
             topic: &str,
             schema_ref: Option<&str>,
             key: &str,
             payload: &serde_json::Value,
             _: &PipelineIdentity,
-        ) -> Result<()> {
+        ) -> Result<Vec<u8>> {
             let mut lock = self
                 .calls
                 .lock()
@@ -846,6 +891,38 @@ mod tests {
                 key.to_string(),
                 payload.clone(),
             ));
+            Ok(serde_json::to_vec(payload)?)
+        }
+
+        async fn encode_versioned(
+            &self,
+            _topic: &str,
+            _schema: &PublishedAvro,
+            _key: &str,
+            _payload: &serde_json::Value,
+            _identity: &PipelineIdentity,
+        ) -> Result<Vec<u8>> {
+            bail!("Unexpected versioned event")
+        }
+
+        async fn deliver(
+            &self,
+            topic: &str,
+            key: &str,
+            bytes: &[u8],
+            _identity: &PipelineIdentity,
+        ) -> Result<()> {
+            let calls = self
+                .calls
+                .lock()
+                .map_err(|_| anyhow!("event producer mock lock poisoned"))?;
+            let (prepared_topic, _, prepared_key, payload) =
+                calls.last().context("missing frame")?;
+            anyhow::ensure!(
+                prepared_topic == topic &&
+                    prepared_key == key &&
+                    serde_json::to_vec(payload)? == bytes
+            );
             Ok(())
         }
     }
@@ -981,7 +1058,7 @@ mod tests {
         use rdkafka::mocking::MockCluster;
 
         let cluster = MockCluster::new(1)?;
-        let producer = KafkaProducerAdapter::new(
+        let producer = KafkaProducerAdapter::fixture(
             &cluster.bootstrap_servers(),
             "http://127.0.0.1:1",
             Vec::new(),
@@ -992,7 +1069,7 @@ mod tests {
         let payload = serde_json::json!({"protected": "synthetic-admission"});
         let Err(error) = tokio::time::timeout(
             Duration::from_secs(8),
-            producer.publish(
+            producer.encode(
                 "raw",
                 Some("protected-subject"),
                 "source",
@@ -1018,7 +1095,7 @@ mod tests {
         let topic = "raw-records";
         cluster.create_topic(topic, 1, 1)?;
         let brokers = cluster.bootstrap_servers();
-        let producer = KafkaProducerAdapter::new(
+        let producer = KafkaProducerAdapter::fixture(
             &brokers,
             "http://127.0.0.1:1",
             Vec::new(),
@@ -1027,8 +1104,11 @@ mod tests {
         let identity =
             PipelineIdentity::new("tenant", "pipeline", "revision")?;
         let payload = serde_json::json!({"data": "sample"});
+        let bytes = producer
+            .encode(topic, None, "stable-key", &payload, &identity)
+            .await?;
         producer
-            .publish(topic, None, "stable-key", &payload, &identity)
+            .deliver(topic, "stable-key", &bytes, &identity)
             .await?;
 
         let mut config = ClientConfig::new();
@@ -1050,6 +1130,23 @@ mod tests {
         );
 
         let headers = message.headers().context("missing record headers")?;
+        assert!(
+            producer.delivery.accepts(
+                galadril_ingestion_delivery::Frame {
+                    topic,
+                    key: b"stable-key",
+                    tenant: identity.tenant_id(),
+                    pipeline: identity.pipeline_id(),
+                    revision: identity.revision_id(),
+                    payload: body,
+                },
+                headers
+                    .iter()
+                    .filter(|header| header.key ==
+                        galadril_ingestion_delivery::HEADER)
+                    .map(|header| header.value)
+            )
+        );
         for (key, value) in identity.header_entries() {
             assert!(headers.iter().any(|header| header.key == key &&
                 header.value == Some(value.as_bytes())));
@@ -1066,15 +1163,18 @@ mod tests {
         let identity =
             PipelineIdentity::new("tenant_a", "daily", "revision_a")?;
 
-        mock.publish(
-            "test-topic",
-            Some("com.galadril.user.Profile"),
-            "key-1",
-            &test_payload,
-            &identity,
-        )
-        .await?;
+        let frame = mock
+            .encode(
+                "test-topic",
+                Some("com.galadril.user.Profile"),
+                "key-1",
+                &test_payload,
+                &identity,
+            )
+            .await?;
 
+        mock.deliver("test-topic", "key-1", &frame, &identity)
+            .await?;
         let calls = mock
             .calls
             .lock()
@@ -1099,15 +1199,18 @@ mod tests {
         let identity =
             PipelineIdentity::new("tenant_a", "daily", "revision_a")?;
 
-        mock.publish(
-            "analytics-topic",
-            Some("user.avsc"),
-            "key-2",
-            &test_payload,
-            &identity,
-        )
-        .await?;
+        let frame = mock
+            .encode(
+                "analytics-topic",
+                Some("user.avsc"),
+                "key-2",
+                &test_payload,
+                &identity,
+            )
+            .await?;
 
+        mock.deliver("analytics-topic", "key-2", &frame, &identity)
+            .await?;
         let calls = mock
             .calls
             .lock()

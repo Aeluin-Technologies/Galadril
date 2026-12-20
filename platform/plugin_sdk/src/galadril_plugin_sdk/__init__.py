@@ -1,6 +1,11 @@
 """Public plugin contracts, independent of discovery and execution."""
 
-from galadril_pipeline.config import ModelRequirement
+from galadril_pipeline.config import (
+    IngestionContract,
+    IngestionFormat,
+    ModelRequirement,
+    SecondaryIngestion,
+)
 from galadril_pipeline.model_contracts import ModelDefinition
 
 from galadril_plugin_sdk.analytics import (
@@ -18,7 +23,12 @@ from galadril_plugin_sdk.analytics import (
     ProcessTransition,
     SourceProjection,
 )
-from galadril_plugin_sdk.contracts import Binding, PluginManifest, PluginScope
+from galadril_plugin_sdk.contracts import (
+    Binding,
+    IngestionRequirement,
+    PluginManifest,
+    PluginScope,
+)
 from galadril_plugin_sdk.frontend import (
     BusinessContext,
     FrontendCondition,
@@ -60,6 +70,10 @@ __all__ = [
     "FrontendOption",
     "FrontendResult",
     "FrontendStep",
+    "IngestionContract",
+    "IngestionFormat",
+    "IngestionRequirement",
+    "SecondaryIngestion",
     "InstallationDependency",
     "InstallationInput",
     "InstallationParameters",

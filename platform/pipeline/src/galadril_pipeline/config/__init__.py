@@ -179,6 +179,85 @@ class StepParams(BaseModel):
 _SOURCE_PARAMETERS = TypeAdapter(dict[str, JsonValue])
 
 
+IngestionName = Annotated[
+    str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+]
+
+
+class IngestionFormat(BaseModel):
+    """Accepted content paired with a non-overlapping filename policy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    media_type: Annotated[
+        str, Field(max_length=128, pattern=r"^[a-z0-9.+_-]+/[a-z0-9.+_-]+$")
+    ]
+    extensions: tuple[
+        Annotated[str, Field(pattern=r"^[a-z0-9]{1,16}$")], ...
+    ] = Field(min_length=1, max_length=16)
+
+
+class IngestionContract(BaseModel):
+    """A logical request subject to Registry validation and live authorization."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    destination: IngestionName
+    ontology_id: IngestionName
+    symbol_key: Annotated[
+        str,
+        Field(
+            pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}::[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        ),
+    ]
+    max_bytes: int = Field(strict=True, ge=1, le=32 * 1024 * 1024)
+    formats: tuple[IngestionFormat, ...] = Field(min_length=1, max_length=16)
+    metadata: tuple[
+        Annotated[
+            str,
+            Field(
+                max_length=128,
+                pattern=r"^(filename|size|media_type|sha256|title|description|language|author|date|category|tags|custom\.[a-zA-Z0-9][a-zA-Z0-9._-]*)$",
+            ),
+        ],
+        ...,
+    ] = Field(default=(), max_length=32)
+    effects: tuple[IngestionName, ...] = Field(default=(), max_length=32)
+    model_requirements: tuple[ModelRequirement, ...] = Field(
+        default=(), max_length=32
+    )
+
+    @model_validator(mode="after")
+    def coherent(self) -> IngestionContract:
+        """Reject ambiguous declarations before submitting a draft."""
+        extensions = [
+            suffix for entry in self.formats for suffix in entry.extensions
+        ]
+        if (
+            self.symbol_key.partition("::")[0] != self.ontology_id
+            or len(set(extensions)) != len(extensions)
+            or len({entry.media_type for entry in self.formats})
+            != len(self.formats)
+            or len(set(self.metadata)) != len(self.metadata)
+            or len(set(self.effects)) != len(self.effects)
+            or len({item.slot for item in self.model_requirements})
+            != len(self.model_requirements)
+            or ("attach" in self.effects and self.effects != ("attach",))
+        ):
+            raise ValueError("Inconsistent ingestion declaration")
+        return self
+
+
+class SecondaryIngestion(BaseModel):
+    """Non-dispatching attachments retain a separate content contract."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    match_pattern: CleanStr = Field(max_length=1024)
+    contract: IngestionContract
+
+
+def _absent(value: object) -> bool:
+    return value is None
+
+
 class Source(BaseModel):
     """Schema validation for data ingestion sources."""
 
@@ -212,9 +291,45 @@ class Source(BaseModel):
         Annotated[str, Field(min_length=3, max_length=128)], ...
     ] = Field(default=(), max_length=16)
 
+    ingestion: IngestionContract | None = Field(
+        default=None, exclude_if=_absent
+    )
+    ingestion_block: IngestionName | None = Field(
+        default=None, exclude_if=_absent
+    )
+    secondary_ingestion: SecondaryIngestion | None = Field(
+        default=None, exclude_if=_absent
+    )
+
     @model_validator(mode="after")
     def validate_source_parameters(self) -> Source:
         """Limit capability-specific source parameters to JSON values."""
+        contract = self.ingestion
+        if contract is None:
+            if (
+                self.ingestion_block is not None
+                or self.secondary_ingestion is not None
+            ):
+                raise ValueError("Missing primary ingestion contract")
+        elif (
+            not self.ingestion_block
+            or not self.group_id
+            or set(contract.effects) != {"store", "read"}
+            or len(self.content_types) != len(contract.formats)
+            or set(self.content_types)
+            != {entry.media_type for entry in contract.formats}
+        ):
+            raise ValueError("Inconsistent primary ingestion contract")
+        elif self.secondary_ingestion is not None and (
+            self.secondary_ingestion.contract.effects != ("attach",)
+            or self.secondary_ingestion.contract.ontology_id
+            != contract.ontology_id
+            or self.secondary_ingestion.contract.destination
+            == contract.destination
+            or self.secondary_ingestion.match_pattern == self.match_pattern
+            or self.secondary_ingestion.contract.model_requirements
+        ):
+            raise ValueError("Invalid secondary ingestion contract")
         if self.model_extra:
             _SOURCE_PARAMETERS.validate_python(self.model_extra, strict=True)
         return self
@@ -397,6 +512,23 @@ class PipelineConfig(BaseModel):
         known_nodes = set(source_ids) | set(step_ids)
         if set(source_ids) & set(step_ids):
             raise ValueError("Source and step identifiers must be disjoint")
+        consumers = {step.step: step for step in self.pipeline}
+        for source in self.sources:
+            if source.ingestion is None:
+                continue
+            consumer = consumers.get(source.ingestion_block or "")
+            if consumer is None or source.id not in consumer.input_from:
+                raise ValueError("Ingestion requires a direct consumer")
+            if consumer.params.trigger is not TriggerType.MANUAL:
+                raise ValueError("Ingestion requires a streaming consumer")
+            extras = _SOURCE_PARAMETERS.validate_python(
+                consumer.params.model_extra or {}, strict=True
+            )
+            if (
+                extras.get("gol_transfer_symbol_key")
+                != source.ingestion.symbol_key
+            ):
+                raise ValueError("Ingestion transfer symbol mismatch")
         for step in self.pipeline:
             missing_dependencies = set(step.input_from) - known_nodes
             if missing_dependencies:

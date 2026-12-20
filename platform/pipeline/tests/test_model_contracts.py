@@ -1,7 +1,7 @@
 """Provider-independent model boundaries, batch shape and provenance."""
 
 import pytest
-from galadril_pipeline.config import PipelineStep
+from galadril_pipeline.config import PipelineConfig, PipelineStep, Source
 from galadril_pipeline.model_contracts import (
     EmbeddingInput,
     EmbeddingOutput,
@@ -88,6 +88,75 @@ def test_remote_plan_contains_no_endpoint_or_credential() -> None:
         with pytest.raises(ValidationError):
             ModelPlan.model_validate_json(
                 raw.replace(b'"kind":', b'"' + extra + b'":"forbidden","kind":')
+            )
+
+
+def test_published_uploads_reject_undeclared_coordinates() -> None:
+    contract: dict[str, object] = {
+        "destination": "receipts",
+        "ontology_id": "books",
+        "symbol_key": "books::Receipt",
+        "max_bytes": 4096,
+        "formats": [{"media_type": "text/plain", "extensions": ["txt"]}],
+        "effects": ["store", "read"],
+    }
+    source: dict[str, object] = {
+        "id": "receipts",
+        "match_pattern": "[.]txt$",
+        "schema_path": "text.avsc",
+        "group_id": "finance",
+        "content_types": ["text/plain"],
+        "parser": "text",
+        "ingestion_block": "extract",
+        "ingestion": contract,
+    }
+    result = Source.model_validate(source)
+    assert result.ingestion is not None
+    assert result.ingestion.max_bytes == 4096
+    for patch in (
+        {"symbol_key": "other::Receipt"},
+        {"max_bytes": 0},
+        {"url": "https://storage.invalid"},
+        {"metadata": ["tenant"]},
+        {"effects": ["attach"]},
+    ):
+        with pytest.raises(ValidationError):
+            Source.model_validate(source | {"ingestion": contract | patch})
+    with pytest.raises(ValidationError):
+        Source.model_validate(source | {"content_types": ["text/csv"]})
+
+    entry: dict[str, object] = {
+        "step": "extract",
+        "type": "resolve",
+        "input_from": ["receipts"],
+        "params": {"gol_transfer_symbol_key": "books::Receipt"},
+    }
+    other: dict[str, object] = {**entry, "step": "other", "params": {}}
+    graph: dict[str, object] = {"name": "receipts", "sources": [source]}
+    PipelineConfig.model_validate(graph | {"pipeline": [other, entry]})
+    for schedule in (
+        {"trigger": "on_demand"},
+        {"trigger": "cron", "cron": "0 0 * * *"},
+    ):
+        params = {"gol_transfer_symbol_key": "books::Receipt", **schedule}
+        scheduled = entry | {"params": params}
+        with pytest.raises(ValidationError, match="streaming"):
+            PipelineConfig.model_validate(
+                graph | {"pipeline": [other, scheduled]}
+            )
+        PipelineConfig.model_validate(
+            graph | {"pipeline": [other | {"params": params}, entry]}
+        )
+    invalid_bindings: tuple[dict[str, object], ...] = (
+        {"params": {}},
+        {"params": {"gol_transfer_symbol_key": None}},
+        {"params": {"gol_transfer_symbol_key": "books::Other"}},
+        {"input_from": ["other"]},
+    )
+    for change in invalid_bindings:
+        with pytest.raises(ValidationError):
+            PipelineConfig.model_validate(
+                graph | {"pipeline": [other, entry | change]}
             )
 
 

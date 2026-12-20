@@ -83,6 +83,8 @@ services:
       otel-collector:
         condition: service_started
     environment:
+      GALADRIL_INGESTION_KEY_FILE: /run/ingestion-secrets/intake-key
+      GALADRIL_INGESTION_GATEWAY_URL: http://127.0.0.1:8081
       INTAKE_BOOTSTRAP_PATH: /connectors.yaml
       KAFKA_CONSUMER_GROUP: intake-service
       KAFKA_TOPIC_NOTIFICATIONS: s3-notification
@@ -96,6 +98,18 @@ services:
       OTEL_SERVICE_VERSION: "0.1.1"
       DEPLOYMENT_ENVIRONMENT: development
     volumes:
+      - type: bind
+        source: ${GALADRIL_INGESTION_SECRETS_PATH:-./secrets/intake-key}
+        target: /run/ingestion-secrets/intake-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GALADRIL_INGESTION_DELIVERY_PATH:-./secrets/kafka-key}
+        target: /run/ingestion-delivery/kafka-key
+        read_only: true
+        bind:
+          create_host_path: false
       - ${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro
       - ../../schemas:/schemas:ro
     stop_grace_period: 30s
@@ -120,6 +134,18 @@ services:
         condition: service_started
     environment: *vision-telemetry
     volumes:
+      - type: bind
+        source: ${GALADRIL_GOL_HANDOFF_KEY_PATH:-./secrets/issuer-key}
+        target: /run/gol-handoff-secrets/issuer-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GALADRIL_INGESTION_DELIVERY_PATH:-./secrets/kafka-key}
+        target: /run/ingestion-delivery/kafka-key
+        read_only: true
+        bind:
+          create_host_path: false
       - *vision-gol-key
       - type: bind
         source: ${GALADRIL_VISION_INGRESS_CONFIG_PATH:-./vision-ingress.json}

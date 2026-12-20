@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 import httpx
 from opentelemetry import trace
@@ -19,7 +23,19 @@ class IngestionError(RuntimeError):
     """Keeps credentials, presigned URLs and provider payloads out of error logs."""
 
 
+class IngestionRoute(BaseModel):
+    """Select the immutable publication supplied by the deployment authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    pipeline_id: str = Field(min_length=1, max_length=256)
+    source_id: str = Field(min_length=1, max_length=256)
+    revision_id: str = Field(min_length=1, max_length=256)
+
+
 class IngestionSettings(BaseModel):
+    """Pin transport and identity independently of individual upload requests."""
+
+    route: IngestionRoute | None = None
     model_config = ConfigDict(extra="forbid", frozen=True)
     authentication: Literal["bearer", "service"] = "bearer"
     gateway_url: str
@@ -68,8 +84,21 @@ class _Envelope(BaseModel):
     errors: list[JsonValue] = Field(default_factory=list)
 
 
+class _Header(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: Literal[
+        "if-none-match",
+        "content-type",
+        "x-amz-checksum-sha256",
+        "x-amz-sdk-checksum-algorithm",
+    ]
+    value: str = Field(min_length=1, max_length=128)
+
+
 class _Staging(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    stageStatus: Literal["reserved", "verifying", "promoting", "admitted"]
+    headers: list[_Header] = Field(max_length=4)
     stagingKey: str = Field(max_length=2048)
     uploadUrl: str = Field(max_length=16384)
 
@@ -77,6 +106,54 @@ class _Staging(BaseModel):
 @dataclass(frozen=True, slots=True)
 class IngestionReceipt:
     key: str
+
+
+def _declaration(
+    settings: IngestionSettings,
+    content: bytes,
+    name: str,
+    mime: str,
+    metadata: dict[str, str],
+    request_id: UUID | None,
+) -> dict[str, JsonValue]:
+    """Bind redelivery to the same content and coordinates across restarts."""
+    checksum = base64.b64encode(hashlib.sha256(content).digest()).decode(
+        "ascii"
+    )
+    fields: dict[str, JsonValue] = {
+        "name": name,
+        "size": len(content),
+        "mime": mime,
+        "checksum": checksum,
+    }
+    if route := settings.route:
+        fields.update(
+            pipelineId=route.pipeline_id,
+            revisionId=route.revision_id,
+            sourceId=route.source_id,
+        )
+    if metadata:
+        if settings.authentication == "service":
+            fields["metadata"] = {key: value for key, value in metadata.items()}
+        else:
+            fields["metadata"] = [
+                {"name": key, "value": value}
+                for key, value in sorted(metadata.items())
+            ]
+    if request_id is None:
+        identity = json.dumps(
+            [settings.tenant_id, settings.subject, settings.group_id, fields],
+            sort_keys=True,
+        ).encode()
+        request_id = UUID(
+            bytes=hashlib.sha256(identity).digest()[:16], version=4
+        )
+    fields["idempotencyKey"] = str(request_id)
+    return fields
+
+
+_STAGE = "mutation($group:String!,$declaration:UploadDeclaration!){requestStagingUpload(groupId:$group,declaration:$declaration){stageStatus uploadUrl stagingKey headers{name value}}}"
+_COMPLETE = "mutation($staging:String!,$name:String!,$group:String!){completeUpload(stagingKey:$staging,targetName:$name,groupId:$group)}"
 
 
 class IngestionClient:
@@ -108,9 +185,9 @@ class IngestionClient:
         service = self._settings.authentication == "service"
         payload: dict[str, JsonValue] = {"query": query, "variables": variables}
         if service:
-            if query.startswith("mutation($group:String!)"):
+            if query == _STAGE:
                 operation = "stage"
-            elif query.startswith("mutation($staging:String!"):
+            elif query == _COMPLETE:
                 operation = "complete"
             else:
                 raise IngestionError("Unknown ingestion operation")
@@ -148,9 +225,60 @@ class IngestionClient:
         finally:
             await response.aclose()
 
+    async def _put(
+        self,
+        staging: _Staging,
+        content: bytes,
+        declaration: dict[str, JsonValue],
+    ) -> None:
+        if staging.stageStatus != "reserved":
+            if staging.uploadUrl or staging.headers:
+                raise IngestionError("Unexpected write capability")
+            return
+        url = urlsplit(staging.uploadUrl)
+        if (
+            f"{url.scheme}://{url.netloc}" not in self._settings.storage_origins
+            or url.username
+            or url.password
+            or url.fragment
+            or url.path != f"/staging/{quote(staging.stagingKey, safe='/')}"
+        ):
+            raise IngestionError("Ingestion storage origin rejected")
+        headers = {item.name: item.value for item in staging.headers}
+        if (
+            len(headers) != len(staging.headers)
+            or headers.get("if-none-match") != "*"
+            or headers.get("content-type") != declaration["mime"]
+            or headers.get("x-amz-checksum-sha256") != declaration["checksum"]
+            or headers.get("x-amz-sdk-checksum-algorithm", "SHA256") != "SHA256"
+        ):
+            raise IngestionError(
+                "Storage request is not bound to the declaration"
+            )
+        request = httpx.Request(
+            "PUT", staging.uploadUrl, headers=headers, content=content
+        )
+        response = await self._http.send(
+            request, auth=None, follow_redirects=False, stream=True
+        )
+        try:
+            # A previous identical attempt may have completed before a disconnect.
+            # Gateway must verify the stored identity before issuing a receipt.
+            if response.status_code not in (200, 201, 204, 412):
+                raise IngestionError("Ingestion storage upload failed")
+        finally:
+            await response.aclose()
+
     async def upload(
-        self, content: bytes, *, name: str, content_type: str
+        self,
+        content: bytes,
+        *,
+        name: str,
+        content_type: str,
+        metadata: dict[str, str] | None = None,
+        request_id: UUID | None = None,
     ) -> IngestionReceipt:
+        """Retry identical deliveries using the same request ID until admitted."""
         settings = self._settings
         if (
             not content
@@ -169,9 +297,21 @@ class IngestionClient:
         ) as span:
             try:
                 async with asyncio.timeout(settings.timeout_seconds):
+                    declaration = await asyncio.to_thread(
+                        _declaration,
+                        settings,
+                        content,
+                        name,
+                        content_type,
+                        dict(metadata or {}),
+                        request_id,
+                    )
                     data = await self._mutation(
-                        "mutation($group:String!){requestStagingUpload(groupId:$group){uploadUrl stagingKey}}",
-                        {"group": settings.group_id},
+                        _STAGE,
+                        {
+                            "group": settings.group_id,
+                            "declaration": declaration,
+                        },
                     )
                     staging = _Staging.model_validate(
                         data.get("requestStagingUpload")
@@ -182,37 +322,9 @@ class IngestionClient:
                         prefix
                     ) or not re.fullmatch(r"[0-9a-fA-F]{32}", nonce):
                         raise IngestionError("Ingestion staging scope mismatch")
-                    url = urlsplit(staging.uploadUrl)
-                    if (
-                        f"{url.scheme}://{url.netloc}"
-                        not in settings.storage_origins
-                        or url.username
-                        or url.password
-                        or url.fragment
-                    ):
-                        raise IngestionError(
-                            "Ingestion storage origin rejected"
-                        )
-                    # Raw requests prevent shared-client auth, cookies and redirects
-                    # from crossing the Gateway-to-object-storage trust boundary.
-                    request = httpx.Request(
-                        "PUT",
-                        staging.uploadUrl,
-                        headers={"content-type": content_type},
-                        content=content,
-                    )
-                    response = await self._http.send(
-                        request, auth=None, follow_redirects=False, stream=True
-                    )
-                    try:
-                        if not 200 <= response.status_code < 300:
-                            raise IngestionError(
-                                "Ingestion storage upload failed"
-                            )
-                    finally:
-                        await response.aclose()
+                    await self._put(staging, content, declaration)
                     data = await self._mutation(
-                        "mutation($staging:String!,$name:String!,$group:String!){completeUpload(stagingKey:$staging,targetName:$name,groupId:$group)}",
+                        _COMPLETE,
                         {
                             "staging": staging.stagingKey,
                             "name": name,

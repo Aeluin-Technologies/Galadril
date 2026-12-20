@@ -460,6 +460,7 @@ async def test_deleted_historical_object_does_not_abort_the_next_question() -> (
         url="http://127.0.0.1:9000/missing?signature=private",
         media_type="application/pdf",
         trusted_storage=True,
+        sha256="a" * 64,
     )
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(storage)

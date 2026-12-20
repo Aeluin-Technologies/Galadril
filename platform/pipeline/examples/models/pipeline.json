@@ -5,10 +5,22 @@
     {
       "id": "article",
       "topic": "raw",
-      "match_pattern": "^[a-zA-Z0-9_-]+/raw/default/articles/[^/]+[.]txt$",
+      "match_pattern": "^[a-zA-Z0-9_-]+/raw/default/[a-f0-9]{32}/[^/]+[.]txt$",
       "schema_path": "schemas/avro/text.avsc",
       "parser": "text",
-      "source_kind": "object_store"
+      "source_kind": "object_store",
+      "group_id": "default",
+      "content_types": ["text/plain"],
+      "ingestion_block": "embed",
+      "ingestion": {
+        "destination": "articles",
+        "ontology_id": "example.articles",
+        "symbol_key": "example.articles::Article",
+        "formats": [{"media_type": "text/plain", "extensions": ["txt"]}],
+        "max_bytes": 786432,
+        "effects": ["store", "read"],
+        "model_requirements": [{"slot": "entity.embedding", "capability": "embedding"}]
+      }
     }
   ],
   "pipeline": [
@@ -18,7 +30,7 @@
       "input_from": ["article"],
       "model_requirement": {"slot": "entity.embedding", "capability": "embedding"},
       "ontology_required": true,
-      "params": {"gol_transfer_symbol_key": "article"}
+      "params": {"gol_transfer_symbol_key": "example.articles::Article"}
     }
   ]
 }

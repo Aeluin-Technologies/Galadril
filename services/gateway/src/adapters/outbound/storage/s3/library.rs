@@ -180,6 +180,25 @@ impl crate::application::ports::pengolo_store::PengoloObjects for S3Uploader {
             .context("File format verification unavailable")?
             .into_bytes();
         crate::domain::pengolo::validate_file_prefix(file.mime, &prefix)?;
+        let content = self
+            .client
+            .get_object()
+            .bucket(&self.staging_bucket)
+            .key(file.source)
+            .if_match(etag)
+            .set_version_id(head.version_id().map(str::to_owned))
+            .send()
+            .await
+            .context("Staged file unavailable")?;
+        crate::adapters::outbound::inspection::inspect(
+            self.controls.as_ref(),
+            file.name,
+            file.mime,
+            file.size,
+            file.checksum,
+            content.body,
+        )
+        .await?;
         let mut source = format!(
             "{}/{}",
             self.staging_bucket,
@@ -260,15 +279,27 @@ impl crate::application::ports::pengolo_store::PengoloObjects for S3Uploader {
     async fn read(
         &self,
         key: &str,
+        checksum: &str,
     ) -> Result<crate::application::ports::pengolo_store::FileChunks> {
         let mut object = self
             .client
             .get_object()
             .bucket(&self.destination_bucket)
             .key(key)
+            .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
             .send()
             .await
             .context("File unavailable")?;
+        anyhow::ensure!(
+            object.checksum_sha256() == Some(checksum) &&
+                object.metadata().is_some_and(|meta| meta
+                    .get("purpose")
+                    .map(String::as_str) ==
+                    Some("pengolo") &&
+                    meta.get("upload-sha256").map(String::as_str) ==
+                        Some(checksum)),
+            "Document identity changed"
+        );
         Ok(Box::pin(
             async_stream::stream! {while let Some(chunk)=object.body.next().await {yield chunk.map_err(anyhow::Error::from);}},
         ))
@@ -277,17 +308,38 @@ impl crate::application::ports::pengolo_store::PengoloObjects for S3Uploader {
     async fn download_url(
         &self,
         key: &str,
+        checksum: &str,
         ttl_seconds: u64,
     ) -> Result<String> {
         anyhow::ensure!(
             (1..=300).contains(&ttl_seconds),
             "Invalid file URL lifetime"
         );
+        let object = self
+            .client
+            .head_object()
+            .bucket(&self.destination_bucket)
+            .key(key)
+            .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+            .send()
+            .await
+            .context("Document unavailable")?;
+        anyhow::ensure!(
+            object.checksum_sha256() == Some(checksum) &&
+                object.metadata().is_some_and(|meta| meta
+                    .get("purpose")
+                    .map(String::as_str) ==
+                    Some("pengolo") &&
+                    meta.get("upload-sha256").map(String::as_str) ==
+                        Some(checksum)),
+            "Document identity changed"
+        );
         Ok(self
             .client
             .get_object()
             .bucket(&self.destination_bucket)
             .key(key)
+            .set_version_id(object.version_id().map(str::to_owned))
             .response_content_disposition("attachment")
             .presigned(PresigningConfig::expires_in(Duration::from_secs(
                 ttl_seconds,

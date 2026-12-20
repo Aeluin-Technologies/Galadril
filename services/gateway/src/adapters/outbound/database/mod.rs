@@ -18,4 +18,5 @@ pub(crate) mod plugin_vault;
 pub mod relations_age;
 pub mod search;
 pub mod sso;
+pub(crate) mod upload_journal;
 pub mod user_directory;

@@ -243,11 +243,32 @@ impl UploadStore for Storage {
         &self,
         key: &str,
         expires_in: Duration,
-    ) -> Result<String> {
+        _: &crate::domain::upload::Declaration,
+        audience: crate::application::ports::upload_store::UploadAudience,
+    ) -> Result<(String, std::collections::BTreeMap<String, String>)> {
+        ensure!(audience == crate::application::ports::upload_store::UploadAudience::Extension);
         ensure!(expires_in == Duration::from_secs(900));
         ensure!(key.starts_with("tenant_a/owner/samples/"));
         self.signed.fetch_add(1, Ordering::SeqCst);
-        Ok("https://uploads.invalid/staging".into())
+        Ok((
+            "https://uploads.invalid/staging".into(),
+            std::collections::BTreeMap::new(),
+        ))
+    }
+
+    async fn promoted(
+        &self,
+        _: &crate::domain::upload::Session,
+    ) -> Result<Option<String>> {
+        Ok(Some("final".into()))
+    }
+
+    async fn inspect(&self, _: &crate::domain::upload::Session) -> Result<()> {
+        Ok(())
+    }
+
+    async fn discard(&self, _: &str) -> Result<()> {
+        Ok(())
     }
 
     async fn finalize_upload(
@@ -276,15 +297,24 @@ impl UploadAdmission for Admission {
         bail!("Unexpected scenario admission")
     }
 
+    async fn authorize_dispatch(
+        &self,
+        _: &crate::domain::upload::Session,
+        _: &QueryContext,
+    ) -> Result<bool> {
+        bail!("Unexpected dispatch")
+    }
+
     async fn issue_ingress(
         &self,
-        tenant: &str,
-        user: &str,
-        object_id: &str,
-        revision: &str,
-        group: &str,
+        session: &crate::domain::upload::Session,
         context: &QueryContext,
     ) -> Result<String> {
+        let tenant = session.tenant.as_str();
+        let user = session.owner.as_str();
+        let group = session.group.as_str();
+        let object_id = session.object.as_str();
+        let revision = session.staging_etag.as_str();
         ensure!(tenant == "tenant_a" && user == "owner" && group == "samples");
         ensure!(
             object_id.starts_with("tenant_a/raw/samples/") &&
@@ -345,6 +375,8 @@ impl Fixture {
             std::sync::Arc::clone(&authorization) as _,
             audit,
             Arc::new(Admission),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
         );
         Ok(Self {
             bridges: ExtensionServices::new(vec![Arc::new(
@@ -563,7 +595,7 @@ async fn callbacks_reject_unmanaged_source_even_when_present_in_the_runtime_cata
         ),
         (
             INGEST,
-            json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage"}),
+            json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage","declaration":crate::domain::upload::Declaration::fixture("record.dat")}),
         ),
     ] {
         let response = http.post(route, Some(BRIDGE_KEY), payload).await?;
@@ -655,11 +687,15 @@ async fn ingestion_callback_binds_stage_and_completion_to_the_live_principal()
 -> Result<()> {
     let fixture = Arc::new(Fixture::new()?);
     let http = Http::new(&fixture).await?;
-    let stage = json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage"});
+    let stage = json!({"tenant":"tenant_a","user":"owner","group":"samples","operation":"stage","declaration":crate::domain::upload::Declaration::fixture("record.dat")});
     let denied = http.post(INGEST, None, stage.clone()).await?;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.storage.signed.load(Ordering::SeqCst), 0);
-    let signed = http.authorized(INGEST, stage).await?;
+    let signed = http.authorized(INGEST, stage.clone()).await?;
+    assert_eq!(
+        signed.pointer("/data/requestStagingUpload/stageStatus"),
+        Some(&json!("reserved"))
+    );
     let staged = signed
         .pointer("/data/requestStagingUpload/stagingKey")
         .and_then(Value::as_str)
@@ -696,6 +732,14 @@ async fn ingestion_callback_binds_stage_and_completion_to_the_live_principal()
         http.authorized(INGEST, complete).await?,
         json!({"data":{"completeUpload":expected_key}})
     );
+    let replay = http.authorized(INGEST, stage).await?;
+    assert_eq!(
+        replay.pointer("/data/requestStagingUpload"),
+        Some(
+            &json!({"stageStatus":"admitted","stagingKey":staged,"uploadUrl":"","headers":[]})
+        )
+    );
+    assert_eq!(fixture.storage.signed.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.storage.heads.load(Ordering::SeqCst), 1);
     assert_eq!(
         *fixture

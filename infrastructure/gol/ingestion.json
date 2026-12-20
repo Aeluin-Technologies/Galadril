@@ -1,0 +1,65 @@
+{
+  "destinations": {
+    "library": "LibraryDocument",
+    "project": "ProjectDocument",
+    "temporary": "TemporaryDocument"
+  },
+  "max_bytes": 26214400,
+  "metadata": [
+    "filename",
+    "media_type",
+    "size",
+    "sha256"
+  ],
+  "effects": [
+    "store",
+    "read",
+    "extract",
+    "index"
+  ],
+  "formats": [
+    {
+      "media_type": "application/pdf",
+      "extensions": [
+        "pdf"
+      ]
+    },
+    {
+      "media_type": "application/zip",
+      "extensions": [
+        "zip"
+      ]
+    },
+    {
+      "media_type": "text/plain",
+      "extensions": [
+        "txt"
+      ]
+    },
+    {
+      "media_type": "text/csv",
+      "extensions": [
+        "csv"
+      ]
+    },
+    {
+      "media_type": "image/png",
+      "extensions": [
+        "png"
+      ]
+    },
+    {
+      "media_type": "image/jpeg",
+      "extensions": [
+        "jpg",
+        "jpeg"
+      ]
+    },
+    {
+      "media_type": "image/webp",
+      "extensions": [
+        "webp"
+      ]
+    }
+  ]
+}

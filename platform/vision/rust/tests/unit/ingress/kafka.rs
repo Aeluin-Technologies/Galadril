@@ -331,7 +331,7 @@ fn exact_installed_schema_is_selected_only_for_its_published_source()
 }
 
 #[test]
-fn resolver_entry_attests_the_exact_kafka_envelope()
+fn scientific_entry_attests_the_exact_kafka_envelope_with_or_without_resolver()
 -> Result<(), Box<dyn Error>> {
     let identity = PublicationId::new("tenant", "mail", REVISION)?;
     for published_role in [false, true] {
@@ -378,13 +378,8 @@ fn resolver_entry_attests_the_exact_kafka_envelope()
         let [mut command] =
             commands.try_into().map_err(|_| "Expected a single entry")?;
         let digest = entry_input_digest(route, &command, true)?;
-        if !published_role {
-            assert!(digest.is_none());
-            continue;
-        }
-
         let digest =
-            digest.ok_or("A published resolver needs an input digest")?;
+            digest.ok_or("A scientific entry needs an input digest")?;
         assert!(matches!(
             entry_input_digest(route, &command, false),
             Err(IngressError::Authorization(GolError::Denied))
@@ -438,5 +433,70 @@ async fn entry_admission_retries_only_unavailable_gateway()
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn only_confirmed_retirement_is_terminal_for_entry_authorization() {
+    assert!(
+        IngressError::Authorization(GolError::DeliveryRetired)
+            .is_rejected_record()
+    );
+    for error in [GolError::Denied, GolError::Unavailable] {
+        assert!(!IngressError::Authorization(error).is_rejected_record());
+    }
+}
+
+#[test]
+fn only_the_model_route_requires_an_attested_input()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    for strategy in ["slm", "regex"] {
+        let graph = json!({
+            "sources":[{"id":"mail","topic":"raw","schema_path":"record.avsc"}],
+            "pipeline":[
+                {"step":"classify","type":"route","routing":strategy,"input_from":["mail"],
+                 "branches":{"legal":["yes"],"archive":["no"]}},
+                {"step":"yes","type":"sink","input_from":["classify"]},
+                {"step":"no","type":"sink","input_from":["classify"]}
+            ],
+        });
+        let publication = Publication::from_runtime_definition(
+            identity.clone(),
+            &serde_json::to_vec(&graph)?,
+        )?;
+        let catalogue = PublicationCatalog::new([publication])?;
+        let source =
+            admit_source(&catalogue, &identity, "tenant", "mail", "raw")?;
+        let route = source
+            .publication()
+            .step("classify")
+            .ok_or("missing route")?;
+        let record = json!({
+            "tenant_id":"tenant", "record_id":"record",
+            "storage_path":"s3://lake/tenant/raw/file",
+            "raw_payload":{"content":"approved"}
+        });
+        let commands = entry_commands(
+            &source,
+            record.as_object().cloned().ok_or("missing record")?,
+            Some("live-token".into()),
+            Utc::now(),
+        )?;
+        let [command] = commands.as_slice() else {
+            return Err("unexpected fan-out".into());
+        };
+        let digest = entry_input_digest(route, command, true)?;
+        if strategy == "regex" {
+            assert!(digest.is_none());
+            assert!(entry_input_digest(route, command, false)?.is_none());
+        } else {
+            assert!(digest == Some(CommandInputDigest::calculate(command)?));
+            assert!(matches!(
+                entry_input_digest(route, command, false),
+                Err(IngressError::Authorization(GolError::Denied))
+            ));
+        }
+    }
     Ok(())
 }

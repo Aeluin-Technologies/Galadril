@@ -140,9 +140,13 @@ fn graph_sources(
 
 /// Temporary lookup failures must not erase history or revoke a valid
 /// generation.
-fn file_evidence_visible(result: Result<Record>) -> Result<bool> {
+/// Only an absent document can qualify for the author's retention exception.
+fn file_evidence_visible(
+    result: Result<Option<Record>>,
+    retain_deleted: bool,
+) -> Result<bool> {
     match result {
-        Ok(_) => Ok(true),
+        Ok(file) => Ok(file.is_some() || retain_deleted),
         Err(error) if error.is::<UnavailableAttachment>() => Ok(false),
         Err(error)
             if matches!(
@@ -211,7 +215,13 @@ impl std::fmt::Display for UnavailableAttachment {
 
 impl std::error::Error for UnavailableAttachment {}
 
+struct DocumentAuthority {
+    policy: Arc<dyn crate::application::ports::upload_policy::UploadPolicy>,
+    audit: Arc<super::audit::AuditService>,
+}
+
 pub struct PengoloService {
+    uploads: Option<DocumentAuthority>,
     plugin_context:
         OnceLock<std::sync::Weak<super::instances::InstanceService>>,
     pub store: Arc<dyn PengoloStore>,
@@ -343,10 +353,18 @@ fn outbound_client() -> Result<&'static reqwest::Client> {
         .as_ref()
         .map_err(|_| anyhow::anyhow!("Outbound transport unavailable"))
 }
+fn document_context(context: &QueryContext) -> Result<String> {
+    let digest =
+        crate::application::ports::upload_policy::context_hash(context)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(digest))
+}
+
 fn file_projection(mut record: Record) -> Record {
     if let Some(data) = record.data.as_object_mut() {
         data.remove("key");
         data.remove("stagingKey");
+        data.remove("uploadPolicy");
+        data.remove("uploadContext");
     }
     record
 }
@@ -398,6 +416,37 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value)
         .map_err(|_| anyhow::anyhow!("Invalid Pengolo request"))
 }
+/// Enforce application role restrictions and project tombstones in both
+/// interactive and deferred operations.
+pub(crate) async fn visible_project(
+    store: &dyn PengoloStore,
+    iam: &dyn IamStore,
+    tenant: &str,
+    user: &str,
+    id: &str,
+) -> Result<Record> {
+    let project = store
+        .get(tenant, Collection::Project, id, false)
+        .await?
+        .context("Project unavailable")?;
+    let roles = iam.effective_role_names_for_user(tenant, user).await?;
+    ensure!(
+        project_visible(&project, user, &roles),
+        "Project unavailable"
+    );
+    Ok(project)
+}
+
+pub(crate) async fn project_privacy(
+    agent: &dyn ConversationAgent,
+    project: &Record,
+) -> Result<bool> {
+    let Some(context) = execution_context(project)? else {
+        return Ok(false);
+    };
+    private_context(&agent.capabilities().await?, Some(&context))
+}
+
 fn project_visible(project: &Record, user: &str, roles: &[String]) -> bool {
     if project.data.get("deleted").and_then(Value::as_bool) == Some(true) {
         return false;
@@ -443,6 +492,7 @@ fn generation_projection(record: &Record) -> Record {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct UploadInput {
+    idempotency_key: Option<String>,
     name: String,
     mime: String,
     size: i64,
@@ -676,6 +726,80 @@ impl ChatMode {
     }
 }
 
+fn document_scope(project: bool, temporary: bool) -> &'static str {
+    if temporary {
+        "temporary"
+    } else if project {
+        "project"
+    } else {
+        "library"
+    }
+}
+
+struct DocumentGuard<'a> {
+    service: &'a PengoloService,
+    actor: &'a Principal<'a>,
+    file: &'a Record,
+}
+
+impl DocumentGuard<'_> {
+    async fn validate(&self) -> Result<()> {
+        self.service.authorize_record(self.actor, self.file).await?;
+        ensure!(
+            string(&self.file.data, "uploadContext")? ==
+                document_context(self.actor.context)?,
+            "Upload context changed"
+        );
+        let actor = self.actor;
+        let file = self.file;
+        if let Some(id) = &file.project_id {
+            let private = self
+                .service
+                .private_project(&self.service.project(actor, id).await?)
+                .await?;
+            ensure!(
+                file.data.get("privateContext").and_then(Value::as_bool) ==
+                    Some(private),
+                "Project privacy changed"
+            );
+        }
+        self.service.authorize_document(actor, file, true).await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::application::ports::pengolo_store::DocumentRelease
+    for DocumentGuard<'_>
+{
+    async fn release(&self) -> Result<()> {
+        use super::audit::{AuditAction, AuditTarget};
+        let uploads = self
+            .service
+            .uploads
+            .as_ref()
+            .context("Document admission unavailable")?;
+        let operation = uploads
+            .audit
+            .begin(
+                self.actor.tenant,
+                self.actor.user,
+                AuditTarget::new(
+                    AuditAction::CompleteUpload,
+                    "document",
+                    &self.file.id,
+                ),
+                self.actor.context,
+            )
+            .await?;
+        if let Err(error) = self.validate().await {
+            operation.denied("document_release_denied").await?;
+            return Err(error);
+        }
+        operation.succeeded().await
+    }
+}
+
 impl PengoloService {
     pub fn new(
         store: Arc<dyn PengoloStore>,
@@ -694,6 +818,7 @@ impl PengoloService {
             auth,
             iam,
             access,
+            uploads: None,
             signals: WorkspaceSignals::new(),
             documents: None,
             causal: None,
@@ -759,6 +884,7 @@ impl PengoloService {
             .list_scoped(RecordQuery {
                 tenant: actor.tenant,
                 collection: Collection::Preference,
+                upload_pin: None,
                 project: None,
                 owner: actor.user,
                 search: "",
@@ -939,15 +1065,13 @@ impl PengoloService {
                                     Some("pseudonymized_text")))),
                 "Document scope changed"
             );
+            self.authorize_document(actor, &file, false).await?;
         }
         Ok(page)
     }
 
     async fn private_project(&self, project: &Record) -> Result<bool> {
-        let Some(context) = execution_context(project)? else {
-            return Ok(false);
-        };
-        private_context(&self.agent.capabilities().await?, Some(&context))
+        project_privacy(self.agent.as_ref(), project).await
     }
 
     async fn authorize_raw_project_read(
@@ -978,7 +1102,15 @@ impl PengoloService {
             .get(actor.tenant, Collection::File, id, false)
             .await?
             .context("Document unavailable")?;
-        ensure!(file.owner_id == actor.user, "Document unavailable");
+        ensure!(
+            file.owner_id == actor.user &&
+                file_available(
+                    string(&file.data, "status")?,
+                    file.expires_at.context("Document unavailable")?,
+                    now()
+                ),
+            "Document unavailable"
+        );
         ensure!(
             file.data
                 .get("compilerConfidential")
@@ -989,6 +1121,7 @@ impl PengoloService {
         if let Some(project) = &file.project_id {
             self.project(actor, project).await?;
         }
+        self.authorize_document(actor, &file, true).await?;
         self.documents
             .as_ref()
             .context("Document retrieval unavailable")?
@@ -1111,19 +1244,14 @@ impl PengoloService {
         id: &str,
     ) -> Result<Record> {
         self.verify(actor).await?;
-        let project = self
-            .store
-            .get(actor.tenant, Collection::Project, id, false)
-            .await?
-            .context("Project unavailable")?;
-        let roles = self
-            .iam
-            .effective_role_names_for_user(actor.tenant, actor.user)
-            .await?;
-        ensure!(
-            project_visible(&project, actor.user, &roles),
-            "Project unavailable"
-        );
+        let project = visible_project(
+            self.store.as_ref(),
+            self.iam.as_ref(),
+            actor.tenant,
+            actor.user,
+            id,
+        )
+        .await?;
         ensure!(
             self.auth
                 .is_authorized(
@@ -1344,7 +1472,21 @@ impl PengoloService {
         temporary_session: Option<&str>,
         ready: bool,
     ) -> Result<Record> {
-        let file = self
+        self.find_file(actor, id, temporary_session, ready)
+            .await?
+            .context(UnavailableAttachment)
+    }
+
+    /// Keep a missing record distinct from a failed authorization. A terminal
+    /// replay may retain a deleted source but must recheck every live file.
+    async fn find_file(
+        &self,
+        actor: &Principal<'_>,
+        id: &str,
+        temporary_session: Option<&str>,
+        ready: bool,
+    ) -> Result<Option<Record>> {
+        let Some(file) = self
             .store
             .get(
                 actor.tenant,
@@ -1353,7 +1495,9 @@ impl PengoloService {
                 temporary_session.is_some(),
             )
             .await?
-            .ok_or(UnavailableAttachment)?;
+        else {
+            return Ok(None);
+        };
         self.authorize_record(actor, &file).await?;
         ensure!(
             file.data.get("temporarySession").and_then(Value::as_str) ==
@@ -1361,6 +1505,7 @@ impl PengoloService {
             "File unavailable"
         );
         if ready {
+            self.authorize_document(actor, &file, false).await?;
             ensure!(
                 file_available(
                     string(&file.data, "status")?,
@@ -1370,7 +1515,7 @@ impl PengoloService {
                 UnavailableAttachment
             );
         }
-        Ok(file)
+        Ok(Some(file))
     }
 
     /// Revalidates subscription scopes without retrieving document bodies.
@@ -1378,12 +1523,25 @@ impl PengoloService {
         &self,
         actor: &Principal<'_>,
         project_id: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         self.verify(actor).await?;
         if let Some(id) = project_id {
             self.project(actor, id).await?;
         }
-        Ok(())
+        let pin = self
+            .uploads
+            .as_ref()
+            .context("Document authorization unavailable")?
+            .policy
+            .read_pin(
+                actor.tenant,
+                actor.user,
+                actor.context,
+                document_scope(project_id.is_some(), false),
+            )
+            .await?;
+        ensure!(!pin.is_empty(), "Missing document read authorization");
+        Ok(pin)
     }
 
     pub async fn library(
@@ -1393,13 +1551,14 @@ impl PengoloService {
         search: &str,
         after: Option<&str>,
     ) -> Result<Value> {
-        self.verify_library_access(actor, project_id).await?;
+        let pin = self.verify_library_access(actor, project_id).await?;
         ensure!(search.len() <= 128, "Search exceeds limit");
         let page = self
             .store
             .list_scoped(RecordQuery {
                 tenant: actor.tenant,
                 collection: Collection::File,
+                upload_pin: Some(&pin),
                 project: project_id,
                 owner: actor.user,
                 search,
@@ -1415,7 +1574,11 @@ impl PengoloService {
         let files: Vec<_> = page
             .into_iter()
             .filter(|file| {
-                file.project_id.as_deref() == project_id &&
+                file.data.get("status").and_then(Value::as_str) ==
+                    Some("ready") &&
+                    file.data.get("uploadPolicy").and_then(Value::as_str) ==
+                        Some(pin.as_str()) &&
+                    file.project_id.as_deref() == project_id &&
                     (project_id.is_some() || file.owner_id == actor.user)
             })
             .collect();
@@ -1424,13 +1587,124 @@ impl PengoloService {
         )
     }
 
+    async fn authorize_document(
+        &self,
+        actor: &Principal<'_>,
+        file: &Record,
+        writing: bool,
+    ) -> Result<()> {
+        let policy = &self
+            .uploads
+            .as_ref()
+            .context("Document authorization unavailable")?
+            .policy;
+        let scope = document_scope(
+            file.project_id.is_some(),
+            file.data
+                .get("temporarySession")
+                .and_then(Value::as_str)
+                .is_some(),
+        );
+        let claim = crate::application::ports::upload_policy::DocumentClaim {
+            scope,
+            name: string(&file.data, "originalName")?,
+            mime: string(&file.data, "mime")?,
+            size: file
+                .data
+                .get("size")
+                .and_then(Value::as_i64)
+                .context("Invalid size")?,
+        };
+        let current = if writing {
+            policy
+                .document(actor.tenant, actor.user, actor.context, claim)
+                .await?
+        } else {
+            policy
+                .read(actor.tenant, actor.user, actor.context, claim)
+                .await?
+        };
+        ensure!(
+            string(&file.data, "uploadPolicy")? == current,
+            "Document contract changed"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn with_uploads(
+        mut self,
+        policy: Arc<
+            dyn crate::application::ports::upload_policy::UploadPolicy,
+        >,
+        audit: Arc<super::audit::AuditService>,
+    ) -> Self {
+        self.uploads = Some(DocumentAuthority { policy, audit });
+        self
+    }
+
     pub async fn begin_upload(
         &self,
         actor: &Principal<'_>,
         value: Value,
     ) -> Result<Value> {
+        use sha2::Digest as _;
+
+        use super::audit::{AuditAction, AuditTarget};
         self.verify(actor).await?;
         let input: UploadInput = parse(value)?;
+        let key = input
+            .idempotency_key
+            .as_deref()
+            .map(uuid::Uuid::parse_str)
+            .transpose()?
+            .unwrap_or_else(uuid::Uuid::new_v4);
+        ensure!(!key.is_nil(), "Invalid upload request");
+        let digest = sha2::Sha256::digest(serde_json::to_vec(&(
+            "library",
+            actor.tenant,
+            actor.user,
+            key.to_string(),
+        ))?);
+        let id = uuid::Uuid::from_slice(
+            digest.get(..16).context("Invalid upload reference")?,
+        )?
+        .simple()
+        .to_string();
+        let uploads = self
+            .uploads
+            .as_ref()
+            .context("Document admission unavailable")?;
+        let operation = uploads
+            .audit
+            .begin(
+                actor.tenant,
+                actor.user,
+                AuditTarget::new(
+                    AuditAction::RequestStagingUpload,
+                    "document",
+                    &id,
+                ),
+                actor.context,
+            )
+            .await?;
+        match self.reserve_document(actor, input, id).await {
+            Ok(result) => {
+                operation.succeeded().await?;
+                Ok(result)
+            },
+            Err(error) => {
+                operation.failed("document_reservation_failed").await?;
+                Err(error)
+            },
+        }
+    }
+
+    async fn reserve_document(
+        &self,
+        actor: &Principal<'_>,
+        input: UploadInput,
+        id: String,
+    ) -> Result<Value> {
         let extension = validate_upload(&input.name, &input.mime, input.size)?;
         ensure!(
             base64::engine::general_purpose::STANDARD
@@ -1470,7 +1744,27 @@ impl PengoloService {
                 "Invalid temporary session"
             );
         }
-        let id = uuid::Uuid::new_v4().simple().to_string();
+        let scope = document_scope(
+            input.project_id.is_some(),
+            input.temporary_session.is_some(),
+        );
+        let policy = self
+            .uploads
+            .as_ref()
+            .context("Document admission unavailable")?
+            .policy
+            .document(
+                actor.tenant,
+                actor.user,
+                actor.context,
+                crate::application::ports::upload_policy::DocumentClaim {
+                    scope,
+                    name: &input.name,
+                    mime: &input.mime,
+                    size: input.size,
+                },
+            )
+            .await?;
         let key = if let Some(session) = &input.temporary_session {
             format!(
                 "{}/temporary/{}/{session}/{id}.{extension}",
@@ -1497,12 +1791,21 @@ impl PengoloService {
             expires_at: Some(now() + STAGING_TTL_MS),
             revision: 1,
             updated_at: now(),
-            data: json!({"name":input.name,"originalName":input.name,"mime":input.mime,"size":input.size,"key":key,"stagingKey":format!("{}/{}/pengolo/{}",actor.tenant,urlencoding::encode(actor.user),uuid::Uuid::new_v4().simple()),"stagingExpiresAt":now()+STAGING_TTL_MS,"checksum":input.checksum,"status":"uploading","temporarySession":input.temporary_session,"privateContext":private}),
+            data: json!({"name":input.name,"originalName":input.name,"mime":input.mime,"size":input.size,"key":key,"stagingKey":format!("{}/{}/pengolo/{}",actor.tenant,urlencoding::encode(actor.user),uuid::Uuid::new_v4().simple()),"stagingExpiresAt":now()+STAGING_TTL_MS,"checksum":input.checksum,"status":"uploading","temporarySession":input.temporary_session,"privateContext":private,"uploadPolicy":policy,"uploadContext":document_context(actor.context)?}),
         };
         let file = self
             .store
             .reserve_file(actor.tenant, &record, temporary)
             .await?;
+        if string(&file.data, "status")? == "ready" {
+            return Ok(
+                json!({"url":"","headers":{},"file":file_projection(file)}),
+            );
+        }
+        ensure!(
+            string(&file.data, "status")? == "uploading",
+            "Document upload unavailable"
+        );
         let (url, headers) = self
             .objects
             .upload_url(&staged_file(actor.tenant, &file)?)
@@ -1524,6 +1827,12 @@ impl PengoloService {
             file.owner_id == actor.user,
             "Only the uploader can finalize a file"
         );
+        let guard = DocumentGuard {
+            service: self,
+            actor,
+            file: &file,
+        };
+        guard.validate().await?;
         if string(&file.data, "status")? == "ready" {
             return Ok(serde_json::to_value(file_projection(file))?);
         }
@@ -1535,6 +1844,7 @@ impl PengoloService {
                 input.temporary_session.is_some(),
                 &staged_file(actor.tenant, &file)?,
                 self.objects.as_ref(),
+                Some(&guard),
             )
             .await?;
         self.authorize_record(actor, &file).await?;
@@ -1565,7 +1875,10 @@ impl PengoloService {
     ) -> Result<(Record, crate::application::ports::pengolo_store::FileChunks)>
     {
         let file = self.file(actor, id, temporary_session, true).await?;
-        let chunks = self.objects.read(string(&file.data, "key")?).await?;
+        let chunks = self
+            .objects
+            .read(string(&file.data, "key")?, string(&file.data, "checksum")?)
+            .await?;
         let file = self
             .store
             .refresh_file_retention(
@@ -1652,7 +1965,10 @@ impl PengoloService {
                     return Ok(false);
                 };
                 if !file_evidence_visible(
-                    self.authorize_record(actor, &chat).await.map(|()| chat),
+                    self.authorize_record(actor, &chat)
+                        .await
+                        .map(|()| Some(chat)),
+                    false,
                 )? {
                     return Ok(false);
                 }
@@ -1662,32 +1978,26 @@ impl PengoloService {
                 source.resource_type.as_str(),
                 "pengolo_file" | "pengolo_temporary_file"
             ) {
-                if retain_deleted &&
-                    self.store
-                        .get(
-                            actor.tenant,
-                            Collection::File,
-                            &source.resource_id,
-                            source.resource_type == "pengolo_temporary_file",
+                let temporary_session =
+                    if source.resource_type == "pengolo_temporary_file" {
+                        Some(
+                            source
+                                .entity_id
+                                .as_deref()
+                                .context("Missing temporary session")?,
                         )
-                        .await?
-                        .is_none()
-                {
-                    continue;
-                }
-                if !file_evidence_visible(
-                    self.file(
+                    } else {
+                        None
+                    };
+                let file = self
+                    .find_file(
                         actor,
                         &source.resource_id,
-                        if source.resource_type == "pengolo_temporary_file" {
-                            source.entity_id.as_deref()
-                        } else {
-                            None
-                        },
-                        !retain_deleted,
+                        temporary_session,
+                        true,
                     )
-                    .await,
-                )? {
+                    .await;
+                if !file_evidence_visible(file, retain_deleted)? {
                     return Ok(false);
                 }
             } else {
@@ -1820,6 +2130,7 @@ impl PengoloService {
             .list_scoped(RecordQuery {
                 tenant: actor.tenant,
                 collection: Collection::Chat,
+                upload_pin: None,
                 project: project_id,
                 owner: actor.user,
                 search: "",
@@ -1941,8 +2252,13 @@ impl PengoloService {
                     .is_some_and(|size| size <= 65536),
                 "Text document exceeds context limit"
             );
-            let mut chunks =
-                self.objects.read(string(&file.data, "key")?).await?;
+            let mut chunks = self
+                .objects
+                .read(
+                    string(&file.data, "key")?,
+                    string(&file.data, "checksum")?,
+                )
+                .await?;
             let mut body = Vec::with_capacity(8192);
             while let Some(chunk) = chunks.next().await {
                 let chunk = chunk?;
@@ -1965,10 +2281,14 @@ impl PengoloService {
                 .objects
                 .download_url(
                     string(&file.data, "key")?,
+                    string(&file.data, "checksum")?,
                     u64::try_from(remaining.min(300))?,
                 )
                 .await?;
-            json!({"kind":kind,"url":url,"media_type":mime,"trusted_storage":true,"file_id":id})
+            let digest = crate::domain::upload::checksum_hex(string(
+                &file.data, "checksum",
+            )?)?;
+            json!({"kind":kind,"url":url,"media_type":mime,"trusted_storage":true,"sha256":digest,"file_id":id})
         };
         self.store
             .refresh_file_retention(
@@ -2845,6 +3165,7 @@ impl PengoloService {
             .list_scoped(RecordQuery {
                 tenant: actor.tenant,
                 collection: Collection::Agent,
+                upload_pin: None,
                 project: None,
                 owner: actor.user,
                 search: "",
@@ -3154,6 +3475,33 @@ mod tests {
         assert_eq!(ChatMode::from_model(&model), Some(ChatMode::Agent));
     }
     #[test]
+    fn upload_context_binds_device_and_scope_without_disclosing_request_facts()
+    -> Result<()> {
+        let facts = QueryContext {
+            region: Some("home".into()),
+            ..QueryContext::default()
+        };
+        let pin = document_context(&facts)?;
+        let changed = QueryContext {
+            internal_device: true,
+            ..facts.clone()
+        };
+        assert_ne!(pin, document_context(&changed)?);
+        let retried = QueryContext {
+            request_id: "next".into(),
+            hour_utc: 10,
+            ..facts
+        };
+        assert_eq!(pin, document_context(&retried)?);
+        let file: Record = serde_json::from_value(json!({
+            "id":"a".repeat(32),"ownerId":"user","revision":1,"updatedAt":0,
+            "data":{"uploadContext":pin,"uploadPolicy":"rev","key":"hidden","stagingKey":"hidden","status":"ready"}
+        }))?;
+        assert_eq!(file_projection(file).data, json!({"status":"ready"}));
+        Ok(())
+    }
+
+    #[test]
     fn project_projection_preserves_the_legacy_context_under_the_generic_key()
     -> Result<()> {
         let project: Record = serde_json::from_value(json!({
@@ -3196,6 +3544,34 @@ mod tests {
     }
 
     #[test]
+    fn retained_history_distinguishes_deletion_from_denied_live_evidence()
+    -> Result<()> {
+        for retained in [true, false] {
+            assert_eq!(file_evidence_visible(Ok(None), retained)?, retained);
+            assert!(!file_evidence_visible(
+                Err(UnavailableAttachment.into()),
+                retained
+            )?);
+            assert!(!file_evidence_visible(
+                Err(anyhow::anyhow!("Project unavailable")),
+                retained
+            )?);
+            for cause in
+                ["Document scope unavailable", "Document contract changed"]
+            {
+                let error = file_evidence_visible(
+                    Err(anyhow::anyhow!(cause)),
+                    retained,
+                )
+                .err()
+                .context("a denied document must stop replay")?;
+                assert_eq!(error.to_string(), cause);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn generated_outputs_never_become_implicit_model_inputs() {
         let user = json!({"role":"user", "fileIds":["input"]});
         assert_eq!(history_file_ids(&user).collect::<Vec<_>>(), ["input"]);
@@ -3227,10 +3603,13 @@ mod tests {
     #[test]
     fn file_evidence_dependency_errors_are_not_treated_as_revocation()
     -> Result<()> {
-        ensure!(!file_evidence_visible(Err(UnavailableAttachment.into()))?);
+        ensure!(!file_evidence_visible(
+            Err(UnavailableAttachment.into()),
+            false
+        )?);
         let unavailable = anyhow::Error::from(sqlx::Error::PoolTimedOut)
             .context("temporary file lookup failure");
-        let error = file_evidence_visible(Err(unavailable))
+        let error = file_evidence_visible(Err(unavailable), false)
             .err()
             .context("dependency failure was hidden")?;
         ensure!(error.downcast_ref::<sqlx::Error>().is_some());
@@ -3239,7 +3618,10 @@ mod tests {
             "Project unavailable",
             "Workspace resource unavailable",
         ] {
-            ensure!(!file_evidence_visible(Err(anyhow::anyhow!(denial)))?);
+            ensure!(!file_evidence_visible(
+                Err(anyhow::anyhow!(denial)),
+                false
+            )?);
         }
         Ok(())
     }

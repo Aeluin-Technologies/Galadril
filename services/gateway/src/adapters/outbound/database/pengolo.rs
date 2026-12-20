@@ -17,6 +17,9 @@ use crate::domain::pengolo::{
 };
 
 pub struct PgPengoloStore {
+    // A row-locked promotion needs another connection for audit and IAM.
+    // Leave pool headroom for both under concurrent scanner load.
+    promotions: tokio::sync::Semaphore,
     database: Database,
 }
 
@@ -42,7 +45,10 @@ fn now() -> i64 {
 
 impl PgPengoloStore {
     pub fn new(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            promotions: tokio::sync::Semaphore::new(4),
+        }
     }
 
     async fn signature_scope(
@@ -229,7 +235,16 @@ impl PengoloStore for PgPengoloStore {
         temporary: bool,
         file: &StagedFile<'_>,
         objects: &dyn PengoloObjects,
+        release: Option<
+            &dyn crate::application::ports::pengolo_store::DocumentRelease,
+        >,
     ) -> Result<Record> {
+        let _slot = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.promotions.acquire(),
+        )
+        .await
+        .context("Promotion queue busy")??;
         let mut tx = self.database.tenant(tenant).await?;
         let mut current =
             Self::read(&mut tx, Collection::File, &record.id, temporary, true)
@@ -255,7 +270,17 @@ impl PengoloStore for PgPengoloStore {
                     Some("uploading"),
             "File revision conflict"
         );
+        ensure!(
+            current.data.get("uploadPolicy") ==
+                record.data.get("uploadPolicy") &&
+                (current.data.get("uploadPolicy").is_none() ||
+                    release.is_some()),
+            "Missing file policy"
+        );
         let uploaded_at = objects.finalize(file).await?;
+        if let Some(release) = release {
+            release.release().await?;
+        }
         ensure!(
             current.expires_at.is_some_and(|deadline| deadline > now()),
             "Upload reservation expired"
@@ -479,10 +504,20 @@ impl PengoloStore for PgPengoloStore {
             ensure!(
                 existing.owner_id == record.owner_id &&
                     existing.project_id == record.project_id &&
-                    ["checksum", "key", "temporarySession", "originalName"]
-                        .iter()
-                        .all(|field| existing.data.get(*field) ==
-                            record.data.get(*field)),
+                    [
+                        "checksum",
+                        "key",
+                        "temporarySession",
+                        "originalName",
+                        "mime",
+                        "size",
+                        "privateContext",
+                        "uploadContext",
+                        "uploadPolicy"
+                    ]
+                    .iter()
+                    .all(|field| existing.data.get(*field) ==
+                        record.data.get(*field)),
                 "File reservation conflict"
             );
             ensure!(
@@ -491,6 +526,23 @@ impl PengoloStore for PgPengoloStore {
             );
             tx.commit().await?;
             return Ok(existing);
+        }
+        if record.data.get("uploadPolicy").is_some() {
+            let size = record
+                .data
+                .get("size")
+                .and_then(Value::as_i64)
+                .context("Missing document size")?;
+            super::upload_journal::check_capacity(
+                &mut tx,
+                tenant,
+                &record.owner_id,
+                size,
+            )
+            .await?;
+            sqlx::query("INSERT INTO document_upload_charges(tenant_id,owner_id,reservation_id,bytes,expires_ms) VALUES($1,$2,$3,$4,$5)")
+                .bind(tenant).bind(&record.owner_id).bind(&record.id).bind(size)
+                .bind(record.expires_at.context("Missing reservation deadline")?).execute(&mut *tx).await?;
         }
         let names:Vec<String>=sqlx::query_scalar(AssertSqlSafe(format!("SELECT data->>'name' FROM {} WHERE tenant_id=$1 AND kind='file' AND project_id IS NOT DISTINCT FROM $2 AND ($2::text IS NOT NULL OR owner_id=$3) AND (data->>'temporarySession') IS NOT DISTINCT FROM $4 AND expires_at>$5 LIMIT 10000",table(temporary)))).bind(tenant).bind(&record.project_id).bind(&record.owner_id).bind(session).bind(now()).fetch_all(&mut *tx).await?;
         ensure!(names.len() < 10000, "Library file limit reached");
@@ -667,6 +719,7 @@ impl PengoloStore for PgPengoloStore {
         query: RecordQuery<'_>,
     ) -> Result<Vec<Record>> {
         let RecordQuery {
+            upload_pin,
             tenant,
             collection,
             project,
@@ -676,8 +729,44 @@ impl PengoloStore for PgPengoloStore {
             limit,
         } = query;
         let mut tx = self.database.tenant(tenant).await?;
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'ownerId',owner_id,'projectId',project_id,'expiresAt',expires_at,'revision',revision,'updatedAt',updated_at,'data',CASE WHEN kind='file' THEN data||jsonb_build_object('indexing',(SELECT j.progress||jsonb_build_object('stage',CASE WHEN j.lease IS NULL AND j.attempts>=8 THEN 'failed' WHEN j.lease IS NULL AND j.attempts>0 THEN 'retrying' ELSE j.progress->>'stage' END) FROM retrieval_jobs j WHERE j.tenant_id=pengolo_records.tenant_id AND j.source_id=pengolo_records.id)) ELSE data END) FROM pengolo_records WHERE tenant_id=$1 AND kind=$2 AND (kind<>'project' OR data->>'deleted' IS DISTINCT FROM 'true') AND (expires_at IS NULL OR expires_at>$3) AND ($4::text IS NULL OR (updated_at,id)<(SELECT updated_at,id FROM pengolo_records WHERE tenant_id=$1 AND kind=$2 AND id=$4)) AND (($2='agent' AND owner_id=$7) OR ($2<>'agent' AND project_id IS NOT DISTINCT FROM $6 AND ($6::text IS NOT NULL OR owner_id=$7))) AND ($8='' OR pengolo_filename_matches(data->>'name',$8)) ORDER BY updated_at DESC,id DESC LIMIT $5")
-            .bind(tenant).bind(collection.as_str()).bind(now()).bind(after).bind(i64::try_from(limit.clamp(1,100))?).bind(project).bind(owner).bind(search).fetch_all(&mut *tx).await?;
+        let rows: Vec<Value> = sqlx::query_scalar(
+            r"WITH visible AS NOT MATERIALIZED (
+                SELECT * FROM pengolo_records
+                 WHERE tenant_id=$1 AND kind=$2
+                   AND (kind<>'project' OR data->>'deleted' IS DISTINCT FROM 'true')
+                   AND (expires_at IS NULL OR expires_at>$3)
+                   AND ((kind='agent' AND owner_id=$7) OR
+                       (kind<>'agent' AND project_id IS NOT DISTINCT FROM $6
+                         AND ($6::text IS NOT NULL OR owner_id=$7)))
+                   AND (kind<>'file' OR
+                       (data->>'status'='ready' AND data->>'uploadPolicy'=$9))
+            )
+            SELECT jsonb_build_object(
+                'id',id,'ownerId',owner_id,'projectId',project_id,'expiresAt',expires_at,
+                'revision',revision,'updatedAt',updated_at,
+                'data',CASE WHEN kind='file' THEN data||jsonb_build_object('indexing',(
+                    SELECT j.progress||jsonb_build_object('stage',CASE
+                        WHEN j.lease IS NULL AND j.attempts>=8 THEN 'failed'
+                        WHEN j.lease IS NULL AND j.attempts>0 THEN 'retrying'
+                        ELSE j.progress->>'stage' END)
+                    FROM retrieval_jobs j WHERE j.tenant_id=v.tenant_id AND j.source_id=v.id
+                )) ELSE data END)
+            FROM visible v
+            WHERE ($4::text IS NULL OR (updated_at,id)<(
+                SELECT updated_at,id FROM visible WHERE id=$4))
+              AND ($8='' OR pengolo_filename_matches(data->>'name',$8))
+            ORDER BY updated_at DESC,id DESC LIMIT $5",
+        )
+        .bind(tenant)
+        .bind(collection.as_str())
+        .bind(now())
+        .bind(after)
+        .bind(i64::try_from(limit.clamp(1,100))?)
+        .bind(project)
+        .bind(owner)
+        .bind(search)
+        .bind(upload_pin)
+        .fetch_all(&mut *tx).await?;
         tx.commit().await?;
         rows.into_iter()
             .map(|row| {
@@ -1888,6 +1977,7 @@ mod tests {
                 .list_scoped(RecordQuery {
                     tenant,
                     collection: Collection::Preference,
+                    upload_pin: None,
                     project: None,
                     owner,
                     search: "",
@@ -1970,7 +2060,7 @@ mod tests {
                 expires_at: Some(now() + 60000),
                 revision: 1,
                 updated_at: 0,
-                data: json!({"status":"ready","name":"proof.pdf","mime":"application/pdf","key":"tenant_a/alice/proof.pdf","checksum":"checksum","stagingKey":"staged","temporarySession":if temporary {Some("session")} else {None}}),
+                data: json!({"uploadPolicy":"contract","status":"ready","name":"proof.pdf","mime":"application/pdf","key":"tenant_a/alice/proof.pdf","checksum":"checksum","stagingKey":"staged","temporarySession":if temporary {Some("session")} else {None}}),
             };
             let snapshot = store
                 .save("tenant_a", Collection::File, &file, temporary, None)
@@ -2049,6 +2139,7 @@ mod tests {
             let input =
                 SearchInput::parse(json!({"query":"proof","mode":"lexical"}))?;
             let scope = || IndexScope {
+                upload_pin: "contract",
                 tenant: "tenant_a",
                 owner: "alice",
                 input: &input,
@@ -2352,7 +2443,7 @@ mod tests {
             expires_at: Some(now() + 60000),
             revision: 1,
             updated_at: 0,
-            data: json!({"name":"Charte des Éxamens de l’Université.pdf", "status":"ready"}),
+            data: json!({"uploadPolicy":"contract","name":"Charte des Éxamens de l’Université.pdf", "status":"ready"}),
         };
         store
             .save("tenant_a", Collection::File, &file, false, None)
@@ -2379,6 +2470,41 @@ mod tests {
                 )
                 .await?;
         }
+        fn project_files(after: Option<&str>) -> RecordQuery<'_> {
+            RecordQuery {
+                tenant: "tenant_a",
+                collection: Collection::File,
+                upload_pin: Some("contract"),
+                project: Some("private"),
+                owner: "bob",
+                search: "",
+                after,
+                limit: 50,
+            }
+        }
+        for (marker, status) in [("f", "uploading"), ("e", "rejected")] {
+            let id = marker.repeat(32);
+            let pending = Record {
+                id: id.clone(),
+                project_id: Some("private".into()),
+                data: json!({"uploadPolicy":"contract","name":"private.pdf","status":status}),
+                ..file.clone()
+            };
+            store
+                .save("tenant_a", Collection::File, &pending, false, None)
+                .await?;
+            let visible = store.list_scoped(project_files(None)).await?;
+            assert_eq!(visible.len(), 1);
+            assert!(visible.iter().all(
+                |entry| entry.data.get("status") == Some(&json!("ready"))
+            ));
+            assert!(
+                store
+                    .list_scoped(project_files(Some(id.as_str())))
+                    .await?
+                    .is_empty()
+            );
+        }
         for index in 0..12 {
             store
                 .save(
@@ -2386,7 +2512,7 @@ mod tests {
                     Collection::File,
                     &Record {
                         id: format!("{index:032x}"),
-                        data: json!({"name":"Unrelated archive.pdf"}),
+                        data: if index==0 {json!({"status":"ready","uploadPolicy":"stale","name":"Charte des Éxamens de l’Université.pdf"})}else{json!({"status":"ready","uploadPolicy":"contract","name":"Unrelated archive.pdf"})},
                         ..file.clone()
                     },
                     false,
@@ -2406,6 +2532,7 @@ mod tests {
                 .list_scoped(RecordQuery {
                     tenant: "tenant_a",
                     collection: Collection::File,
+                    upload_pin: Some("contract"),
                     project: None,
                     owner: "alice",
                     search: query,
@@ -2424,6 +2551,7 @@ mod tests {
             .list_scoped(RecordQuery {
                 tenant: "tenant_a",
                 collection: Collection::File,
+                upload_pin: Some("contract"),
                 project: None,
                 owner: "alice",
                 search: "exmaens",
@@ -2987,12 +3115,18 @@ mod tests {
         async fn read(
             &self,
             _: &str,
+            _: &str,
         ) -> Result<crate::application::ports::pengolo_store::FileChunks>
         {
             anyhow::bail!("Unexpected file read")
         }
 
-        async fn download_url(&self, _: &str, _: u64) -> Result<String> {
+        async fn download_url(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+        ) -> Result<String> {
             anyhow::bail!("Unexpected download signing")
         }
 
@@ -3062,7 +3196,9 @@ mod tests {
             };
             objects.released.notify_one();
             let promoted = store
-                .promote_file("tenant_a", &record, temporary, &file, &objects)
+                .promote_file(
+                    "tenant_a", &record, temporary, &file, &objects, None,
+                )
                 .await?;
             let mut tx = database.tenant("tenant_a").await?;
             let enqueued: bool = sqlx::query_scalar(
@@ -3083,7 +3219,9 @@ mod tests {
                 serde_json::to_value(&persisted)?
             );
             let retried = store
-                .promote_file("tenant_a", &record, temporary, &file, &objects)
+                .promote_file(
+                    "tenant_a", &record, temporary, &file, &objects, None,
+                )
                 .await?;
             assert_eq!(
                 serde_json::to_value(&promoted)?,
@@ -3159,6 +3297,7 @@ mod tests {
                         checksum: "checksum",
                     },
                     worker_objects.as_ref(),
+                    None,
                 )
                 .await
         });

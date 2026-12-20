@@ -111,11 +111,11 @@ impl PengoloObjects for PublicationObjects {
         anyhow::bail!("unexpected staging deletion")
     }
 
-    async fn read(&self, _: &str) -> Result<FileChunks> {
+    async fn read(&self, _: &str, _: &str) -> Result<FileChunks> {
         anyhow::bail!("unexpected storage read")
     }
 
-    async fn download_url(&self, _: &str, _: u64) -> Result<String> {
+    async fn download_url(&self, _: &str, _: &str, _: u64) -> Result<String> {
         anyhow::bail!("unexpected storage download URL")
     }
 
@@ -188,6 +188,12 @@ impl Workspace {
             Arc::clone(&auth) as _,
             Arc::new(PgIamStore::new(database)),
             Arc::clone(&relationships) as _,
+        )
+        .with_uploads(
+            Arc::new(
+                crate::application::ports::upload_journal::fixture::Policy,
+            ),
+            crate::application::test_support::audit().0,
         );
         Ok(Self {
             service,
@@ -1125,5 +1131,118 @@ async fn plugin_catalog_and_enable_follow_tenant_permission() -> Result<()> {
         .collect();
     assert_eq!(relations, ["parent", "enabled"]);
     assert!(compiler.take_calls()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_replay_rechecks_present_documents_even_at_the_final_cursor()
+-> Result<()> {
+    let mut workspace = Workspace::start().await?;
+    let context = QueryContext::default();
+    let actor = Principal {
+        tenant: TENANT,
+        user: ACTOR,
+        context: &context,
+    };
+    let input = SendInput::parse(json!({
+        "idempotencyKey":"12345678-1234-1234-1234-123456789abc",
+        "prompt":"Summarize the document",
+        "modelAlias":"local",
+        "temporary":false,
+    }))?;
+    let reservation = workspace
+        .store
+        .reserve(TENANT, ACTOR, &input, &"f".repeat(64))
+        .await?;
+    let id = &reservation.generation.id;
+    let record = Record {
+        id: "b".repeat(32),
+        owner_id: ACTOR.into(),
+        project_id: None,
+        expires_at: Some(now() + 600_000),
+        revision: 1,
+        updated_at: now(),
+        data: json!({
+            "status":"ready", "originalName":"example.txt", "size":20,
+            "mime":"text/plain", "uploadPolicy":"contract"
+        }),
+    };
+    let mut file = workspace
+        .store
+        .save(TENANT, Collection::File, &record, false, None)
+        .await?;
+    workspace
+        .store
+        .record_evidence(
+            TENANT,
+            id,
+            false,
+            &[EvidenceSource {
+                resource_type: "pengolo_file".into(),
+                resource_id: file.id.clone(),
+                manage: false,
+                entity_id: None,
+                modality: None,
+                state_type: None,
+            }],
+        )
+        .await?;
+    for (sequence, kind, content) in
+        [(1, "content", "protected summary"), (2, "completed", "")]
+    {
+        workspace
+            .store
+            .append(
+                TENANT,
+                id,
+                false,
+                &OutputEvent {
+                    sequence,
+                    kind: kind.into(),
+                    content: content.into(),
+                },
+            )
+            .await?;
+    }
+    let initial = workspace.service.events(&actor, id, 2, false).await?;
+    assert_eq!(
+        initial.pointer("/message/text"),
+        Some(&json!("protected summary"))
+    );
+    assert_eq!(initial.get("events"), Some(&json!([])));
+
+    let authority = workspace.service.uploads.take();
+    assert!(
+        workspace
+            .service
+            .events(&actor, id, 2, false)
+            .await
+            .is_err()
+    );
+    workspace.service.uploads = authority;
+
+    *file.data.get_mut("uploadPolicy").context("missing pin")? =
+        json!("retired-generation");
+    workspace
+        .store
+        .save(TENANT, Collection::File, &file, false, Some(file.revision))
+        .await?;
+    for cursor in [0, 1, 2] {
+        let rejected =
+            workspace.service.events(&actor, id, cursor, false).await;
+        assert!(
+            rejected
+                .is_err_and(|e| e.to_string() == "Document contract changed")
+        );
+    }
+    workspace
+        .store
+        .remove(TENANT, Collection::File, &file.id, false)
+        .await?;
+    let retained = workspace.service.events(&actor, id, 2, false).await?;
+    assert_eq!(
+        retained.pointer("/message/text"),
+        Some(&json!("protected summary"))
+    );
     Ok(())
 }

@@ -359,7 +359,7 @@ impl DocumentIndex for Arc<Journal> {
 
 #[async_trait::async_trait]
 impl PengoloObjects for Journal {
-    async fn read(&self, key: &str) -> Result<FileChunks> {
+    async fn read(&self, key: &str, _: &str) -> Result<FileChunks> {
         ensure!(key == KEY, "Indexing must read only the claimed source");
         self.record(Call::Read)?;
         let (first, last) = SOURCE.split_at(6);
@@ -388,7 +388,7 @@ impl PengoloObjects for Journal {
         anyhow::bail!("Indexing must not remove staged objects")
     }
 
-    async fn download_url(&self, _: &str, _: u64) -> Result<String> {
+    async fn download_url(&self, _: &str, _: &str, _: u64) -> Result<String> {
         anyhow::bail!("Indexing must not issue a download URL")
     }
 
@@ -652,7 +652,7 @@ fn job(private: bool, mime: &str) -> IndexJob {
             expires_at: None,
             revision: 1,
             updated_at: 1,
-            data: json!({"key": KEY, "mime": mime, "privateContext": private}),
+            data: json!({"key": KEY, "mime": mime, "privateContext": private,"uploadPolicy":"contract","originalName":"document.txt","size":SOURCE.len()}),
         },
     }
 }
@@ -692,6 +692,9 @@ fn fixture(
             objects,
             TestAuthorization::new(AuthorizationDecision::Allow),
             std::sync::Arc::clone(&journal) as _,
+            Arc::new(
+                crate::application::ports::upload_journal::fixture::Policy,
+            ),
         ),
         journal,
     )

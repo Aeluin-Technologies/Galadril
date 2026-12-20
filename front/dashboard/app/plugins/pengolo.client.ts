@@ -1,4 +1,5 @@
 import { record } from "../../shared/records.ts";
+import { useUploads } from "~/stores/useUploads";
 import { usePengoloAgents } from "~/stores/usePengoloAgents";
 import { usePengoloRuns } from "~/stores/usePengoloRuns";
 import { usePengoloChats } from "~/stores/usePengoloChats";
@@ -28,6 +29,7 @@ export default defineNuxtPlugin((nuxt) => {
     usePengoloAgents(),
     usePengoloChats(),
     usePengoloLibrary(),
+    useUploads(),
     usePengoloProjects(),
     usePengoloModels(),
     usePengoloUi(),

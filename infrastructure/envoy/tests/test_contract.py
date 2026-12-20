@@ -1360,7 +1360,14 @@ class TrustBoundaryTest(unittest.TestCase):
                 mapping(mapping(deployment["spec"])["template"])["spec"]
             )
             self.assertEqual(pod["serviceAccountName"], name)
-            self.assertEqual(len(mappings(pod["containers"])), 1)
+            expected = {
+                "gateway": ["gateway", "upload-antivirus"],
+                "vision": ["ingress"],
+            }.get(name, [name])
+            self.assertCountEqual(
+                [item["name"] for item in mappings(pod["containers"])],
+                expected,
+            )
         security = (root / "security.yaml").read_text()
         self.assertIn("mode: STRICT", security)
         self.assertIn("api-waypoint", security)

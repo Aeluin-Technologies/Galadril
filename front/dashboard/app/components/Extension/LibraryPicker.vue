@@ -13,7 +13,7 @@ const project = props.workspaceId.startsWith("project:")
   : null;
 const choices = shallowRef<{ id: string; name: string }[]>();
 const cursor = ref<string>();
-const picker = ref<HTMLInputElement>();
+const picker = useTemplateRef<{ open: () => void }>("picker");
 const pending = ref(false);
 const failed = ref(false);
 const request = new AbortController();
@@ -72,17 +72,32 @@ const browse = async (more = false) => {
     pending.value = false;
   }
 };
-const upload = async () => {
-  const input = picker.value;
-  const file = input?.files?.item(0);
-  if (!input || !file || pending.value || props.disabled) return;
-  input.value = "";
+const { accept, description } = useUploadFormats(
+  () => project,
+  () => false,
+  () => !props.disabled,
+);
+const upload = async (files: File[]) => {
+  if (!files.length || pending.value || props.disabled) return;
+  if (files.length > 32) {
+    failed.value = true;
+    return;
+  }
+  const workspace = props.workspaceId;
   pending.value = true;
   failed.value = false;
   emit("upload", true);
   try {
-    const result = await library.upload(file, project);
-    if (!request.signal.aborted) add(result.id);
+    const results = await Promise.allSettled(
+      files.map((file) =>
+        library.upload(file, project, null, (ready) => {
+          if (!request.signal.aborted && workspace === props.workspaceId)
+            add(ready.id);
+        }),
+      ),
+    );
+    if (!request.signal.aborted)
+      failed.value = results.some((item) => item.status === "rejected");
   } catch {
     if (!request.signal.aborted) failed.value = true;
   } finally {
@@ -92,55 +107,62 @@ const upload = async () => {
 };
 </script>
 <template>
-  <div class="studio-extension-group">
-    <div class="studio-extension-actions">
-      <UiButton
-        variant="secondary"
-        :disabled="disabled || pending"
-        @click="browse()"
-        >{{ $t("instances.library") }}</UiButton
-      >
-      <UiButton
-        variant="secondary"
-        :disabled="disabled || pending"
-        @click="picker?.click()"
-        >{{ $t("instances.upload") }}</UiButton
-      >
-      <input
-        ref="picker"
-        type="file"
-        accept=".pdf,.txt,.csv,.png,.jpg,.jpeg,.webp"
-        hidden
-        :aria-label="$t('instances.upload')"
-        @change="upload"
-      />
-    </div>
-    <p class="studio-extension-description">{{ $t("instances.uploadHelp") }}</p>
-    <p v-if="pending" role="status">{{ $t("extensionUi.loading") }}</p>
-    <UiAlert v-if="failed" tone="danger">{{
-      $t("instances.uploadError")
-    }}</UiAlert>
-    <template v-if="choices">
-      <p v-if="!choices.length" role="status">
-        {{ $t("extensionUi.noResults") }}
+  <UiFileDrop
+    :label="$t('transfers.drop')"
+    :disabled="disabled || pending"
+    @files="upload"
+    ><div class="studio-extension-group">
+      <div class="studio-extension-actions">
+        <UiButton
+          variant="secondary"
+          :disabled="disabled || pending"
+          @click="browse()"
+          >{{ $t("instances.library") }}</UiButton
+        >
+        <UiButton
+          variant="secondary"
+          :disabled="disabled || pending"
+          @click="picker?.open()"
+          >{{ $t("instances.upload") }}</UiButton
+        >
+        <UploadPicker
+          ref="picker"
+          :label="$t('instances.upload')"
+          :accept="accept"
+          @files="upload"
+        />
+      </div>
+      <p class="studio-extension-description">
+        {{ $t("instances.uploadHelp") }}<br v-if="description" />{{
+          description
+        }}
       </p>
-      <UiButton
-        v-for="item in choices"
-        :key="item.id"
-        variant="ghost"
-        :disabled="disabled || pending"
-        @click="add(item.id)"
-        ><bdi class="studio-extension-value"
-          >{{ item.name }} · {{ item.id }}</bdi
-        ></UiButton
-      >
-      <UiButton
-        v-if="cursor"
-        variant="secondary"
-        :disabled="disabled || pending"
-        @click="browse(true)"
-        >{{ $t("instances.more") }}</UiButton
-      >
-    </template>
-  </div>
+      <p v-if="pending" role="status">{{ $t("extensionUi.loading") }}</p>
+      <UiAlert v-if="failed" tone="danger">{{
+        $t("instances.uploadError")
+      }}</UiAlert>
+      <template v-if="choices">
+        <p v-if="!choices.length" role="status">
+          {{ $t("extensionUi.noResults") }}
+        </p>
+        <UiButton
+          v-for="item in choices"
+          :key="item.id"
+          variant="ghost"
+          :disabled="disabled || pending"
+          @click="add(item.id)"
+          ><bdi class="studio-extension-value"
+            >{{ item.name }} · {{ item.id }}</bdi
+          ></UiButton
+        >
+        <UiButton
+          v-if="cursor"
+          variant="secondary"
+          :disabled="disabled || pending"
+          @click="browse(true)"
+          >{{ $t("instances.more") }}</UiButton
+        >
+      </template>
+    </div></UiFileDrop
+  >
 </template>

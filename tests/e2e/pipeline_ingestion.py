@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from datetime import datetime
+from time import perf_counter
 
 import pytest
 from assertions import (
@@ -25,15 +27,20 @@ from clients import (
     GatewayClient,
     GraphQLOperationError,
     PipelineExecutionError,
+    RelationshipSpec,
+    assert_no_streaming_commands,
     authenticated_token,
     canonical_spicedb_object_id,
     consume_dead_letter,
     consume_lineage,
+    delivery_settled,
     read_pipeline_state,
     read_s3_object,
     read_tempo_trace,
+    reserve_upload,
+    stage_upload,
     statuses_by_step,
-    upload_presigned,
+    upload_declaration,
 )
 from environment import PipelineFailureEvent
 from galadril_pipeline.events import EventStatus, Failure
@@ -44,7 +51,6 @@ from galadril_pipeline.telemetry_contract import (
 )
 from gateway_scenario import (
     GatewayScenario,
-    require_graphql_object_field,
     require_nonempty_string_field,
 )
 
@@ -127,6 +133,103 @@ async def _assert_upload_security_boundaries(
             )
 
 
+_STATUS = (
+    "query($key:String!){uploadStatus(stagingKey:$key){state rawKey reason}}"
+)
+_COMPLETE = "mutation($key:String!,$name:String!){completeUpload(stagingKey:$key,targetName:$name)}"
+_CANCEL = "mutation($key:String!){cancelUpload(stagingKey:$key)}"
+
+
+async def _check_quarantine(scenario: GatewayScenario) -> None:
+    """Observe staging without a published object or a runnable Kafka command."""
+    gateway, token = scenario.gateway, scenario.uploader_token
+    name = "e2e-record-71.txt"
+    payload = b"Bounded transfer fixture"
+    declaration = upload_declaration(payload, name)
+    first = await reserve_upload(gateway, token, declaration)
+    repeated = await reserve_upload(gateway, token, declaration)
+    assert repeated.key == first.key
+    with pytest.raises(GraphQLOperationError):
+        await reserve_upload(
+            gateway, token, {**declaration, "size": len(payload) + 1}
+        )
+    key = {"key": first.key}
+    proposed = {**key, "name": name}
+    target = f"{scenario.tenant_id}/raw/default/{first.key.rsplit('/', 1)[-1]}/{name}"
+    assert (await gateway.execute(token, _STATUS, key))["uploadStatus"] == {
+        "state": "reserved",
+        "rawKey": None,
+        "reason": None,
+    }
+    for unauthorized in (
+        scenario.outsider_token,
+        authenticated_token(UPLOADER_ID, tenant_id="isolated_e2e_tenant"),
+    ):
+        for query in (_STATUS, _CANCEL):
+            with pytest.raises(GraphQLOperationError):
+                await gateway.execute(unauthorized, query, key)
+    assert await repeated.put(bytes(len(payload))) in (400, 403)
+    assert await repeated.put(payload) in (200, 201, 204)
+    assert await first.put(payload) == 412
+    assert (await gateway.execute(token, _STATUS, key))["uploadStatus"] == {
+        "state": "transferred",
+        "rawKey": None,
+        "reason": None,
+    }
+    assert await read_s3_object(target) is None
+    grant = RelationshipSpec(
+        "tenant", scenario.tenant_id, "administrator", "user", UPLOADER_ID
+    )
+    await scenario.spicedb.delete(grant)
+    try:
+        with pytest.raises(GraphQLOperationError):
+            await gateway.execute(token, _COMPLETE, proposed)
+        assert await read_s3_object(target) is None
+    finally:
+        await scenario.spicedb.touch(grant)
+    for _ in range(2):
+        assert (await gateway.execute(token, _CANCEL, key))[
+            "cancelUpload"
+        ] is True
+    with pytest.raises(GraphQLOperationError):
+        await gateway.execute(token, _COMPLETE, proposed)
+    assert await read_s3_object(target) is None
+
+    async def must_remain_quarantined(malicious: bytes) -> None:
+        ticket = await reserve_upload(
+            gateway, token, upload_declaration(malicious, name)
+        )
+        assert await ticket.put(malicious) in (200, 201, 204)
+        with pytest.raises(GraphQLOperationError):
+            await gateway.execute(
+                token, _COMPLETE, {"key": ticket.key, "name": name}
+            )
+        result = await gateway.execute(token, _STATUS, {"key": ticket.key})
+        assert result["uploadStatus"] == {
+            "state": "rejected",
+            "reason": "inspection_failed",
+            "rawKey": None,
+        }
+        assert (
+            await read_s3_object(
+                f"{scenario.tenant_id}/raw/default/{ticket.key.rsplit('/', 1)[-1]}/{name}"
+            )
+            is None
+        )
+
+    for malicious in (
+        b"<script>blocked</script>",
+        b"%PDF-1.7\ninvalid",
+        b"\x00hidden",
+    ):
+        await must_remain_quarantined(malicious)
+    async with scenario.environment.scanner_outage():
+        await must_remain_quarantined(
+            b"Valid text while the scanner is offline."
+        )
+    await assert_no_streaming_commands()
+
+
 async def upload_fixture_text(
     scenario: GatewayScenario,
     content: bytes,
@@ -137,24 +240,18 @@ async def upload_fixture_text(
     """Promotes a test input through the real Gateway and object store."""
     gateway, uploader_token = scenario.gateway, scenario.uploader_token
     print("E2E stage: uploading through Gateway", flush=True)
-    upload_data = await gateway.execute(
+    started = perf_counter()
+    staging_key = await stage_upload(
+        gateway,
         uploader_token,
-        """
-        mutation RequestUpload {
-          requestStagingUpload { uploadUrl stagingKey }
-        }
-        """,
+        content,
+        target_name,
         trace_id=_GATEWAY_TRACE_ID,
     )
-    staging = require_graphql_object_field(upload_data, "requestStagingUpload")
-    staging_url = require_nonempty_string_field(staging, "uploadUrl")
-    staging_key = require_nonempty_string_field(staging, "stagingKey")
-    await upload_presigned(
-        staging_url,
-        content,
-    )
+    transferred = perf_counter()
     if check_upload_boundaries:
         await _assert_upload_security_boundaries(gateway, staging_key)
+    verification_started = perf_counter()
     complete_data = await gateway.execute(
         uploader_token,
         """
@@ -176,21 +273,68 @@ async def upload_fixture_text(
     nonce = staging_key.rsplit("/", 1)[-1]
     object_key = f"{scenario.tenant_id}/raw/default/{nonce}/{target_name}"
     assert complete_data.get("completeUpload") == object_key
-
+    if check_upload_boundaries:
+        print(
+            f"E2E measured upload bytes={len(content)} transfer_ms={(transferred - started) * 1000:.1f} admission_ms={(perf_counter() - verification_started) * 1000:.1f}",
+            flush=True,
+        )
+        recovered = await gateway.execute(
+            uploader_token, _COMPLETE, {"key": staging_key, "name": target_name}
+        )
+        assert recovered == complete_data
+        status = await gateway.execute(
+            uploader_token, _STATUS, {"key": staging_key}
+        )
+        assert status["uploadStatus"] == {
+            "state": "admitted",
+            "rawKey": object_key,
+            "reason": None,
+        }
+        with pytest.raises(GraphQLOperationError):
+            await gateway.execute(uploader_token, _CANCEL, {"key": staging_key})
     return object_key
 
 
-async def ingest_record(
-    scenario: GatewayScenario, *, check_upload_boundaries: bool = False
-) -> tuple[DerivedPipelineState, str, str]:
-    """Waits for the committed state, draining the authorization outbox."""
-    spicedb = scenario.spicedb
-    object_key = await upload_fixture_text(
+async def _admit_record(
+    scenario: GatewayScenario, check_upload_boundaries: bool
+) -> str:
+    return await upload_fixture_text(
         scenario,
         b"Galadril E2E record crossing the complete pipeline.\n",
         "e2e-record.txt",
         check_upload_boundaries=check_upload_boundaries,
     )
+
+
+async def ingest_record(
+    scenario: GatewayScenario,
+    *,
+    check_upload_boundaries: bool = False,
+    restart_before_consumption: bool = False,
+) -> tuple[DerivedPipelineState, str, str]:
+    """Waits for the committed state, draining the authorization outbox."""
+    spicedb = scenario.spicedb
+    if restart_before_consumption:
+        await _check_quarantine(scenario)
+        async with scenario.environment.pause_ingress():
+            object_key = await _admit_record(scenario, check_upload_boundaries)
+            await eventually(
+                lambda: delivery_settled(scenario.tenant_id, object_key),
+                timeout_seconds=90.0,
+                description="Intake acknowledgement before Gateway restart",
+            )
+            await assert_no_streaming_commands()
+            print("E2E stage: restarting Gateway after publication", flush=True)
+            await scenario.environment.restart_upload_gateway()
+            await eventually(
+                lambda: scenario.gateway.gol_authoring_ready(
+                    scenario.uploader_token
+                ),
+                timeout_seconds=90.0,
+                description="Gateway after journal recovery",
+            )
+    else:
+        object_key = await _admit_record(scenario, check_upload_boundaries)
 
     s3_evidence = await read_s3_object(object_key)
     assert s3_evidence is not None
@@ -203,6 +347,9 @@ async def ingest_record(
         "tenant": TENANT_ID,
         "owner": UPLOADER_ID,
         "authz-origin": "gateway",
+        "ingestion-sha256": hashlib.sha256(
+            b"Galadril E2E record crossing the complete pipeline.\n"
+        ).hexdigest(),
         "authz-permission": "ingest",
         "authz-resource": f"raw:{object_key}",
         "authz-issuer": "https://aeluin.gravitalia.com",

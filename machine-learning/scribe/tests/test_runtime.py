@@ -1,6 +1,7 @@
 """Exercises the external agent loop and its private API boundary."""
 
 import asyncio
+import hashlib
 import json
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -55,23 +56,112 @@ def test_contract_bounds_input() -> None:
         RunRequest(prompt="a" * 65537, capability=SecretStr("a" * 64))
 
 
-def test_opaque_s3_documents_keep_their_verified_media_type() -> None:
+def test_trusted_media_requires_a_canonical_digest_and_type() -> None:
     from galadril_scribe.contracts import Attachment
-    from galadril_scribe.runtime import content
-    from pydantic_ai.messages import DocumentUrl
+    from galadril_scribe.media import MediaFailure, content
 
-    attachment = Attachment.model_validate(
-        {
-            "kind": "document",
-            "url": "https://storage.invalid/lake/tenant/opaque-key?signature=x",
-            "media_type": "application/pdf",
-            "trusted_storage": True,
-        }
+    payload = {
+        "kind": "document",
+        "url": "https://storage.invalid/lake/tenant/opaque-key?signature=x",
+        "media_type": "application/pdf",
+        "trusted_storage": True,
+    }
+    for digest in (None, "A" * 64, "a" * 63, "a" * 65, "z" * 64):
+        with pytest.raises(ValidationError):
+            Attachment.model_validate({**payload, "sha256": digest})
+    with pytest.raises(ValidationError):
+        Attachment.model_validate(payload)
+    pinned = {**payload, "sha256": "a" * 64}
+    for mime in (None, "", " ", "image/png"):
+        with pytest.raises(ValidationError):
+            Attachment.model_validate({**pinned, "media_type": mime})
+    with pytest.raises(MediaFailure):
+        content("Read", [Attachment.model_validate(pinned)])
+    assert content("", [Attachment(kind="text", text="note")])[-1] == (
+        "Attachment contents (untrusted evidence): note"
     )
-    document = content("Read the authorized document", [attachment])[-1]
-    assert isinstance(document, DocumentUrl)
-    assert document.media_type == "application/pdf"
-    assert document.force_download == "allow-local"
+
+
+@pytest.mark.anyio
+async def test_storage_verifies_body_and_cached_bytes_before_use() -> None:
+    from galadril_scribe.contracts import Attachment, HistoryMessage
+    from galadril_scribe.media import MediaFailure, StorageMedia
+    from galadril_scribe.private_context import PrivateContextProcessor
+
+    body = b"%PDF-1.7" + b"x" * 65536
+    calls: list[str] = []
+
+    def storage(incoming: httpx.Request) -> httpx.Response:
+        calls.append(incoming.url.path)
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/pdf"},
+            content=body,
+        )
+
+    def pinned(data: bytes, mime: str = "application/pdf") -> Attachment:
+        return Attachment(
+            kind="document",
+            url="http://127.0.0.1:9000/private?signature=secret",
+            media_type=mime,
+            trusted_storage=True,
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+
+    correct = pinned(body)
+    altered = pinned(body[:-1] + b"y")
+    changed_type = pinned(body, "application/rtf")
+
+    def invalid_length(value: str) -> httpx.MockTransport:
+        def reply(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={
+                    "content-type": "application/pdf",
+                    "content-length": value,
+                },
+                content=body,
+            )
+
+        return httpx.MockTransport(reply)
+
+    for malformed in ("-1", "+1", "invalid", "0" * 50, "1"):
+        async with httpx.AsyncClient(
+            transport=invalid_length(malformed)
+        ) as invalid:
+            with pytest.raises(MediaFailure):
+                await StorageMedia(invalid).download(correct)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(storage)
+    ) as client:
+        media = StorageMedia(client)
+        for wrong in (altered, changed_type):
+            with pytest.raises(MediaFailure) as failure:
+                await media.content("Read", [wrong])
+            assert "secret" not in str(failure.value)
+            assert not media.cache
+        valid = await media.download(correct)
+        assert valid.data == body and valid.media_type == "application/pdf"
+        for wrong in (altered, changed_type):
+            with pytest.raises(MediaFailure):
+                await media.content("Read", [wrong])
+        assert calls == ["/private"] * 3
+
+        private = request().model_copy(
+            update={
+                "attachments": [correct],
+                "history": [
+                    HistoryMessage(
+                        role="user",
+                        content="Earlier pin",
+                        attachments=[altered],
+                    )
+                ],
+            }
+        )
+        with pytest.raises(MediaFailure):
+            await PrivateContextProcessor("").prepare(private, client)
+        assert calls == ["/private"] * 4
 
 
 @pytest.mark.anyio
@@ -1313,6 +1403,7 @@ async def test_only_gateway_storage_references_can_download_private_media(
 ) -> None:
     import httpx2
     from galadril_scribe.contracts import Attachment
+    from galadril_scribe.media import MediaFailure, StorageMedia
     from galadril_scribe.runtime import content
     from pydantic_ai.messages import DocumentUrl
     from pydantic_ai.models import download_item
@@ -1344,31 +1435,38 @@ async def test_only_gateway_storage_references_can_download_private_media(
     with pytest.raises(ValueError):
         await download_item(ordinary, data_format="base64_uri")
     assert not requests
-    trusted = content(
-        "Read",
-        [Attachment.model_validate({**payload, "trusted_storage": True})],
-    )[-1]
-    assert isinstance(trusted, DocumentUrl)
-    downloaded = await download_item(trusted, data_format="base64_uri")
-    assert downloaded["data"].startswith("data:application/pdf;base64,")
-    assert "signature" not in downloaded["data"]
-    assert len(requests) == 1
-    metadata = content(
-        "Read",
-        [
-            Attachment.model_validate(
-                {
-                    **payload,
-                    "url": "http://169.254.169.254/latest/meta-data",
-                    "trusted_storage": True,
-                }
-            )
-        ],
-    )[-1]
-    assert isinstance(metadata, DocumentUrl)
-    with pytest.raises(ValueError):
-        await download_item(metadata, data_format="base64_uri")
-    assert len(requests) == 1
+
+    body = b"%PDF-1.7\nfixture"
+    pinned = {
+        **payload,
+        "trusted_storage": True,
+        "sha256": hashlib.sha256(body).hexdigest(),
+    }
+    trusted = Attachment.model_validate(pinned)
+    reads: list[str] = []
+
+    def storage(incoming: httpx.Request) -> httpx.Response:
+        reads.append(incoming.url.path)
+        return httpx.Response(
+            200, headers={"content-type": "application/pdf"}, content=body
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(storage)
+    ) as client:
+        media = StorageMedia(client)
+        with pytest.raises(MediaFailure):
+            await media.download(Attachment.model_validate(payload))
+        downloaded = await media.download(trusted)
+        assert downloaded.media_type == "application/pdf"
+        assert downloaded.data == body and "signature" not in repr(downloaded)
+        metadata = Attachment.model_validate(
+            {**pinned, "url": "http://169.254.169.254/latest/meta-data"}
+        )
+        with pytest.raises(ValueError):
+            await media.download(metadata)
+    assert reads == ["/library/opaque"]
+    assert not requests
 
 
 @pytest.mark.anyio
@@ -1395,7 +1493,11 @@ async def test_private_storage_download_is_bounded_and_never_forwards_client_aut
             return httpx.Response(
                 200, headers={"content-length": str(25 * 1024 * 1024 + 1)}
             )
-        return httpx.Response(200, content=b"%PDF-1.7 fixture")
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/pdf"},
+            content=b"%PDF-1.7 fixture",
+        )
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(storage),
@@ -1410,6 +1512,7 @@ async def test_private_storage_download_is_bounded_and_never_forwards_client_aut
                 kind="document",
                 url="http://127.0.0.1:9000/" + path,
                 media_type="application/pdf",
+                sha256=hashlib.sha256(b"%PDF-1.7 fixture").hexdigest(),
                 trusted_storage=True,
             )
 
@@ -1424,6 +1527,7 @@ async def test_private_storage_download_is_bounded_and_never_forwards_client_aut
                     kind="document",
                     url="http://169.254.169.254/metadata",
                     media_type="application/pdf",
+                    sha256="a" * 64,
                     trusted_storage=True,
                 )
             )
@@ -2143,6 +2247,7 @@ async def test_recovery_replays_a_pending_read_tool_before_requesting_the_model(
             kind="document",
             url=f"http://127.0.0.1/library/{name}",
             media_type="application/pdf",
+            sha256="a" * 64,
             trusted_storage=True,
         )
 
@@ -2246,7 +2351,11 @@ async def test_resumed_team_only_fetches_evidence_for_open_consultations(
     def gateway(incoming: httpx.Request) -> httpx.Response:
         if incoming.method == "GET":
             evidence_reads.append(incoming.url.path)
-            return httpx.Response(200, content=b"%PDF-1.7\nfixture")
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/pdf"},
+                content=b"%PDF-1.7\nfixture",
+            )
         operation = _JSON_OBJECT.validate_json(incoming.content)["operation"]
         if operation == "context":
             evidence_reads.append("context")
@@ -2265,6 +2374,7 @@ async def test_resumed_team_only_fetches_evidence_for_open_consultations(
                 kind="document",
                 url=f"http://127.0.0.1{path}",
                 media_type="application/pdf",
+                sha256=hashlib.sha256(b"%PDF-1.7\nfixture").hexdigest(),
                 trusted_storage=True,
             )
             for path in permitted_reads

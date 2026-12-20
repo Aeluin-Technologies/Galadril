@@ -73,6 +73,17 @@ export function invalidatePengoloRequests(): void {
   requestEpoch++;
 }
 
+/** An explicit GraphQL refusal, without server messages or request details. */
+export class PengoloRefusal extends Error {
+  readonly codes: readonly string[];
+  constructor(codes: readonly string[]) {
+    super(
+      "Pengolo could not complete this request. Your access may have changed.",
+    );
+    this.codes = codes;
+  }
+}
+
 export async function pengoloData<T extends object>(
   query: string,
   variables: Record<string, unknown> = {},
@@ -102,8 +113,8 @@ export async function pengoloData<T extends object>(
   ) {
     if (import.meta.client && invalidatesWorkspace(response.errors ?? []))
       window.dispatchEvent(new Event("pengolo-access-invalidated"));
-    throw new Error(
-      "Pengolo could not complete this request. Your access may have changed.",
+    throw new PengoloRefusal(
+      (response.errors ?? []).map((error) => error.extensions?.code ?? ""),
     );
   }
   return response.data;

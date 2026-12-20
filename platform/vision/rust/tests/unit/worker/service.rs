@@ -144,17 +144,29 @@ fn result_wire_excludes_authority_and_preserves_successor_identity()
     };
     assert_eq!(successor.step_id(), "sink");
     assert_eq!(successor.causation_id(), Some(replayed.event_id()));
-    wire::verify_parent_output(successor, result.body())?;
+    wire::verify_parent_output(successor, admitted.step(), result.body())?;
+    let mut misrouted = result.body().clone();
+    *misrouted.get_mut("step").ok_or("missing producer")? = json!("other");
+    assert!(
+        wire::verify_parent_output(successor, admitted.step(), &misrouted)
+            .is_err()
+    );
     let mut altered = result.body().clone();
     let data = altered
         .pointer_mut("/output/data")
         .ok_or("missing output")?;
     *data = json!({"prediction":{"partition":{"investigate":true}}});
-    assert!(wire::verify_parent_output(successor, &altered).is_err());
+    assert!(
+        wire::verify_parent_output(successor, admitted.step(), &altered)
+            .is_err()
+    );
     let mut substituted = result.body().clone();
     *substituted.get_mut("command_id").ok_or("missing ID")? =
         json!(Uuid::new_v4());
-    assert!(wire::verify_parent_output(successor, &substituted).is_err());
+    assert!(
+        wire::verify_parent_output(successor, admitted.step(), &substituted)
+            .is_err()
+    );
     assert_eq!(successor.lineage(), None);
     assert!(matches!(
         wire::command_publication(successor),

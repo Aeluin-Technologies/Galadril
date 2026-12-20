@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
-import { graphQL } from "./graphql-fixture.ts";
+import { graphQL, stagingHeaders } from "./graphql-fixture.ts";
 import { parseObject, record, records, text } from "../shared/records.ts";
 
 const readings = async (page: Page, updates = false) => {
@@ -630,7 +630,7 @@ test("linked analytics authors a projection from Builder and stages only an expl
     published_revision_id: revision,
     lifecycle: "deployed",
   };
-  await page.route("**/analytical-upload", (route) => {
+  await page.route("**/staging/analytical-upload", (route) => {
     uploaded = record(
       parseObject(route.request().postData()).galadril_partition,
     );
@@ -721,10 +721,27 @@ test("linked analytics authors a projection from Builder and stages only an expl
         }),
         authoring: "{}",
       });
+    if (query.includes("uploadDestinations"))
+      return reply("uploadDestinations", [
+        {
+          destination: "Evidence",
+          scope: "pipeline",
+          groupId: "default",
+          pipelineId: pipeline.pipeline_id,
+          revisionId: revision,
+          sourceId: "input",
+          formats: [{ mediaType: "text/plain", extensions: ["txt"] }],
+          maxBytes: 65536,
+          metadata: [],
+          effects: ["admission"],
+        },
+      ]);
     if (query.includes("requestStagingUpload"))
       return reply("requestStagingUpload", {
-        uploadUrl: "/analytical-upload",
-        stagingKey: "staging/1",
+        stageStatus: "reserved",
+        uploadUrl: "/staging/analytical-upload",
+        headers: stagingHeaders(variables.declaration),
+        stagingKey: "analytical-upload",
       });
     if (query.includes("completeUpload"))
       return reply("completeUpload", "tenant/raw/default/partition.txt");

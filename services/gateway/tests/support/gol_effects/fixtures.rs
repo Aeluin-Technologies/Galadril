@@ -313,6 +313,7 @@ fn open_fixture_worker(
         now,
     )?;
     let worker = Arc::new(Worker {
+        ingress_route: None,
         admission: service
             .admissions
             .resolve(&admission, TENANT, SOURCE, now)?
@@ -322,6 +323,7 @@ fn open_fixture_worker(
         effects: Mutex::new(EffectHistory::Pristine),
         facts: QueryContext {
             region: Some("europe".into()),
+            hour_utc: i64::from(chrono::Timelike::hour(&chrono::Utc::now())),
             ..Default::default()
         },
         leases: Mutex::new(BTreeMap::from([(CONTEXT.into(), lease)])),
@@ -341,6 +343,42 @@ fn open_fixture_worker(
         .map_err(|_| anyhow::anyhow!("Fixture worker registry poisoned"))?
         .insert(admission.clone(), Arc::clone(&worker));
     Ok((admission, worker))
+}
+
+async fn journal_raw(
+    journal: &dyn UploadJournal,
+    key: &str,
+    etag: &str,
+    marker: &str,
+    checksum: String,
+) -> Result<()> {
+    use crate::domain::upload::{Session, State};
+    let mut session = Session::fixture();
+    session.tenant = TENANT.into();
+    session.owner = USER.into();
+    session.object = key.into();
+    session.staging = format!("fixture/{key}");
+    session.object_etag = etag.into();
+    let attached = key.ends_with("-attachment-0");
+    session.route.attach_only = attached;
+    session.route.pipeline_id = PIPELINE.into();
+    session.route.revision_id = REVISION.into();
+    session.issuer = "service:utils".into();
+    session.state = if attached {
+        State::Admitted
+    } else {
+        State::Published
+    };
+    session.admission_hash = Sha256::digest(marker.as_bytes()).to_vec();
+    session.file.checksum = checksum;
+    let facts = QueryContext {
+        region: Some("europe".into()),
+        ..Default::default()
+    };
+    session.context_hash =
+        crate::application::ports::upload_policy::context_hash(&facts)?;
+    journal.reserve(&session, &facts).await?;
+    Ok(())
 }
 
 async fn live_service(

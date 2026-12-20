@@ -1,0 +1,19 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "structured",
+    srcs = ["lib.rs"],
+    crate_name = "galadril_structured_ingestion",
+    crate_root = "lib.rs",
+    visibility = [
+        "//services/gateway/inspection:__pkg__",
+        "//services/intake:__pkg__",
+    ],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "structured_test",
+    crate = ":structured",
+)

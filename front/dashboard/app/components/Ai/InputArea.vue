@@ -17,7 +17,6 @@ import { usePengoloChats } from "~/stores/usePengoloChats";
 import { usePengoloModels } from "~/stores/usePengoloModels";
 import { usePengoloProjects } from "~/stores/usePengoloProjects";
 import { usePengoloAgents } from "~/stores/usePengoloAgents";
-import { usePengoloLibrary } from "~/stores/usePengoloLibrary";
 import type { MenuItem } from "@galadril/ui/types";
 import type { FileRecord } from "~/utils/pengolo-api";
 import { modelDisplayName, sealedSkill } from "~/utils/pengolo";
@@ -86,11 +85,10 @@ function chooseModel(id: string) {
   const model = models.models.find((model) => `model:${model.alias}` === id);
   if (model) models.selected = model.alias;
 }
-const library = usePengoloLibrary();
 const uploads = usePengoloFileUpload();
 const menu = ref(false);
 const menuElement = ref<HTMLElement | null>(null);
-const fileInput = ref<HTMLInputElement | null>(null);
+const fileInput = useTemplateRef<{ open: () => void }>("fileInput");
 const projects = usePengoloProjects();
 const agents = usePengoloAgents();
 const teams = useSpecialistTeams();
@@ -134,7 +132,7 @@ const expanded = computed(
     teams.activeTeams.value.length > 0 ||
     ui.files.length > 0 ||
     !!ui.graphContext ||
-    library.uploading > 0 ||
+    ui.pendingFiles > 0 ||
     ui.prompt.includes("\n") ||
     ui.prompt.length > 90,
 );
@@ -155,17 +153,19 @@ function select(file: FileRecord) {
     ui.files.push(file);
   picker.value = false;
 }
-async function upload(event: Event) {
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement)) return;
-  const files = Array.from(input.files ?? []);
-  input.value = "";
+const { accept, description } = useUploadFormats(
+  () => documentProject.value,
+  () => ui.temporary,
+  () => menu.value,
+  true,
+);
+const upload = async (files: File[]) => {
   menu.value = false;
   await uploads.attach(files);
-}
+};
 
 function submitPrompt() {
-  if (!props.busy && ui.prompt.trim() && models.selected && !library.uploading)
+  if (!props.busy && ui.prompt.trim() && models.selected && !ui.pendingFiles)
     submit();
 }
 </script>
@@ -253,7 +253,8 @@ function submitPrompt() {
               role="menuitem"
               align="start"
               class="w-full"
-              @click="fileInput?.click()"
+              :title="description"
+              @click="fileInput?.open()"
             >
               <PaperClipIcon />{{ $t("pengolo.copy.attach_files") }}</UiButton
             ><UiButton
@@ -330,14 +331,11 @@ function submitPrompt() {
       </AiPromptEditor>
     </div>
     <div class="p-composer-actions">
-      <input
+      <UploadPicker
         ref="fileInput"
-        class="sr-only"
-        type="file"
-        :aria-label="$t('pengolo.copy.attach_files')"
-        multiple
-        accept=".pdf,.txt,.csv,.png,.jpg,.jpeg,.webp"
-        @change="upload"
+        :label="t('pengolo.copy.attach_files')"
+        :accept="accept"
+        @files="upload"
       />
       <span class="p-spacer" />
       <UiButton
@@ -359,7 +357,7 @@ function submitPrompt() {
         :items="modelItems"
         @select="chooseModel"
       />
-      <span v-if="library.uploading" class="p-muted" role="status">{{
+      <span v-if="ui.pendingFiles" class="p-muted" role="status">{{
         $t("pengolo.copy.uploading")
       }}</span>
       <UiIconButton
@@ -374,9 +372,7 @@ function submitPrompt() {
         variant="primary"
         type="submit"
         :tooltip="false"
-        :disabled="
-          !ui.prompt.trim() || !models.selected || library.uploading > 0
-        "
+        :disabled="!ui.prompt.trim() || !models.selected || ui.pendingFiles > 0"
         :icon="ArrowUpIcon"
         :label="$t('pengolo.copy.send_message')"
       />

@@ -37,7 +37,9 @@ use crate::application::usecases::identity::IdentityUnavailable;
 use crate::application::usecases::search::{
     EmbeddingSearch, GlobalSearchHit, StructuredSearchQuery,
 };
-use crate::application::usecases::uploads::UploadDestination;
+use crate::application::usecases::uploads::{
+    Origin, StageScope, UploadDestination,
+};
 
 fn pengolo_actor(
     ctx: &AppContext,
@@ -56,10 +58,46 @@ fn pengolo_result<T: serde::Serialize, U: serde::de::DeserializeOwned>(
     result
         .and_then(|value| serde_json::to_value(value).map_err(Into::into))
         .and_then(|value| serde_json::from_value(value).map_err(Into::into))
-        .map_err(pengolo_error)
+        .map_err(|error| pengolo_error(&error))
 }
 
-fn pengolo_error(_: anyhow::Error) -> FieldError {
+fn upload_error(error: &anyhow::Error) -> FieldError {
+    // Do not surface database errors, object URLs or parser exceptions.
+    let (message, code) = match error.to_string().as_str() {
+        "Authorization denied" => ("Authorization denied", "FORBIDDEN"),
+        "Invalid scenario replay" => {
+            ("Invalid scenario replay", "INVALID_REPLAY")
+        },
+        "Upload quota exhausted" => ("Upload quota exhausted", "UPLOAD_QUOTA"),
+        "Upload inspection failed" => {
+            ("Upload inspection failed", "INSPECTION_FAILED")
+        },
+        "Upload contract changed" | "Upload destination unavailable" => {
+            ("Upload destination unavailable", "DESTINATION_UNAVAILABLE")
+        },
+        "Upload no longer transferable" |
+        "Conflicting upload reservation" |
+        "Concurrent upload change" => {
+            ("Upload reservation changed", "CONFLICT")
+        },
+        _ => ("Upload unavailable", "UPLOAD_UNAVAILABLE"),
+    };
+    FieldError::new(message, juniper::graphql_value!({"code":code}))
+}
+
+fn pengolo_error(error: &anyhow::Error) -> FieldError {
+    match error.to_string().as_str() {
+        "Upload quota exhausted" => return upload_error(error),
+        "Document contract changed" |
+        "Document scope unavailable" |
+        "Document not accepted" => {
+            return FieldError::new(
+                "Upload destination unavailable",
+                juniper::graphql_value!({"code":"DESTINATION_UNAVAILABLE"}),
+            );
+        },
+        _ => {},
+    }
     tracing::warn!(event.name = "pengolo.request.refused");
     FieldError::new(
         "Pengolo resource unavailable or request rejected",
@@ -2583,7 +2621,7 @@ impl Query {
             .signature_trace(&pengolo_actor(ctx)?, &id)
             .await
             .map(|trace| trace.map(|text| text.into_graphql_string()))
-            .map_err(pengolo_error)
+            .map_err(|error| pengolo_error(&error))
     }
 
     async fn pengolo_document_profile(
@@ -2635,6 +2673,52 @@ impl Query {
                 .await,
         )
         .map(Some)
+    }
+
+    async fn upload_destinations(
+        #[graphql(context)] ctx: &AppContext,
+        group_id: Option<String>,
+    ) -> FieldResult<Vec<super::ingestion::UploadDestinationView>> {
+        ctx.verify_authentication()?;
+        super::ingestion::destinations(ctx, group_id.as_deref()).await
+    }
+
+    async fn upload_status(
+        #[graphql(context)] ctx: &AppContext,
+        staging_key: String,
+    ) -> FieldResult<UploadStatus> {
+        use crate::domain::upload::State;
+        ctx.verify_authentication()?;
+        let (ticket, transferred) = ctx
+            .uploads
+            .status(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                Origin::direct(
+                    ctx.authn_issuer.as_deref().unwrap_or_default(),
+                ),
+                &ctx.authz_context,
+                &staging_key,
+            )
+            .await
+            .map_err(|_| {
+                FieldError::new("Upload unavailable", juniper::Value::Null)
+            })?;
+        let state = match ticket.state {
+            State::Reserved if transferred => "transferred",
+            State::Reserved => "reserved",
+            State::Verifying | State::Promoting => "verifying",
+            State::Admitted | State::Publishing | State::Published => {
+                "admitted"
+            },
+            State::Rejected => "rejected",
+            State::Cancelled => "cancelled",
+        };
+        Ok(UploadStatus {
+            state: state.into(),
+            reason: ticket.reason,
+            raw_key: (state == "admitted").then_some(ticket.object),
+        })
     }
 
     async fn pengolo_library(
@@ -3048,15 +3132,85 @@ fn parse_expected_revision(value: &str) -> FieldResult<i64> {
         })
 }
 
+#[derive(juniper::GraphQLInputObject)]
+pub struct UploadMetadata {
+    name: String,
+    value: String,
+}
+
+#[derive(juniper::GraphQLInputObject)]
+pub struct UploadDeclaration {
+    name: String,
+    mime: String,
+    size: i32,
+    checksum: String,
+    idempotency_key: String,
+    pipeline_id: Option<String>,
+    revision_id: Option<String>,
+    source_id: Option<String>,
+    metadata: Option<Vec<UploadMetadata>>,
+}
+
+impl TryFrom<UploadDeclaration> for crate::domain::upload::Declaration {
+    type Error = anyhow::Error;
+
+    fn try_from(value: UploadDeclaration) -> anyhow::Result<Self> {
+        let mut metadata = std::collections::BTreeMap::new();
+        for field in value.metadata.unwrap_or_default() {
+            anyhow::ensure!(
+                metadata.insert(field.name, field.value).is_none(),
+                "Duplicate upload metadata"
+            );
+        }
+        let declaration = Self {
+            name: value.name,
+            mime: value.mime,
+            size: i64::from(value.size),
+            checksum: value.checksum,
+            idempotency_key: value.idempotency_key,
+            pipeline_id: value.pipeline_id,
+            revision_id: value.revision_id,
+            source_id: value.source_id,
+            metadata,
+        };
+        declaration.validate()?;
+        Ok(declaration)
+    }
+}
+
+#[derive(juniper::GraphQLObject)]
+pub struct UploadStatus {
+    state: String,
+    reason: Option<String>,
+    raw_key: Option<String>,
+}
+
+#[derive(Clone, Debug, juniper::GraphQLObject)]
+pub struct UploadHeader {
+    name: String,
+    value: String,
+}
+
 /// Represents the generated S3 direct-upload target package.
 #[derive(Debug, Clone)]
 pub struct PresignedUpload {
+    pub stage_status: &'static str,
+    pub headers: Vec<UploadHeader>,
     pub upload_url: String,
     pub staging_key: String,
 }
 
 #[graphql_object(context = AppContext)]
 impl PresignedUpload {
+    /// Only reserved callers may PUT. Resume other states via completion.
+    fn stage_status(&self) -> &str {
+        self.stage_status
+    }
+
+    fn headers(&self) -> &[UploadHeader] {
+        &self.headers
+    }
+
     /// Returns the short-lived direct upload URL.
     fn upload_url(&self) -> &str {
         &self.upload_url
@@ -4445,21 +4599,59 @@ impl Mutation {
         Ok(true)
     }
 
+    async fn cancel_upload(
+        #[graphql(context)] ctx: &AppContext,
+        staging_key: String,
+    ) -> FieldResult<bool> {
+        ctx.verify_authentication()?;
+        ctx.uploads
+            .cancel(
+                &ctx.tenant_id,
+                &ctx.user_id,
+                Origin::direct(
+                    ctx.authn_issuer.as_deref().unwrap_or_default(),
+                ),
+                &ctx.authz_context,
+                &staging_key,
+            )
+            .await
+            .map_err(|_| {
+                FieldError::new(
+                    "Upload cancellation unavailable",
+                    juniper::Value::Null,
+                )
+            })?;
+        Ok(true)
+    }
+
     /// Generates a temporary presigned PUT URL targeting the staging bucket.
     async fn request_staging_upload(
         #[graphql(context)] ctx: &AppContext,
         group_id: Option<String>,
+        declaration: UploadDeclaration,
     ) -> FieldResult<PresignedUpload> {
+        ctx.verify_authentication()?;
         let upload = ctx
             .uploads
             .request_staging_upload(
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                group_id.as_deref(),
+                StageScope::direct(
+                    group_id.as_deref(),
+                    ctx.authn_issuer.as_deref().unwrap_or_default(),
+                ),
+                declaration.try_into()?,
             )
-            .await?;
+            .await
+            .map_err(|error| upload_error(&error))?;
         Ok(PresignedUpload {
+            stage_status: upload.stage_status,
+            headers: upload
+                .headers
+                .into_iter()
+                .map(|(name, value)| UploadHeader { name, value })
+                .collect(),
             upload_url: upload.upload_url,
             staging_key: upload.staging_key,
         })
@@ -4469,19 +4661,24 @@ impl Mutation {
     async fn stage_scenario_replay(
         #[graphql(context)] ctx: &AppContext,
         group_id: Option<String>,
+        target_name: String,
         control: String,
     ) -> FieldResult<String> {
         ctx.verify_authentication()?;
-        Ok(ctx
-            .uploads
+        ctx.uploads
             .stage_scenario_replay(
                 &ctx.tenant_id,
                 &ctx.user_id,
                 &ctx.authz_context,
-                group_id.as_deref(),
+                StageScope::direct(
+                    group_id.as_deref(),
+                    ctx.authn_issuer.as_deref().unwrap_or_default(),
+                ),
+                &target_name,
                 control,
             )
-            .await?)
+            .await
+            .map_err(|error| upload_error(&error))
     }
 
     /// Finalizes an owner-only transfer from staging to production.
@@ -4491,13 +4688,13 @@ impl Mutation {
         target_name: String,
         group_id: Option<String>,
     ) -> FieldResult<String> {
+        ctx.verify_authentication()?;
         let issuer = ctx.authn_issuer.as_deref().unwrap_or_default();
-        Ok(ctx
-            .uploads
+        ctx.uploads
             .complete_upload(
                 &ctx.tenant_id,
                 &ctx.user_id,
-                issuer,
+                Origin::direct(issuer),
                 &ctx.authz_context,
                 UploadDestination {
                     staging_key: &staging_key,
@@ -4505,7 +4702,8 @@ impl Mutation {
                     group_id: group_id.as_deref(),
                 },
             )
-            .await?)
+            .await
+            .map_err(|error| upload_error(&error))
     }
 }
 

@@ -570,6 +570,22 @@ pub(crate) struct RuntimeSymbol {
     pub roles: BTreeMap<String, String>,
 }
 
+/// Only an explicit journal decision settles an unrecoverable delivery.
+/// Normal opens keep the original worker wire representation.
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(crate) enum OpenOutcome {
+    Granted {
+        #[serde(flatten)]
+        lease: Box<RuntimeLease>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery_admission: Option<String>,
+    },
+    Retired {
+        delivery_retired: bool,
+    },
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeLease {

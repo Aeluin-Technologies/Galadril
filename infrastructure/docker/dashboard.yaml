@@ -1,4 +1,54 @@
 services:
+  upload-antivirus:
+    container_name: upload-antivirus
+    image: clamav/clamav:1.5.5-debian@sha256:e079692100c1c8b4d615dcecf9f198f192193cd384c66575680859823868676a
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        chown clamav /run/inspection
+        cat >/tmp/clamd.conf <<'POLICY'
+        User clamav
+        Foreground yes
+        DatabaseDirectory /var/lib/clamav
+        LocalSocket /run/inspection/clamd.sock
+        LocalSocketMode 0666
+        FixStaleSocket yes
+        MaxThreads 2
+        MaxQueue 8
+        CommandReadTimeout 5
+        ReadTimeout 20
+        StreamMaxLength 32M
+        MaxFileSize 32M
+        MaxScanSize 100M
+        MaxRecursion 5
+        MaxFiles 256
+        MaxScanTime 15000
+        AlertExceedsMax yes
+        AlertEncrypted yes
+        AlertBrokenExecutables yes
+        ConcurrentDatabaseReload no
+        LogTime no
+        LogClean no
+        TemporaryDirectory /tmp
+        POLICY
+        exec clamd --config-file=/tmp/clamd.conf
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    mem_limit: 3g
+    pids_limit: 64
+    tmpfs: ["/tmp:size=256m,noexec,nosuid,nodev"]
+    volumes:
+      - inspection-socket:/run/inspection
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/inspection/clamd.sock"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
   searxng:
     container_name: searxng
     user: searxng
@@ -61,6 +111,8 @@ services:
     network_mode: service:api-proxy
     environment:
       GALADRIL_VAULT_KEYS: ${GALADRIL_VAULT_KEYS:-}
+      GOL_HANDOFF_AUTHORITY_KEY_PATH: /run/gol-handoff-secrets/issuer-key
+      GALADRIL_INGESTION_KEY_FILE: /run/ingestion-secrets/intake-key
       REGISTRY_GATEWAY_KEY_PATH: /run/registry-secrets/gateway-key
       GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
       GOL_ARTIFACT_BUCKET: ontology-artifacts
@@ -89,6 +141,8 @@ services:
       OTEL_SERVICE_VERSION: "0.1.0"
       DEPLOYMENT_ENVIRONMENT: development
     depends_on:
+      upload-antivirus:
+        condition: service_healthy
       searxng:
         condition: service_started
       api-proxy:
@@ -111,6 +165,19 @@ services:
       otel-collector:
         condition: service_started
     volumes:
+      - inspection-socket:/run/inspection:ro
+      - type: bind
+        source: ${GALADRIL_GOL_HANDOFF_KEY_PATH:-./secrets/issuer-key}
+        target: /run/gol-handoff-secrets/issuer-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GALADRIL_INGESTION_SECRETS_PATH:-./secrets/intake-key}
+        target: /run/ingestion-secrets/intake-key
+        read_only: true
+        bind:
+          create_host_path: false
       - ${GALADRIL_GOL_AUTHORITY_PATH:-../gol/authorities.json}:/etc/galadril/gol-authorities.json:ro
       - type: bind
         source: ${GALADRIL_GOL_WORKER_KEY_PATH:-./secrets/gol-worker-key}
@@ -176,3 +243,6 @@ services:
       otel-collector:
         condition: service_started
     stop_grace_period: 30s
+
+volumes:
+  inspection-socket:

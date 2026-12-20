@@ -827,6 +827,27 @@ impl ReceiptSigner {
         hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref())
     }
 
+    /// Stable, domain-separated journal locator for all retries of one file.
+    /// The host still checks the journal and current rights before admission.
+    pub fn ingress_locator(
+        &self,
+        tenant: &str,
+        source: &str,
+        delegation: &str,
+    ) -> Result<String> {
+        let domain = hmac::sign(&self.key, b"galadril.gol.ingress-locator.v1");
+        let key = hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref());
+        let tag = hmac::sign(
+            &key,
+            &serde_json::to_vec(&(tenant, source, delegation))?,
+        );
+        let prefix: &[u8; 16] = tag
+            .as_ref()
+            .first_chunk()
+            .context("Missing delivery locator")?;
+        Ok(Uuid::from_bytes(*prefix).simple().to_string())
+    }
+
     fn stage_checkpoint_key(&self) -> hmac::Key {
         let domain =
             hmac::sign(&self.key, b"galadril.gol.stage-checkpoint.v1");
@@ -1051,5 +1072,38 @@ fn hash_bytes(digest: &mut Sha256, bytes: &[u8]) -> Result<()> {
     ensure!(bytes.len() <= MAX_VALUE_BYTES, "GOL value exceeds limit");
     digest.update(u64::try_from(bytes.len())?.to_le_bytes());
     digest.update(bytes);
+    Ok(())
+}
+
+#[test]
+fn delivery_locator_is_stable_across_restarts_and_bound_to_its_coordinates()
+-> Result<()> {
+    let signer = ReceiptSigner::new(&[21; 32])?;
+    let locator = signer.ingress_locator("tenant", "object", "delivery")?;
+    assert_eq!(locator.len(), 32);
+    assert_eq!(
+        locator,
+        ReceiptSigner::new(&[21; 32])?
+            .ingress_locator("tenant", "object", "delivery")?
+    );
+    assert_ne!(
+        locator,
+        ReceiptSigner::new(&[22; 32])?
+            .ingress_locator("tenant", "object", "delivery")?
+    );
+    for coordinates in [
+        ("ten", "antobject", "delivery"),
+        ("tenant", "other", "delivery"),
+        ("tenant", "object", "retry"),
+    ] {
+        assert_ne!(
+            locator,
+            signer.ingress_locator(
+                coordinates.0,
+                coordinates.1,
+                coordinates.2
+            )?
+        );
+    }
     Ok(())
 }

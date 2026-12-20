@@ -219,3 +219,34 @@ async fn unavailable_profiles_never_admit_inference() -> Result<()> {
     assert!(journal.drain()?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_ingestion_contract_cannot_reach_the_document_parser()
+-> Result<()> {
+    let (retrieval, journal) =
+        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
+    for pin in [serde_json::Value::Null, json!("changed")] {
+        let mut queued = job(false, "text/plain");
+        queued
+            .file
+            .data
+            .as_object_mut()
+            .context("missing record")?
+            .insert("uploadPolicy".into(), pin);
+        assert!(retrieval.index_job(TENANT, &queued, None).await.is_err());
+        assert!(journal.drain()?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_access_cannot_be_inferred_from_the_indexing_lease()
+-> Result<()> {
+    let (retrieval, journal) =
+        fixture("parser-v1", Vec::new(), None, Some(PROFILE));
+    let mut queued = job(false, "text/plain");
+    queued.file.project_id = Some("project".into());
+    assert!(retrieval.index_job(TENANT, &queued, None).await.is_err());
+    assert!(journal.drain()?.is_empty());
+    Ok(())
+}

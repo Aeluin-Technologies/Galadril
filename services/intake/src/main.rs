@@ -9,6 +9,7 @@ use galadril_telemetry::{ConfigureTelemetry as _, TelemetryConfig};
 use intake::adapters::spi::kafka::{
     KafkaConsumerAdapter, KafkaProducerAdapter,
 };
+use intake::adapters::spi::permits::GatewayPermits;
 use intake::adapters::spi::pipelines::RegistryPipelineCatalog;
 use intake::adapters::spi::storage::S3Adapter;
 use intake::application::IngestionService;
@@ -66,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
             Box::new(storage),
             Box::new(kafka_producer),
             router,
+            Box::new(GatewayPermits::from_environment()?),
         );
 
         let consumer = KafkaConsumerAdapter::new(

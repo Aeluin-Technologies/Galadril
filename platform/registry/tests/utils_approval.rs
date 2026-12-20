@@ -120,3 +120,113 @@ async fn packaged_utils_approval_activates_the_source_and_frontend()
     }
     Ok(())
 }
+
+#[test]
+fn approved_email_source_keeps_attachments_out_of_intake() -> Result<()> {
+    use galadril_registry::domain::ingestion::PublishedIngestion;
+    let source: Value = serde_json::from_slice(&std::fs::read(
+        "plugins/tests/utils-ingestion.json",
+    )?)?;
+    let catalog: Value = serde_json::from_slice(&std::fs::read(
+        "plugins/tests/utils-approval.json",
+    )?)?;
+    let approved = catalog
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries.iter().find(|entry| {
+                entry.get("capability_id") == source.get("capability_id")
+            })
+        })
+        .context("missing source approval")?;
+    assert_eq!(
+        source.get("capability_version"),
+        approved.get("capability_version")
+    );
+    let release: galadril_registry::source_release::SourceRelease =
+        serde_json::from_value(
+            approved
+                .get("source_binding")
+                .context("source binding")?
+                .clone(),
+        )?;
+    let mut compiled = source.clone();
+    release.compile_source(&mut compiled)?;
+    let definition = json!({
+        "sources":[compiled],
+        "pipeline":[{"step":"message","type":"algorithm","input_from":["mail"],
+            "capability_id":"utils.algorithm.message_observation",
+            "capability_version":"1.1.0",
+            "params":{"gol_transfer_symbol_key":"communication.mail::Message"}}]
+    });
+    let routes = PublishedIngestion::from_pipeline(
+        "mailbox",
+        &"a".repeat(40),
+        &definition,
+    )?;
+    let mut missing = definition;
+    missing
+        .pointer_mut("/pipeline/0/params")
+        .and_then(Value::as_object_mut)
+        .context("consumer params")?
+        .remove("gol_transfer_symbol_key");
+    assert!(
+        PublishedIngestion::from_pipeline(
+            "mailbox",
+            &"a".repeat(40),
+            &missing
+        )
+        .is_err()
+    );
+    let [secondary, primary] = routes.as_slice() else {
+        anyhow::bail!("Expected one trigger and one independent attachment")
+    };
+    assert!(secondary.is_secondary() && !primary.is_secondary());
+    let account = source
+        .get("account_id")
+        .and_then(Value::as_str)
+        .context("mailbox ID")?;
+    let base = format!(
+        "tenant/raw/email/{}/email-{account}-{}",
+        "c".repeat(32),
+        "d".repeat(32)
+    );
+    let message = format!("{base}.json");
+    let attachment = format!("{base}-attachment-0");
+    assert!(primary.accepts(&message, "application/json", 100));
+    assert!(!secondary.accepts(&message, "application/json", 100));
+    assert!(!primary.accepts(&attachment, "application/json", 100));
+    for route in &routes {
+        assert_eq!(route.block_id, "message");
+        assert_eq!(
+            route.source_capability_id.as_deref(),
+            Some("utils.input.email")
+        );
+        assert_eq!(route.source_capability_version.as_deref(), Some("1.1.0"));
+        assert_eq!(route.contract.symbol_key, "communication.mail::Message");
+    }
+    assert!(secondary.accepts(&attachment, "application/pdf", 1024));
+    assert!(secondary.accepts(
+        &format!("{base}-attachment-31"),
+        "text/plain",
+        10
+    ));
+    assert!(!secondary.accepts(
+        &format!("{base}-attachment-32"),
+        "text/plain",
+        10
+    ));
+    assert!(!secondary.accepts(&attachment, "application/octet-stream", 1024));
+    assert!(!secondary.accepts(
+        &attachment,
+        "application/pdf",
+        12 * 1024 * 1024 + 1
+    ));
+    for foreign in [
+        attachment.replace(account, &"f".repeat(32)),
+        attachment.replace("/email/", "/other/"),
+    ] {
+        assert!(!secondary.accepts(&foreign, "text/plain", 100));
+    }
+    Ok(())
+}

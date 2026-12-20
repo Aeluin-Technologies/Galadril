@@ -97,24 +97,25 @@ impl crate::application::ports::upload_store::UploadAdmission
         crate::application::usecases::gol::validate_scenario_replay(control)
     }
 
+    async fn authorize_dispatch(
+        &self,
+        session: &crate::domain::upload::Session,
+        context: &crate::application::usecases::authorization::QueryContext,
+    ) -> Result<bool> {
+        crate::application::usecases::gol::GolService::authorize_dispatch(
+            self, session, context,
+        )
+        .await
+    }
+
     /// Keeps the storage coordinator on the same trusted GOL host boundary.
     async fn issue_ingress(
         &self,
-        tenant: &str,
-        user: &str,
-        source_object_id: &str,
-        revision: &str,
-        group: &str,
+        session: &crate::domain::upload::Session,
         context: &crate::application::usecases::authorization::QueryContext,
     ) -> Result<String> {
         crate::application::usecases::gol::GolService::issue_ingress(
-            self,
-            tenant,
-            user,
-            source_object_id,
-            revision,
-            group,
-            context,
+            self, session, context,
         )
         .await
     }
@@ -420,8 +421,16 @@ async fn connect_authorization(
         .await
         .context("Failed to initialize LothEngine")?;
     let loth = Arc::new(engine);
-    let auth_service =
-        AuthService::new(loth, GaladrilAuthContext, Arc::clone(iam_store));
+    let auth_service = AuthService::new(
+        loth,
+        GaladrilAuthContext,
+        Arc::clone(iam_store),
+        Arc::new(
+            crate::adapters::outbound::database::upload_journal::PgUploads(
+                database.clone(),
+            ),
+        ),
+    );
 
     if cfg!(debug_assertions) {
         provision_debug(database, graph_name, &auth_service).await;
@@ -552,6 +561,13 @@ async fn build_services(
     } else {
         None
     };
+    let upload_journal: Arc<
+        dyn crate::application::ports::upload_journal::UploadJournal,
+    > = Arc::new(
+        crate::adapters::outbound::database::upload_journal::PgUploads(
+            database.clone(),
+        ),
+    );
     let gol = Arc::new(
         crate::application::usecases::gol::GolService::from_environment(
             registry_client.clone(),
@@ -563,6 +579,7 @@ async fn build_services(
             spicedb_token,
         )
         .await?
+        .with_ingress_journal(Arc::clone(&upload_journal))
         .with_native_settlements(Arc::new(
             crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements::new(database.clone()),
         )),
@@ -625,6 +642,8 @@ async fn build_services(
             as Arc<
                 dyn crate::application::ports::upload_store::UploadAdmission,
             >,
+        Arc::clone(&upload_journal),
+        Arc::clone(&gol) as _,
     ));
 
     let pipeline_store = Arc::clone(&registry_store);
@@ -714,7 +733,9 @@ async fn build_services(
             Arc::clone(&s3) as _,
             Arc::clone(&authorization),
             Arc::clone(&profiles),
+            Arc::clone(&gol) as _,
         )
+        .with_projects(Arc::clone(&pengolo_store) as _, Arc::clone(&iam_store))
         .with_lexical_only(config.scribe.lexical_only),
     );
     let indexing = config.scribe.enabled.then(|| Arc::clone(&documents));
@@ -727,6 +748,7 @@ async fn build_services(
         Arc::clone(&iam_store),
         access_store,
     )
+    .with_uploads(Arc::clone(&gol) as _, Arc::clone(&audit))
     .with_documents(documents)
     .with_chatgpt(
         startup
@@ -755,6 +777,8 @@ async fn build_services(
         chat_tools.set_document_compiler(Arc::new(compiler))?;
     }
     let maintenance = Maintenance {
+        uploads: Arc::clone(&uploads),
+        quarantine: Arc::clone(&s3),
         archives,
         vault: Arc::clone(&vault),
         indexing,
@@ -764,7 +788,7 @@ async fn build_services(
         ConversationService::new(
             conversation_store,
             scribe,
-            s3,
+            Arc::new(s3.admitted_attachments(upload_journal)),
             Arc::clone(&identity),
             Arc::clone(&authorization),
             Arc::clone(&audit),
@@ -773,6 +797,7 @@ async fn build_services(
     );
 
     let services = GatewayServices {
+        ingestion_key: crate::adapters::inbound::graphql::permit::key()?,
         vault,
         gol: Arc::clone(&gol),
         authorization,
@@ -827,6 +852,8 @@ impl HttpListeners {
 }
 
 struct Maintenance {
+    uploads: Arc<UploadService>,
+    quarantine: Arc<S3Uploader>,
     archives: Option<ArchiveWorker>,
     vault: Arc<crate::application::usecases::vault::Vault>,
     indexing: Option<Arc<DocumentRetrieval>>,
@@ -838,6 +865,8 @@ impl Maintenance {
     /// futures before draining active HTTP requests.
     async fn run(self) {
         let Self {
+            uploads,
+            quarantine,
             archives,
             indexing,
             pengolo,
@@ -880,7 +909,46 @@ impl Maintenance {
             }
         };
 
-        tokio::join!(indexing, cleanup, archives);
+        let staging = async {
+            let mut cursor = Default::default();
+            loop {
+                let sweep = quarantine.sweep_staging(
+                    &mut cursor,
+                    chrono::Utc::now().timestamp(),
+                );
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(30), sweep).await,
+                    Ok(Ok(()))
+                ) {
+                    tracing::warn!(
+                        event.name = "upload.staging.cleanup_deferred"
+                    );
+                }
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
+        };
+        let reconcile = async {
+            loop {
+                for _ in 0..16 {
+                    match tokio::time::timeout(
+                        Duration::from_secs(30),
+                        uploads.reconcile_one(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(false)) => break,
+                        Ok(Ok(true)) => tracing::info!(
+                            event.name = "upload.promotion.reclaimed"
+                        ),
+                        _ => tracing::warn!(
+                            event.name = "upload.promotion.cleanup_deferred"
+                        ),
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
+        };
+        tokio::join!(indexing, cleanup, archives, staging, reconcile);
     }
 }
 

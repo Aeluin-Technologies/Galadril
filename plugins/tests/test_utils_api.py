@@ -723,14 +723,42 @@ class ServiceSecurity(unittest.TestCase):
                     if "requestStagingUpload" in json_at(
                         body, "query", expected=str
                     ):
+                        nonce = next(staging_nonces)
                         return httpx.Response(
                             200,
                             json={
                                 "data": {
                                     "requestStagingUpload": {
+                                        "stageStatus": "reserved",
+                                        "headers": [
+                                            {
+                                                "name": "if-none-match",
+                                                "value": "*",
+                                            },
+                                            {
+                                                "name": "content-type",
+                                                "value": json_at(
+                                                    body,
+                                                    "variables",
+                                                    "declaration",
+                                                    "mime",
+                                                    expected=str,
+                                                ),
+                                            },
+                                            {
+                                                "name": "x-amz-checksum-sha256",
+                                                "value": json_at(
+                                                    body,
+                                                    "variables",
+                                                    "declaration",
+                                                    "checksum",
+                                                    expected=str,
+                                                ),
+                                            },
+                                        ],
                                         "stagingKey": "t/service/email/"
-                                        + next(staging_nonces),
-                                        "uploadUrl": "http://storage/staging",
+                                        + nonce,
+                                        "uploadUrl": f"http://storage/staging/t/service/email/{nonce}",
                                     }
                                 }
                             },

@@ -111,6 +111,18 @@ pub trait Authorization: Send + Sync {
         context: Option<&QueryContext>,
     ) -> Result<bool>;
 
+    /// Authorize an installation's logical GOL authoring source. It cannot
+    /// be used for storage reads. Unimplemented adapters deny by default.
+    async fn authoring_source(
+        &self,
+        _user_id: &str,
+        _tenant_id: &str,
+        _installation: uuid::Uuid,
+        _context: &QueryContext,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Invalidates cached contextual policy after tenant IAM changes.
     async fn invalidate_tenant_cache(&self, tenant_id: &str);
 }
@@ -139,6 +151,7 @@ impl Permission {
 
 /// Gateway authorization service.
 pub struct AuthService {
+    uploads: Arc<dyn crate::application::ports::upload_journal::UploadJournal>,
     loth: Arc<LothEngine>,
     default_ctx: GaladrilAuthContext,
     policies: Arc<dyn IamStore>,
@@ -151,8 +164,12 @@ impl AuthService {
         loth: Arc<LothEngine>,
         default_ctx: GaladrilAuthContext,
         policies: Arc<dyn IamStore>,
+        uploads: Arc<
+            dyn crate::application::ports::upload_journal::UploadJournal,
+        >,
     ) -> Self {
         Self {
+            uploads,
             loth,
             default_ctx,
             policies,
@@ -227,7 +244,37 @@ impl AuthService {
             resource_type,
             resource_id,
         )?;
-        let rid = canonical_spicedb_object_id(rid.as_ref());
+        // The three SpiceDB tuples may become visible independently. Raw
+        // access also requires the committed, audited release in PostgreSQL.
+        if resource_type == "raw" &&
+            permission == Permission::View &&
+            !self.uploads.is_admitted(tenant_id, resource_id).await?
+        {
+            return Ok(false);
+        }
+        self.evaluate(
+            user_id,
+            tenant_id,
+            permission,
+            resource_type,
+            rid.as_ref(),
+            _ctx,
+        )
+        .await
+    }
+
+    /// Evaluate both structural and contextual restrictions on a qualified
+    /// resource.
+    async fn evaluate(
+        &self,
+        user_id: &str,
+        tenant_id: &str,
+        permission: Permission,
+        resource_type: &str,
+        qualified_id: &str,
+        context: Option<&QueryContext>,
+    ) -> Result<bool> {
+        let rid = canonical_spicedb_object_id(qualified_id);
 
         let structural_result = resilient_structural_check(|| {
             self.loth
@@ -271,7 +318,7 @@ impl AuthService {
                     permission,
                     resource_type,
                     rid.as_ref(),
-                    _ctx.unwrap_or(&default_context),
+                    context.unwrap_or(&default_context),
                 )
                 .await
             }
@@ -474,6 +521,28 @@ impl Authorization for AuthService {
             context,
         )
         .await
+    }
+
+    async fn authoring_source(
+        &self,
+        user_id: &str,
+        tenant_id: &str,
+        installation: uuid::Uuid,
+        context: &QueryContext,
+    ) -> Result<Option<String>> {
+        let tenant = validate_tenant_id(tenant_id)?;
+        let source = format!("{tenant}/gol-authoring/{installation}");
+        let allowed = self
+            .evaluate(
+                user_id,
+                tenant,
+                Permission::View,
+                "raw",
+                &source,
+                Some(context),
+            )
+            .await?;
+        Ok(allowed.then_some(source))
     }
 
     /// Evicts one tenant's parsed Cedar policy after mutation.

@@ -15,7 +15,11 @@ from galadril_pipeline.capabilities import (
     CapabilityTarget,
     PluginId,
 )
-from galadril_pipeline.config import ModelRequirement, PipelineStep
+from galadril_pipeline.config import (
+    IngestionName,
+    ModelRequirement,
+    PipelineStep,
+)
 from galadril_pipeline.events import PipelineCommand
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -189,6 +193,15 @@ class RegistryMcpRequirements(BaseModel):
         return self
 
 
+class IngestionRequirement(BaseModel):
+    """Declare one desired source without granting access to its data."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    slot: IngestionName
+    pipeline_id: IngestionName
+    source_id: IngestionName
+
+
 class PluginManifest(BaseModel):
     """Rejects a partially executable inventory before constructing any clients."""
 
@@ -201,6 +214,9 @@ class PluginManifest(BaseModel):
     )
     ontology_dependencies: dict[OntologyId, OntologyDependency] = Field(
         default_factory=dict, max_length=32
+    )
+    ingestion_requirements: tuple[IngestionRequirement, ...] = Field(
+        default=(), max_length=32, exclude_if=not_
     )
     model_requirements: tuple[ModelRequirement, ...] = Field(
         default=(), max_length=32, exclude_if=not_
@@ -251,6 +267,10 @@ class PluginManifest(BaseModel):
 
     @model_validator(mode="after")
     def coherent(self) -> PluginManifest:
+        if len({item.slot for item in self.ingestion_requirements}) != len(
+            self.ingestion_requirements
+        ):
+            raise ValueError("Repeated logical ingestion slot")
         if len({item.slot for item in self.model_requirements}) != len(
             self.model_requirements
         ):

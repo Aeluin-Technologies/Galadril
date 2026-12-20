@@ -29,6 +29,7 @@ use crate::domain::gol::{
     validate_files, validate_gol_identity,
 };
 use crate::domain::identity::{valid_revision, valid_tenant};
+use crate::domain::ingestion::{DOCUMENT_ONTOLOGY, approved_document_digest};
 use crate::domain::ontology_binding::OntologyBinding;
 use crate::domain::state::{GolSourceRecord, TenantState};
 
@@ -83,6 +84,13 @@ impl<S: RevisionStore> Registry<S> {
             "invalid ontology author"
         );
         let source_digest = crate::domain::gol::source_digest(&input.files)?;
+        if input.ontology_id == DOCUMENT_ONTOLOGY {
+            ensure!(
+                input.origin.is_none() &&
+                    source_digest == approved_document_digest()?,
+                "Unapproved ingestion package"
+            );
+        }
         if let Some(origin) = &input.origin {
             origin.validate()?;
         }
@@ -292,6 +300,27 @@ impl<S: RevisionStore> Registry<S> {
                         .to_string(),
                 );
                 summary.status = "published".into();
+                if record.ontology_id == DOCUMENT_ONTOLOGY {
+                    let pinned = self
+                        .store
+                        .load(
+                            tenant,
+                            summary.active_source_revision.as_deref(),
+                        )
+                        .await?;
+                    let approved = approved_document_digest()?;
+                    if !pinned
+                        .state
+                        .ontologies
+                        .get(DOCUMENT_ONTOLOGY)
+                        .is_some_and(|source| {
+                            source.origin.is_none() &&
+                                source.source_digest == approved
+                        })
+                    {
+                        summary.status = "unapproved".into();
+                    }
+                }
             }
         }
         Ok(summary)
@@ -516,6 +545,14 @@ impl<S: RevisionStore> Registry<S> {
         let _mutation = self.gol_mutation(tenant).await?;
         ensure!(valid_revision(revision), "invalid source revision");
         let record = self.source_record(tenant, ontology, revision).await?;
+        if ontology == DOCUMENT_ONTOLOGY {
+            ensure!(
+                record.origin.is_none() &&
+                    crate::domain::gol::source_digest(&record.files)? ==
+                        approved_document_digest()?,
+                "Unapproved ingestion package"
+            );
+        }
         let prepared=self.prepare(tenant,ontology,revision,&record,approval).await.map_err(|_diagnostics| {
             anyhow::anyhow!("GOL validation failed; validate the source revision for diagnostics")
         })?;

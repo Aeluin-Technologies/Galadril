@@ -52,6 +52,7 @@ pub struct Candidates {
 
 #[derive(Clone, Copy)]
 pub struct IndexScope<'a> {
+    pub upload_pin: &'a str,
     pub tenant: &'a str,
     pub owner: &'a str,
     pub input: &'a SearchInput,

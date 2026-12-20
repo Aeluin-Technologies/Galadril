@@ -326,9 +326,23 @@ async def test_gateway_admitted_kafka_observation_reaches_durable_vision_sink() 
                 return
             prepared = await fixture.prepare(0, row)
             source_key = await fixture.send(prepared)
-        assert source_key == prepared.source_key
-
-        results = await _observe_results(pipeline, source_key)
+            assert source_key == prepared.source_key
+            results = await _observe_results(pipeline, source_key)
+            source = require_mapping(
+                results[0].output.get("record"), "inference source"
+            )
+            payload = require_mapping(
+                source.get("payload_ref"), "admitted payload"
+            )
+            assert payload.get("hash_algorithm") == "SHA256"
+            assert payload.get("content_hash") == prepared.sha256
+            assert not await scenario.environment.delivery_rejected()
+            await fixture.replay_with_invalid_mac()
+            await eventually(
+                scenario.environment.delivery_rejected,
+                timeout_seconds=30.0,
+                description="Vision rejects a modified Intake delivery tag",
+            )
         embedding = _check_embedding(results[0], row.stock_code)
         state = await eventually(
             read_pipeline_state,

@@ -113,15 +113,35 @@ async fn registry_published_transfer_uses_live_spicedb_and_issues_a_single_use_h
         .metadata("owner", USER)
         .metadata("authz-origin", "gateway")
         .metadata("authz-gol-admission", marker)
+        .metadata(
+            "ingestion-sha256",
+            format!("{:x}", Sha256::digest(b"fixture")),
+        )
+        .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Sha256)
         .body(aws_sdk_s3::primitives::ByteStream::from_static(b"fixture"))
         .send()
         .await?;
     let source_revision =
         object.e_tag().context("missing fixture object revision")?;
 
+    let journal = Arc::new(
+        crate::application::ports::upload_journal::fixture::Journal::default(),
+    );
+    journal_raw(
+        journal.as_ref(),
+        raw_key,
+        source_revision,
+        marker,
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            Sha256::digest(b"fixture"),
+        ),
+    )
+    .await?;
     let service =
         live_service(&storage, authority, &endpoint, &registry_endpoint)
-            .await?;
+            .await?
+            .with_ingress_journal(journal);
     let backend = service.backend()?;
     let generation = publication.generation.clone();
     let archive = backend.open(TENANT, PACKAGE, Some(&generation)).await?;

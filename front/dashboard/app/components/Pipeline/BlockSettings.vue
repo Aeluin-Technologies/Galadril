@@ -251,6 +251,7 @@ watch(upstream, () => {
         "
         :pipeline="pipeline"
         :revision="revision"
+        :source-id="parent?.id"
         :pattern="parent?.data.config.match_pattern"
         :group="parent?.data.config.group_id"
         :step="node.id"

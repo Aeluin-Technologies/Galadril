@@ -17,6 +17,7 @@ from clients import (
     ONTOLOGY_ID,
     PIPELINE_ID,
     POSTGRES_DSN,
+    RESERVE_UPLOAD,
     TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
@@ -27,7 +28,8 @@ from clients import (
     canonical_spicedb_object_id,
     read_s3_object,
     seed_public_clearances,
-    upload_presigned,
+    stage_upload,
+    upload_declaration,
 )
 from empirical_data import load_retail_rows
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
@@ -182,26 +184,14 @@ async def _upload_rows(
     keys: dict[str, str] = {}
     for upload in uploads:
         token = authenticated_token(upload.actor)
-        staged = require_mapping(
-            (
-                await gateway.execute(
-                    token,
-                    """
-                    mutation StageEmpirical($groupId: String!) {
-                      requestStagingUpload(groupId: $groupId) {
-                        uploadUrl stagingKey
-                      }
-                    }
-                    """,
-                    {"groupId": upload.data_type},
-                )
-            ).get("requestStagingUpload"),
-            "empirical staging",
+        staging_key = await stage_upload(
+            gateway,
+            token,
+            upload.payload,
+            upload.name,
+            group=upload.data_type,
+            mime="text/csv",
         )
-        upload_url = staged.get("uploadUrl")
-        staging_key = staged.get("stagingKey")
-        assert isinstance(upload_url, str) and isinstance(staging_key, str)
-        await upload_presigned(upload_url, upload.payload)
         variables = {
             "key": staging_key,
             "name": upload.name,
@@ -476,7 +466,13 @@ async def exercise_empirical_pipeline(
     with pytest.raises(AssertionError, match="Authorization denied"):
         await gateway.execute(
             authenticated_token("e2e-sales-reader"),
-            'mutation { requestStagingUpload(groupId: "sales") { stagingKey } }',
+            RESERVE_UPLOAD,
+            {
+                "group": "sales",
+                "file": upload_declaration(
+                    b"a,b\n1,2", "sales-00.csv", "text/csv"
+                ),
+            },
         )
     with pytest.raises(GraphQLOperationError) as denied:
         await gateway.execute(
@@ -505,7 +501,13 @@ async def exercise_empirical_pipeline(
     with pytest.raises(AssertionError, match="Authorization denied"):
         await gateway.execute(
             authenticated_token("e2e-sales-a"),
-            'mutation { requestStagingUpload(groupId: "returns") { stagingKey } }',
+            RESERVE_UPLOAD,
+            {
+                "group": "returns",
+                "file": upload_declaration(
+                    b"a,b\n1,2", "returns-00.csv", "text/csv"
+                ),
+            },
         )
     directory = await gateway.execute(
         authenticated_token(ADMIN),

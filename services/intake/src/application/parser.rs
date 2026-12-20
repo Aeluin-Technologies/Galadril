@@ -33,6 +33,16 @@ pub fn parse_content(
     content: &[u8],
     context: &ParseContext<'_>,
 ) -> Result<Vec<Value>> {
+    let syntax = match parser_type {
+        "csv" => Some("text/csv"),
+        "tsv" => Some("text/tab-separated-values"),
+        "json" | "sensor_json" => Some("application/json"),
+        "jsonl" | "ndjson" => Some("application/x-ndjson"),
+        _ => None,
+    };
+    if let Some(mime) = syntax {
+        galadril_structured_ingestion::check(mime, content)?;
+    }
     match parser_type {
         "csv" => parse_delimited(content, b','),
         "tsv" => parse_delimited(content, b'\t'),
@@ -63,8 +73,11 @@ fn parse_delimited(content: &[u8], delimiter: u8) -> Result<Vec<Value>> {
         let record = result?;
         let mut map = Map::with_capacity(record.len());
         for (index, field) in record.iter().enumerate() {
-            let header = headers.get(index).unwrap_or("unknown");
-            let value = if let Ok(number) = field.parse::<f64>() {
+            let header =
+                headers.get(index).context("Missing admitted column")?;
+            let value = if header == "id" {
+                Value::String(field.to_owned())
+            } else if let Ok(number) = field.parse::<f64>() {
                 json!(number)
             } else if let Ok(boolean) = field.parse::<bool>() {
                 json!(boolean)
@@ -239,6 +252,15 @@ mod tests {
     }
 
     #[test]
+    fn malformed_table_cannot_override_or_erase_fields() {
+        for bytes in
+            ["a,a\n1,2", "a,\n1,2", "a,b\nNaN,0", "a,b\n1,inf", "a,b\n"]
+        {
+            assert!(parse_content("csv", bytes.as_bytes(), &CONTEXT).is_err());
+        }
+    }
+
+    #[test]
     fn parses_csv_and_tsv_records() -> Result<()> {
         let csv = parse_content("csv", b"name,active\nalice,true", &CONTEXT)?;
         let tsv = parse_content("tsv", b"name\tage\nbob\t30", &CONTEXT)?;
@@ -249,11 +271,17 @@ mod tests {
 
     #[test]
     fn parses_ndjson_without_copying_lines() -> Result<()> {
-        let records = parse_content(
+        let content = b" \t{\"id\":1} \r\n\t \r\n{\"id\":2}\n";
+        // Syntax parsing preserves the input. Admission separately enforces
+        // the string identifier required by observation enrichment.
+        let records = parse_ndjson(content)?;
+        assert!(parse_content("ndjson", content, &CONTEXT).is_err());
+        let approved = parse_content(
             "ndjson",
-            b" \t{\"id\":1} \r\n\t \r\n{\"id\":2}\n",
+            b" \t{\"id\":\"1\"} \r\n\t \r\n{\"id\":\"2\"}\n",
             &CONTEXT,
         )?;
+        assert_eq!(approved, [json!({"id":"1"}), json!({"id":"2"})]);
         assert_eq!(records, [json!({"id": 1}), json!({"id": 2})]);
         Ok(())
     }

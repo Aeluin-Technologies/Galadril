@@ -19,6 +19,7 @@ from pydantic import JsonValue
     "mutation",
     [
         "duplicate",
+        "ambiguous-input",
         "namespace",
         "unbound",
         "dependency",
@@ -57,6 +58,13 @@ def test_invalid_bundle_fails_before_importing_code(
     monkeypatch.setattr(registry_module, "_load", reject_load)
     if mutation == "duplicate":
         capabilities.append(capability)
+    elif mutation == "ambiguous-input":
+        requirement = {
+            "slot": "source",
+            "pipeline_id": "example",
+            "source_id": "documents",
+        }
+        manifest["ingestion_requirements"] = [requirement, requirement]
     elif mutation == "namespace":
         manifest["id"] = "other"
     elif mutation == "unbound":

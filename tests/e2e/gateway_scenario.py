@@ -11,6 +11,7 @@ from typing import Literal
 from assertions import (
     eventually,
     require_mapping,
+    require_sequence,
 )
 from authentication import initialize_authentication, login_user
 from clients import (
@@ -28,7 +29,9 @@ from clients import (
 from environment import (
     ComposeEnvironment,
     pipeline_environment,
+    runfile,
 )
+from gol_authoring import publish_gol_source
 
 
 def require_graphql_object_field(
@@ -69,6 +72,141 @@ async def _authorize_fixture_principals(spicedb: SpiceDBProbe) -> None:
             UPLOADER_ID,
         ),
     )
+
+
+async def provision_document_contract(
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    token: str,
+    tenant: str = TENANT_ID,
+) -> None:
+    """Publish the approved bundle and explicitly grant each logical destination."""
+    ontology = "galadril.ingestion"
+    await eventually(
+        lambda: gateway.gol_authoring_ready(token),
+        timeout_seconds=90.0,
+        description="document contract authoring",
+    )
+    publication = await publish_gol_source(
+        gateway,
+        token,
+        ontology,
+        (
+            (
+                "ingestion.gol",
+                runfile("infrastructure/gol/ingestion.gol").read_text(
+                    encoding="utf-8"
+                ),
+            ),
+        ),
+    )
+    listing = await gateway.execute(
+        token,
+        "query { golOntologies(limit:100){ontologyId status activeGeneration} }",
+    )
+    records = [
+        require_mapping(entry, "published GOL record")
+        for entry in require_sequence(
+            listing.get("golOntologies"), "GOL catalog"
+        )
+    ]
+    record = next(
+        entry for entry in records if entry.get("ontologyId") == ontology
+    )
+    assert record.get("status") == "published"
+    assert record.get("activeGeneration") == publication.generation
+    ontology_id = f"{tenant}/{ontology}"
+    grants = [
+        RelationshipSpec("ontology", ontology_id, "editor", "user", UPLOADER_ID)
+    ]
+    for scope, symbol in (
+        ("library", "LibraryDocument"),
+        ("project", "ProjectDocument"),
+        ("temporary", "TemporaryDocument"),
+    ):
+        source = f"{tenant}/ingestion/{scope}"
+        grants.append(
+            RelationshipSpec("raw", source, "parent", "tenant", tenant)
+        )
+        for instance in ("__schema", f"ingestion:{scope}"):
+            key = "-".join(
+                part.encode().hex()
+                for part in (tenant, ontology, symbol, instance)
+            )
+            grants.extend(
+                (
+                    RelationshipSpec(
+                        "gol_resource", key, "scope", "tenant", tenant
+                    ),
+                    RelationshipSpec(
+                        "gol_resource", key, "ontology", "ontology", ontology_id
+                    ),
+                )
+            )
+            if instance != "__schema":
+                grants.append(
+                    RelationshipSpec(
+                        "gol_resource", key, "source", "raw", source
+                    )
+                )
+                grants.append(
+                    RelationshipSpec(
+                        "gol_resource", key, "writers", "user", UPLOADER_ID
+                    )
+                )
+            for actor in (
+                (UPLOADER_ID, OUTSIDER_ID)
+                if scope == "project" and tenant == TENANT_ID
+                else (UPLOADER_ID,)
+            ):
+                if instance == "__schema":
+                    grants.append(
+                        RelationshipSpec(
+                            "gol_resource",
+                            key,
+                            "metadata_readers",
+                            "user",
+                            actor,
+                        )
+                    )
+                else:
+                    grants.append(
+                        RelationshipSpec("raw", source, "reader", "user", actor)
+                    )
+                    grants.append(
+                        RelationshipSpec(
+                            "gol_resource", key, "readers", "user", actor
+                        )
+                    )
+        if scope == "project" and tenant == TENANT_ID:
+            grants.append(
+                RelationshipSpec(
+                    "ontology", ontology_id, "reader", "user", OUTSIDER_ID
+                )
+            )
+    await spicedb.touch(*grants)
+    for instance, permission in (
+        ("__schema", "describe"),
+        ("ingestion:library", "write"),
+    ):
+        assert await spicedb.allowed(
+            resource_type="gol_resource",
+            resource_id="-".join(
+                part.encode().hex()
+                for part in (tenant, ontology, "LibraryDocument", instance)
+            ),
+            permission=permission,
+            user_id=UPLOADER_ID,
+        ), permission
+    catalog = await gateway.execute(
+        token, "query { uploadDestinations { scope } }"
+    )
+    assert any(
+        require_mapping(item, "destination").get("scope") == "library"
+        for item in require_sequence(
+            catalog.get("uploadDestinations"), "destinations"
+        )
+    ), "published Library destination missing from Gateway"
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +267,10 @@ async def gateway_scenario(
                 description="authenticated Gateway readiness",
             )
             await _authorize_fixture_principals(spicedb)
+            if models or approved_catalog is not None:
+                await provision_document_contract(
+                    gateway, spicedb, uploader_token
+                )
             yield GatewayScenario(
                 environment, gateway, spicedb, uploader_token, outsider_token
             )

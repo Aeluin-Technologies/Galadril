@@ -167,8 +167,10 @@ class PrivateContextProcessor:
                 or not value.trusted_storage
             ):
                 raise RedactionFailure("Unsupported private attachment")
+            # Repeated history entries can bind the same URL to a different
+            # identity. Verify each reference before sharing its projection.
+            document = await media.download(value)
             if value.url not in positions:
-                document = await media.download(value)
                 sources.append(
                     ("pdf", base64.b64encode(document.data).decode())
                 )

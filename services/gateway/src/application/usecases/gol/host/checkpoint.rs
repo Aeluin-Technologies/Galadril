@@ -421,6 +421,15 @@ pub(super) fn current_admission(
             .sealed
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?;
+        let same_authority = worker.facts == pending.authority.facts &&
+            worker.admission.actor.clearance ==
+                pending.authority.actor.clearance &&
+            worker.admission.actor.subject_id ==
+                pending.authority.actor.subject_id &&
+            worker.admission.actor.issuer == pending.authority.actor.issuer &&
+            worker.admission.input.revision ==
+                pending.authority.input.revision &&
+            worker.source_marker == pending.source_marker;
         match (pending.sealed.as_ref(), sealed.as_ref()) {
             (None, _) if scope.key == pending.scope.key => {
                 ensure!(
@@ -428,7 +437,19 @@ pub(super) fn current_admission(
                         now < worker.expires,
                     "GOL admission unavailable"
                 );
-                return Ok(Some(token.clone()));
+                if same_authority {
+                    return Ok(Some(token.clone()));
+                }
+                let _drained = worker
+                    .gate
+                    .try_lock()
+                    .map_err(|_| RuntimeError::Unavailable)?;
+                ensure!(
+                    sealed.is_none() && worker.accepts_effect(false)?,
+                    RuntimeError::Denied
+                );
+                worker.invalid.store(true, Ordering::Release);
+                retired.push(token.clone());
             },
             (None, None)
                 if !scope.exact_handoff && !pending.scope.exact_handoff => {},
@@ -441,11 +462,13 @@ pub(super) fn current_admission(
                     .gate
                     .try_lock()
                     .map_err(|_| RuntimeError::Unavailable)?;
-                if !worker.invalid.load(Ordering::Acquire) &&
+                if same_authority &&
+                    !worker.invalid.load(Ordering::Acquire) &&
                     now < worker.expires
                 {
                     return Ok(Some(token.clone()));
                 }
+                worker.invalid.store(true, Ordering::Release);
                 retired.push(token.clone());
             },
             _ => anyhow::bail!("GOL stage ownership unavailable"),
