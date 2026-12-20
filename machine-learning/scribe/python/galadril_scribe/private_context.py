@@ -28,7 +28,6 @@ from galadril_scribe.redaction_contracts import (
     PrivateBatchItem,
 )
 
-
 _SNAPSHOT_ROOT = "/var/lib/galadril/model-snapshots"
 
 
