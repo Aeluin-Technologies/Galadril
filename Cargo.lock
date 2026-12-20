@@ -2316,12 +2316,13 @@ dependencies = [
  "diesel",
  "diesel-libsql",
  "galadril-document-compiler",
+ "galadril-execution-protocol",
+ "galadril-native",
  "galadril-telemetry",
  "landlock",
  "nix",
  "opentelemetry",
  "reqwest 0.13.5",
- "seccompiler",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2922,12 +2923,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "galadril-execution"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "galadril-execution-protocol",
+ "galadril-telemetry",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic 0.14.7",
+ "tower 0.5.3",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "galadril-execution-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "prost 0.14.4",
+ "ring",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tonic 0.14.7",
+ "tonic-prost",
+ "uuid",
+]
+
+[[package]]
 name = "galadril-ingestion-delivery"
 version = "0.1.0"
 dependencies = [
  "ring",
  "secrecy",
  "subtle",
+]
+
+[[package]]
+name = "galadril-native"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "landlock",
+ "nix",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -3018,6 +3070,7 @@ dependencies = [
  "apache-avro",
  "chrono",
  "croner",
+ "galadril-execution-protocol",
  "galadril-ingestion-delivery",
  "galadril-registry",
  "galadril-telemetry",
@@ -3061,6 +3114,7 @@ dependencies = [
  "flate2",
  "futures",
  "galadril-document-compiler",
+ "galadril-execution-protocol",
  "galadril-ontology",
  "galadril-registry",
  "galadril-telemetry",
@@ -8938,13 +8992,11 @@ name = "upload-inspector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "galadril-native",
  "galadril-structured-ingestion",
  "image",
  "lopdf",
- "nix",
  "rustix 0.38.44",
- "seccompiler",
- "serde_json",
  "zip",
 ]
 

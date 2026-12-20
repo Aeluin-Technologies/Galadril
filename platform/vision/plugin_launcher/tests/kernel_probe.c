@@ -1,6 +1,7 @@
 /* A static, stdio-only payload for the isolated Linux launcher tests. */
 
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,11 @@ int main(int argc, char **argv) {
     ssize_t count;
     do {
       count = read(STDIN_FILENO, input, sizeof(input));
+      if (count > 0 && input[0] == '!') {
+        if (poll(NULL, 0, 8000) != 0) {
+          return EXIT_FAILURE;
+        }
+      }
     } while (count > 0);
     return count == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
   }

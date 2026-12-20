@@ -22,8 +22,6 @@ const CONFIGURATION_BYTES: u64 = 65_536;
 pub(crate) const RAY_JOURNAL_DATABASE_ENV: &str =
     "VISION_RAY_JOURNAL_DATABASE_URL";
 const EXECUTION_FRAME_BYTES: usize = 1_048_576;
-pub(crate) const ISOLATED_PLUGIN_LAUNCHER: &str =
-    "/usr/local/bin/isolated-plugin";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,11 +124,11 @@ pub(crate) struct PublicationConfig {
     pub(crate) plugin_artifact: Option<PluginArtifactConfig>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PluginArtifactConfig {
     pub(crate) artifact_sha256: galadril_vision::ArtifactDigest,
-    pub(crate) oci_layout: PathBuf,
+    pub(crate) permit: PathBuf,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -152,6 +150,7 @@ impl PublicationConfig {
 pub(crate) struct RuntimeConfig {
     mode: RuntimeMode,
     journal_scope: Option<RayJournalScope>,
+    #[serde(default)]
     program: PathBuf,
     args: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -165,18 +164,34 @@ pub(crate) struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    pub(crate) fn check_isolated_plugin_launcher(
+    /// Refuse host-selected executables and environments on published
+    /// algorithms.
+    pub(crate) fn check_execution_service(
         &self,
     ) -> Result<(), ConfigurationError> {
-        if !matches!(self.mode, RuntimeMode::Local) ||
+        if !matches!(self.mode, RuntimeMode::Execution) ||
             self.journal_scope.is_some() ||
-            self.program != Path::new(ISOLATED_PLUGIN_LAUNCHER) ||
+            !self.program.as_os_str().is_empty() ||
             !self.args.is_empty() ||
             !self.environment.is_empty()
         {
             return Err(ConfigurationError::PluginIsolation);
         }
         Ok(())
+    }
+
+    /// Keep Vision's admission ceilings in addition to the remote pool quotas.
+    pub(crate) fn execution_limits(
+        &self,
+    ) -> (vision_orchestration::supervisor::Supervisor, Duration) {
+        (
+            vision_orchestration::supervisor::Supervisor::new(
+                self.capacity,
+                self.tenant_capacity,
+                self.worker_limit,
+            ),
+            Duration::from_secs(self.execution_seconds.get()),
+        )
     }
 
     pub(crate) fn profile(
@@ -246,6 +261,7 @@ pub(crate) enum RuntimeBackend {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum RuntimeMode {
+    Execution,
     Local,
     RayManaged,
     Distributed,

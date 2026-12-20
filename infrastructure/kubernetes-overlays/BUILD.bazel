@@ -3,6 +3,7 @@ filegroup(
     name = "configuration",
     srcs = glob([
         "document-compiler/*.yaml",
+        "execution/*.yaml",
         "production/*.yaml",
         "models/*.yaml",
         "vision-ray/*.json",

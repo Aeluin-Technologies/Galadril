@@ -1,7 +1,8 @@
 //! A process cannot reopen network, escape its filesystem, or spawn
 //! descendants.
 #[path = "../src/sandbox_policy.rs"]
-mod policy;
+mod paths;
+use galadril_native::workspace as policy;
 
 #[test]
 fn architecture_policies_deny_dangerous_syscalls_by_default()
@@ -69,20 +70,25 @@ fn resources_are_canonical_disjoint_and_workspaces_are_fresh()
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&runtime)?;
     std::fs::create_dir(&workspace)?;
-    assert!(policy::WorkerPaths::new(&runtime, &workspace).is_err());
+    assert!(paths::WorkerPaths::new(&runtime, &workspace).is_err());
     std::fs::write(runtime.join("compiler-worker"), b"binary")?;
     std::fs::write(runtime.join("bundle.ttb"), b"bundle")?;
-    assert!(policy::WorkerPaths::new(&runtime, &runtime).is_err());
-    let paths = policy::WorkerPaths::new(&runtime, &workspace)?;
+    assert!(paths::WorkerPaths::new(&runtime, &runtime).is_err());
+    let paths = paths::WorkerPaths::new(&runtime, &workspace)?;
     assert_eq!(paths.runtime, runtime);
     assert_eq!(paths.workspace, workspace);
     assert_eq!(paths.bundle, runtime.join("bundle.ttb"));
     assert!(paths.formats.is_dir());
-    assert!(policy::WorkerPaths::new(&runtime, &workspace).is_err());
+    #[cfg(target_os = "linux")]
+    {
+        assert!(std::env::var_os("DOCUMENT_COMPILER_PARENT_PID").is_none());
+        assert!(paths.restrict().is_err());
+    }
+    assert!(paths::WorkerPaths::new(&runtime, &workspace).is_err());
     Ok(())
 }
 
 #[test]
 fn unconfigured_worker_refuses_to_start() {
-    assert!(policy::WorkerPaths::from_environment().is_err());
+    assert!(paths::WorkerPaths::from_environment().is_err());
 }

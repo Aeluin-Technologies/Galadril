@@ -6,13 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
+use compiler_process_fixture::supervisor::Supervisor;
 use document_compiler::adapters::queue::{Queue, QueueHandle};
-use document_compiler::adapters::sandbox::ProcessSandbox;
 use document_compiler::application::{Compiler, now};
-use document_compiler::ports::{Authorizer, ObjectStore};
+use document_compiler::ports::{
+    Authorizer, ExecutionScope, ObjectStore, Sandbox,
+};
 use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant,
 };
+use galadril_document_compiler::domain::Rendered;
 use galadril_document_compiler::proto::{CompileRequest, TemplateRef};
 use galadril_document_compiler::tools::PluginTemplate;
 use serde_json::json;
@@ -21,6 +24,25 @@ use tokio::sync::Mutex;
 const TENANT: &str = "tenant";
 const NAME: &str = "ZORA754";
 const ADDRESS: &str = "QUAI827";
+
+/// Exercise the actual offline engine in the networkless Firecracker test.
+/// The host authorization context must never be serialized into the engine
+/// input.
+struct OfflineEngine(Supervisor);
+
+#[async_trait::async_trait]
+impl Sandbox for OfflineEngine {
+    async fn compile(
+        &self,
+        scope: ExecutionScope<'_>,
+        project: Rendered,
+    ) -> Result<Vec<u8>> {
+        ensure!(scope.grant.tenant == TENANT, "Foreign project");
+        let frame = serde_json::to_vec(&project)?;
+        drop(project);
+        self.0.compile(&frame).await
+    }
+}
 
 #[derive(Default)]
 struct Objects(Mutex<BTreeMap<String, Vec<u8>>>);
@@ -174,7 +196,7 @@ async fn main() -> Result<()> {
         Arc::new(QueueHandle::new(Queue::open("queue.db")?)),
         Arc::new(Objects::default()),
         Arc::<Authority>::clone(&authority),
-        Arc::new(ProcessSandbox::new("runtime", "state").await?),
+        Arc::new(OfflineEngine(Supervisor::new("runtime", "state").await?)),
     );
     let pin = compiler.put_template("owner", template).await?;
     ensure!(pin == authority.pin, "Published a different package");

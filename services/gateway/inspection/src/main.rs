@@ -1,8 +1,6 @@
 //! One document per process. Only the exit code crosses the sandbox boundary.
 
 mod formats;
-#[cfg(target_os = "linux")]
-mod kernel;
 
 use std::io::Read;
 
@@ -12,7 +10,12 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
-    kernel::confine()?;
+    galadril_native::restrict_verdict(
+        std::env::args()
+            .nth(1)
+            .context("Supervisor PID required")?
+            .parse()?,
+    )?;
     #[cfg(not(target_os = "linux"))]
     anyhow::ensure!(cfg!(target_os = "linux"), "Linux isolation required");
 

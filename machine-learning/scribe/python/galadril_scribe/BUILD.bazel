@@ -5,6 +5,7 @@ load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_image_layer", "py_layer_t
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
 load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
 
 py_library(
     name = "galadril_scribe",
@@ -86,7 +87,7 @@ py_binary(
     name = "server",
     srcs = ["main.py"],
     main = "main.py",
-    deps = [":galadril_scribe"],
+    deps = [":galadril_scribe", ":resource_process"],
     visibility = ["//visibility:public"],
 )
 
@@ -122,12 +123,18 @@ py_image_layer(
     layer_tier = ":server_layer_tier",
 )
 
+pkg_tar(
+    name = "execution_client_layer",
+    srcs = ["//platform/execution/protocol:execution-client"],
+    mode = "0555",
+)
+
 oci_image(
     name = "linux",
     base = "@bristroless_python",
     entrypoint = ["/app"],
     env = {"PYTHONPATH": "/site-packages"},
-    tars = [":server_layers"],
+    tars = [":server_layers", ":execution_client_layer"],
     visibility = ["//visibility:public"],
 )
 
@@ -191,4 +198,10 @@ py_library(
         "@pip//pydantic",
         "@pip//pydantic_ai_slim",
     ],
+)
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = ["resource_process.py"],
+    visibility = ["//tests/architecture:__pkg__"],
 )

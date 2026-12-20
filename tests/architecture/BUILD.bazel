@@ -118,3 +118,18 @@ _INVENTORY_IMAGES = [
     )
     for name, _, expected in _INVENTORY_IMAGES
 ]
+
+_EXECUTION_BOUNDARIES = [
+    "//services/gateway:execution_boundary_sources",
+    "//services/document-compiler:execution_boundary_sources",
+    "//platform/vision/rust:execution_boundary_sources",
+    "//machine-learning/scribe/python/galadril_scribe:execution_boundary_sources",
+    "//services/execution:execution_boundary_sources",
+]
+
+sh_test(
+    name = "execution_boundary_test",
+    srcs = ["execution_boundary_test.sh"],
+    args = ["$(rootpaths " + src + ")" for src in _EXECUTION_BOUNDARIES],
+    data = _EXECUTION_BOUNDARIES,
+)

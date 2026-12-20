@@ -12,6 +12,8 @@ import unittest
 from io import BufferedReader
 from pathlib import Path
 
+from native_measurement import measure
+from native_startup import inherited_attributes
 from unprivileged_supervisor import drop_supervisor_privileges
 
 
@@ -86,6 +88,9 @@ class LauncherTest(unittest.TestCase):
         self.assertTrue(result.stdout.strip().isdigit())
 
     def test_exact_child_is_executed_without_extra_fds_and_reaped(self) -> None:
+        measure("sealed", self.check_descriptor_lifetime)
+
+    def check_descriptor_lifetime(self) -> None:
         extra_read, extra_write = os.pipe()
         try:
             with subprocess.Popen(
@@ -142,6 +147,29 @@ class LauncherTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, b"reached\n")
+
+    def test_partial_install_cannot_reach_the_sealed_entrypoint(self) -> None:
+        for mode, allowed, command in inherited_attributes(self.launch("hold")):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    command,
+                    env={},
+                    input=b"",
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(result.stdout.strip().isdigit(), allowed)
+
+    def test_wrong_parent_fails_before_executing_payload(self) -> None:
+        command = self.launch("hold")
+        command[command.index("--parent-pid") + 1] = "0"
+        result = subprocess.run(
+            command, input=b"", capture_output=True, timeout=5, check=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
 
     def test_rejects_mismatched_blob_before_execution(self) -> None:
         self.blob.write_bytes(self.probe[:-1] + bytes([self.probe[-1] ^ 1]))

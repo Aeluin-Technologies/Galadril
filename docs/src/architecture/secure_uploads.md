@@ -16,12 +16,14 @@ authorize a read, ingestion or inference.
    issue conditional PUTs, promote objects and clean up expired versions.
    Use strong read-after-write and list consistency. Permit only Gateway to
    write promoted objects. Enable versioning where supported.
-2. Install the pinned Gateway image with both `/gateway` and
-   `/upload-inspector`. Deploy the local ClamAV workload in the same trust
-   boundary. Share only the Unix socket directory with Gateway. Keep scanner
-   scratch storage ephemeral and prevent outbound document transmission.
-   Verify the socket, a clean upload and the rejection of a test upload with
-   the scanner stopped before allowing traffic.
+2. Install the pinned Gateway image and provision its dedicated
+   [private verdict slot](isolated_execution.md). The slot contains
+   `/upload-inspector`. Give Gateway the separate execution credentials
+   and approved digest. Deploy the local ClamAV workload in the same trust
+   boundary. Share only the scanner socket directory with Gateway. Keep
+   scanner scratch ephemeral and prevent outbound document transmission.
+   Before opening traffic, verify a clean upload and the refusal of an
+   upload with each mandatory service stopped independently.
 3. Generate three distinct 32-byte binary secrets in the operator's secret
    manager. The Kubernetes deployment uses the Secret names and keys below.
    In Compose, point the corresponding variables at read-only **files**.
@@ -135,7 +137,12 @@ bytes. Same-origin cookie-free transfers use an indeterminate indicator.
 The controls follow the [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html).
 They combine a server-selected path, suffix and media allowlists, signed
 length and digest, streaming identity verification and bounded parsing.
-Two concurrent inspections are permitted per Gateway process. Each Linux
+Two concurrent inspections are permitted per Gateway process. The
+[private execution deployment](isolated_execution.md) can tighten this limit.
+Gateway binds the authenticated tenant, actor, object, MIME and exact bytes
+to a single `verdict.v1` operation. It requires a verified empty response
+before proceeding to ClamAV. An unavailable remote controller blocks the
+upload. Only the dedicated slot starts the inspector. Each Linux
 worker handles one file, with an empty environment, no filesystem or network
 syscalls after initialization, no output, 384 MiB of address space and six
 CPU seconds. Gateway limits parser wall time to ten seconds and the local

@@ -559,7 +559,7 @@ impl Compiler {
             biased;
             error = self.await_lease_loss(job) => Err(error),
             error = self.await_authority_loss(job, &grant, &policy) => Err(error),
-            result = self.sandbox.compile(project) => result,
+            result = self.sandbox.compile(crate::ports::ExecutionScope { capability: &job.capability, grant: &grant, policy: &policy },project) => result,
         }?;
         ensure!(
             pdf.starts_with(b"%PDF-") && pdf.len() <= MAX_PDF_BYTES,

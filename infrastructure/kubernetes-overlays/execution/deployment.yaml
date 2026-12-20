@@ -1,0 +1,225 @@
+# Replace all image references with immutable digests before rollout.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  namespace: document-compilation
+  name: execution
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: document-compilation
+  name: execution-journal
+spec:
+  accessModes: [ReadWriteOncePod]
+  resources:
+    requests: {storage: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: document-compilation
+  name: execution
+spec:
+  selector: {app.kubernetes.io/name: execution}
+  ports:
+    - {name: grpc, port: 50071, targetPort: 50071, appProtocol: grpc}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  namespace: document-compilation
+  name: execution-transport
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: execution}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/document-compilation/sa/compiler-waypoint]
+      to:
+        - operation:
+            ports: ["50071"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  namespace: document-compilation
+  name: execution-rpc
+spec:
+  targetRefs:
+    - {kind: Gateway, group: gateway.networking.k8s.io, name: compiler-waypoint}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/galadril/sa/gateway, cluster.local/ns/document-compilation/sa/document-compiler]
+      to:
+        - operation:
+            methods: [POST]
+            ports: ["50071"]
+            paths: [/galadril.execution.v1.Execution/Run]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: document-compilation
+  name: execution
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: execution}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: execution}
+    spec:
+      serviceAccountName: execution
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      shareProcessNamespace: false
+      terminationGracePeriodSeconds: 135
+      securityContext:
+        runAsNonRoot: true
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      nodeSelector:
+        galadril.io/document-compiler: "true"
+      initContainers:
+      - name: tex-bundle
+        image: python:3.13-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f
+        command:
+        - python
+        - /bootstrap/tex_bundle.py
+        - /bundle-source
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        volumeMounts:
+        - name: bundle
+          mountPath: /bundle-source
+        - name: bundle-bootstrap
+          mountPath: /bootstrap
+          readOnly: true
+      - name: worker-rootfs
+        image: ghcr.io/aeluin-technologies/galadril-document-worker:latest
+        args:
+        - --install-rootfs
+        - /worker-root
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: worker-root
+          mountPath: /worker-root
+        - name: bundle
+          mountPath: /bundle-source
+          readOnly: true
+      containers:
+        - name: control
+          image: registry.invalid/galadril-execution-control:unconfigured
+          args: [control]
+          securityContext:
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "1", memory: 1Gi}
+          env:
+            - {name: EXECUTION_BIND, value: "0.0.0.0:50071"}
+            - {name: EXECUTION_MESH, value: ambient}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector.observability.svc.cluster.local:4317"}
+          ports:
+            - {containerPort: 50071, name: grpc}
+          readinessProbe:
+            tcpSocket: {port: grpc}
+          volumeMounts:
+            - {name: journal, mountPath: /var/lib/execution}
+            - {name: socket, mountPath: /run/slots/verdict, readOnly: true}
+            - {name: workspace-socket, mountPath: /run/slots/workspace, readOnly: true}
+            - {name: policy, mountPath: /etc/execution, readOnly: true}
+            - {name: credentials, mountPath: /run/credentials, readOnly: true}
+        - name: verdict
+          image: registry.invalid/galadril-execution-verdict:unconfigured
+          args: [slot]
+          securityContext:
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: socket, mountPath: /run/slot}
+            - {name: runtime, mountPath: /etc/execution, readOnly: true}
+        - name: workspace
+          image: registry.invalid/galadril-execution-workspace:unconfigured
+          args: [slot]
+          securityContext:
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: 500m, memory: 1Gi}
+          volumeMounts:
+            - {name: workspace-socket, mountPath: /run/slot}
+            - {name: workspace-runtime, mountPath: /etc/execution, readOnly: true}
+            - {name: worker-root, mountPath: /worker-root, readOnly: true}
+            - {name: scratch, mountPath: /scratch}
+      volumes:
+        - name: workspace-socket
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: scratch
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: workspace-runtime
+          configMap: {name: execution-workspace-v1}
+        - name: bundle
+          persistentVolumeClaim: {claimName: compilation-bundle}
+        - name: worker-root
+          emptyDir: {sizeLimit: 3Gi}
+        - name: bundle-bootstrap
+          configMap: {name: compilation-bundle-bootstrap}
+        - name: journal
+          persistentVolumeClaim: {claimName: execution-journal}
+        - name: socket
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: policy
+          projected:
+            sources:
+              - configMap: {name: execution-policy-v1}
+              - configMap: {name: execution-revocations}
+        - name: runtime
+          configMap: {name: execution-verdict-v1}
+        - name: credentials
+          secret: {secretName: execution-controller, defaultMode: 0440}

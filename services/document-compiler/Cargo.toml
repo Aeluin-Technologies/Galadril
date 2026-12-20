@@ -6,9 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["worker", "supervisor"]
-worker = ["dep:landlock", "dep:seccompiler", "dep:nix", "dep:tectonic", "dep:tectonic_bundles", "dep:tectonic_io_base", "dep:tectonic_status_base"]
-supervisor = ["dep:nix"]
+default = ["worker"]
+worker = ["dep:nix", "dep:tectonic", "dep:tectonic_bundles", "dep:tectonic_io_base", "dep:tectonic_status_base"]
 
 [[bin]]
 name = "compiler-worker"
@@ -16,6 +15,8 @@ path = "src/bin/compiler-worker.rs"
 required-features = ["worker"]
 
 [dependencies]
+galadril-execution-protocol = { path = "../../platform/execution/protocol" }
+galadril-native = { path = "../../platform/execution/native" }
 anyhow = "1"
 async-trait = "0.1"
 aws-config = { version = "1.11", features = ["behavior-version-latest"] }
@@ -37,8 +38,7 @@ tracing = "0.1"
 uuid = { version = "1.26", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = { version = "0.4.7", optional = true }
-seccompiler = { version = "0.5", features = ["json"], optional = true }
+
 nix = { version = "0.31", optional = true, features = ["signal", "process", "fs", "user", "resource"] }
 tectonic = { version = "0.17", optional = true, default-features = false }
 tectonic_bundles = { version = "0.4", optional = true, default-features = false }
@@ -46,6 +46,7 @@ tectonic_io_base = { version = "0.6", optional = true }
 tectonic_status_base = { version = "0.2", optional = true }
 
 [dev-dependencies]
+landlock = "0.4.7"
 testcontainers = "0.27"
 tokio-stream = { version = "0.1", features = ["net"] }
 

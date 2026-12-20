@@ -1,5 +1,4 @@
-//! One trusted API runtime owns durable admission and isolated worker
-//! supervision.
+//! Durable job admission and remote execution over the private service.
 
 #![forbid(
     clippy::missing_errors_doc,
@@ -17,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use document_compiler::adapters::gateway::Gateway;
 use document_compiler::adapters::objects::S3Objects;
 use document_compiler::adapters::queue::{Queue, QueueHandle};
-use document_compiler::adapters::sandbox::ProcessSandbox;
+use document_compiler::adapters::sandbox;
 use document_compiler::application::Compiler;
 use document_compiler::grpc::CompilerGrpc;
 use galadril_document_compiler::domain::MAX_PDF_BYTES;
@@ -141,18 +140,10 @@ async fn serve() -> Result<()> {
         std::env::var("DOCUMENT_COMPILER_S3_BUCKET")?,
     )?);
     objects.probe().await?;
-    let sandbox = Arc::new(
-        ProcessSandbox::new(
-            PathBuf::from(std::env::var("DOCUMENT_COMPILER_WORKER_ROOTFS")?),
-            PathBuf::from(
-                std::env::var("DOCUMENT_COMPILER_WORKER_STATE")
-                    .unwrap_or_else(|_| {
-                        "/run/document-compiler-state/jobs".into()
-                    }),
-            ),
-        )
-        .await?,
-    );
+    let gateway = Arc::new(Gateway::new(&std::env::var(
+        "DOCUMENT_COMPILER_GATEWAY_ENDPOINT",
+    )?)?);
+    let sandbox = sandbox::configured(Arc::clone(&gateway)).await?;
     let queue_path = PathBuf::from(
         std::env::var("DOCUMENT_COMPILER_QUEUE_PATH")
             .unwrap_or_else(|_| "/var/lib/document-compiler/queue.db".into()),
@@ -160,14 +151,7 @@ async fn serve() -> Result<()> {
     let queue = Arc::new(QueueHandle::new(
         tokio::task::spawn_blocking(move || Queue::open(queue_path)).await??,
     ));
-    let compiler = Arc::new(Compiler::new(
-        queue,
-        objects,
-        Arc::new(Gateway::new(&std::env::var(
-            "DOCUMENT_COMPILER_GATEWAY_ENDPOINT",
-        )?)?),
-        sandbox,
-    ));
+    let compiler = Arc::new(Compiler::new(queue, objects, gateway, sandbox));
     let shutdown = termination_signal()?;
     let incoming = TcpIncoming::bind(bind)
         .context("Compiler gRPC listener unavailable")?

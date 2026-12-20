@@ -155,3 +155,29 @@ py_test(
         ":cluster",
     ],
 )
+
+py_test(
+    name = "execution_test",
+    size = "enormous",
+    srcs = ["execution/qualification.py"],
+    args = ["$(rootpath //services/execution:load_qualification)"],
+    data = [
+        "execution/qualification.yaml",
+        ":k3d",
+        ":kubectl",
+        "//services/execution:load_qualification",
+    ],
+    exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
+    main = "execution/qualification.py",
+    tags = ["integration", "no-sandbox", "requires-docker"],
+    deps = [":cluster"],
+)
+
+py_test(
+    name = "execution_config_test",
+    srcs = [
+        "execution/configure.py",
+        "execution/test_configure.py",
+    ],
+    main = "execution/test_configure.py",
+)

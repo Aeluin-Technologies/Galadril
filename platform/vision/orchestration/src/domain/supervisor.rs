@@ -77,6 +77,12 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    /// Whether every admission has received independent termination evidence.
+    #[must_use]
+    pub fn is_drained(&self) -> bool {
+        self.reservations.is_empty()
+    }
+
     /// Creates an empty supervisor with hard logical reservation limits.
     #[must_use]
     pub fn new(

@@ -1,0 +1,63 @@
+# Disposable credentials and policy. All production code runs unprivileged.
+x-isolated: &isolated
+  image: local/execution:qualification
+  pull_policy: never
+  read_only: true
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 32
+  mem_limit: 512m
+  cpus: 0.5
+
+services:
+  execution-fixture:
+    <<: *isolated
+    entrypoint: ["/live"]
+    command: ["prepare-gateway"]
+    user: "0:0"
+    cap_add: [CHOWN]
+    volumes:
+      - execution-state:/state
+      - execution-socket:/socket
+      - execution-policy:/policy
+      - execution-runtime:/runtime
+      - execution-credentials:/keys
+  execution-verdict:
+    <<: *isolated
+    user: "1000:1000"
+    command: ["slot"]
+    volumes:
+      - execution-runtime:/etc/execution:ro
+      - execution-socket:/run/slot
+    depends_on:
+      execution-fixture: {condition: service_completed_successfully}
+  execution:
+    <<: *isolated
+    network_mode: service:api-proxy
+    user: "10001:1000"
+    command: ["control"]
+    environment:
+      EXECUTION_BIND: 127.0.0.1:50071
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    volumes:
+      - execution-policy:/etc/execution:ro
+      - execution-credentials:/run/credentials:ro
+      - execution-state:/var/lib/execution
+      - execution-socket:/run/slots/slot-a:ro
+    depends_on:
+      execution-verdict: {condition: service_started}
+  gateway:
+    depends_on:
+      execution: {condition: service_started}
+    environment:
+      GALADRIL_EXECUTION_ENDPOINT: http://127.0.0.1:50071
+    volumes:
+      - execution-credentials:/run/credentials:ro
+      - execution-policy:/etc/execution:ro
+volumes:
+  execution-policy: {}
+  execution-runtime: {}
+  execution-state: {}
+  execution-socket: {}
+  execution-credentials: {}

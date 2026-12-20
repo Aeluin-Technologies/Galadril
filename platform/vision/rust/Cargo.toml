@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+galadril-execution-protocol = { path = "../../execution/protocol" }
 galadril-ingestion-delivery = { path = "../../ingestion/delivery" }
 secrecy = "0.10"
 apache-avro = "0.21"

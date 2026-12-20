@@ -3,12 +3,12 @@
 use std::io::{Read, Write};
 
 use anyhow::{Context, Result, ensure};
-use document_compiler::kernel::restrict_engine;
-use document_compiler::sandbox_policy::{MEMORY_BYTES, WorkerPaths};
+use document_compiler::sandbox_policy::WorkerPaths;
+use galadril_native::workspace::MEMORY_BYTES;
 
 fn main() -> Result<()> {
     let paths = WorkerPaths::from_environment()?;
-    restrict_engine(&paths)?;
+    paths.restrict()?;
     if std::env::args().nth(1).as_deref() == Some("--probe") {
         std::io::stdout().write_all(b"ready\n")?;
         return Ok(());

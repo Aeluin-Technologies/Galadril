@@ -70,6 +70,7 @@ spec:
           value: https://aeluin.gravitalia.com
         securityContext:
           runAsNonRoot: true
+          runAsGroup: 1000
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:

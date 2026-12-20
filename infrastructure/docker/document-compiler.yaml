@@ -66,8 +66,6 @@ services:
       DOCUMENT_COMPILER_BINDING_KEY: ${DOCUMENT_COMPILER_BINDING_KEY:-}
       DOCUMENT_COMPILER_BIND: 127.0.0.1:50057
       DOCUMENT_COMPILER_GATEWAY_ENDPOINT: http://127.0.0.1:8082
-      DOCUMENT_COMPILER_WORKER_ROOTFS: /worker-root
-      DOCUMENT_COMPILER_WORKER_STATE: /run/document-compiler-state/jobs
       DOCUMENT_COMPILER_QUEUE_PATH: /var/lib/document-compiler/queue.db
       DOCUMENT_COMPILER_S3_ENDPOINT: http://rustfs:9000
       DOCUMENT_COMPILER_S3_REGION: us-east-1
@@ -80,13 +78,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     volumes:
     - document-compilation-queue:/var/lib/document-compiler
-    - document-worker-root:/worker-root:ro
-    tmpfs:
-    - /run/document-compiler-state:uid=1000,gid=1000,mode=0700,size=128m
     depends_on:
       document-state:
-        condition: service_completed_successfully
-      document-worker-rootfs:
         condition: service_completed_successfully
       rustfs:
         condition: service_healthy

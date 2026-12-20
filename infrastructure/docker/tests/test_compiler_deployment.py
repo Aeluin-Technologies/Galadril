@@ -26,18 +26,26 @@ class CompilerDeploymentTest(unittest.TestCase):
         self.assertEqual(api["container_name"], "document-compiler")
         environment = mapping(api["environment"])
         self.assertNotIn("DOCUMENT_COMPILER_WORKER_SOCKET", environment)
-        self.assertEqual(
-            environment["DOCUMENT_COMPILER_WORKER_ROOTFS"], "/worker-root"
-        )
-        self.assertIn(
+        self.assertNotIn("DOCUMENT_COMPILER_WORKER_ROOTFS", environment)
+        self.assertNotIn("DOCUMENT_COMPILER_WORKER_STATE", environment)
+        self.assertNotIn(
             "document-worker-root:/worker-root:ro", strings(api["volumes"])
         )
-        self.assertIn("document-worker-rootfs", mapping(api["depends_on"]))
+        self.assertNotIn("document-worker-rootfs", mapping(api["depends_on"]))
+        overlay = mapping(load_yaml(ROOT / "docker/execution.yaml")["services"])
+        slot = mapping(overlay["execution-workspace"])
+        self.assertIn(
+            "document-worker-root:/worker-root:ro", strings(slot["volumes"])
+        )
+        self.assertIn("document-worker-rootfs", mapping(slot["depends_on"]))
+        self.assertTrue(slot["tmpfs"])
+        self.assertEqual(slot["network_mode"], "none")
+        self.assertEqual(slot["cap_drop"], ["ALL"])
         self.assertEqual(api["mem_limit"], "3072m")
         self.assertEqual(api["cpus"], 3)
         self.assertIs(api["read_only"], True)
         self.assertEqual(api["cap_drop"], ["ALL"])
-        self.assertTrue(api["tmpfs"])
+        self.assertNotIn("tmpfs", api)
         initializer = mapping(services["document-worker-rootfs"])
         self.assertEqual(initializer["network_mode"], "none")
         self.assertNotIn(

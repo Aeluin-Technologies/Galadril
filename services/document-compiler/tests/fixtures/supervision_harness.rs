@@ -1,10 +1,9 @@
-//! Test-only IPC lets attack tests cancel a future in the production
-//! supervisor.
+//! Test-only IPC lets kernel regression cases cancel a pending fixture.
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use document_compiler::supervisor::Supervisor;
+use compiler_process_fixture::supervisor::Supervisor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::main(worker_threads = 2)]

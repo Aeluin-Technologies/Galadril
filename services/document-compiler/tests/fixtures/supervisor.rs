@@ -1,8 +1,7 @@
-//! Trusted API orchestration owns fresh POSIX-spawned workers and watchdogs.
+//! Test-only baseline for POSIX spawn, interruption and process cleanup.
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -10,19 +9,18 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::domain::{MAX_FRAME, MAX_PDF_BYTES};
+use galadril_native::workspace::WALL_SECONDS;
 use nix::errno::Errno;
 use nix::spawn::{
     PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn,
 };
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{SigSet, Signal, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpid, getuid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
-
-use crate::sandbox_policy::WALL_SECONDS;
 
 struct WorkerProcess {
     pid: Pid,
@@ -47,13 +45,26 @@ impl WorkerResources {
         Ok(())
     }
 
+    fn quarantine(&mut self) {
+        if let Some(permit) = self._permit.take() {
+            permit.forget();
+        }
+        if let Some(directory) = self.directory.take() {
+            drop(directory.keep());
+        }
+        tracing::error!(event.name = "document_compiler.worker.quarantined");
+    }
+
     fn cleanup(&mut self) -> Result<()> {
+        self.try_cleanup().inspect_err(|_| self.quarantine())
+    }
+
+    fn try_cleanup(&mut self) -> Result<()> {
         self.request_stop()?;
         if let Some(process) = self.process.as_ref() {
             loop {
                 match waitpid(process.pid, None) {
-                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) |
-                    Err(Errno::ECHILD) => {
+                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => {
                         self.process = None;
                         break;
                     },
@@ -92,6 +103,7 @@ impl WorkerResources {
                 },
                 Err(Errno::ECHILD) => {
                     self.process = None;
+                    self.quarantine();
                     anyhow::bail!("Worker already reaped");
                 },
                 Ok(_) | Err(Errno::EINTR) => {},
@@ -227,7 +239,13 @@ fn spawn_worker(
     actions.add_dup2(stderr.as_raw_fd(), 2)?;
     let mut attributes = PosixSpawnAttr::init()?;
     attributes.set_pgroup(Pid::from_raw(0))?;
-    attributes.set_flags(PosixSpawnFlags::POSIX_SPAWN_SETPGROUP)?;
+    attributes.set_sigmask(&SigSet::empty())?;
+    attributes.set_sigdefault(&SigSet::all())?;
+    attributes.set_flags(
+        PosixSpawnFlags::POSIX_SPAWN_SETPGROUP |
+            PosixSpawnFlags::POSIX_SPAWN_SETSIGMASK |
+            PosixSpawnFlags::POSIX_SPAWN_SETSIGDEF,
+    )?;
     let mut arguments =
         vec![CString::new(executable.as_os_str().as_encoded_bytes())?];
     let permit = match mode {
@@ -302,20 +320,16 @@ async fn compile(
     bytes: &[u8],
     permit: OwnedSemaphorePermit,
 ) -> Result<Vec<u8>> {
-    let (parent_in, child_in) = StdUnixStream::pair()?;
-    let (parent_out, child_out) = StdUnixStream::pair()?;
-    parent_in.set_nonblocking(true)?;
-    parent_out.set_nonblocking(true)?;
-    let mut input = tokio::net::UnixStream::from_std(parent_in)?;
-    let output = tokio::net::UnixStream::from_std(parent_out)?;
+    let (mut input, child_in) = tokio::net::unix::pipe::pipe()?;
+    let (child_out, output) = tokio::net::unix::pipe::pipe()?;
     let deadline = Instant::now() + Duration::from_secs(WALL_SECONDS);
     let mut running = timeout_at(
         deadline,
         start(
             runtime,
             state,
-            child_in.into(),
-            child_out.into(),
+            child_in.into_blocking_fd()?,
+            child_out.into_blocking_fd()?,
             WorkerMode::Compile(permit),
         ),
     )
@@ -323,7 +337,7 @@ async fn compile(
     .context("Worker deadline exceeded")??;
     let operation = async {
         input.write_all(bytes).await?;
-        input.shutdown().await?;
+        drop(input);
         let mut pdf = Vec::new();
         output
             .take((MAX_PDF_BYTES + 1) as u64)
@@ -345,18 +359,16 @@ async fn compile(
 
 /// Readiness requires a fresh worker to enforce the actual kernel policy.
 async fn probe(runtime: &Path, state: &Path) -> Result<()> {
-    let (parent_in, child_in) = StdUnixStream::pair()?;
-    let (parent_out, child_out) = StdUnixStream::pair()?;
-    parent_out.set_nonblocking(true)?;
-    let output = tokio::net::UnixStream::from_std(parent_out)?;
+    let (parent_in, child_in) = tokio::net::unix::pipe::pipe()?;
+    let (child_out, output) = tokio::net::unix::pipe::pipe()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut child = timeout_at(
         deadline,
         start(
             runtime,
             state,
-            child_in.into(),
-            child_out.into(),
+            child_in.into_blocking_fd()?,
+            child_out.into_blocking_fd()?,
             WorkerMode::Probe,
         ),
     )

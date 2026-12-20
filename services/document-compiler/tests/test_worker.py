@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from typing import TypedDict
 
+from native_measurement import measure
+from native_startup import inherited_attributes
 from worker_fixture import offline_bundle
 
 MANIFEST = Path(sys.argv.pop(1)).resolve()
@@ -132,7 +134,30 @@ class WorkerTest(unittest.TestCase):
         """Bazel writes Python coverage after the native test suite exits."""
         self.assertEqual(os.getuid(), CONTROLLER_UID)
 
+    @unittest.skipUnless(CONTROLLER_UID == 0, "Requires changing child groups")
+    def test_unrelated_supplementary_group_prevents_startup(self) -> None:
+        """A valid job cannot inherit the launcher's unrelated group."""
+        credentials = worker_credentials()
+        credentials["extra_groups"] = (65534,)
+        with tempfile.TemporaryDirectory(dir=self.root) as workspace:
+            result = subprocess.run(
+                [str(self.runtime / "compiler-worker")],
+                env=self.environment(self.runtime, Path(workspace)),
+                input=rendered(
+                    rb"\documentclass{article}\begin{document}Denied\end{document}"
+                ),
+                capture_output=True,
+                timeout=70,
+                check=False,
+                **credentials,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
+
     def test_real_latex_class_and_macro_produce_pdf(self) -> None:
+        measure("compiler", self.compile_letter)
+
+    def compile_letter(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:
             project = {
                 "entrypoint": list(
@@ -233,6 +258,44 @@ class WorkerTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertTrue(result.stdout.startswith(b"%PDF-"))
+
+    def test_trusted_startup_rejects_regular_file_as_stdin(self) -> None:
+        with (
+            tempfile.TemporaryDirectory(dir=self.root) as workspace,
+            tempfile.TemporaryFile() as source,
+        ):
+            source.write(rendered(b"filesystem"))
+            source.seek(0)
+            result = subprocess.run(
+                [str(self.probe_runtime / "compiler-worker")],
+                env=self.environment(self.probe_runtime, Path(workspace)),
+                stdin=source,
+                capture_output=True,
+                timeout=10,
+                check=False,
+                **worker_credentials(),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
+    def test_mandatory_setup_precedes_project_decode(self) -> None:
+        worker = str(self.probe_runtime / "compiler-worker")
+        for mode, allowed, command in inherited_attributes([worker]):
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory(dir=self.root) as workspace,
+            ):
+                result = subprocess.run(
+                    command,
+                    env=self.environment(self.probe_runtime, Path(workspace)),
+                    input=rendered(b"filesystem"),
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                    **worker_credentials(),
+                )
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(result.stdout.startswith(b"%PDF-"), allowed)
 
     def test_network_syscall_kills_the_process(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:

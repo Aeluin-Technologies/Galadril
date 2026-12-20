@@ -14,6 +14,7 @@ py_library(
     visibility = [
         "//machine-learning/scribe:__subpackages__",
         "//platform/vision/plugin_launcher:__pkg__",
+        "//services/gateway/inspection:__pkg__",
         "//tests/e2e/fixtures/signalprobe:__pkg__",
     ],
 )

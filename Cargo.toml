@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "platform/execution/native",
+    "platform/execution/protocol",
+    "services/execution",
     "platform/telemetry",
     "platform/ingestion/structured",
     "platform/ingestion/delivery",

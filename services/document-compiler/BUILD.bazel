@@ -42,8 +42,6 @@ _API_CRATES = [
 ]
 
 _WORKER_CRATES = [
-    "landlock",
-    "seccompiler",
     "tectonic",
     "tectonic_bundles",
     "tectonic_io_base",
@@ -52,15 +50,14 @@ _WORKER_CRATES = [
 
 rust_library(
     name = "document_compiler_lib",
-    crate_features = ["supervisor"],
     crate_name = "document_compiler",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"], exclude = ["src/main.rs", "src/bin/*.rs"]),
     compile_data = glob(["migrations/*.sql"]),
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(_API_CRATES + ["nix"])
-    + ["//platform/document-compiler", "//platform/telemetry"],
+    deps = crate_deps(_API_CRATES)
+    + ["//platform/document-compiler", "//platform/execution/native", "//platform/execution/protocol", "//platform/telemetry"],
     visibility = ["//visibility:public"],
 )
 
@@ -77,11 +74,11 @@ rust_library(
         aliases = aliases(),
         proc_macro_deps = all_crate_deps(proc_macro = True),
         deps = crate_deps(_API_CRATES + extra_crates)
-        + ["//platform/document-compiler", "//platform/telemetry"],
+        + ["//platform/document-compiler", "//platform/execution/native", "//platform/execution/protocol", "//platform/telemetry"],
         visibility = ["//visibility:private"],
     )
     for name, features, extra_crates in [
-        ("cargo_default_lib", ["default", "supervisor", "worker"], ["nix"] + _WORKER_CRATES),
+        ("cargo_default_lib", ["default", "worker"], ["nix"] + _WORKER_CRATES),
         ("cargo_no_features_lib", [], []),
         ("cargo_worker_lib", ["worker"], ["nix"] + _WORKER_CRATES),
     ]
@@ -147,6 +144,7 @@ rust_test(
     crate_root = "tests/sandbox_policy.rs",
     deps = [
         "//platform/document-compiler",
+        "//platform/execution/native",
         "@crates//:anyhow",
         "@crates//:serde_json",
         "@crates//:tempfile",
@@ -161,22 +159,21 @@ rust_library(
         "src/worker_lib.rs",
         "src/worker.rs",
         "src/sandbox_policy.rs",
-        "src/kernel.rs",
     ],
-    deps = ["//platform/document-compiler"]
+    deps = ["//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(["anyhow", "nix", "serde_json", "tempfile"] + _WORKER_CRATES),
 )
 rust_library(
     name = "supervisor_lib",
     testonly = True,
-    crate_name = "document_compiler",
-    crate_root = "src/supervisor_lib.rs",
+    crate_name = "compiler_process_fixture",
+    visibility = ["//tests/e2e/law_document:__pkg__"],
+    crate_root = "tests/fixtures/supervisor_lib.rs",
     srcs = [
-        "src/supervisor_lib.rs",
-        "src/supervisor.rs",
-        "src/sandbox_policy.rs",
+        "tests/fixtures/supervisor_lib.rs",
+        "tests/fixtures/supervisor.rs",
     ],
-    deps = ["//platform/document-compiler"]
+    deps = ["//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(
         ["anyhow", "serde_json", "nix", "tempfile", "tokio", "tracing", "uuid"]
     ),
@@ -251,6 +248,7 @@ rust_test(
 
 oci_load(
     name = "load_worker",
+    visibility = ["//services/execution:__pkg__"],
     image = ":worker_amd64",
     repo_tags = ["local/document-worker:test"],
 )
@@ -292,13 +290,13 @@ rust_binary(
     name = "kernel_probe",
     testonly = True,
     srcs = ["tests/fixtures/kernel_probe.rs"],
-    deps = [":worker_lib", "//platform/document-compiler"]
+    deps = [":worker_lib", "//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(["anyhow", "serde_json", "nix"]),
 )
 
 py_test(
     name = "worker_engine_test",
-    deps = [":worker_fixture"],
+    deps = [":worker_fixture", "//tests/execution:native_measurement"],
     size = "large",
     srcs = ["tests/test_worker.py"],
     main = "tests/test_worker.py",
@@ -350,6 +348,7 @@ py_test(
 
 py_library(
     name = "worker_fixture",
+    visibility = ["//services/execution:__pkg__"],
     testonly = True,
     srcs = ["tests/worker_fixture.py"],
     imports = ["tests"],
@@ -426,3 +425,9 @@ engineering_rust_docs([
     "kernel_probe",
     "engine_diagnostic",
 ])
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = ["src/adapters/sandbox.rs", "src/main.rs"],
+    visibility = ["//tests/architecture:__pkg__"],
+)

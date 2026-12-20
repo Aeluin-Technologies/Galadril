@@ -12,22 +12,19 @@ rust_binary(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "@crates//:anyhow",
-        "@crates//:landlock",
-        "@crates//:nix",
-        "@crates//:seccompiler",
-        "@crates//:serde",
-        "@crates//:serde_json",
-        "@crates//:sha2",
+        "//platform/execution/native",
     ],
     visibility = [
         "//machine-learning/scribe/tests:__pkg__",
         "//platform/vision/rust:__pkg__",
+        "//services/execution:__pkg__",
         "//tests/e2e:__subpackages__",
     ],
 )
 
 cc_binary(
     name = "kernel_probe",
+    visibility = ["//services/execution:__pkg__"],
     testonly = True,
     srcs = ["tests/kernel_probe.c"],
     linkopts = ["-static", "-no-pie"],
@@ -89,5 +86,8 @@ py_test(
         "test.workload-isolation-type": "firecracker",
     },
     target_compatible_with = ["@platforms//os:linux"],
-    deps = ["//tests/e2e/fixtures:unprivileged_supervisor"],
+    deps = [
+        "//tests/e2e/fixtures:unprivileged_supervisor",
+        "//tests/execution:native_measurement",
+    ],
 )

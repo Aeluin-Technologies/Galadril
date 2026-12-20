@@ -7,8 +7,8 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/main.rs",
     target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//services/gateway:__pkg__"],
-    deps = all_crate_deps(normal = True) + ["//platform/ingestion/structured"],
+    visibility = ["//services/gateway:__pkg__", "//services/execution:__pkg__"],
+    deps = all_crate_deps(normal = True) + ["//platform/execution/native", "//platform/ingestion/structured"],
 )
 
 rust_test(
@@ -22,6 +22,10 @@ py_test(
     srcs = ["tests/test_inspector.py"],
     main = "tests/test_inspector.py",
     data = [":upload-inspector"],
+    deps = [
+        "//tests/e2e/fixtures:unprivileged_supervisor",
+        "//tests/execution:native_measurement",
+    ],
     exec_properties = {
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",

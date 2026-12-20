@@ -12,6 +12,7 @@ rust_binary(
     deps = [
         "//platform/document-compiler",
         "//services/document-compiler:document_compiler_lib",
+        "//services/document-compiler:supervisor_lib",
         "@crates//:anyhow",
         "@crates//:serde_json",
         "@crates//:tokio",

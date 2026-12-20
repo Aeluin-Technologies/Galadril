@@ -431,7 +431,14 @@ pub(super) struct FixtureControls;
 impl crate::application::ports::upload_inspection::UploadInspection
     for FixtureControls
 {
-    async fn verify(&self, mime: &str, content: &[u8]) -> Result<()> {
+    async fn verify(
+        &self,
+        _scope: crate::application::ports::upload_inspection::InspectionScope<
+            '_,
+        >,
+        mime: &str,
+        content: &[u8],
+    ) -> Result<()> {
         anyhow::ensure!(
             mime == "text/plain" && content == b"hello",
             "Unexpected fixture content"

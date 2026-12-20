@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package galadril.execution.v1;
+
+// Private, authenticated one-shot byte exchange. RPC cancellation retires the
+// worker. An application response alone is never evidence of termination.
+service Execution {
+  rpc Run(RunRequest) returns (RunResponse);
+}
+
+message Demand {
+  uint64 cpu_millis = 1;
+  uint64 memory_bytes = 2;
+  uint64 scratch_bytes = 3;
+}
+
+message Claim {
+  string service = 1;
+  string tenant = 2;
+  bytes operation_id = 3;
+  string profile = 4;
+  bytes artifact_sha256 = 5;
+  bytes input_sha256 = 6;
+  bytes authorization_sha256 = 7;
+  Demand demand = 8;
+  uint64 expires_at_ms = 9;
+}
+
+message RunRequest {
+  Claim claim = 1;
+  bytes delegation = 2;
+  bytes caller_mac = 3;
+  bytes input = 4;
+}
+
+message RunResponse {
+  bytes operation_id = 1;
+  Demand granted = 2;
+  bytes output = 3;
+  bytes receipt = 4;
+}

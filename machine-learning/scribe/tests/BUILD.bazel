@@ -451,6 +451,7 @@ cc_binary(
     name = "resource_resolver_probe",
     testonly = True,
     srcs = ["resource_resolver_probe.c"],
+    visibility = ["//services/execution:__pkg__"],
     linkopts = ["-static", "-no-pie"],
     target_compatible_with = ["@platforms//os:linux"],
 )

@@ -138,23 +138,22 @@ Mount the worker's trusted profile bindings and connector settings separately
 from the controller's database and Gateway credentials. See the scientific
 worker and private Ray overlay guides for launcher and cluster configuration.
 
-### Isolated Local plugin workers
+### Isolated plugin workers
 
-A dedicated CPU worker may bind a published algorithm to an operator-approved
-native plugin artifact. Registry pins the capability ID, version, OCI manifest
-SHA-256 and data projection. The worker configuration binds the same digest and
-includes the absolute OCI layout in `publications[].plugin_artifact.oci_layout`.
-It also supplies the normal `profile` and `resources` fields for that binding.
+A dedicated CPU worker binds a published algorithm to an approved native
+artifact. Registry pins the capability ID, version, OCI manifest SHA-256
+and data projection. Configure `publications[].plugin_artifact.artifact_sha256`
+and an absolute `publications[].plugin_artifact.permit` file. Keep the
+normal `profile` and `resources` fields for the binding.
 
-Select `runtime.mode: "local"` and install the approved launcher at
-`/usr/local/bin/isolated-plugin`. Plugin worker configurations require empty
-`args` and `environment` settings. Vision builds launcher arguments from the
-operator's profile and the exact Registry definition. Scientific profiles use a
-separate worker process. Approved OCI layout files and launcher installation are
-operator-controlled. The launcher must check the manifest and executable, apply
-kernel restrictions before plugin code, and replace its own process with the
-verified executable. The Local supervisor then tracks and reaps that process
-directly.
+Select `runtime.mode: "execution"`, omit `program` and use empty `args` and
+`environment`. Provision the [sealed slot](isolated_execution.md) with the
+corresponding publication digest and operator-approved launcher arguments.
+Vision verifies the publication and the projected operation before invoking
+the service. The four correlated messages use one authenticated request and
+one fresh generation. Vision holds its own reservation until it receives a
+verified completion. An interruption without evidence leaves that capacity
+unavailable. The local and Ray modes remain separate scientific backends.
 
 The worker receives the single projected application value, published parameters
 and capability identity. A successful proposal is stored under the published
