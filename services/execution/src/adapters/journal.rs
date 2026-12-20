@@ -1,7 +1,6 @@
 //! Exclusive disk journal. Any uncertain write poisons the process until
 //! restart.
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -14,12 +13,8 @@ use crate::domain::{Lease, Ledger, Policy, Termination, Ticket};
 
 /// Cap both operator configuration and persisted recovery images.
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 1024 * 1024, "Oversized configuration");
-    Ok(serde_json::from_slice(&bytes)?)
+    galadril_execution_protocol::configuration::Record::Snapshot
+        .decode(File::open(path)?)
 }
 
 struct State {

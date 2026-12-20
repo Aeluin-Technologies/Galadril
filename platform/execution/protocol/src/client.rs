@@ -1,5 +1,4 @@
 //! Workload-side client and Gateway-only authorization adapter.
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,12 +39,8 @@ impl Approval {
     /// # Errors
     /// Malformed, stale-format or incorrectly scoped bindings fail closed.
     pub fn load(path: &Path, service: &str, profile: &str) -> Result<Self> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(4097)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 4096, "Oversized approval");
-        let value: Self = serde_json::from_slice(&bytes)?;
+        let value: Self = crate::configuration::Record::Credential
+            .decode(std::fs::File::open(path)?)?;
         ensure!(
             value.service == service &&
                 value.profile == profile &&

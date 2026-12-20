@@ -16,6 +16,7 @@ pub mod proto;
 use proto::{Claim, Demand, RunRequest, RunResponse};
 
 pub mod client;
+pub mod configuration;
 pub mod sealed;
 
 #[cfg(test)]

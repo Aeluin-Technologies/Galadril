@@ -15,13 +15,9 @@ fn approve_sealed(
     output: impl std::io::Write,
     authority: &galadril_execution_protocol::Key,
 ) -> Result<()> {
-    use std::io::Read;
-
+    use galadril_execution_protocol::configuration::Record;
     use galadril_execution_protocol::sealed::Scope;
-    let mut bytes = Vec::new();
-    input.take(4097).read_to_end(&mut bytes)?;
-    anyhow::ensure!(bytes.len() <= 4096, "Oversized scope");
-    let scope: Scope = serde_json::from_slice(&bytes)?;
+    let scope: Scope = Record::Credential.decode(input)?;
     serde_json::to_writer(output, &scope.approve(authority)?)?;
     Ok(())
 }

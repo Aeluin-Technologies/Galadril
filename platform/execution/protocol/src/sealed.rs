@@ -2,7 +2,6 @@
 //! decisions. The offline issuer binds the tenant, publication, service,
 //! artifact and limits. A separate caller key authenticates each fresh input
 //! and operation.
-use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -66,25 +65,31 @@ impl Scope {
         }
     }
 
-    /// Issue only from the isolated provisioning job after operator approval.
-    ///
-    /// # Errors
-    /// Empty identities, invalid pins and validity over one day are rejected.
-    pub fn approve(self, authority: &Key) -> Result<Permit> {
+    /// Apply identical scope checks on issuance and on deployment.
+    fn validate(&self) -> Result<()> {
         let remaining = self
             .expires_at_ms
             .checked_sub(now()?)
             .context("Expired approval")?;
         ensure!(
             (1..=86400000).contains(&remaining) &&
-                !self.service.is_empty() &&
-                !self.tenant.is_empty() &&
+                (1..=128).contains(&self.service.len()) &&
+                (1..=128).contains(&self.tenant.len()) &&
                 self.artifact != [0; 32] &&
                 self.authorization != [0; 32] &&
                 self.cpu_millis > 0 &&
                 self.memory_bytes > 0,
             "Invalid sealed scope"
         );
+        Ok(())
+    }
+
+    /// Issue only from the isolated provisioning job after operator approval.
+    ///
+    /// # Errors
+    /// Empty identities, invalid pins and validity over one day are rejected.
+    pub fn approve(self, authority: &Key) -> Result<Permit> {
+        self.validate()?;
         let tag = hmac::sign(
             &authority.0,
             &frame(b"sealed-deployment", &self.template(), &[]),
@@ -102,12 +107,11 @@ impl Permit {
     /// # Errors
     /// Invalid or oversized deployment files fail admission.
     pub fn load(path: &Path) -> Result<Self> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(4097)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 4096, "Oversized sealed approval");
-        Ok(serde_json::from_slice(&bytes)?)
+        let value: Self = crate::configuration::Record::Credential
+            .decode(std::fs::File::open(path)?)?;
+        value.scope.validate()?;
+        ensure!(value.signature != [0; 32], "Missing permit signature");
+        Ok(value)
     }
 
     /// Bind one live operation to a fixed deployment and the exact protocol

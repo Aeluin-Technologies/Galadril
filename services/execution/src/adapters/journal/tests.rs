@@ -176,3 +176,19 @@ async fn saturated_revocations_cannot_be_forgotten_by_a_shorter_snapshot()
     assert!(denials.check(&action(), 2).await.is_err());
     Ok(())
 }
+
+/// An unknown ledger field must not be silently discarded during recovery.
+#[test]
+fn recovery_rejects_an_unrecognized_ledger_schema() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    drop(Journal::open(dir.path(), policy())?);
+    let path = dir.path().join("ledger.json");
+    let mut value: serde_json::Value = super::read(&path)?;
+    value
+        .as_object_mut()
+        .context("missing ledger")?
+        .insert("unexpected".into(), serde_json::json!(true));
+    write(path, serde_json::to_vec(&value)?)?;
+    assert!(Journal::open(dir.path(), policy()).is_err());
+    Ok(())
+}
