@@ -1,0 +1,111 @@
+# gazelle:ignore
+
+load("@rules_java//java:defs.bzl", "java_import", "java_library", "java_test")
+
+package(default_visibility = ["//build/quality/kotlin:__subpackages__"])
+
+# Bazel's coverage runner bundles JaCoCo with relocated ASM. Loading a second
+# core in that JVM invalidates the runner's bytecode at report generation.
+config_setting(
+    name = "offline_probes",
+    values = {"collect_code_coverage": "true"},
+)
+
+filegroup(
+    name = "core_jar",
+    srcs = ["@kotlin_test_maven//:org_jacoco_org_jacoco_core"],
+)
+
+java_import(
+    name = "jacoco_api",
+    jars = [":core_jar"],
+    neverlink = True,
+)
+
+_JACOCO = select({
+    ":offline_probes": [":jacoco_api"],
+    "//conditions:default": ["@kotlin_test_maven//:org_jacoco_org_jacoco_core"],
+})
+
+java_library(
+    name = "evidence",
+    testonly = True,
+    srcs = [
+        "Evidence.java",
+        "Initializers.java",
+        "Inventory.java",
+    ],
+    deps = [
+        "@kotlin_test_maven//:org_ow2_asm_asm",
+        "@kotlin_test_maven//:org_ow2_asm_asm_tree",
+    ] + _JACOCO,
+)
+
+java_test(
+    name = "controls_test",
+    size = "small",
+    srcs = ["Controls.java"],
+    main_class = "galadril.quality.Controls",
+    use_testrunner = False,
+    deps = [
+        ":evidence",
+        "//build/kotlin:archive",
+        "@kotlin_test_maven//:org_ow2_asm_asm",
+    ] + _JACOCO,
+)
+
+_PRODUCTION = [
+    "//services/intake-kotlin:domain.jar",
+    "//services/intake-kotlin:application.jar",
+    "//services/intake-kotlin:adapter.jar",
+    "//services/intake-kotlin:composition.jar",
+]
+
+_TESTS = "//services/intake-kotlin:foundation_test_lib.jar"
+
+_SOURCES = "//services/intake-kotlin:production_sources"
+
+_ARCHIVES = "//services/intake-kotlin:production_jars"
+
+_AGENT = "@kotlin_test_maven//:org_jacoco_org_jacoco_agent_runtime"
+
+java_library(
+    name = "campaign",
+    testonly = True,
+    srcs = ["Campaign.java"],
+    deps = [
+        ":evidence",
+    ] + _JACOCO,
+    runtime_deps = [
+        "//services/intake-kotlin:foundation_test_lib",
+        "@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_engine",
+        "@kotlin_test_maven//:org_junit_platform_junit_platform_console",
+    ],
+)
+
+[
+    java_test(
+        name = gate + "_test",
+        size = "medium",
+        args = [
+            gate,
+            "$(rootpath %s)" % _AGENT,
+            "$(rootpath %s)" % _TESTS,
+        ] + ["$(rootpath %s)" % jar for jar in _PRODUCTION] + [
+            "$(rootpaths %s)" % _SOURCES,
+        ],
+        data = _PRODUCTION + [_TESTS, _SOURCES, _AGENT, _ARCHIVES],
+        env = {"INTAKE_ARCHIVE_PATHS": "$(rootpaths %s)" % _ARCHIVES},
+        main_class = "galadril.quality.Campaign",
+        use_testrunner = False,
+        runtime_deps = [":campaign"] + extra,
+    )
+    for gate, extra in [
+        ("coverage", []),
+        ("mutation", [
+            "@kotlin_test_maven//:junit_junit",
+            "@kotlin_test_maven//:org_pitest_pitest_command_line",
+            "@kotlin_test_maven//:org_pitest_pitest_junit5_plugin",
+        ]),
+    ]
+]
