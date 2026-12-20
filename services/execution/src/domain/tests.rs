@@ -192,3 +192,69 @@ fn profiles_have_non_interchangeable_scratch_policies() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Check exact limits, including times close to integer wrap and both clocks.
+#[test]
+fn freshness_uses_an_exclusive_expiry_and_inclusive_horizon() {
+    for now in [1, 120_001, u64::MAX - 120_001, u64::MAX] {
+        for delta in [0, 1, 119_999, 120_000, 120_001] {
+            let Some(expiry) = now.checked_add(delta) else {
+                continue;
+            };
+            for watermark in [0, now, u64::MAX] {
+                for revoked in [false, true] {
+                    let expected = !revoked &&
+                        watermark <= now &&
+                        (1..=120_000).contains(&delta);
+                    assert_eq!(
+                        super::invariants::live(
+                            revoked, watermark, now, expiry
+                        ),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The last authorized denial entry fits. The first excess is irreversible.
+#[test]
+fn the_complete_revocation_budget_is_available_and_never_resets() {
+    for cap in [0, 1, 4096, usize::MAX] {
+        for observed in [0, cap, cap.saturating_add(1)] {
+            let closed = super::invariants::close_epoch(false, observed, cap);
+            assert_eq!(closed, observed > cap);
+            assert!(super::invariants::close_epoch(true, observed, cap));
+        }
+    }
+}
+
+/// Spare tenant capacity never compensates for exhausted service capacity.
+#[test]
+fn count_slots_are_independent_even_at_machine_limits() {
+    let boundaries = [0, 1, 2, usize::MAX - 1, usize::MAX];
+    for service in boundaries {
+        for tenant in boundaries {
+            for service_cap in boundaries {
+                for tenant_cap in boundaries {
+                    let expected = service
+                        .checked_add(1)
+                        .is_some_and(|s| s <= service_cap) &&
+                        tenant
+                            .checked_add(1)
+                            .is_some_and(|t| t <= tenant_cap);
+                    assert_eq!(
+                        super::invariants::vacancy(
+                            tenant,
+                            tenant_cap,
+                            service,
+                            service_cap
+                        ),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+}
