@@ -50,14 +50,13 @@ _WORKER_CRATES = [
 
 rust_library(
     name = "document_compiler_lib",
-    crate_features = ["supervisor"],
     crate_name = "document_compiler",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"], exclude = ["src/main.rs", "src/bin/*.rs"]),
     compile_data = glob(["migrations/*.sql"]),
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(_API_CRATES + ["nix"])
+    deps = crate_deps(_API_CRATES)
     + ["//platform/document-compiler", "//platform/execution/native", "//platform/execution/protocol", "//platform/telemetry"],
     visibility = ["//visibility:public"],
 )
@@ -79,7 +78,7 @@ rust_library(
         visibility = ["//visibility:private"],
     )
     for name, features, extra_crates in [
-        ("cargo_default_lib", ["default", "supervisor", "worker"], ["nix"] + _WORKER_CRATES),
+        ("cargo_default_lib", ["default", "worker"], ["nix"] + _WORKER_CRATES),
         ("cargo_no_features_lib", [], []),
         ("cargo_worker_lib", ["worker"], ["nix"] + _WORKER_CRATES),
     ]
@@ -168,10 +167,10 @@ rust_library(
     name = "supervisor_lib",
     testonly = True,
     crate_name = "document_compiler",
-    crate_root = "src/supervisor_lib.rs",
+    crate_root = "tests/fixtures/supervisor_lib.rs",
     srcs = [
-        "src/supervisor_lib.rs",
-        "src/supervisor.rs",
+        "tests/fixtures/supervisor_lib.rs",
+        "tests/fixtures/supervisor.rs",
     ],
     deps = ["//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(
@@ -425,3 +424,9 @@ engineering_rust_docs([
     "kernel_probe",
     "engine_diagnostic",
 ])
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = ["src/adapters/sandbox.rs", "src/main.rs"],
+    visibility = ["//tests/architecture:__pkg__"],
+)

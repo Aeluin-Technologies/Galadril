@@ -6,7 +6,7 @@ load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
 def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}, vision_database = False):
     """Declares only the images the scenario can start."""
-    images = ["gateway", "registry", "studio"]
+    images = ["gateway", "registry", "studio", "execution"]
     if intake:
         images.append("intake")
     if vision:

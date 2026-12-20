@@ -9,7 +9,6 @@ spec:
       containers:
         - name: gateway
           env:
-            - {name: GALADRIL_EXECUTION_REQUIRED, value: "1"}
             - {name: GALADRIL_EXECUTION_ENDPOINT, value: "http://execution.document-compilation.svc.cluster.local:50071"}
           volumeMounts:
             - {name: execution-issuer, mountPath: /run/credentials, readOnly: true}

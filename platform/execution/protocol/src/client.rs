@@ -180,22 +180,13 @@ impl Client {
     }
 }
 
-/// Select the dedicated execution deployment. A configured endpoint can
-/// never downgrade to an in-process backend when that endpoint fails.
+/// Resolve the mandatory private endpoint. The workload has no local backend.
 ///
 /// # Errors
-/// Reject empty, malformed and missing mandatory endpoint settings.
-pub fn configured_endpoint() -> Result<Option<String>> {
-    match std::env::var("GALADRIL_EXECUTION_ENDPOINT") {
-        Ok(value) => {
-            ensure!(!value.is_empty(), "Missing private endpoint");
-            Ok(Some(value))
-        },
-        Err(std::env::VarError::NotPresent)
-            if std::env::var_os("GALADRIL_EXECUTION_REQUIRED").is_none() =>
-        {
-            Ok(None)
-        },
-        Err(error) => Err(error.into()),
-    }
+/// Missing, empty or invalid endpoint settings prohibit execution.
+pub fn configured_endpoint() -> Result<String> {
+    let value = std::env::var("GALADRIL_EXECUTION_ENDPOINT")?;
+    ensure!(!value.is_empty(), "Missing private endpoint");
+    Endpoint::from_shared(value.clone())?;
+    Ok(value)
 }

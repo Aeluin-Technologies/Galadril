@@ -1,18 +1,15 @@
 //! Read one immutable version under a process-wide memory and concurrency cap.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use aws_sdk_s3::primitives::ByteStream;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use galadril_execution_protocol::client::{Client, configured_endpoint};
 use galadril_execution_protocol::digest;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 use super::antivirus;
@@ -21,53 +18,9 @@ use crate::application::ports::upload_inspection::{
 };
 use crate::domain::upload::MAX_UPLOAD_BYTES;
 
-static CHILDREN: Semaphore = Semaphore::const_new(2);
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
-pub(crate) struct LocalControls;
-
-async fn local(frame: Vec<u8>) -> Result<()> {
-    let permit = CHILDREN.try_acquire()?;
-    let (mut owner, reply) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(async move {
-        let mut worker = Command::new("/upload-inspector")
-            .arg(std::process::id().to_string())
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        let work = async {
-            let mut input =
-                worker.stdin.take().context("Inspection unavailable")?;
-            input.write_all(&frame).await?;
-            drop(input);
-            ensure!(
-                worker.wait().await?.success(),
-                "Unsafe or unsupported file"
-            );
-            Ok::<_, anyhow::Error>(())
-        };
-        let result = tokio::select! {
-            biased;
-            ()=owner.closed()=>Err(anyhow::anyhow!("Cancelled")),
-            result=work=>result,
-        };
-        if result.is_err() && worker.start_kill().is_err() {
-            tracing::warn!(event.name = "upload.inspection.stop_failed");
-        }
-        if worker.wait().await.is_err() {
-            permit.forget();
-            anyhow::bail!("Unconfirmed inspector termination");
-        }
-        Ok::<_, anyhow::Error>(owner.send(result).is_ok())
-    });
-    let outcome = reply.await;
-    ensure!(task.await??, "Inspection cancelled");
-    outcome?
-}
+pub(crate) struct ExecutionControls;
 
 async fn parse(
     scope: InspectionScope<'_>,
@@ -81,9 +34,7 @@ async fn parse(
         "Missing inspection authority"
     );
     let frame = [mime.as_bytes(), &[0], content].concat();
-    let Some(endpoint) = configured_endpoint()? else {
-        return local(frame).await;
-    };
+    let endpoint = configured_endpoint()?;
     let client = Client::connect(
         &endpoint,
         "gateway",
@@ -111,7 +62,7 @@ async fn parse(
 }
 
 #[async_trait::async_trait]
-impl UploadInspection for LocalControls {
+impl UploadInspection for ExecutionControls {
     async fn verify(
         &self,
         scope: InspectionScope<'_>,
@@ -141,7 +92,7 @@ pub(crate) async fn inspect_package(
 ) -> Result<()> {
     let _slot = tokio::time::timeout(Duration::from_secs(3), SLOTS.acquire())
         .await??;
-    LocalControls
+    ExecutionControls
         .verify(scope, "application/vnd.galadril.plugin+zip", content)
         .await
 }

@@ -1,4 +1,4 @@
-//! Trusted API orchestration owns fresh POSIX-spawned workers and watchdogs.
+//! Test-only baseline for POSIX spawn, interruption and process cleanup.
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;

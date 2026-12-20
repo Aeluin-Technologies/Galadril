@@ -59,7 +59,7 @@ impl S3Uploader {
 
         Ok(Self {
             controls: Box::new(
-                crate::adapters::outbound::inspection::LocalControls,
+                crate::adapters::outbound::inspection::ExecutionControls,
             ),
             client,
             upload_client,

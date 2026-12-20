@@ -1,5 +1,4 @@
-//! One trusted API runtime owns durable admission and isolated worker
-//! supervision.
+//! Durable job admission and remote execution over the private service.
 
 #![forbid(
     clippy::missing_errors_doc,

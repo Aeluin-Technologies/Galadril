@@ -6,9 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["worker", "supervisor"]
+default = ["worker"]
 worker = ["dep:nix", "dep:tectonic", "dep:tectonic_bundles", "dep:tectonic_io_base", "dep:tectonic_status_base"]
-supervisor = ["dep:nix"]
 
 [[bin]]
 name = "compiler-worker"

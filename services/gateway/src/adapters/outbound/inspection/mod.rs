@@ -3,4 +3,4 @@
 mod antivirus;
 mod quarantine;
 
-pub(crate) use quarantine::{LocalControls, inspect, inspect_package};
+pub(crate) use quarantine::{ExecutionControls, inspect, inspect_package};

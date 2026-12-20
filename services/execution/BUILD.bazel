@@ -96,6 +96,7 @@ pkg_tar(
 
 oci_image(
     name = "qualification",
+    visibility = ["//tests/e2e:__pkg__"],
     testonly = True,
     base = ":verdict",
     entrypoint = ["/execution"],

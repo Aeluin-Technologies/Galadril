@@ -1,5 +1,4 @@
-//! Test-only IPC lets attack tests cancel a future in the production
-//! supervisor.
+//! Test-only IPC lets kernel regression cases cancel a pending fixture.
 use std::path::PathBuf;
 use std::sync::Arc;
 

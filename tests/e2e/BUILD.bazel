@@ -267,6 +267,13 @@ oci_load(
 )
 
 oci_load(
+    name = "load_execution",
+    testonly = True,
+    image = "//services/execution:qualification",
+    repo_tags = ["local/execution:qualification"],
+)
+
+oci_load(
     name = "load_gateway",
     image = select({
         "@platforms//cpu:arm64": ":gateway_image_arm64",
@@ -338,6 +345,7 @@ filegroup(
     name = "compose_runtime_configuration",
     srcs = [
         "environment/compose.yaml",
+        "environment/execution.yaml",
         "//database:pipeline_e2e_initialization",
         "//infrastructure/auth:pipeline_e2e_configuration",
         "//infrastructure/docker:compose",
@@ -1348,6 +1356,13 @@ pipeline_e2e_test(
         "//tests/e2e/law_document:native_pleading",
         "@pip//httpx",
     ],
+)
+
+pipeline_e2e_test(
+    name = "execution_upload_test",
+    src = "test_execution_upload.py",
+    scribe = True,
+    deps = [":gateway_scenario", ":e2e_clients", ":pengolo_library"],
 )
 
 pipeline_e2e_test(

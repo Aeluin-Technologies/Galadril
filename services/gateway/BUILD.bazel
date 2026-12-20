@@ -280,7 +280,7 @@ rust_test(
 
 pkg_tar(
     name = "layer",
-    srcs = [":gateway", "//services/gateway/inspection:upload-inspector"],
+    srcs = [":gateway"],
 )
 
 oci_image(
@@ -368,3 +368,9 @@ filegroup(
 )
 
 engineering_rust_docs(["gateway", "auth_fixture"])
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = ["src/adapters/outbound/inspection/quarantine.rs"],
+    visibility = ["//tests/architecture:__pkg__"],
+)

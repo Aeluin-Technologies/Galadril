@@ -1,4 +1,4 @@
-//! Test harness exercises production supervision without storage dependencies.
+//! Test-only process harness for kernel regression cases outside the API.
 
 #![forbid(
     clippy::missing_errors_doc,

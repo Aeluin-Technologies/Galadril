@@ -13,7 +13,6 @@ x-confined: &confined
 services:
   gateway:
     environment: &private
-      GALADRIL_EXECUTION_REQUIRED: "1"
       GALADRIL_EXECUTION_ENDPOINT: http://127.0.0.1:50071
     volumes:
       - ${EXECUTION_HOME:?Set the execution configuration directory}/issuer:/run/credentials:ro

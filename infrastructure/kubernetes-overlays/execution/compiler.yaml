@@ -14,7 +14,6 @@ spec:
           env:
             - {name: DOCUMENT_COMPILER_WORKER_ROOTFS, $patch: delete}
             - {name: DOCUMENT_COMPILER_WORKER_STATE, $patch: delete}
-            - {name: GALADRIL_EXECUTION_REQUIRED, value: "1"}
             - {name: GALADRIL_EXECUTION_ENDPOINT, value: "http://execution.document-compilation.svc.cluster.local:50071"}
           volumeMounts:
             - {mountPath: /worker-root, $patch: delete}

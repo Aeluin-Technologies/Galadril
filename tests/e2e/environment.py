@@ -798,6 +798,11 @@ class ComposeEnvironment:
             "--file",
             str(compose_file),
         )
+        if "execution" in self._images:
+            self._command += (
+                "--file",
+                str(runfile("tests/e2e/environment/execution.yaml")),
+            )
         if os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1":
             self._command += (
                 "--file",
@@ -1569,10 +1574,12 @@ sys.stdout.buffer.write(response.read(100_000))
         return None
 
     @asynccontextmanager
-    async def scanner_outage(self) -> AsyncGenerator[None, None]:
-        """Stop the isolated scanner until the fail-closed assertion completes."""
+    async def inspection_outage(
+        self, service: Literal["upload-antivirus", "execution"]
+    ) -> AsyncGenerator[None, None]:
+        """Stop a single mandatory inspection service until the assertion completes."""
         await _run(
-            (*self._command, "stop", "upload-antivirus"),
+            (*self._command, "stop", service),
             environment=self._environment,
         )
         try:
@@ -1585,10 +1592,16 @@ sys.stdout.buffer.write(response.read(100_000))
                     "--detach",
                     "--no-deps",
                     "--wait",
-                    "upload-antivirus",
+                    service,
                 ),
                 environment=self._environment,
             )
+
+    @asynccontextmanager
+    async def scanner_outage(self) -> AsyncGenerator[None, None]:
+        """Keep ClamAV unavailable during the fail-closed assertion."""
+        async with self.inspection_outage("upload-antivirus"):
+            yield
 
     @asynccontextmanager
     async def pause_ingress(self) -> AsyncGenerator[None, None]:
