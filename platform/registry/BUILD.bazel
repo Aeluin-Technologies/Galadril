@@ -132,7 +132,7 @@ rust_test(
 rust_test(
     name = "registry_test",
     crate = ":registry",
-    compile_data = glob(["tests/unit/**/*.rs"]) + ["//infrastructure/gol:ingestion"],
+    compile_data = glob(["tests/unit/**/*.rs"]) + ["//infrastructure/gol:ingestion", "//schemas:avro_schema"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = all_crate_deps(normal_dev = True),
 )
@@ -140,6 +140,7 @@ rust_test(
 rust_test(
     name = "domain_test",
     srcs = ["tests/domain.rs"],
+    compile_data = ["//schemas:avro_schema"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [":registry"] + all_crate_deps(
         normal = True,

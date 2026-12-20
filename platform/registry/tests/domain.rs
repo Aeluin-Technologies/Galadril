@@ -333,11 +333,14 @@ async fn registered_source_exposes_only_its_activated_immutable_avro_schema()
 
     const SOURCE_ID: &str = "fixture.input.signal";
     const SCHEMA_PATH: &str = "schemas/avro/plugin/signal.avsc";
+    let authz: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/avro/authz.avsc"
+    ))?;
     let avro = json!({
         "type":"record", "name":"Signal", "namespace":"org.example",
         "fields":[{"name":"content","type":"string"},{"name":"id","type":"string"},
             {"name":"source","type":"string"},{"name":"storage_path","type":"string"},
-            {"name":"authz","type":{"type":"map","values":"string"}}]
+            {"name":"authz","type":authz}]
     })
     .to_string();
     let catalog = ExecutableCapabilityCatalog::parse(&serde_json::to_vec(
