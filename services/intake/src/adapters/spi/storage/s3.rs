@@ -9,11 +9,14 @@ use aws_config::Region;
 use aws_config::timeout::TimeoutConfig;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::Credentials;
+use aws_sdk_s3::operation::head_object::HeadObjectError;
 use bytes::Bytes;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::domain::object_key::validate_component;
-use crate::domain::ports::{AuthzHints, BlobStorage, ObjectMetadata};
+use crate::domain::ports::{
+    AuthzHints, BlobStorage, ObjectMetadata, RetiredObject,
+};
 
 const META_TENANT: &str = "tenant";
 const META_VIEWER: &str = "viewer";
@@ -24,7 +27,7 @@ const META_AUTHZ_RESOURCE: &str = "authz-resource";
 const META_AUTHZ_ISSUER: &str = "authz-issuer";
 const META_AUTHZ_DELEGATION_ID: &str = "authz-delegation-id";
 const META_GOL_ADMISSION: &str = "authz-gol-admission";
-const MAX_ALLOWED_DOWNLOAD_SIZE: i64 = 50 * 1024 * 1024;
+const MAX_ALLOWED_DOWNLOAD_SIZE: i64 = 32 * 1024 * 1024;
 
 /// Reads the configured raw bucket via a shared connection pool.
 pub struct S3Adapter {
@@ -90,6 +93,29 @@ impl S3Adapter {
         })
     }
 
+    /// HEAD alone can return 404 for a missing bucket or proxy route.
+    /// Require a strongly consistent listing for the immutable key.
+    async fn confirm_absence(&self, key: &str) -> Result<()> {
+        let page = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .prefix(key)
+            .max_keys(1)
+            .send()
+            .await
+            .context("Object absence verification failed")?;
+        anyhow::ensure!(
+            page.name() == Some(self.bucket.as_str()) &&
+                page.prefix() == Some(key) &&
+                page.is_truncated() == Some(false) &&
+                page.key_count() == Some(0) &&
+                page.contents().is_empty(),
+            "Object absence not confirmed"
+        );
+        Ok(())
+    }
+
     fn normalize_kv(map: &HashMap<String, String>) -> HashMap<String, String> {
         map.iter()
             .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
@@ -145,7 +171,19 @@ impl BlobStorage for S3Adapter {
             "S3 object length is outside the permitted download range"
         );
 
-        Ok(response.body.collect().await?.into_bytes())
+        let expected = usize::try_from(length)?;
+        let mut body = response.body;
+        let mut bytes = Vec::with_capacity(expected);
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk?;
+            anyhow::ensure!(
+                bytes.len() + chunk.len() <= expected,
+                "S3 length mismatch"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        anyhow::ensure!(bytes.len() == expected, "Incomplete S3 object");
+        Ok(bytes.into())
     }
 
     async fn object_metadata(
@@ -158,14 +196,25 @@ impl BlobStorage for S3Adapter {
         }
         Self::sanitize_key(key)?;
 
-        let head = self
+        let head = match self
             .client
             .head_object()
             .bucket(&self.bucket)
             .key(key)
             .send()
             .await
-            .context("head_object failed")?;
+        {
+            Ok(head) => head,
+            Err(error)
+                if error
+                    .as_service_error()
+                    .is_some_and(HeadObjectError::is_not_found) =>
+            {
+                self.confirm_absence(key).await?;
+                return Err(RetiredObject.into());
+            },
+            Err(error) => return Err(error).context("head_object failed"),
+        };
 
         let empty_map = HashMap::new();
         let meta_raw = head.metadata().unwrap_or(&empty_map);
@@ -201,6 +250,11 @@ impl BlobStorage for S3Adapter {
             gol_admission: meta.get(META_GOL_ADMISSION).cloned(),
         };
         Ok(ObjectMetadata {
+            sha256: meta
+                .get("ingestion-sha256")
+                .context("Missing ingestion digest")?
+                .clone(),
+            size: head.content_length().context("Missing object size")?,
             authorization,
             e_tag: head
                 .e_tag()
@@ -219,6 +273,13 @@ mod tests {
         response: &'static [u8],
         expected_if_match: Option<&'static str>,
     ) -> Result<(S3Adapter, tokio::task::JoinHandle<Result<()>>)> {
+        respond_with(vec![response.to_vec()], expected_if_match).await
+    }
+
+    async fn respond_with(
+        responses: Vec<Vec<u8>>,
+        expected_if_match: Option<&'static str>,
+    ) -> Result<(S3Adapter, tokio::task::JoinHandle<Result<()>>)> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -226,6 +287,10 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr()?);
         let config = aws_sdk_s3::config::Builder::new()
             .behavior_version_latest()
+            .retry_config(
+                aws_config::retry::RetryConfig::standard()
+                    .with_max_attempts(1),
+            )
             .endpoint_url(endpoint)
             .region(Region::new("us-east-1"))
             .credentials_provider(Credentials::new(
@@ -238,35 +303,74 @@ mod tests {
             bucket: "raw-test".to_owned(),
         };
         let server = tokio::spawn(async move {
-            let (mut client, _) = listener.accept().await?;
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            while !request.ends_with(b"\r\n\r\n") {
-                let count = client.read(&mut buffer).await?;
-                anyhow::ensure!(
-                    count > 0,
-                    "S3 test client closed before sending headers"
-                );
-                request.extend_from_slice(
-                    buffer.get(..count).context("invalid read size")?,
-                );
+            for response in responses {
+                let (mut client, _) = listener.accept().await?;
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let count = client.read(&mut buffer).await?;
+                    anyhow::ensure!(
+                        count > 0,
+                        "S3 test client closed before sending headers"
+                    );
+                    request.extend_from_slice(
+                        buffer.get(..count).context("invalid read size")?,
+                    );
+                }
+                if let Some(expected) = expected_if_match {
+                    anyhow::ensure!(
+                        std::str::from_utf8(&request)?.lines().any(|line| {
+                            line.split_once(':').is_some_and(
+                                |(header, value)| {
+                                    header.eq_ignore_ascii_case("if-match") &&
+                                        value.trim() == expected
+                                },
+                            )
+                        }),
+                        "S3 download did not use the inspected object ETag"
+                    );
+                }
+                client.write_all(&response).await?;
+                client.shutdown().await?;
             }
-            if let Some(expected) = expected_if_match {
-                anyhow::ensure!(
-                    std::str::from_utf8(&request)?.lines().any(|line| {
-                        line.split_once(':').is_some_and(|(header, value)| {
-                            header.eq_ignore_ascii_case("if-match") &&
-                                value.trim() == expected
-                        })
-                    }),
-                    "S3 download did not use the inspected object ETag"
-                );
-            }
-            client.write_all(response).await?;
-            client.shutdown().await?;
             Ok(())
         });
         Ok((adapter, server))
+    }
+
+    #[tokio::test]
+    async fn missing_object_requires_positive_bucket_evidence() -> Result<()> {
+        const KEY: &str = "tenant/raw/document.txt";
+        let missing=b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let denied=b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let unavailable=b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let list = |count: u8| {
+            let body = format!(
+                "<ListBucketResult><Name>raw-test</Name><Prefix>{KEY}</Prefix><KeyCount>{count}</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>"
+            );
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes()
+        };
+        for (responses, retired) in [
+            (vec![missing.to_vec(), list(0)], true),
+            (vec![missing.to_vec(), list(1)], false),
+            (vec![missing.to_vec(), missing.to_vec()], false),
+            (vec![missing.to_vec(), denied.to_vec()], false),
+            (vec![denied.to_vec()], false),
+            (vec![unavailable.to_vec()], false),
+            (vec![Vec::new()], false),
+        ] {
+            let (store, server) = respond_with(responses, None).await?;
+            let failure = tokio::time::timeout(
+                Duration::from_secs(5),
+                store.object_metadata("raw-test", KEY),
+            )
+            .await?
+            .err()
+            .context("unexpected metadata")?;
+            tokio::time::timeout(Duration::from_secs(5), server).await???;
+            assert_eq!(failure.is::<RetiredObject>(), retired);
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -308,7 +412,7 @@ mod tests {
     async fn admission_uses_gateway_metadata_from_only_the_configured_bucket()
     -> Result<()> {
         let (storage, server) = respond_once(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Type: text/plain\r\nETag: \"admitted-etag\"\r\nConnection: close\r\nx-amz-meta-tenant: tenant\r\nx-amz-meta-owner: example-owner\r\nx-amz-meta-viewer: user:reader, , user:other\r\nx-amz-meta-authz-origin: gateway\r\nx-amz-meta-authz-permission: ingest\r\nx-amz-meta-authz-resource: raw:tenant/raw/object.txt\r\nx-amz-meta-authz-issuer: https://issuer.example\r\nx-amz-meta-authz-delegation-id: delegation\r\nx-amz-meta-authz-gol-admission: example-handle\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Type: text/plain\r\nETag: \"admitted-etag\"\r\nConnection: close\r\nx-amz-meta-tenant: tenant\r\nx-amz-meta-owner: example-owner\r\nx-amz-meta-viewer: user:reader, , user:other\r\nx-amz-meta-authz-origin: gateway\r\nx-amz-meta-authz-permission: ingest\r\nx-amz-meta-authz-resource: raw:tenant/raw/object.txt\r\nx-amz-meta-authz-issuer: https://issuer.example\r\nx-amz-meta-authz-delegation-id: delegation\r\nx-amz-meta-authz-gol-admission: example-handle\r\nx-amz-meta-ingestion-sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n",
             None,
         ).await?;
         let key = "tenant/raw/object.txt";

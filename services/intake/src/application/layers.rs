@@ -46,6 +46,7 @@ pub fn enrich_record(
     ids: &ObservationIds,
     trace: &TraceMetadata,
     ordinal: usize,
+    sha256: &str,
 ) -> Result<String> {
     let (observation_id, event_time) = {
         let object = record
@@ -81,23 +82,9 @@ pub fn enrich_record(
             "ingested_at".to_string(),
             json!(event.received_at.timestamp_millis()),
         );
-        if route.published_schema.is_some() {
-            object.insert(
-                "storage_path".to_string(),
-                Value::String(storage_uri(event)),
-            );
-            object.insert(
-                "source".to_string(),
-                Value::String(route.source_id.clone()),
-            );
-        } else {
-            object
-                .entry("storage_path".to_string())
-                .or_insert_with(|| Value::String(storage_uri(event)));
-            object
-                .entry("source".to_string())
-                .or_insert_with(|| Value::String(route.source_id.clone()));
-        }
+        object
+            .insert("storage_path".into(), Value::String(storage_uri(event)));
+        object.insert("source".into(), Value::String(route.source_id.clone()));
         (observation_id, event_time)
     };
 
@@ -106,7 +93,10 @@ pub fn enrich_record(
         route,
         ids,
         trace,
-        &observation_id,
+        ContentIdentity {
+            observation_id: &observation_id,
+            sha256,
+        },
         Some(record),
         Some(ordinal),
     );
@@ -120,12 +110,20 @@ pub fn enrich_record(
     Ok(observation_id)
 }
 
+struct ContentIdentity<'a> {
+    observation_id: &'a str,
+    sha256: &'a str,
+}
+
 fn observation_context(
     event: &FileEvent,
     route: &ResolvedRoute,
     ids: &ObservationIds,
     trace: &TraceMetadata,
-    observation_id: &str,
+    ContentIdentity {
+        observation_id,
+        sha256,
+    }: ContentIdentity<'_>,
     record: Option<&Value>,
     ordinal: Option<usize>,
 ) -> Value {
@@ -160,8 +158,8 @@ fn observation_context(
             "uri": storage_uri(event),
             "media_type": normalized_media_type(&event.content_type),
             "size_bytes": event.size.max(0),
-            "content_hash": normalized_etag(&event.e_tag),
-            "hash_algorithm": "S3_ETAG",
+            "content_hash":sha256,
+            "hash_algorithm": "SHA256",
             "encoding": record_string(record, "encoding"),
             "byte_offset": record.and_then(|value| numeric_i64(value.get("byte_offset"))),
             "byte_length": record.and_then(|value| numeric_i64(value.get("byte_length")))
@@ -221,7 +219,7 @@ fn quality_metadata(
             ),
             (
                 "content_hash_semantics".to_string(),
-                Value::String("storage_fingerprint".to_string()),
+                Value::String("verified_content".to_string()),
             ),
         ])
     })
@@ -468,6 +466,36 @@ mod tests {
     }
 
     #[test]
+    fn payload_cannot_supply_a_different_host_origin() -> Result<()> {
+        let input = event();
+        let mut data =
+            json!({"source":"foreign","storage_path":"s3://foreign/object"});
+        enrich_record(
+            &mut data,
+            &input,
+            &route()?,
+            &observation_ids(&input),
+            &TraceMetadata::default(),
+            0,
+            &"a".repeat(64),
+        )?;
+        assert_eq!(
+            data.pointer("/observation/payload/hash_algorithm"),
+            Some(&json!("SHA256"))
+        );
+        assert_eq!(
+            data.pointer("/observation/payload/content_hash"),
+            Some(&json!("a".repeat(64)))
+        );
+        assert_eq!(data.get("source"), Some(&json!("camera-east")));
+        assert_eq!(
+            data.get("storage_path"),
+            Some(&json!(storage_uri(&input)))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn context_classifies_input_and_preserves_uncertainty() -> Result<()> {
         let event = event();
         let route = route()?;
@@ -481,6 +509,7 @@ mod tests {
             &ids,
             &TraceMetadata::default(),
             0,
+            &"a".repeat(64),
         )?;
 
         assert_eq!(

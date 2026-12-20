@@ -3,12 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use moka::future::Cache;
 use regex::{Regex, RegexBuilder};
 use tokio::time::timeout;
 
 use crate::application::pipeline::parse_tenant_pipeline;
+use crate::domain::permits::DeliveryPermit;
 use crate::domain::ports::{
     PipelineCatalog, PipelineIdentity, PublishedAvro, validate_pipeline_tenant,
 };
@@ -118,6 +119,32 @@ impl PipelineRouter {
         s3_key: &str,
         content_type: &str,
     ) -> Result<EventRoutes> {
+        self.select(tenant, s3_key, content_type, None).await
+    }
+
+    pub(super) async fn admitted(
+        &self,
+        tenant: &str,
+        key: &str,
+        media: &str,
+        pin: &DeliveryPermit,
+    ) -> Result<ResolvedRoute> {
+        let EventRoutes::Matched(mut routes) =
+            self.select(tenant, key, media, Some(pin)).await?
+        else {
+            bail!("Admitted deployment unavailable");
+        };
+        ensure!(routes.len() == 1, "Ambiguous admitted source");
+        routes.pop().context("Missing admitted source")
+    }
+
+    async fn select(
+        &self,
+        tenant: &str,
+        s3_key: &str,
+        content_type: &str,
+        pin: Option<&DeliveryPermit>,
+    ) -> Result<EventRoutes> {
         validate_pipeline_tenant(tenant)?;
         let tenant_key = s3_key
             .strip_prefix(tenant)
@@ -127,15 +154,25 @@ impl PipelineRouter {
             "Object key does not belong to the routing tenant"
         );
         self.storage.authorize_tenant(tenant)?;
-        let cache_state = self
+        // A catalog TTL is unsuitable for an irreversible delivery. Reload
+        // the pinned source so retired capabilities cannot use warm entries.
+        let cache_state = if pin.is_some() {
+            timeout(
+                Duration::from_secs(10),
+                self.fetch_tenant_rules(tenant, pin),
+            )
+            .await??
+        } else {
+            self
             .cache
             .try_get_with(tenant.to_string(), async {
-                timeout(Duration::from_secs(10), self.fetch_tenant_rules(tenant))
+                timeout(Duration::from_secs(10), self.fetch_tenant_rules(tenant,None))
                     .await
                     .map_err(|_| anyhow!("Timeout reached while loading rules for tenant {tenant}"))?
             })
             .await
-            .map_err(|e| anyhow!("Failed to initialize routing state for tenant {tenant}: {e}"))?;
+            .map_err(|e| anyhow!("Failed to initialize routing state for tenant {tenant}: {e}"))?
+        };
 
         let rules = match cache_state {
             TenantCacheState::Active(rules) => rules,
@@ -220,12 +257,19 @@ impl PipelineRouter {
     async fn fetch_tenant_rules(
         &self,
         tenant: &str,
+        pin: Option<&DeliveryPermit>,
     ) -> Result<TenantCacheState> {
         let definitions = self.storage.published(tenant).await?;
         let mut compiled_rules = Vec::new();
         for published in definitions {
             if published.identity.tenant_id() != tenant {
                 bail!("Published pipeline tenant capability mismatch");
+            }
+            if pin.is_some_and(|p| {
+                published.identity.pipeline_id() != p.pipeline_id ||
+                    published.identity.revision_id() != p.revision_id
+            }) {
+                continue;
             }
             if published.definition.len() > 5 * 1024 * 1024 {
                 bail!(
@@ -234,6 +278,9 @@ impl PipelineRouter {
             }
             let config = parse_tenant_pipeline(&published.definition)?;
             for source in config.sources {
+                if pin.is_some_and(|p| source.id != p.source_id) {
+                    continue;
+                }
                 let published_schema = match (
                     source.source_schema,
                     source.source_schema_document,
@@ -322,7 +369,6 @@ fn valid_media_type(media_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
 
     use super::*;
     use crate::domain::ports::{

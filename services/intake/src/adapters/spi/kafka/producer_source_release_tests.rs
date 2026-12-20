@@ -50,7 +50,7 @@ async fn publishes_exact_signalprobe_versions_through_redpanda() -> Result<()>
     }
 
     let producer =
-        KafkaProducerAdapter::new(&brokers, &registry, Vec::new()).await?;
+        KafkaProducerAdapter::fixture(&brokers, &registry, Vec::new()).await?;
     let consumer: StreamConsumer = ClientConfig::new()
         .set("bootstrap.servers", &brokers)
         .set("group.id", &topic)
@@ -91,10 +91,13 @@ async fn publishes_exact_signalprobe_versions_through_redpanda() -> Result<()>
                 "requested_resource":resource, "gol_admission":"fixture-admission",
                 "tuples":[{"resource":resource,"relation":"parent","subject":"tenant:tenant-a"}]}
         });
-        producer
-            .publish_versioned(
+        let frame = producer
+            .encode_versioned(
                 &topic, &published, revision, &payload, &identity,
             )
+            .await?;
+        producer
+            .deliver(&topic, revision, &frame, &identity)
             .await?;
         let delivery =
             tokio::time::timeout(BROKER_TIME, consumer.recv()).await??;

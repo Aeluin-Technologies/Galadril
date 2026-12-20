@@ -8,13 +8,17 @@ use galadril_registry::source_release::SourceRelease;
 use intake::application::IngestionService;
 use intake::application::router::PipelineRouter;
 use intake::domain::models::FileEvent;
+use intake::domain::permits::{
+    DeliveryPermit, IngestionPermit, PermitPhase, PermitRequest,
+};
 use intake::domain::ports::{
     AuthzHints, BlobStorage, EventProducer, IngestionServicePort,
     ObjectMetadata, PipelineCatalog, PipelineIdentity, PublishedAvro,
-    PublishedPipeline,
+    PublishedPipeline, RetiredObject,
 };
 use mockall::mock;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 mock! {
     /// Mock implementation of the BlobStorage port matching exact trait declaration bounds.
@@ -34,9 +38,46 @@ mock! {
     #[async_trait]
     impl EventProducer for EventProducerMock {
         #[mockall::concretize]
-        async fn publish(&self, topic: &str, schema_path: Option<&str>, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<()>;
-        async fn publish_versioned(&self, topic: &str, schema: &PublishedAvro, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<()>;
+        async fn encode(&self, topic: &str, schema_path: Option<&str>, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<Vec<u8>>;
+        async fn encode_versioned(&self, topic: &str, schema: &PublishedAvro, key: &str, payload: &Value, identity: &PipelineIdentity) -> Result<Vec<u8>>;
+        async fn deliver(&self, topic:&str, key:&str, bytes:&[u8], identity:&PipelineIdentity)->Result<()>;
     }
+}
+
+const READING:&[u8]=br#"{"count":18,"source":"supplied-by-upload","storage_path":"supplied-by-upload"}"#;
+
+struct Permits;
+
+#[async_trait]
+impl IngestionPermit for Permits {
+    async fn authorize(
+        &self,
+        request: &PermitRequest<'_>,
+    ) -> Result<Option<DeliveryPermit>> {
+        let (pipeline, revision, source) = match request.tenant {
+            "tenant-alpha" => ("ingest", "revision_1", "financial-csv-source"),
+            "tenant-beta" => ("ingest", "revision_1", "identity-json-source"),
+            "tenant-a"
+                if std::path::Path::new(request.object_key)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin")) =>
+            {
+                return Ok(None);
+            },
+            "tenant-a" => ("device-data", "r7", "readings"),
+            _ => anyhow::bail!("unexpected tenant"),
+        };
+        Ok(Some(DeliveryPermit {
+            pipeline_id: pipeline.into(),
+            revision_id: revision.into(),
+            source_id: source.into(),
+            gol_admission: request.gol_admission.into(),
+        }))
+    }
+}
+
+fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[tokio::test]
@@ -101,8 +142,10 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
             mockall::predicate::eq("tenant-alpha/finance/october_tx.csv"),
         )
         .times(1)
-        .returning(|_, _| {
+        .returning(move |_, _| {
             Ok(ObjectMetadata {
+                sha256: sha(transaction_csv_data),
+                size: transaction_csv_size,
                 e_tag: "csv-etag".to_owned(),
                 content_type: Some("text/csv".to_owned()),
                 authorization: AuthzHints {
@@ -130,8 +173,10 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
             mockall::predicate::eq("tenant-beta/identity/audit.json"),
         )
         .times(1)
-        .returning(|_, _| {
+        .returning(move |_, _| {
             Ok(ObjectMetadata {
+                sha256: sha(identity_json_data),
+                size: identity_json_size,
                 e_tag: "json-etag".to_owned(),
                 content_type: Some("application/json".to_owned()),
                 authorization: AuthzHints {
@@ -171,7 +216,7 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
         .return_once(move |_, _| Ok(Bytes::from_static(identity_json_data)));
 
     producer_mock
-        .expect_publish()
+        .expect_encode()
         .withf(
             |topic: &str,
              schema: &Option<&str>,
@@ -199,10 +244,10 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
             },
         )
         .times(1)
-        .returning(|_, _, _, _, _| Ok(()));
+        .returning(|_, _, _, _, _| Ok(vec![1]));
 
     producer_mock
-        .expect_publish()
+        .expect_encode()
         .withf(
             |topic: &str,
              schema: &Option<&str>,
@@ -222,10 +267,10 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
             },
         )
         .times(1)
-        .returning(|_, _, _, _, _| Ok(()));
+        .returning(|_, _, _, _, _| Ok(vec![1]));
 
     producer_mock
-        .expect_publish()
+        .expect_encode()
         .withf(
             |topic: &str,
              schema: &Option<&str>,
@@ -245,13 +290,19 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
             },
         )
         .times(1)
-        .returning(|_, _, _, _, _| Ok(()));
+        .returning(|_, _, _, _, _| Ok(vec![1]));
 
+    producer_mock
+        .expect_deliver()
+        .times(3)
+        .withf(|_, key, data, _| !key.is_empty() && data == [1])
+        .returning(|_, _, _, _| Ok(()));
     let router = PipelineRouter::new(catalog, 10_000);
     let ingestion_service = IngestionService::new(
         Box::new(storage_mock),
         Box::new(producer_mock),
         router,
+        Box::new(Permits),
     );
 
     // Multi-row CSV processing.
@@ -297,6 +348,7 @@ async fn test_intake_pipeline_e2e_lifecycle() -> Result<()> {
 #[tokio::test]
 async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
 -> Result<()> {
+    const REMOVED: &str = "tenant-a/raw/device-events/retired.json";
     const ATTACHMENT: &str = "tenant-a/raw/device-events/diagnostic.bin";
     const TRIGGER: &str = "tenant-a/raw/device-events/reading.json";
 
@@ -344,6 +396,14 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
     let mut storage = MockBlobStorageMock::new();
     storage
         .expect_object_metadata()
+        .with(
+            mockall::predicate::eq("galadril-bronze"),
+            mockall::predicate::eq(REMOVED),
+        )
+        .times(1)
+        .returning(|_, _| Err(RetiredObject.into()));
+    storage
+        .expect_object_metadata()
         .times(4)
         .returning(|_, key| {
             let content_type = match key {
@@ -352,6 +412,8 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
                 _ => None,
             };
             Ok(ObjectMetadata {
+                sha256: sha(READING),
+                size: i64::try_from(READING.len())?,
                 e_tag: "\"immutable-device-object\"".to_owned(),
                 content_type,
                 authorization: AuthzHints {
@@ -384,7 +446,7 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
 
     let mut producer = MockEventProducerMock::new();
     producer
-        .expect_publish_versioned()
+        .expect_encode_versioned()
         .withf(move |topic, schema, _, payload, identity| {
             topic == "example.device.readings" &&
                 schema.identity() == release.source_schema() &&
@@ -401,16 +463,27 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
                 identity.execution_identity() == "tenant-a/device-data/r7"
         })
         .times(1)
-        .returning(|_, _, _, _, _| Ok(()));
+        .returning(|_, _, _, _, _| Ok(vec![1]));
+    producer
+        .expect_deliver()
+        .times(1)
+        .withf(|topic, key, data, identity| {
+            topic == "example.device.readings" &&
+                !key.is_empty() &&
+                data == [1] &&
+                identity.execution_identity() == "tenant-a/device-data/r7"
+        })
+        .returning(|_, _, _, _| Ok(()));
     let service = IngestionService::new(
         Box::new(storage),
         Box::new(producer),
         PipelineRouter::new(Box::new(catalogue), 10),
+        Box::new(Permits),
     );
     let event = |key: &str, media: &str| FileEvent {
         bucket: "galadril-bronze".to_owned(),
         key: key.to_owned(),
-        size: 14,
+        size: i64::try_from(READING.len()).unwrap_or_default(),
         e_tag: "immutable-device-object".to_owned(),
         content_type: media.to_owned(),
         event_name: "s3:ObjectCreated:Put".to_owned(),
@@ -432,6 +505,225 @@ async fn plugin_source_skips_authorized_non_trigger_before_publishing_match()
             .await
             .is_err()
     );
+    // A copy event can outlive an expired promotion. No download or
+    // publication may occur for it, but the next offset must still run.
+    service.process(event(REMOVED, "")).await?;
     service.process(event(TRIGGER, "")).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn denial_tampering_and_retired_pins_prevent_every_kafka_effect()
+-> Result<()> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Failure {
+        Retired,
+        Denied,
+        Digest,
+        Revoked,
+        Replaced,
+        Unavailable,
+        Sensor,
+        Schema,
+        Registry,
+        Oversized,
+        Acknowledge,
+    }
+    struct Gate(Failure, std::sync::Arc<std::sync::atomic::AtomicBool>);
+    #[async_trait]
+    impl IngestionPermit for Gate {
+        async fn authorize(
+            &self,
+            request: &PermitRequest<'_>,
+        ) -> Result<Option<DeliveryPermit>> {
+            assert_eq!(request.gol_admission, "original");
+            match (self.0, request.phase) {
+                (Failure::Denied, PermitPhase::Read) |
+                (Failure::Revoked, PermitPhase::Publish) => return Ok(None),
+                (Failure::Unavailable, _) => {
+                    anyhow::bail!("gateway unavailable")
+                },
+                (_, PermitPhase::Rejected) => {
+                    self.1.store(true, std::sync::atomic::Ordering::Release);
+                    if self.0 == Failure::Acknowledge {
+                        anyhow::bail!("receipt unavailable")
+                    }
+                    return Ok(None);
+                },
+                (_, PermitPhase::Published) => {
+                    anyhow::bail!("unexpected completion")
+                },
+                _ => {},
+            }
+            Ok(Some(DeliveryPermit {
+                pipeline_id: "pipeline".into(),
+                revision_id: if self.0 == Failure::Retired ||
+                    (self.0 == Failure::Replaced &&
+                        request.phase == PermitPhase::Publish)
+                {
+                    "previous"
+                } else {
+                    "current"
+                }
+                .into(),
+                source_id: "input".into(),
+                gol_admission: "renewed".into(),
+            }))
+        }
+    }
+    struct Sources(&'static str);
+    #[async_trait]
+    impl PipelineCatalog for Sources {
+        fn authorize_tenant(&self, tenant: &str) -> Result<()> {
+            assert_eq!(tenant, "a");
+            Ok(())
+        }
+
+        async fn published(
+            &self,
+            tenant: &str,
+        ) -> Result<Vec<PublishedPipeline>> {
+            Ok(vec![PublishedPipeline{
+                identity:PipelineIdentity::new(tenant,"pipeline","current")?,
+                definition:json!({"sources":[{"id":"input","parser":self.0,"topic":"raw","match_pattern":"^a/raw/"}]}).to_string()
+            }])
+        }
+    }
+    for failure in [
+        Failure::Retired,
+        Failure::Denied,
+        Failure::Digest,
+        Failure::Revoked,
+        Failure::Replaced,
+        Failure::Unavailable,
+        Failure::Sensor,
+        Failure::Schema,
+        Failure::Registry,
+        Failure::Oversized,
+        Failure::Acknowledge,
+    ] {
+        let (parser, bytes, mime): (&str, &'static [u8], &str) = match failure
+        {
+            Failure::Sensor | Failure::Acknowledge => {
+                ("sensor_json", b"{}", "application/json")
+            },
+            Failure::Schema | Failure::Registry | Failure::Oversized => {
+                ("json", b"[{},{}]", "application/json")
+            },
+            _ => ("text", b"file", "text/plain"),
+        };
+        let size = i64::try_from(bytes.len())?;
+        let rejected =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut storage = MockBlobStorageMock::new();
+        storage
+            .expect_object_metadata()
+            .times(1)
+            .returning(move |_, key| {
+                Ok(ObjectMetadata {
+                    sha256: sha(bytes),
+                    size,
+                    e_tag: "etag".into(),
+                    content_type: Some(mime.into()),
+                    authorization: AuthzHints {
+                        tenant: Some("a".into()),
+                        owner: Some("user".into()),
+                        viewers: vec![],
+                        source_principal: Some("service:gateway".into()),
+                        permission: Some("ingest".into()),
+                        resource: Some(format!("raw:{key}")),
+                        authentication_provenance: Some("issuer".into()),
+                        delegation_id: Some("delegation".into()),
+                        gol_admission: Some("original".into()),
+                    },
+                })
+            });
+        if matches!(
+            failure,
+            Failure::Digest |
+                Failure::Revoked |
+                Failure::Replaced |
+                Failure::Sensor |
+                Failure::Schema |
+                Failure::Registry |
+                Failure::Oversized |
+                Failure::Acknowledge
+        ) {
+            storage
+                .expect_download_file()
+                .times(1)
+                .returning(move |_, _| {
+                    Ok(Bytes::from_static(if failure == Failure::Digest {
+                        b"fake"
+                    } else {
+                        bytes
+                    }))
+                });
+        }
+        let mut producer = MockEventProducerMock::new();
+        if matches!(
+            failure,
+            Failure::Revoked |
+                Failure::Replaced |
+                Failure::Registry |
+                Failure::Oversized |
+                Failure::Schema
+        ) {
+            producer
+                .expect_encode()
+                .times(1)
+                .return_once(|_, _, _, _, _| Ok(vec![1]));
+        }
+        if matches!(
+            failure,
+            Failure::Registry | Failure::Oversized | Failure::Schema
+        ) {
+            producer.expect_encode().times(1).return_once(
+                move |_, _, _, _, _| match failure {
+                    Failure::Registry => anyhow::bail!("registry offline"),
+                    Failure::Oversized => Ok(vec![0; 1024 * 1024]),
+                    _ => Err(intake::domain::ports::InvalidRecord.into()),
+                },
+            );
+        }
+        let service = IngestionService::new(
+            Box::new(storage),
+            Box::new(producer),
+            PipelineRouter::new(Box::new(Sources(parser)), 2),
+            Box::new(Gate(failure, std::sync::Arc::clone(&rejected))),
+        );
+        let result = service
+            .process(FileEvent {
+                key: "a/raw/group/file.txt".into(),
+                bucket: "raw".into(),
+                size,
+                e_tag: "etag".into(),
+                content_type: mime.into(),
+                event_name: "s3:ObjectCreated:Copy".into(),
+                received_at: Utc::now(),
+            })
+            .await;
+        assert_eq!(
+            rejected.load(std::sync::atomic::Ordering::Acquire),
+            matches!(
+                failure,
+                Failure::Sensor |
+                    Failure::Schema |
+                    Failure::Oversized |
+                    Failure::Acknowledge
+            )
+        );
+        assert_eq!(
+            result.is_ok(),
+            matches!(
+                failure,
+                Failure::Denied |
+                    Failure::Revoked |
+                    Failure::Sensor |
+                    Failure::Schema |
+                    Failure::Oversized
+            )
+        );
+    }
     Ok(())
 }

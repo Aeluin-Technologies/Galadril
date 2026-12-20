@@ -283,16 +283,12 @@ impl<'service> KafkaConsumerAdapter<'service> {
                         std::path::Component::RootDir
                 )
             }) {
-                errors.push(anyhow!(
-                    "Path traversal attempt detected in key: {key}"
-                ));
+                errors.push(anyhow!("Invalid storage notification path"));
                 continue;
             }
 
             tracing::info!(
                 event.name = "storage.object.detected",
-                %bucket,
-                %key,
                 "new object detected from notification"
             );
             let event = FileEvent {
