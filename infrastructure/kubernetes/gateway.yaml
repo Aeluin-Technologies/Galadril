@@ -27,6 +27,12 @@ spec:
         runAsUser: 1000
       containers:
       - name: gateway
+        securityContext:
+          runAsNonRoot: true
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
         image: ghcr.io/aeluin-technologies/galadril-gateway:latest
         imagePullPolicy: IfNotPresent
         env:

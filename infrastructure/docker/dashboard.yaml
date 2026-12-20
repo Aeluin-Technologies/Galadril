@@ -105,6 +105,9 @@ services:
 
   gateway:
     container_name: gateway
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     image: ${GALADRIL_GATEWAY_IMAGE:-ghcr.io/aeluin-technologies/galadril-gateway:latest}
     restart: unless-stopped
     init: true

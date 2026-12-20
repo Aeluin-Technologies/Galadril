@@ -287,6 +287,7 @@ oci_image(
     name = "linux",
     base = "@distroless_cc",
     entrypoint = ["/gateway"],
+    user = "1000:1000",
     tars = [":layer"],
     visibility = ["//tests/e2e:__pkg__", "//tests/architecture:__pkg__"],
 )
