@@ -532,3 +532,47 @@ fn resolves_deep_wrappers_and_registry_order_independently() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn local_predicates_are_bound_to_their_owner_and_role() -> TestResult {
+    use galadril_ontology::ModuleVersion;
+    use galadril_ontology::validation::{
+        Bindings, Contract, Error as Rejection, Limits,
+    };
+
+    struct Empty;
+    impl Bindings for Empty {}
+    let registry = ExternalTypeRegistry::default();
+    let tree = parse_source(
+        "rules.gol",
+        r#"ontology rules version "1.0.0" {
+        entity A { field valid: bool; }
+        entity B { field valid: bool; }
+        invariant Required on A { true }
+        derive Disabled on A.valid: bool = false;
+    }"#,
+    )?;
+    let project = analyze_project(&[tree], &Environment::new(&registry))?;
+    let module = ModuleVersion::new("rules".parse()?, Version::new(1, 0, 0));
+    let a = module.reference("A".parse()?);
+    let b = module.reference("B".parse()?);
+    let derived = "rules.Disabled.value".parse()?;
+    Contract::local_invariants(&project, &a)?
+        .check(&Empty, Limits::default())?;
+    assert_eq!(
+        Contract::local_condition(&project, &a, &derived)?
+            .check(&Empty, Limits::default()),
+        Err(Rejection::Violation)
+    );
+    assert!(Contract::local_condition(&project, &b, &derived).is_err());
+    assert!(
+        Contract::local_condition(
+            &project,
+            &a,
+            &"rules.Required.condition".parse()?
+        )
+        .is_err()
+    );
+    assert!(Contract::local_invariants(&project, &b).is_err());
+    Ok(())
+}
