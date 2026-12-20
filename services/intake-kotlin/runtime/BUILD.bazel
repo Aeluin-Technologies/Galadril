@@ -1,0 +1,53 @@
+load("@quarkus//:defs.bzl", "quarkus_app")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:private"])
+
+sh_test(
+    name = "jvm_test",
+    size = "small",
+    srcs = ["smoke.sh"],
+    args = [
+        "jvm",
+        "$(JAVA)",
+        "$(rootpath :fast_jar)",
+    ],
+    data = [
+        ":fast_jar",
+        "@bazel_tools//tools/jdk:current_java_runtime",
+    ],
+    toolchains = ["@bazel_tools//tools/jdk:current_java_runtime"],
+)
+
+sh_test(
+    name = "native_test",
+    size = "small",
+    srcs = ["smoke.sh"],
+    args = [
+        "native",
+        "$(rootpath :preview_native)",
+    ],
+    data = [":preview_native"],
+)
+
+filegroup(
+    name = "fast_jar",
+    srcs = [":preview"],
+    output_group = "quarkus_app",
+)
+
+quarkus_app(
+    name = "preview",
+    build_properties = {
+        "quarkus.analytics.disabled": "true",
+    },
+    dev = False,
+    native = True,
+    version = "0.1.0",
+    deps = [
+        "//services/intake-kotlin:packaged_classes",
+        "@maven//:io_quarkus_quarkus_arc",
+        "@maven//:io_quarkus_quarkus_kotlin",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_direct",
+    ],
+)
