@@ -102,7 +102,7 @@ class IsolatedResourceResolver:
 
         try:
             data = ResourceProjection.model_validate_json(payload)
-            async with asyncio.timeout(timeout), self._slots:
+            async with asyncio.timeout(timeout):
                 proposal = await self._execute(data)
         except (OSError, ValueError, RecursionError):
             raise GolUnavailable(
@@ -143,9 +143,14 @@ class IsolatedResourceResolver:
         )
 
     async def _execute(self, data: ResourceProjection) -> dict[str, JsonValue]:
-        process, cancelled = await _owned_outcome(
-            asyncio.create_task(self._spawn())
-        )
+        await self._slots.acquire()
+        try:
+            process, cancelled = await _owned_outcome(
+                asyncio.create_task(self._spawn())
+            )
+        except (FileNotFoundError, PermissionError):
+            self._slots.release()
+            raise
         try:
             if cancelled:
                 raise asyncio.CancelledError
@@ -204,6 +209,8 @@ class IsolatedResourceResolver:
             _, interrupted = await _owned_outcome(
                 asyncio.create_task(_terminate(process))
             )
+            # A failed or timed out reap leaves this permit quarantined.
+            self._slots.release()
             if interrupted:
                 raise asyncio.CancelledError
 
@@ -256,10 +263,13 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
             process.kill()
         except ProcessLookupError:
             pass
-    if process.stdout is not None:
-        while await process.stdout.read(_REPLY_BYTES):
-            pass
-    await process.wait()
+    async with asyncio.timeout(5):
+        if process.stdout is not None:
+            while await process.stdout.read(_REPLY_BYTES):
+                pass
+        status = await process.wait()
+        if process.returncode != status:
+            raise GolUnavailable("Resource workload exit is unconfirmed")
 
 
 async def _owned_outcome[T](task: asyncio.Task[T]) -> tuple[T, bool]:

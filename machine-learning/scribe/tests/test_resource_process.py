@@ -231,7 +231,10 @@ def native_layout(tmp_path: Path) -> tuple[Path, Path, str, Path]:
 
 
 def _native_resolver(
-    launcher: Path, layout: Path, digest: str
+    launcher: Path,
+    layout: Path,
+    digest: str,
+    slots: asyncio.Semaphore | None = None,
 ) -> IsolatedResourceResolver:
     return IsolatedResourceResolver(
         launcher=launcher,
@@ -243,7 +246,7 @@ def _native_resolver(
         ),
         publication_sha256=_PUBLICATION_SHA256,
         approved_artifact_sha256=digest,
-        slots=asyncio.Semaphore(1),
+        slots=slots if slots is not None else asyncio.BoundedSemaphore(1),
     )
 
 
@@ -266,6 +269,41 @@ async def test_real_launcher_accepts_verified_artifact_and_rejects_substitution(
     blob.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     with pytest.raises(GolUnavailable):
         await resolver.resolve(_LOOKUP, _headers())
+
+
+@pytest.mark.anyio
+async def test_cancelled_waiter_never_returns_the_active_native_permit(
+    native_layout: tuple[Path, Path, str, Path],
+) -> None:
+    launcher, layout, digest, _ = native_layout
+    slots = asyncio.BoundedSemaphore(1)
+    resolver = _native_resolver(launcher, layout, digest, slots)
+    task = asyncio.create_task(
+        resolver.resolve(
+            b'{"query":"hold","aliases":["one","two"]}', _headers(5000)
+        )
+    )
+    try:
+        async with asyncio.timeout(2):
+            while not slots.locked():
+                await asyncio.sleep(0.005)
+        # The public resolver translates the timeout (an OSError) into a bounded GOL failure.
+        with pytest.raises(
+            GolUnavailable, match="Resource workload execution unavailable"
+        ):
+            await resolver.resolve(_LOOKUP, _headers(150))
+        assert slots.locked()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not slots.locked()
+        reply = await resolver.resolve(_LOOKUP, _headers())
+        assert reply.completed_request_ids == (_REQUEST_ID,)
+        assert not slots.locked()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.anyio
