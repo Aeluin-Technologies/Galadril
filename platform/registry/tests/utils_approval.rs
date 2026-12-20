@@ -164,7 +164,7 @@ fn approved_email_source_keeps_attachments_out_of_intake() -> Result<()> {
         &"a".repeat(40),
         &definition,
     )?;
-    let mut missing = definition.clone();
+    let mut missing = definition;
     missing
         .pointer_mut("/pipeline/0/params")
         .and_then(Value::as_object_mut)

@@ -91,10 +91,6 @@ def test_remote_plan_contains_no_endpoint_or_credential() -> None:
             )
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
-
-
 def test_published_uploads_reject_undeclared_coordinates() -> None:
     contract: dict[str, object] = {
         "destination": "receipts",
@@ -135,16 +131,21 @@ def test_published_uploads_reject_undeclared_coordinates() -> None:
         "input_from": ["receipts"],
         "params": {"gol_transfer_symbol_key": "books::Receipt"},
     }
-    other = entry | {"step": "other", "params": {}}
+    other: dict[str, object] = {**entry, "step": "other", "params": {}}
     graph: dict[str, object] = {"name": "receipts", "sources": [source]}
     PipelineConfig.model_validate(graph | {"pipeline": [other, entry]})
-    for change in (
+    invalid_bindings: tuple[dict[str, object], ...] = (
         {"params": {}},
         {"params": {"gol_transfer_symbol_key": None}},
         {"params": {"gol_transfer_symbol_key": "books::Other"}},
         {"input_from": ["other"]},
-    ):
+    )
+    for change in invalid_bindings:
         with pytest.raises(ValidationError):
             PipelineConfig.model_validate(
                 graph | {"pipeline": [other, entry | change]}
             )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "--import-mode=importlib"]))
