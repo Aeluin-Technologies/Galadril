@@ -91,7 +91,12 @@ oci_image(
 pkg_tar(
     name = "test_layer",
     testonly = True,
-    srcs = [":live", "//platform/vision/plugin_launcher:kernel_probe"],
+    srcs = [
+        ":live",
+        "//machine-learning/scribe/tests:resource_resolver_probe",
+        "//platform/execution/protocol:execution-client",
+        "//platform/vision/plugin_launcher:kernel_probe",
+    ],
 )
 
 oci_image(
@@ -138,7 +143,6 @@ sh_test(
     data = ["proofs/reservation.rs", "src/domain/invariants.rs"],
     tags = ["local", "manual", "requires-verus"],
 )
-
 
 filegroup(
     name = "execution_boundary_sources",

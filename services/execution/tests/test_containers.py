@@ -1,5 +1,6 @@
 """Run production control and native slot in separate private PID namespaces."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,10 +17,10 @@ MANIFEST = Path(sys.argv.pop(1))
 IMAGE = "local/execution:qualification"
 
 
-def docker(*args: str) -> str:
+def docker(*args: str, timeout: int = 90) -> str:
     """Return bounded synthetic test output from the isolated Docker daemon."""
     result = subprocess.run(
-        ["docker", *args], capture_output=True, timeout=90, check=False
+        ["docker", *args], capture_output=True, timeout=timeout, check=False
     )
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace")[-600:])
@@ -32,6 +33,9 @@ class RuntimeTest(unittest.TestCase):
 
     def test_sealed_executable(self) -> None:
         self.exercise("sealed")
+
+    def test_sealed_scribe_client(self) -> None:
+        self.exercise("scribe")
 
     def test_compiler(self) -> None:
         self.exercise("workspace")
@@ -83,7 +87,15 @@ class RuntimeTest(unittest.TestCase):
             ["bash", LOADER], check=True, timeout=180, capture_output=True
         )
         suffix = uuid4().hex
-        volumes = ("state", "keys", "socket", "policy", "runtime", "artifacts")
+        volumes = (
+            "state",
+            "keys",
+            "socket",
+            "policy",
+            "runtime",
+            "artifacts",
+            "caller",
+        )
         for volume in volumes:
             name = volume + suffix
             docker("volume", "create", name)
@@ -113,7 +125,9 @@ class RuntimeTest(unittest.TestCase):
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--pids-limit=32",
-            "--memory=1g" if mode == "workspace" else "--memory=512m",
+            {"workspace": "--memory=1g", "scribe": "--memory=256m"}.get(
+                mode, "--memory=512m"
+            ),
             "--cpus=0.5",
         )
         slot = docker(
@@ -175,6 +189,25 @@ class RuntimeTest(unittest.TestCase):
         )
         try:
             docker("run", "--rm", *client)
+            if mode == "scribe":
+                self.check_scribe(safe, controller, suffix)
+            elif os.getenv("GALADRIL_EXECUTION_BENCH") == "1":
+                print(docker("run", "--rm", *client, "bench", timeout=360))
+                for role, container in (
+                    ("slot", slot),
+                    ("controller", controller),
+                ):
+                    print(
+                        "EXECUTION_MEMORY",
+                        mode,
+                        role,
+                        docker(
+                            "stats",
+                            "--no-stream",
+                            "--format={{.MemUsage}}",
+                            container,
+                        ),
+                    )
             if mode == "sealed":
                 self.interrupt(controller, slot, client)
                 self.revoke(controller, slot, client, suffix)
@@ -199,6 +232,59 @@ class RuntimeTest(unittest.TestCase):
                 print(output.stderr.decode(errors="replace")[-500:])
                 print(output.stdout.decode(errors="replace")[-500:])
             self.fail(str(error))
+
+    def check_scribe(
+        self, safe: tuple[str, ...], controller: str, suffix: str
+    ) -> None:
+        """Exercise the packaged client using only a caller key and a permit."""
+        base = (
+            "run",
+            "--rm",
+            *safe,
+            "--user=10001:1000",
+            f"--network=container:{controller}",
+            "-v",
+            f"caller{suffix}:/run/credentials:ro",
+        )
+        metadata = docker(*base, "--entrypoint=/live", IMAGE, "metadata")
+        payload = (
+            b'{"version":1,"id":1,"type":"start"}\n'
+            b'{"version":1,"id":2,"type":"load"}\n'
+            b'{"version":1,"id":3,"type":"execute","data":{"query":"two","aliases":["one","two"]}}\n'
+            b'{"version":1,"id":4,"type":"destroy"}\n'
+        )
+        self.assertIn("tenant-a", metadata)
+        for tenant in ("tenant-b", "tenant-a"):
+            result = subprocess.run(
+                [
+                    "docker",
+                    *base,
+                    "-i",
+                    "--entrypoint=/execution-client",
+                    "-e",
+                    "GALADRIL_EXECUTION_ENDPOINT=http://127.0.0.1:50071",
+                    "-e",
+                    "GALADRIL_EXECUTION_PERMIT=/run/credentials/permit.json",
+                    "-e",
+                    "GALADRIL_EXECUTION_METADATA="
+                    + metadata.replace("tenant-a", tenant),
+                    IMAGE,
+                ],
+                input=payload,
+                timeout=30,
+                check=False,
+                capture_output=True,
+            )
+            if tenant == "tenant-b":
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                continue
+            self.assertEqual(result.returncode, 0, result.stderr[-200:])
+            self.assertEqual(len(result.stdout.splitlines()), 4)
+            self.assertIn(b'"proposal":{"aliases":["two"]}', result.stdout)
+            self.assertTrue(
+                result.stdout.endswith(b'"id":4,"outcome":{"type":"ack"}}\n')
+            )
 
     def expect_members(self, slot: str, expected: int) -> None:
         deadline = time.monotonic() + 5

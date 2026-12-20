@@ -5,10 +5,11 @@ use std::fs::{
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
 use galadril_execution_protocol::client::{Approval, Client};
+use galadril_execution_protocol::sealed::Scope;
 use galadril_execution_protocol::{Key, digest};
 use serde_json::json;
 
@@ -21,10 +22,11 @@ fn hex(bytes: &[u8]) -> Result<String> {
     Ok(name)
 }
 
-fn sealed_fixture() -> Result<[u8; 32]> {
+/// Package an actual static test worker into an immutable OCI layout.
+fn sealed_fixture(program: &str) -> Result<[u8; 32]> {
     let dir = Path::new("/artifacts/blobs/sha256");
     create_dir_all(dir)?;
-    let executable = read("/kernel_probe")?;
+    let executable = read(program)?;
     let config = b"{}";
     let manifest = serde_json::to_vec(&json!({
         "schemaVersion":2, "mediaType":"application/vnd.oci.image.manifest.v1+json",
@@ -44,22 +46,57 @@ fn sealed_fixture() -> Result<[u8; 32]> {
 
 fn binding(mode: &str) -> (&'static str, &'static str) {
     match mode {
+        "scribe" => ("scribe", "sealed.v1"),
         "sealed" => ("vision", "sealed.v1"),
         "workspace" => ("document-compiler", "workspace.v1"),
         _ => ("gateway", "verdict.v1"),
     }
 }
 
+/// The application volume never contains the issuer key.
+fn prepare_permit(key: &Key, artifact: [u8; 32]) -> Result<()> {
+    let mut metadata = json!({
+        "service":"scribe","tenant":"tenant-a","artifact":artifact,
+        "authorization":digest(b"publication"),"cpu_millis":1000,"memory_bytes":268435456
+    });
+    write("/caller/metadata.json", serde_json::to_vec(&metadata)?)?;
+    let now = u64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?;
+    metadata
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid metadata"))?
+        .insert("expires_at_ms".into(), json!(now + 600_000));
+    let scope: Scope = serde_json::from_value(metadata)?;
+    write(
+        "/caller/permit.json",
+        serde_json::to_vec(&scope.approve(key)?)?,
+    )?;
+    Ok(())
+}
+
+/// Provision isolated credentials and a single operator-owned slot.
 fn prepare(pod: bool, mode: &str, gateway: bool) -> Result<()> {
     let (service, profile) = binding(mode);
     for path in ["/keys", "/policy", "/runtime"] {
         create_dir_all(path)?;
     }
     let mut random = File::open("/dev/urandom")?;
+    let mut issuer = None;
     for path in ["/keys/authority", &format!("/keys/caller-{service}")] {
         let mut bytes = [0; 32];
         random.read_exact(&mut bytes)?;
         write(path, bytes)?;
+        if mode == "scribe" {
+            if path == "/keys/authority" {
+                issuer = Some(Key::load(Path::new(path))?);
+            } else {
+                let key = "/caller/caller-scribe";
+                write(key, bytes)?;
+                set_permissions(key, Permissions::from_mode(0o400))?;
+                chown(key, Some(10001), Some(1000))?;
+            }
+        }
         set_permissions(
             path,
             Permissions::from_mode(if gateway { 0o440 } else { 0o400 }),
@@ -69,10 +106,10 @@ fn prepare(pod: bool, mode: &str, gateway: bool) -> Result<()> {
         }
     }
     let mut runtime = match mode {
-        "sealed" => json!({
+        "sealed" | "scribe" => json!({
             "program":"/isolated_plugin","launcher_sha256":digest(&read("/isolated_plugin")?),
             "args":["--layout","/artifacts","--artifact-sha256","@ARTIFACT@","--parent-pid","@PARENT@","--","hold"],
-            "environment":{},"wall_seconds":10,"output_limit":64
+            "environment":{},"wall_seconds":10,"output_limit":if mode=="scribe" {65536} else {64}
         }),
         "workspace" => json!({
             "program":"/artifacts/runtime/compiler-worker","args":[],"wall_seconds":60,"output_limit":16777216,
@@ -86,12 +123,16 @@ fn prepare(pod: bool, mode: &str, gateway: bool) -> Result<()> {
         },
     };
     let artifact = match mode {
-        "sealed" => sealed_fixture()?,
+        "sealed" => sealed_fixture("/kernel_probe")?,
+        "scribe" => sealed_fixture("/resource_resolver_probe")?,
         "workspace" => digest(&read("/artifacts/runtime/compiler-worker")?),
         _ => digest(&read("/upload-inspector")?),
     };
     let (memory, scratch) = if mode == "workspace" {
         (1073741824_u64, 67108864)
+    } else if let Some(key) = issuer {
+        prepare_permit(&key, artifact)?;
+        (268435456, 0)
     } else {
         (536870912, 0)
     };
@@ -126,6 +167,71 @@ fn prepare(pod: bool, mode: &str, gateway: bool) -> Result<()> {
     Ok(())
 }
 
+/// Measure the entire authenticated path, including the durable retirement.
+/// Exclude connection setup and the first execution from the sample.
+async fn measure(
+    client: &Client,
+    approval: &Approval,
+    authority: &Key,
+    mode: &str,
+) -> Result<()> {
+    let input = match mode {
+        "workspace" => document()?,
+        "sealed" => b"held".to_vec(),
+        _ => {
+            let mut input = b"text/plain\0".to_vec();
+            input.resize(65536, b'a');
+            input
+        },
+    };
+    let mut samples = Vec::with_capacity(25);
+    for index in 0..=25 {
+        let start = Instant::now();
+        let grant = approval.issue(
+            authority,
+            "tenant-a",
+            b"admitted",
+            digest(&input),
+        )?;
+        let output = client.run("tenant-a", grant, input.clone()).await?;
+        check_result(mode, &output)?;
+        if index > 0 {
+            samples.push(start.elapsed().as_micros());
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "EXECUTION_RPC {}",
+        json!({"profile":mode,"samples":samples.len(),
+      "p50_us":samples.get(12),"p95_us":samples.get(23),"max_us":samples.last(),
+      "sum_us":samples.iter().sum::<u128>(),"input_bytes":input.len()})
+    );
+    Ok(())
+}
+
+/// Construct the same offline request for benchmarks and correctness tests.
+fn document() -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!({
+        "entrypoint":br"\documentclass{article}\begin{document}Hello\end{document}".as_slice(),
+        "assets":[]
+    }))?)
+}
+
+/// Verify the observed business response in the test client.
+fn check_result(mode: &str, output: &[u8]) -> Result<()> {
+    match mode {
+        "workspace" => {
+            ensure!(output.starts_with(b"%PDF-"), "Invalid document")
+        },
+        "sealed" => ensure!(
+            std::str::from_utf8(output)?.trim().parse::<u32>()? > 1,
+            "Invalid PID"
+        ),
+        _ => ensure!(output.is_empty(), "Unexpected worker output"),
+    }
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mode = std::env::var("TEST_PROFILE").unwrap_or_default();
@@ -143,6 +249,13 @@ async fn main() -> Result<()> {
         Some("prepare-gateway") => {
             prepare(false, "verdict", true)?;
             std::fs::copy("/policy/approval.json", "/policy/verdict.json")?;
+            return Ok(());
+        },
+        Some("metadata") => {
+            println!(
+                "{}",
+                std::fs::read_to_string("/run/credentials/metadata.json")?
+            );
             return Ok(());
         },
         Some("prepare") => return prepare(false, &mode, false),
@@ -169,6 +282,12 @@ async fn main() -> Result<()> {
         Approval::load(Path::new("/policy/approval.json"), service, profile)?;
     let authority = Key::load(Path::new("/keys/authority"))?;
     let exercise = std::env::args().nth(1).unwrap_or_default();
+    if exercise == "bench" {
+        return measure(&client, &approval, &authority, &mode).await;
+    }
+    if mode == "scribe" {
+        return Ok(());
+    }
     if mode == "sealed" && exercise == "saturation" {
         let input = b"concurrent".to_vec();
         let other = approval.issue(
@@ -185,10 +304,7 @@ async fn main() -> Result<()> {
     }
     if mode == "workspace" || mode == "sealed" {
         let input = if mode == "workspace" {
-            serde_json::to_vec(&json!({
-                "entrypoint":br"\documentclass{article}\begin{document}Hello\end{document}".as_slice(),
-                "assets":[]
-            }))?
+            document()?
         } else if matches!(exercise.as_str(), "delay" | "interrupt") {
             b"!delay".to_vec()
         } else {
@@ -207,16 +323,7 @@ async fn main() -> Result<()> {
             ensure!(response.is_err(), "Withdrawn authorization reused");
             return Ok(());
         }
-        let output = response?;
-        if mode == "workspace" {
-            ensure!(output.starts_with(b"%PDF-"), "Invalid document");
-        } else {
-            ensure!(
-                std::str::from_utf8(&output)?.trim().parse::<u32>()? > 1,
-                "Invalid PID"
-            );
-        }
-        return Ok(());
+        return check_result(&mode, &response?);
     }
     let valid = b"text/plain\0isolated content";
     for (tenant, action, input, accepted) in [

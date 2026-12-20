@@ -138,7 +138,9 @@ class _ProcessFixture(IsolatedResourceResolver):
 
 
 @pytest.mark.anyio
-async def test_remote_resolver_rejects_foreign_tenant_before_rpc(tmp_path: Path) -> None:
+async def test_remote_resolver_rejects_foreign_tenant_before_rpc(
+    tmp_path: Path,
+) -> None:
     """An otherwise valid GOL request cannot select a different deployment."""
     resolver = IsolatedResourceResolver(
         permit=tmp_path / "permit.json",
