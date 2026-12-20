@@ -17,7 +17,12 @@ from authentication import login_user
 from business_library import Library, require_rejection
 from business_persistence import OpenCase, Saved, Writer, open_case, persist
 from business_submission import Owner, close_trial, model_output
-from clients import UPLOADER_ID, GraphQLOperationError, gateway_tls_context
+from clients import (
+    UPLOADER_ID,
+    GatewayClient,
+    GraphQLOperationError,
+    gateway_tls_context,
+)
 from evidence_budget import EvidenceBudget
 from galadril_plugins.recours_contentieux_administratif.litigation.inquiry import (
     Inquiry,
@@ -159,24 +164,30 @@ async def _recall(app: ApplicationSession, saved: Saved) -> None:
     }
 
     async def send() -> dict[str, object]:
-        return await execute_pengolo_object_mutation(
-            session.gateway,
-            "sendPengolo",
-            {
-                "prompt": json.dumps(
-                    dict(
-                        entity_id="unused",
-                        causal_entity_id="unused",
-                        question="Relire le champ autorisé",
-                        fact_receipt=True,
-                    )
-                ),
-                "modelAlias": "fixture",
-                "temporary": True,
-                "pluginContext": binding,
-                "idempotencyKey": str(uuid4()),
-            },
-        )
+        # Sending reauthorizes the entire graph and persists a temporary turn.
+        # Match the project API read budget without retrying this mutation.
+        gateway = GatewayClient(read_timeout=60.0)
+        try:
+            return await execute_pengolo_object_mutation(
+                gateway,
+                "sendPengolo",
+                {
+                    "prompt": json.dumps(
+                        dict(
+                            entity_id="unused",
+                            causal_entity_id="unused",
+                            question="Relire le champ autorisé",
+                            fact_receipt=True,
+                        )
+                    ),
+                    "modelAlias": "fixture",
+                    "temporary": True,
+                    "pluginContext": binding,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+        finally:
+            await gateway.close()
 
     await session.spicedb.touch(*grants)
     try:
