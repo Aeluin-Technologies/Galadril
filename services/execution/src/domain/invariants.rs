@@ -218,3 +218,61 @@ pub(super) fn valid_layout(profile: Profile, scratch: u64) -> bool {
         Profile::Sealed | Profile::Verdict => scratch == 0,
     }
 }
+
+/// A zero scratch grant still requires previously charged storage to fit.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (slot.0 > 0 && slot.1 > 0 &&
+        slot.0 <= demand.0 && slot.1 <= demand.1 && slot.2 <= demand.2 &&
+        used.0 + slot.0 <= limit.0 && used.1 + slot.1 <= limit.1 &&
+        used.2 + slot.2 <= limit.2),
+))]
+pub(super) fn fits_budget(
+    used: (u64, u64, u64),
+    limit: (u64, u64, u64),
+    demand: (u64, u64, u64),
+    slot: (u64, u64, u64),
+) -> bool {
+    fits(used.0, limit.0, demand.0, slot.0) &&
+        fits(used.1, limit.1, demand.1, slot.1) &&
+        if slot.2 == 0 {
+            used.2 <= limit.2
+        } else {
+            fits(used.2, limit.2, demand.2, slot.2)
+        }
+}
+
+/// Check the two independent concurrency limits in the same transaction.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (tenant + 1 <= tenant_limit && service + 1 <= service_limit),
+))]
+pub(super) fn vacancy(
+    tenant: usize,
+    tenant_limit: usize,
+    service: usize,
+    service_limit: usize,
+) -> bool {
+    tenant < tenant_limit && service < service_limit
+}
+
+/// Bind the exact signed input and terms at both lifecycle transitions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (original == input && reserved == demand && expiry == presented),
+))]
+pub(super) fn unchanged(
+    original: (u128, u128),
+    input: (u128, u128),
+    reserved: (u64, u64, u64),
+    demand: (u64, u64, u64),
+    expiry: u64,
+    presented: u64,
+) -> bool {
+    expiry == presented &&
+        original.0 == input.0 &&
+        original.1 == input.1 &&
+        reserved.0 == demand.0 &&
+        reserved.1 == demand.1 &&
+        reserved.2 == demand.2
+}

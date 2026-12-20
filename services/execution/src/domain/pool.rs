@@ -30,24 +30,17 @@ impl Budget {
         })
     }
 
+    fn dimensions(self) -> (u64, u64, u64) {
+        (self.cpu_millis, self.memory_bytes, self.scratch_bytes)
+    }
+
     fn fits(self, used: Self, capacity: Self, requested: Self) -> bool {
-        invariants::fits(
-            used.cpu_millis,
-            capacity.cpu_millis,
-            requested.cpu_millis,
-            self.cpu_millis,
-        ) && invariants::fits(
-            used.memory_bytes,
-            capacity.memory_bytes,
-            requested.memory_bytes,
-            self.memory_bytes,
-        ) && (self.scratch_bytes == 0 ||
-            invariants::fits(
-                used.scratch_bytes,
-                capacity.scratch_bytes,
-                requested.scratch_bytes,
-                self.scratch_bytes,
-            ))
+        invariants::fits_budget(
+            used.dimensions(),
+            capacity.dimensions(),
+            requested.dimensions(),
+            self.dimensions(),
+        )
     }
 }
 
@@ -150,6 +143,7 @@ pub(crate) struct Ticket {
     pub profile: Profile,
     pub artifact: [u8; 32],
     pub authorization: [u8; 32],
+    pub input: [u8; 32],
     pub demand: Budget,
     pub expires: u64,
 }
@@ -174,6 +168,9 @@ pub(crate) struct Lease {
     phase: Phase,
     operation: Uuid,
     authorization: [u8; 32],
+    expires: u64,
+    demand: Budget,
+    pub input: [u8; 32],
     pub id: Uuid,
     pub tenant: String,
     pub slot: Slot,
@@ -229,9 +226,12 @@ impl Ledger {
             self.active.values().filter(|l| predicate(l)).count()
         };
         ensure!(
-            count(&|l| l.tenant == ticket.tenant) < policy.per_tenant &&
-                count(&|l| l.slot.service == ticket.service) <
-                    policy.per_service,
+            invariants::vacancy(
+                count(&|l| l.tenant == ticket.tenant),
+                policy.per_tenant,
+                count(&|l| l.slot.service == ticket.service),
+                policy.per_service,
+            ),
             "Concurrency limit"
         );
         let used = self
@@ -260,6 +260,9 @@ impl Ledger {
             phase: Phase::Reserved,
             operation: ticket.id,
             authorization: ticket.authorization,
+            expires: ticket.expires,
+            demand: ticket.demand,
+            input: ticket.input,
             tenant: ticket.tenant.clone(),
             slot: slot.clone(),
         };
@@ -316,6 +319,14 @@ impl Ledger {
         let bound = current == lease &&
             current.operation == ticket.id &&
             current.authorization == ticket.authorization &&
+            invariants::unchanged(
+                halves(current.input),
+                halves(ticket.input),
+                current.demand.dimensions(),
+                ticket.demand.dimensions(),
+                current.expires,
+                ticket.expires,
+            ) &&
             invariants::authorized(
                 halves(current.slot.artifact),
                 halves(ticket.artifact),

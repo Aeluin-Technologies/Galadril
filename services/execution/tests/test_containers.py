@@ -177,6 +177,7 @@ class RuntimeTest(unittest.TestCase):
             docker("run", "--rm", *client)
             if mode == "sealed":
                 self.interrupt(controller, slot, client)
+                self.revoke(controller, slot, client, suffix)
             else:
                 docker("restart", controller)
             docker("run", "--rm", *client)
@@ -209,6 +210,34 @@ class RuntimeTest(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail(f"Expected {expected} slot processes")
+
+    def revoke(
+        self, controller: str, slot: str, client: tuple[str, ...], suffix: str
+    ) -> None:
+        """Withdraw a running authorization and roll back the file after restart."""
+        pending = docker("run", "-d", *client, "interrupt")
+        self.addCleanup(docker, "rm", "-f", pending)
+        self.expect_members(slot, 2)
+        update = (
+            "run",
+            "--rm",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--user=0:0",
+            "-v",
+            f"policy{suffix}:/policy",
+            "--entrypoint=/live",
+            IMAGE,
+        )
+        docker(*update, "withdraw")
+        self.expect_members(slot, 1)
+        self.assertNotEqual(docker("wait", pending), "0")
+        docker("run", "--rm", *client, "denied")
+        docker("stop", "-t", "1", controller)
+        docker(*update, "rollback")
+        docker("start", controller)
+        docker("run", "--rm", *client, "denied")
 
     def interrupt(
         self, controller: str, slot: str, client: tuple[str, ...]

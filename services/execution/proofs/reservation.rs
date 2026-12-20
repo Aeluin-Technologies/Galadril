@@ -82,10 +82,7 @@ fn no_dimension_can_borrow_another(
     demand: (u64, u64, u64),
     slot: (u64, u64, u64),
 ) {
-    if fits(used.0, limit.0, demand.0, slot.0) &&
-        fits(used.1, limit.1, demand.1, slot.1) &&
-        fits(used.2, limit.2, demand.2, slot.2)
-    {
+    if invariants::fits_budget(used, limit, demand, slot) {
         proof! {
             assert(used.0 + slot.0 <= limit.0 && slot.0 <= demand.0);
             assert(used.1 + slot.1 <= limit.1 && slot.1 <= demand.1);
@@ -139,6 +136,54 @@ fn sealed_and_verdict_never_grant_writable_storage(scratch: u64) {
         assert((sealed || verdict) ==> scratch==0 && !workspace);
         assert(workspace ==> scratch>0 && !sealed && !verdict);
         assert(sealed==verdict);
+    }
+}
+
+#[verus_verify]
+fn demand_substitution_cannot_authorize_start(
+    original: (u128, u128),
+    input: (u128, u128),
+    reserved: (u64, u64, u64),
+    demand: (u64, u64, u64),
+    expiry: u64,
+    presented: u64,
+    revoked: bool,
+) {
+    let mut phase = Phase::Reserved;
+    let unchanged = invariants::unchanged(
+        original, input, reserved, demand, expiry, presented,
+    );
+    let began = start(&mut phase, unchanged, revoked);
+    proof! {
+        assert(began ==> original == input && reserved == demand && expiry == presented && !revoked);
+        assert(!began ==> phase is Reserved);
+    }
+}
+
+#[verus_verify]
+fn shared_service_and_tenant_limits(
+    tenant: usize,
+    tenant_limit: usize,
+    service: usize,
+    service_limit: usize,
+    same_tenant: bool,
+    same_service: bool,
+) {
+    if invariants::vacancy(tenant, tenant_limit, service, service_limit) {
+        let next_tenant = if same_tenant { tenant + 1 } else { tenant };
+        let next_service = if same_service { service + 1 } else { service };
+        if invariants::vacancy(
+            next_tenant,
+            tenant_limit,
+            next_service,
+            service_limit,
+        ) {
+            proof! {
+                assert(next_tenant+1 <= tenant_limit && next_service+1 <= service_limit);
+                assert(same_tenant ==> tenant+2 <= tenant_limit);
+                assert(same_service ==> service+2 <= service_limit);
+            }
+        }
     }
 }
 

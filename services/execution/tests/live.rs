@@ -50,7 +50,7 @@ fn binding(mode: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn prepare(pod: bool, mode: &str) -> Result<()> {
+fn prepare(pod: bool, mode: &str, gateway: bool) -> Result<()> {
     let (service, profile) = binding(mode);
     for path in ["/keys", "/policy", "/runtime"] {
         create_dir_all(path)?;
@@ -60,7 +60,10 @@ fn prepare(pod: bool, mode: &str) -> Result<()> {
         let mut bytes = [0; 32];
         random.read_exact(&mut bytes)?;
         write(path, bytes)?;
-        set_permissions(path, Permissions::from_mode(0o400))?;
+        set_permissions(
+            path,
+            Permissions::from_mode(if gateway { 0o440 } else { 0o400 }),
+        )?;
         if !pod {
             chown(path, Some(10001), Some(1000))?;
         }
@@ -128,8 +131,22 @@ async fn main() -> Result<()> {
     let mode = std::env::var("TEST_PROFILE").unwrap_or_default();
     let (service, profile) = binding(&mode);
     match std::env::args().nth(1).as_deref() {
-        Some("prepare") => return prepare(false, &mode),
-        Some("prepare-pod") => return prepare(true, &mode),
+        Some("withdraw" | "rollback") => {
+            let mut denied = vec![digest(b"revoked")];
+            if std::env::args().nth(1).as_deref() == Some("withdraw") {
+                denied.push(digest(b"withdrawn"));
+            }
+            write("/policy/next", serde_json::to_vec(&denied)?)?;
+            std::fs::rename("/policy/next", "/policy/revoked.json")?;
+            return Ok(());
+        },
+        Some("prepare-gateway") => {
+            prepare(false, "verdict", true)?;
+            std::fs::copy("/policy/approval.json", "/policy/verdict.json")?;
+            return Ok(());
+        },
+        Some("prepare") => return prepare(false, &mode, false),
+        Some("prepare-pod") => return prepare(true, &mode, false),
         _ => {},
     }
     let mut attempts = 0;
@@ -172,18 +189,25 @@ async fn main() -> Result<()> {
                 "entrypoint":br"\documentclass{article}\begin{document}Hello\end{document}".as_slice(),
                 "assets":[]
             }))?
-        } else if exercise == "delay" {
+        } else if matches!(exercise.as_str(), "delay" | "interrupt") {
             b"!delay".to_vec()
         } else {
             b"held".to_vec()
         };
-        let delegation = approval.issue(
-            &authority,
-            "tenant-a",
-            b"admitted",
-            digest(&input),
-        )?;
-        let output = client.run("tenant-a", delegation, input).await?;
+        let action: &[u8] =
+            if matches!(exercise.as_str(), "interrupt" | "denied") {
+                b"withdrawn"
+            } else {
+                b"admitted"
+            };
+        let delegation =
+            approval.issue(&authority, "tenant-a", action, digest(&input))?;
+        let response = client.run("tenant-a", delegation, input).await;
+        if exercise == "denied" {
+            ensure!(response.is_err(), "Withdrawn authorization reused");
+            return Ok(());
+        }
+        let output = response?;
         if mode == "workspace" {
             ensure!(output.starts_with(b"%PDF-"), "Invalid document");
         } else {

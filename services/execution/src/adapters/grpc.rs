@@ -40,6 +40,7 @@ impl TryFrom<&Claim> for Ticket {
             profile: claim.profile.as_str().try_into()?,
             artifact: claim.artifact_sha256.as_slice().try_into()?,
             authorization: claim.authorization_sha256.as_slice().try_into()?,
+            input: claim.input_sha256.as_slice().try_into()?,
             demand: Budget {
                 cpu_millis: demand.cpu_millis,
                 memory_bytes: demand.memory_bytes,

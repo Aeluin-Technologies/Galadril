@@ -216,10 +216,15 @@ async fn serve_one(
         let command: Dispatch =
             serde_json::from_slice(&receive(&mut stream, 4096).await?)?;
         ensure!(command.slot == runtime.slot, "Slot mismatch");
-        let input = if command.fence {
-            None
+        let input = if let Some(expected) = command.input {
+            let frame = receive(&mut stream, MAX_RPC).await?;
+            ensure!(
+                galadril_execution_protocol::digest(&frame) == expected,
+                "Dispatch input changed"
+            );
+            Some(frame)
         } else {
-            Some(receive(&mut stream, MAX_RPC).await?)
+            None
         };
         Ok::<_, anyhow::Error>((command, input))
     };

@@ -43,6 +43,7 @@ fn action() -> Ticket {
         profile: Profile::Verdict,
         artifact: [1; 32],
         authorization: [3; 32],
+        input: [5; 32],
         demand: capacity(),
         expires: 1_000,
     }

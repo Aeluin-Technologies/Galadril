@@ -17,7 +17,7 @@ use crate::domain::{Lease, Slot, Termination};
 pub(super) struct Dispatch {
     pub slot: Slot,
     pub operation: Uuid,
-    pub fence: bool,
+    pub input: Option<[u8; 32]>,
 }
 
 pub(super) async fn receive(
@@ -55,7 +55,7 @@ impl Local {
                             let header = Dispatch {
                                 slot: slot.clone(),
                                 operation,
-                                fence: true,
+                                input: None,
                             };
                             let mut stream = stream;
                             send(&mut stream, &serde_json::to_vec(&header)?)
@@ -102,7 +102,7 @@ impl Local {
         let header = Dispatch {
             slot: lease.slot.clone(),
             operation: lease.id,
-            fence,
+            input: (!fence).then_some(lease.input),
         };
         send(&mut socket, &serde_json::to_vec(&header)?).await?;
         Ok(socket)

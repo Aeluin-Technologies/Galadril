@@ -59,6 +59,7 @@ fn ticket(tenant: &str) -> Ticket {
         profile: Profile::Sealed,
         artifact: [1; 32],
         authorization: [2; 32],
+        input: [5; 32],
         demand: budget(700),
         expires: 500,
     }
@@ -95,6 +96,15 @@ fn reservations_survive_restart_and_only_confirmed_exit_releases_the_slot()
     assert!(ledger.begin(&lease, &changed, 100).is_err());
     changed = a.clone();
     changed.profile = Profile::Workspace;
+    assert!(ledger.begin(&lease, &changed, 100).is_err());
+    changed = a.clone();
+    changed.demand.cpu_millis = 1;
+    assert!(ledger.begin(&lease, &changed, 100).is_err());
+    changed = a.clone();
+    changed.expires += 1;
+    assert!(ledger.begin(&lease, &changed, 100).is_err());
+    changed = a.clone();
+    changed.input.fill(7);
     assert!(ledger.begin(&lease, &changed, 100).is_err());
     ledger.begin(&lease, &a, 100)?;
     assert!(ledger.begin(&lease, &a, 100).is_err());
