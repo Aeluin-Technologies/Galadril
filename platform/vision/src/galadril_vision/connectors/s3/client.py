@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from types import TracebackType
@@ -16,6 +17,16 @@ if TYPE_CHECKING:
     from types_aiobotocore_s3 import S3Client as SDKClient
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class AdmittedObject:
+    """Immutable Intake facts authenticated before command dispatch."""
+
+    tenant: str
+    sha256: str
+    size: int
+    media_type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +166,7 @@ class S3Client:
         target_bucket: str | None = None,
         *,
         max_bytes: int | None = None,
+        admission: AdmittedObject | None = None,
     ) -> tuple[bytes, str | None]:
         """Downloads an S3 object and retrieves its Content-Type metadata.
 
@@ -162,11 +174,16 @@ class S3Client:
             key: S3 object key to fetch.
             target_bucket: Optional bucket override. Defaults to default bucket.
             max_bytes: Bound the transfer and reject a partial object.
+            admission: Require the authorized raw version for scientific input.
 
         Returns:
             A tuple containing the object bytes and the content type string.
         """
         client = await self._connected_client()
+        if admission is not None and (
+            max_bytes is None or not 0 < admission.size <= max_bytes
+        ):
+            raise ValueError("Invalid admitted object size")
         bucket_name = target_bucket or self.bucket
         if max_bytes is None:
             response = await client.get_object(Bucket=bucket_name, Key=key)
@@ -182,18 +199,41 @@ class S3Client:
         except KeyError:
             raise TypeError("S3 response is missing its body") from None
 
+        media_type = response.get("ContentType")
         async with body:
-            if max_bytes is not None:
-                size = response.get("ContentLength", max_bytes + 1)
-                if not 0 <= size <= max_bytes:
-                    raise ValueError("S3 byte budget exceeded")
-            content = await body.read()
-            if max_bytes is not None and len(content) != response.get(
-                "ContentLength"
-            ):
+            if max_bytes is None:
+                return await body.read(), media_type
+
+            size = response.get("ContentLength", max_bytes + 1)
+            if not 0 <= size <= max_bytes:
+                raise ValueError("S3 byte budget exceeded")
+            if admission is not None:
+                meta = response.get("Metadata", {})
+                if (
+                    size != admission.size
+                    or (media_type or "").partition(";")[0].strip().lower()
+                    != admission.media_type
+                    or meta.get("tenant") != admission.tenant
+                    or meta.get("ingestion-sha256") != admission.sha256
+                    or meta.get("authz-origin") != "gateway"
+                    or meta.get("authz-resource") != f"raw:{key}"
+                ):
+                    raise ValueError("S3 admission mismatch")
+
+            buffer = bytearray()
+            while len(buffer) <= size:
+                chunk = await body.read(min(65536, size + 1 - len(buffer)))
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+            if len(buffer) != size:
                 raise ValueError("Incomplete S3 object")
 
-        return content, response.get("ContentType")
+        if admission is not None:
+            digest = await asyncio.to_thread(hashlib.sha256, buffer)
+            if digest.hexdigest() != admission.sha256:
+                raise ValueError("S3 digest mismatch")
+        return bytes(buffer), media_type
 
     async def close(self) -> None:
         """Release the entered SDK context after the owner drains its reads."""

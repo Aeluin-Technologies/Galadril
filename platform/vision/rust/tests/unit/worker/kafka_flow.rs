@@ -40,6 +40,7 @@ async fn kafka_releases_fresh_gol_outputs_before_acknowledging_inference()
             .map_err(|error| io::Error::other(error.to_string()))?;
         let template =
             command().map_err(|error| io::Error::other(error.to_string()))?;
+        attest_fixture_input(&fixture, &template)?;
         let publisher = broker.publisher(&fixture)?;
         let delivery =
             broker.publish_and_receive(&publisher, &template).await?;

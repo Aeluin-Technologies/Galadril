@@ -40,6 +40,7 @@ struct State {
     permit: bool,
     execution_opens: usize,
     completed: Option<(String, String)>,
+    parent: Option<(String, Option<String>)>,
     issued: Option<[u8; 32]>,
     prepared: Option<(String, String)>,
     native_input: Option<Vec<u8>>,
@@ -65,6 +66,7 @@ struct Fixture {
     unavailable_result_permit: AtomicBool,
     result_delivery_unconfirmed: AtomicBool,
     reject_lookup: AtomicBool,
+    revoke_transfer_symbol: AtomicBool,
     explicit_unverified_input: AtomicBool,
     reject_scheduled: AtomicBool,
     lose_issue: AtomicBool,
@@ -109,7 +111,7 @@ impl Fixture {
                     .lock()
                     .map_err(|_| LedgerError::Storage)?
                 {
-                    let verified =
+                    let verified = !self.reject_lookup.load(Ordering::Relaxed) &&
                         request.get("inputDigest") == Some(expected);
                     return Ok(
                         json!({"allowed": verified, "inputVerified": verified}),
@@ -314,6 +316,9 @@ impl Fixture {
         state.calls.push("open");
         let mut symbols =
             vec![json!({"key":"mail::Document","kind":"entity"})];
+        if self.revoke_transfer_symbol.load(Ordering::Relaxed) {
+            symbols.clear();
+        }
         if state.discovery.is_some() {
             symbols.push(json!({"key":"mail::Input","kind":"entity"}));
         }
@@ -339,10 +344,27 @@ impl IdentityResolution for &Fixture {
 impl ExecutionLedger for &Fixture {
     async fn lookup_completed(
         &self,
-        _: &ExecutionCommand,
+        command: &ExecutionCommand,
     ) -> Result<Option<CompletedResult>, LedgerError> {
         let mut state = self.state()?;
-        assert_eq!(state.calls.last(), Some(&"authorize_lookup"));
+        if command.step() == "prepare" {
+            assert_eq!(state.calls.last(), Some(&"authorize_lookup"));
+            state.calls.push("lookup_parent");
+            return state
+                .parent
+                .as_ref()
+                .map(|(wire, checkpoint)| {
+                    CompletedResult::new(
+                        ResultWire::from_stored(wire.clone())?,
+                        checkpoint.clone(),
+                    )
+                })
+                .transpose();
+        }
+        assert!(matches!(
+            state.calls.last(),
+            Some(&"authorize_lookup") | Some(&"lookup_parent")
+        ));
         state.calls.push("lookup_completed");
         state
             .completed
@@ -547,10 +569,11 @@ impl ExecutionLedger for &Fixture {
     ) -> Result<Claim, LedgerError> {
         let mut state = self.state()?;
         if state.calls.contains(&"strict_resume") ||
-            self.attested_input
-                .lock()
-                .map_err(|_| LedgerError::Storage)?
-                .is_some()
+            (command.step() == "forward" &&
+                self.attested_input
+                    .lock()
+                    .map_err(|_| LedgerError::Storage)?
+                    .is_some())
         {
             assert_eq!(state.calls.last(), Some(&"lookup_completed"));
         } else {
@@ -914,6 +937,7 @@ async fn check_committed_replay(unavailable: bool) -> Result<(), TestError> {
             .map_err(|error| io::Error::other(error.to_string()))?;
         let command =
             command().map_err(|error| io::Error::other(error.to_string()))?;
+        attest_fixture_input(&fixture, &command)?;
         let binding = ScientificBinding::new(
             command.identity().clone(),
             RuntimeName::try_from("embed")?,
@@ -1026,6 +1050,7 @@ async fn unconfirmed_result_retains_the_gateway_hold() -> Result<(), TestError>
             .map_err(|error| io::Error::other(error.to_string()))?;
         let command =
             command().map_err(|error| io::Error::other(error.to_string()))?;
+        attest_fixture_input(&fixture, &command)?;
         let binding = ScientificBinding::new(
             command.identity().clone(),
             RuntimeName::try_from("embed")?,
@@ -1075,6 +1100,7 @@ async fn lost_checkpoint_reply_resumes_exact_candidate_before_release()
             .map_err(|error| io::Error::other(error.to_string()))?;
         let command =
             command().map_err(|error| io::Error::other(error.to_string()))?;
+        attest_fixture_input(&fixture, &command)?;
         let replay = PipelineCommand::decode(&serde_json::to_vec(&command)?)?;
         let binding = ScientificBinding::new(
             command.identity().clone(),
@@ -2019,6 +2045,7 @@ async fn lost_lease_drops_queued_dispatch_before_the_runtime_can_start()
             .map_err(|error| io::Error::other(error.to_string()))?;
         let command =
             command().map_err(|error| io::Error::other(error.to_string()))?;
+        attest_fixture_input(&fixture, &command)?;
         let binding = ScientificBinding::new(
             command.identity().clone(),
             RuntimeName::try_from("embed")?,
@@ -2289,6 +2316,29 @@ async fn neutral_algorithm_dispatches_only_the_approved_data_projection()
             Duration::from_secs(5),
             crate::clock::SystemClock,
         )?;
+        let unsigned = PipelineCommand::decode(&serde_json::to_vec(&wire)?)?;
+        let denied = service
+            .handle(&catalogue, ResourceClass::Cpu, unsigned, &binding)
+            .await;
+        assert!(matches!(
+            denied,
+            Err(WorkerServiceError::Authorization(GolError::Denied))
+        ));
+        attest_fixture_input(&fixture, &command)?;
+        let mut tampered = wire;
+        *tampered
+            .pointer_mut("/payload/record/raw_payload/content")
+            .ok_or("Missing input")? = json!("substituted");
+        let tampered =
+            PipelineCommand::decode(&serde_json::to_vec(&tampered)?)?;
+        let denied = service
+            .handle(&catalogue, ResourceClass::Cpu, tampered, &binding)
+            .await;
+        assert!(matches!(
+            denied,
+            Err(WorkerServiceError::Authorization(GolError::Denied))
+        ));
+        assert_eq!(fixture.state()?.calls, ["authorize_lookup"; 2]);
         let completed = service
             .handle(&catalogue, ResourceClass::Cpu, command, &binding)
             .await?;
@@ -2311,6 +2361,200 @@ async fn neutral_algorithm_dispatches_only_the_approved_data_projection()
                 .get("output")
                 .and_then(|output| output.get("algorithm_results")),
             Some(&json!({"count":{"words":2}}))
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn indirect_inference_rechecks_live_source_before_model_dispatch()
+-> Result<(), TestError> {
+    let fixture = Fixture::default();
+    fixture
+        .revoke_transfer_symbol
+        .store(true, Ordering::Relaxed);
+    let command =
+        command().map_err(|error| io::Error::other(error.to_string()))?;
+    let graph = json!({
+        "sources":[{"id":"mail","topic":"raw","schema_path":"mail.avsc"}],
+        "pipeline":[
+            {"step":"prepare","type":"forward","input_from":["mail"],
+             "params":{"gol_transfer_symbol_key":"mail::Document"}},
+            {"step":"embed","type":"inference","input_from":["prepare"],
+             "model":"encoder","params":{"gol_transfer_symbol_key":"mail::Document"}},
+            {"step":"classify","type":"route","routing":"slm","input_from":["prepare"],
+             "params":{"gol_transfer_symbol_key":"mail::Document"},
+             "branches":{"legal":["yes"],"archive":["no"]}},
+            {"step":"yes","type":"sink","input_from":["classify"]},
+            {"step":"no","type":"sink","input_from":["classify"]}
+        ]
+    });
+    let publication = Publication::from_runtime_definition(
+        command.identity().clone(),
+        &serde_json::to_vec(&graph)?,
+    )?;
+    let requirements = Requirements::try_from(
+        vision_orchestration::wire::ResourceVector::new(1_000, 1_024, 0, 0),
+    )?;
+    let slm = ScientificBinding::slm_route(
+        &publication,
+        RuntimeName::try_from("classify")?,
+        RuntimeName::try_from("approved-profile")?,
+        requirements,
+    )?;
+    let catalogue = PublicationCatalog::new([publication])?;
+    with_test_gateway(&fixture, |gate| async {
+        let mut parent = serde_json::to_value(&command)?;
+        *parent.get_mut("step").ok_or("missing step")? = json!("prepare");
+        *parent.get_mut("step_type").ok_or("missing type")? = json!("forward");
+        *parent.get_mut("resource_class").ok_or("missing lane")? =
+            json!("cpu");
+        parent
+            .pointer_mut("/payload/record")
+            .and_then(Value::as_object_mut)
+            .ok_or("missing record")?
+            .insert("raw_payload".into(), json!({"content":"approved"}));
+        let parent = PipelineCommand::decode(&serde_json::to_vec(&parent)?)?;
+        let admitted = admit_command(&catalogue, &parent, ResourceClass::Cpu)?;
+        let output = parent.payload().clone();
+        let result = ResultEvent::completed(&parent, Duration::ZERO, output)?;
+        let mut children = result.successors(&admitted)?;
+        let [child, route] = children.as_mut_slice() else {
+            return Err("expected both consumers".into());
+        };
+        route.release("server-proof".into())?;
+        let mut altered_route = serde_json::to_value(route)?;
+        child.release("server-proof".into())?;
+        let child_wire = serde_json::to_value(child)?;
+        let binding = ScientificBinding::new(
+            command.identity().clone(),
+            RuntimeName::try_from("embed")?,
+            RuntimeName::try_from("approved-profile")?,
+            Requirements::try_from(
+                vision_orchestration::wire::ResourceVector::new(
+                    1_000, 1_024, 0, 0,
+                ),
+            )?,
+        );
+        let service = WorkerService::with_clock(
+            &fixture,
+            &fixture,
+            &fixture,
+            gate,
+            LeaseDuration::new(Duration::from_secs(30))?,
+            Duration::from_secs(5),
+            crate::clock::SystemClock,
+        )?;
+        let decode = |body: &Value| -> Result<PipelineCommand, TestError> {
+            Ok(PipelineCommand::decode(&serde_json::to_vec(body)?)?)
+        };
+        let mut altered = child_wire.clone();
+        for body in [&mut altered, &mut altered_route] {
+            *body
+                .pointer_mut("/payload/record/raw_payload/content")
+                .ok_or("missing inline input")? = json!("forged");
+        }
+        let stored = result.body().to_string();
+        for (parent, body) in [
+            (None, &child_wire),
+            (Some((stored.clone(), None)), &child_wire),
+            (Some((stored.clone(), Some(CHECKPOINT.into()))), &altered),
+        ] {
+            fixture.state()?.parent = parent;
+            let denied = service
+                .handle(
+                    &catalogue,
+                    ResourceClass::Gpu,
+                    decode(body)?,
+                    &binding,
+                )
+                .await;
+            assert!(matches!(denied, Err(WorkerServiceError::InvalidResult)));
+            assert_eq!(
+                fixture.state()?.calls,
+                ["authorize_lookup", "lookup_parent"]
+            );
+            fixture.state()?.calls.clear();
+        }
+        let denied = service
+            .handle(
+                &catalogue,
+                ResourceClass::Cpu,
+                decode(&altered_route)?,
+                &slm,
+            )
+            .await;
+        assert!(matches!(denied, Err(WorkerServiceError::InvalidResult)));
+        assert_eq!(
+            fixture.state()?.calls,
+            ["authorize_lookup", "lookup_parent"]
+        );
+        fixture.state()?.calls.clear();
+        let denied = service
+            .handle(&catalogue, ResourceClass::Gpu, command, &binding)
+            .await;
+        assert!(matches!(denied, Err(WorkerServiceError::InvalidResult)));
+        assert_eq!(fixture.state()?.calls, ["authorize_lookup"]);
+        fixture.state()?.calls.clear();
+        let denied = service
+            .handle(
+                &catalogue,
+                ResourceClass::Gpu,
+                decode(&child_wire)?,
+                &binding,
+            )
+            .await;
+        assert!(matches!(
+            denied,
+            Err(WorkerServiceError::Authorization(GolError::Denied))
+        ));
+        assert_eq!(
+            fixture.state()?.calls,
+            [
+                "authorize_lookup",
+                "lookup_parent",
+                "lookup_completed",
+                "resume",
+                "open"
+            ]
+        );
+        fixture
+            .revoke_transfer_symbol
+            .store(false, Ordering::Relaxed);
+        let accepted = service
+            .handle(
+                &catalogue,
+                ResourceClass::Gpu,
+                decode(&child_wire)?,
+                &binding,
+            )
+            .await?;
+        assert_eq!(accepted, DeliveryOutcome::Completed);
+        let replay = service
+            .handle(
+                &catalogue,
+                ResourceClass::Gpu,
+                decode(&child_wire)?,
+                &binding,
+            )
+            .await?;
+        assert_eq!(replay, DeliveryOutcome::Replayed);
+        let denied = service
+            .handle(
+                &catalogue,
+                ResourceClass::Gpu,
+                decode(&altered)?,
+                &binding,
+            )
+            .await;
+        assert!(matches!(denied, Err(WorkerServiceError::InvalidResult)));
+        let state = fixture.state()?;
+        assert_eq!(state.calls.iter().filter(|&&c| c == "compute").count(), 1);
+        assert!(
+            state
+                .calls
+                .ends_with(&["authorize_lookup", "lookup_parent"])
         );
         Ok(())
     })

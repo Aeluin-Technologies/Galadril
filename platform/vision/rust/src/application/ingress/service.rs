@@ -10,7 +10,8 @@ use crate::admission::{
 };
 use crate::domain::command::evidence::AdmissionHandle;
 use crate::publication::{
-    Publication, PublicationError, StepDecision, StepKind, valid_event_string,
+    Publication, PublicationError, StepDecision, StepKind, StepRoute,
+    valid_event_string,
 };
 
 /// Safe routing failures that can be reported without recording event
@@ -118,26 +119,7 @@ pub fn successor_commands(
     output: Map<String, Value>,
     occurred_at: DateTime<Utc>,
 ) -> Result<Vec<PipelineCommand>, DispatchError> {
-    let step = admitted.step();
-    let decision = match step.kind() {
-        StepKind::Inference if step.requires_investigation_decision() => {
-            StepDecision::Investigate(active_discovery(&output)?)
-        },
-        StepKind::Route => StepDecision::Branch(
-            output
-                .get("branch")
-                .and_then(Value::as_str)
-                .ok_or(PublicationError::InvalidDecision)?,
-        ),
-        StepKind::Filter => StepDecision::Filter(
-            output
-                .get("filter_accepted")
-                .and_then(Value::as_bool)
-                .ok_or(PublicationError::InvalidDecision)?,
-        ),
-        _ => StepDecision::Continue,
-    };
-    let destinations = step.successors(decision)?;
+    let destinations = selected_successors(admitted.step(), &output)?;
     let parent = admitted.command();
     let event_id = parent.event_id();
     let attributes = Map::from_iter([
@@ -162,6 +144,33 @@ pub fn successor_commands(
     dispatch(admitted.publication(), destinations, batch, |step| {
         Uuid::new_v5(&event_id, format!("step:{step}").as_bytes())
     })
+}
+
+/// Computes the same published destinations for dispatch and downstream
+/// verification.
+pub(crate) fn selected_successors<'a>(
+    step: &'a StepRoute,
+    output: &Map<String, Value>,
+) -> Result<&'a [String], PublicationError> {
+    let decision = match step.kind() {
+        StepKind::Inference if step.requires_investigation_decision() => {
+            StepDecision::Investigate(active_discovery(output)?)
+        },
+        StepKind::Route => StepDecision::Branch(
+            output
+                .get("branch")
+                .and_then(Value::as_str)
+                .ok_or(PublicationError::InvalidDecision)?,
+        ),
+        StepKind::Filter => StepDecision::Filter(
+            output
+                .get("filter_accepted")
+                .and_then(Value::as_bool)
+                .ok_or(PublicationError::InvalidDecision)?,
+        ),
+        _ => StepDecision::Continue,
+    };
+    step.successors(decision)
 }
 
 /// Check the exact report being handed to the sink before releasing children.

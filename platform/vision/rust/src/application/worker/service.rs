@@ -336,7 +336,24 @@ impl<
         } else {
             None
         };
-        let native_input = if matches!(work, Work::Native(_)) {
+        // An unsigned command cannot opt out by deleting its source
+        // attributes.
+        let scientific_entry =
+            admitted.step().requires_scientific_entry_digest() &&
+                admitted.publication().sources().any(|(_, source)| {
+                    source
+                        .entry_steps()
+                        .iter()
+                        .any(|id| id == command.step_id())
+                });
+        let native_input = if scientific_entry {
+            let digest = CommandInputDigest::calculate(&command)?;
+            self.gate
+                .authorize_native_lookup(&scope, checkpoint_command, digest)
+                .await?
+                .ok_or(GolError::Denied)?;
+            None
+        } else if matches!(work, Work::Native(_)) {
             let digest = CommandInputDigest::calculate(&command)?;
             self.gate
                 .authorize_native_lookup(&scope, checkpoint_command, digest)
@@ -348,10 +365,21 @@ impl<
                 .await?;
             None
         };
-        if let Some(parent) =
-            admitted.step().partition_parent(admitted.publication())
+        let parent = if admitted.step().requires_scientific_entry_digest() &&
+            !scientific_entry &&
+            !admitted.is_scheduled()
         {
-            self.verify_partition_parent(&command, parent).await?;
+            Some(
+                admitted
+                    .step()
+                    .single_parent(admitted.publication())
+                    .ok_or(WorkerServiceError::InvalidResult)?,
+            )
+        } else {
+            admitted.step().partition_parent(admitted.publication())
+        };
+        if let Some(parent) = parent {
+            self.verify_parent(&command, parent).await?;
         }
         let execution = ExecutionCommand::new(
             command.identity().clone(),
@@ -620,14 +648,14 @@ impl<
 
     /// Check the immutable producer through the tenant-scoped ledger after
     /// live handoff authorization and before any result lookup or effect.
-    async fn verify_partition_parent(
+    async fn verify_parent(
         &self,
         command: &PipelineCommand,
         parent: &StepRoute,
     ) -> Result<(), WorkerServiceError> {
         let upstream = ExecutionCommand::new(
             command.identity().clone(),
-            wire::partition_parent_id(command)?,
+            wire::parent_command_id(command)?,
             command.correlation_id(),
             parent.id(),
             0,
@@ -638,7 +666,11 @@ impl<
             .await?
             .filter(|result| result.checkpoint().is_some())
             .ok_or(WorkerServiceError::InvalidResult)?;
-        wire::verify_parent_output(command, &completed.wire().decode()?)
+        wire::verify_parent_output(
+            command,
+            parent,
+            &completed.wire().decode()?,
+        )
     }
 
     async fn seal_result(

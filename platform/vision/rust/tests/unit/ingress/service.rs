@@ -141,3 +141,59 @@ fn the_same_observation_and_result_replay_the_same_command_ids()
     assert!(sink.lineage().is_none());
     Ok(())
 }
+
+#[test]
+fn explicit_ingestion_dispatches_only_the_selected_consumer()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("tenant", "mail", REVISION)?;
+    let mut definition = json!({
+        "sources":[{"id":"mail","topic":"raw","schema_path":"text.avsc","parser":"text",
+          "group_id":"upload","content_types":["text/plain"],"match_pattern":"^tenant/raw/upload/",
+          "ingestion_block":"selected","ingestion":{"destination":"files","ontology_id":"mail",
+          "symbol_key":"mail::Document","max_bytes":2048,"effects":["store","read"],
+          "formats":[{"extensions":["txt"],"media_type":"text/plain"}]}}],
+        "pipeline":[
+          {"step":"unrelated","type":"forward","input_from":["mail"],"params":{"gol_transfer_symbol_key":"mail::Document"}},
+          {"step":"selected","type":"forward","input_from":["mail"],"params":{"gol_transfer_symbol_key":"mail::Document"}}
+        ]
+    });
+    let compile = |value: &Value| {
+        Publication::from_runtime_definition(
+            identity.clone(),
+            value.to_string().as_bytes(),
+        )
+    };
+    let publication = compile(&definition)?;
+    let digest = publication.definition_sha256().to_owned();
+    let catalogue = PublicationCatalog::new([publication])?;
+    let source = admit_source(&catalogue, &identity, "tenant", "mail", "raw")?;
+    let commands = entry_commands(
+        &source,
+        Map::from_iter([
+            ("tenant_id".into(), json!("tenant")),
+            ("record_id".into(), json!("r1")),
+        ]),
+        None,
+        chrono::Utc::now(),
+    )?;
+    let [only] = commands.as_slice() else {
+        return Err("unexpected fan-out".into());
+    };
+    assert_eq!(only.step_id(), "selected");
+    let field = "/sources/0/ingestion_block";
+    *definition.pointer_mut(field).ok_or("missing selection")? =
+        json!("unrelated");
+    let alternate = compile(&definition)?;
+    assert_ne!(alternate.definition_sha256(), digest);
+    assert_eq!(
+        alternate
+            .source("mail")
+            .ok_or("missing source")?
+            .entry_steps(),
+        ["unrelated"]
+    );
+    *definition.pointer_mut(field).ok_or("missing selection")? =
+        json!("missing");
+    assert!(compile(&definition).is_err());
+    Ok(())
+}

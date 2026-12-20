@@ -511,3 +511,37 @@ async fn native_completion_stops_on_a_gateway_scope_denial()
 
     Ok(())
 }
+
+#[tokio::test]
+async fn delivery_locator_is_exchanged_for_a_fresh_local_admission()
+-> Result<(), GolError> {
+    let fresh = "1123456789abcdef0123456789abcdef";
+    let mut response = lease("tenant");
+    response
+        .as_object_mut()
+        .ok_or(GolError::Invalid)?
+        .insert("deliveryAdmission".into(), json!(fresh));
+    let gateway = Script::new([(
+        Rpc::Open,
+        json!({"admission": ADMISSION}),
+        Ok(response),
+    )]);
+    let command = authorize(&gateway, source()?, AUTH).await?;
+    assert_eq!(command.admission.0.as_ref(), fresh);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_an_explicit_retirement_settles_a_revoked_delivery()
+-> Result<(), GolError> {
+    let gateway = Script::new([(
+        Rpc::Open,
+        json!({}),
+        Ok(json!({"deliveryRetired": true})),
+    )]);
+    assert!(matches!(
+        authorize(&gateway, source()?, AUTH).await,
+        Err(GolError::DeliveryRetired)
+    ));
+    Ok(())
+}

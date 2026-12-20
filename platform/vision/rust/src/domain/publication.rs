@@ -357,15 +357,24 @@ impl StepRoute {
         self.definition.params.trigger
     }
 
-    /// Partition outputs have a single producer and are forwarded verbatim.
-    pub(crate) fn partition_parent<'a>(
+    /// Resolves the sole published producer without trusting delivery
+    /// attributes.
+    pub(crate) fn single_parent<'a>(
         &self,
         publication: &'a Publication,
     ) -> Option<&'a StepRoute> {
         let [source] = self.definition.input_from.as_slice() else {
             return None;
         };
-        publication.step(source).filter(|parent| {
+        publication.step(source)
+    }
+
+    /// Partition outputs have a single producer and are forwarded verbatim.
+    pub(crate) fn partition_parent<'a>(
+        &self,
+        publication: &'a Publication,
+    ) -> Option<&'a StepRoute> {
+        self.single_parent(publication).filter(|parent| {
             parent.kind() == StepKind::Inference &&
                 parent.capability_id().is_none() &&
                 parent
@@ -440,6 +449,14 @@ impl StepRoute {
     /// Returns the published capability version.
     pub fn capability_version(&self) -> Option<&str> {
         self.definition.capability_version.as_deref()
+    }
+
+    /// A scientific consumer of a raw source requires the exact input attested
+    /// by ingress.
+    pub(crate) fn requires_scientific_entry_digest(&self) -> bool {
+        matches!(self.kind(), StepKind::Inference | StepKind::Algorithm) ||
+            (self.kind() == StepKind::Route &&
+                self.routing() == Some(RoutingStrategy::Slm))
     }
 
     /// Identifies an algorithm with a resolver selected in its publication.
@@ -524,6 +541,7 @@ struct Definition {
 #[derive(Deserialize)]
 struct SourceDefinition {
     id: String,
+    ingestion_block: Option<String>,
     #[serde(default = "raw_topic")]
     topic: String,
     schema_path: String,
@@ -738,8 +756,14 @@ impl Publication {
             .sources
             .into_iter()
             .map(|source| {
-                let entry_steps =
+                let mut entry_steps =
                     downstream.remove(&source.id).unwrap_or_default();
+                if let Some(selected) = &source.ingestion_block {
+                    entry_steps.retain(|step| step == selected);
+                    if entry_steps.len() != 1 {
+                        return Err(PublicationError::InvalidDefinition);
+                    }
+                }
                 let source_schema_structure =
                     source.compiled_schema_structure()?;
                 Ok((

@@ -43,6 +43,9 @@ pub enum GolError {
     /// Gateway refused the request or returned an unusable permission.
     #[error("GOL operation denied")]
     Denied,
+    /// The authenticated host explicitly retired a journaled delivery.
+    #[error("GOL delivery retired")]
+    DeliveryRetired,
     /// Gateway could not be contacted or could not resolve the operation.
     #[error("GOL operation unavailable")]
     Unavailable,
@@ -490,10 +493,27 @@ pub struct ResumedAdmission {
     admission: String,
 }
 
+/// Only an explicit journal decision can retire a delivery without a lease.
+#[derive(Deserialize)]
+pub struct Lease(LeaseStatus);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LeaseStatus {
+    Granted(GrantedLease),
+    Retired(RetiredDelivery),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetiredDelivery {
+    delivery_retired: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-/// Data for the Lease authorization operation.
-pub struct Lease {
+struct GrantedLease {
+    delivery_admission: Option<String>,
     tenant_id: String,
     context_id: String,
     generation_id: String,
@@ -615,8 +635,12 @@ async fn authorize_admission(
     scope: GolTransferScope,
     admission: Admission,
 ) -> Result<AdmittedGolCommand, GolError> {
-    let _lease =
+    let lease =
         open(gateway, &scope, &admission, Some(scope.target.as_str())).await?;
+    let admission = match lease.delivery_admission {
+        Some(local) => Admission::parse(&local)?,
+        None => admission,
+    };
     Ok(AdmittedGolCommand {
         scope,
         admission,
@@ -643,7 +667,7 @@ async fn open(
     scope: &GolTransferScope,
     admission: &Admission,
     target: Option<&str>,
-) -> Result<Lease, GolError> {
+) -> Result<GrantedLease, GolError> {
     let request = OpenBody {
         resource: &scope.resource,
         admission,
@@ -659,6 +683,13 @@ async fn open(
     })
     .await
     .map_err(|_| GolError::Unavailable)??;
+    let lease = match lease.0 {
+        LeaseStatus::Granted(value) => value,
+        LeaseStatus::Retired(status) if status.delivery_retired => {
+            return Err(GolError::DeliveryRetired);
+        },
+        LeaseStatus::Retired(_) => return Err(GolError::Denied),
+    };
     if lease.tenant_id != scope.resource.tenant_id.as_ref() ||
         !valid_bounded_text(&lease.context_id, 256) ||
         !valid_bounded_text(&lease.generation_id, 128) ||

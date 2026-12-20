@@ -14,8 +14,9 @@ use super::{
 };
 use crate::admission::{AdmittedCommand, PipelineCommand};
 use crate::execution_output::{CommitReceipt, ExecutionOutput};
-use crate::ingress::successor_commands;
+use crate::ingress::{selected_successors, successor_commands};
 use crate::ledger::{ExecutionDiagnostic, ExecutionLease};
+use crate::publication::StepRoute;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -307,7 +308,7 @@ impl ResultEvent {
     ) -> Result<Self, WorkerServiceError> {
         validate_record_scope(command, &output)?;
         let attempt = command.attempt();
-        let event_id = result_id(command, "completed", attempt);
+        let event_id = result_id(command.event_id(), "completed", attempt);
         let occurred_at = Utc::now();
         let mut body = event_envelope(
             command,
@@ -337,23 +338,8 @@ impl ResultEvent {
         let command = admitted.command();
         let event = CompletedEnvelope::deserialize(&body)
             .map_err(|_| WorkerServiceError::InvalidResult)?;
-        if event.schema_version != 1 ||
-            event.status != "completed" ||
-            event.event_id != result_id(command, "completed", event.attempt) ||
-            event.correlation_id != command.correlation_id() ||
-            event.causation_id != command.event_id() ||
-            event.tenant_id != command.identity().tenant_id() ||
-            event.pipeline != command.identity().execution_identity() ||
-            event.entity_id != command.entity_id() ||
-            event.command_id != command.event_id() ||
-            event.step != command.step_id() ||
-            event.step_type != command.step_kind() ||
-            event.resource_class != command.resource_class() ||
-            event.attempt < command.attempt() ||
-            event.attempt > admitted.step().max_retries() ||
-            !event.duration_seconds.is_finite() ||
-            event.duration_seconds < 0.0
-        {
+        event.verify_producer(command, admitted.step(), command.event_id())?;
+        if event.attempt < command.attempt() {
             return Err(WorkerServiceError::InvalidResult);
         }
         let output = body
@@ -375,7 +361,7 @@ impl ResultEvent {
         attempt: u32,
         diagnostic: Value,
     ) -> Self {
-        let event_id = result_id(command, "failed", attempt);
+        let event_id = result_id(command.event_id(), "failed", attempt);
         let occurred_at = Utc::now();
         let mut body =
             event_envelope(command, event_id, occurred_at, "failed", attempt);
@@ -461,9 +447,41 @@ struct CompletedEnvelope<'a> {
     _output: IgnoredAny,
 }
 
+impl CompletedEnvelope<'_> {
+    /// A replay and a successor must agree on the producer of a durable
+    /// result.
+    fn verify_producer(
+        &self,
+        command: &PipelineCommand,
+        step: &StepRoute,
+        command_id: Uuid,
+    ) -> Result<(), WorkerServiceError> {
+        if self.schema_version != 1 ||
+            self.status != "completed" ||
+            self.event_id !=
+                result_id(command_id, "completed", self.attempt) ||
+            self.correlation_id != command.correlation_id() ||
+            self.causation_id != command_id ||
+            self.tenant_id != command.identity().tenant_id() ||
+            self.pipeline != command.identity().execution_identity() ||
+            self.entity_id != command.entity_id() ||
+            self.command_id != command_id ||
+            self.step != step.id() ||
+            self.step_type != step.kind() ||
+            self.resource_class != step.kind().resource_class() ||
+            self.attempt > step.max_retries() ||
+            !self.duration_seconds.is_finite() ||
+            self.duration_seconds < 0.0
+        {
+            return Err(WorkerServiceError::InvalidResult);
+        }
+        Ok(())
+    }
+}
+
 /// A signed command identifier fixes the parent command and the destination.
 /// Verify this binding before trusting a broker-supplied lookup coordinate.
-pub(super) fn partition_parent_id(
+pub(super) fn parent_command_id(
     command: &PipelineCommand,
 ) -> Result<Uuid, WorkerServiceError> {
     let parent = command
@@ -486,19 +504,21 @@ pub(super) fn partition_parent_id(
 /// A retry can change delivery time and attempt, while keeping the same data.
 pub(super) fn verify_parent_output(
     command: &PipelineCommand,
+    parent: &StepRoute,
     body: &Value,
 ) -> Result<(), WorkerServiceError> {
     let event = CompletedEnvelope::deserialize(body)
         .map_err(|_| WorkerServiceError::InvalidResult)?;
-    if event.command_id != partition_parent_id(command)? ||
-        event.status != "completed" ||
-        event.entity_id != command.entity_id() ||
-        event.correlation_id != command.correlation_id() ||
-        command.causation_id() != Some(event.event_id) ||
+    event.verify_producer(command, parent, parent_command_id(command)?)?;
+    if command.causation_id() != Some(event.event_id) ||
         command.attributes().get("parent_result_id") !=
             Some(&json!(event.event_id)) ||
         body.get("output").and_then(Value::as_object) !=
-            Some(command.payload())
+            Some(command.payload()) ||
+        !selected_successors(parent, command.payload())
+            .map_err(|_| WorkerServiceError::InvalidResult)?
+            .iter()
+            .any(|id| id == command.step_id())
     {
         return Err(WorkerServiceError::InvalidResult);
     }
@@ -581,11 +601,8 @@ pub(super) fn lineage_event(
     }
 }
 
-fn result_id(command: &PipelineCommand, status: &str, attempt: u32) -> Uuid {
-    Uuid::new_v5(
-        &command.event_id(),
-        format!("result:{status}:{attempt}").as_bytes(),
-    )
+fn result_id(command_id: Uuid, status: &str, attempt: u32) -> Uuid {
+    Uuid::new_v5(&command_id, format!("result:{status}:{attempt}").as_bytes())
 }
 
 fn event_envelope(
