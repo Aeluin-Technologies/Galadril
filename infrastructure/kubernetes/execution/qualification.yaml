@@ -1,0 +1,81 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: execution-qualification
+spec:
+  podSelector:
+    matchLabels: {app: execution-qualification}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: execution-qualification
+  labels: {app: execution-qualification}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 240
+  enableServiceLinks: false
+  shareProcessNamespace: false
+  automountServiceAccountToken: false
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 1000
+    fsGroup: 1000
+  initContainers:
+    - name: prepare
+      image: &image local/execution:qualification
+      imagePullPolicy: Never
+      command: [/live, prepare-pod]
+      securityContext: &unprivileged
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: keys, mountPath: /keys}
+        - {name: runtime, mountPath: /runtime}
+        - {name: policy, mountPath: /policy}
+  containers:
+    - name: control
+      image: *image
+      imagePullPolicy: Never
+      args: [control]
+      securityContext: *unprivileged
+      resources: &resources
+        limits: {cpu: 500m, memory: 512Mi}
+        requests: {cpu: 500m, memory: 512Mi}
+      env:
+        - {name: EXECUTION_BIND, value: '127.0.0.1:50071'}
+      volumeMounts:
+        - {name: keys, mountPath: /run/credentials, readOnly: true}
+        - {name: policy, mountPath: /etc/execution, readOnly: true}
+        - {name: socket, mountPath: /run/slots/slot-a, readOnly: true}
+        - {name: state, mountPath: /var/lib/execution}
+    - name: slot
+      image: *image
+      imagePullPolicy: Never
+      args: [slot]
+      securityContext:
+        <<: *unprivileged
+        runAsUser: 1000
+      resources: *resources
+      volumeMounts:
+        - {name: socket, mountPath: /run/slot}
+        - {name: runtime, mountPath: /etc/execution, readOnly: true}
+    - name: client
+      image: *image
+      imagePullPolicy: Never
+      command: [/live]
+      securityContext: *unprivileged
+      resources: *resources
+      volumeMounts:
+        - {name: keys, mountPath: /keys, readOnly: true}
+        - {name: policy, mountPath: /policy, readOnly: true}
+  volumes:
+    - {name: keys, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+    - {name: runtime, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+    - {name: policy, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+    - {name: state, emptyDir: {medium: Memory, sizeLimit: 4Mi}}
+    - {name: socket, emptyDir: {medium: Memory, sizeLimit: 1Mi}}

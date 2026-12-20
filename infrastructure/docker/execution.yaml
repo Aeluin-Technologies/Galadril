@@ -1,0 +1,67 @@
+# Compose after dashboard.yaml and document-compiler.yaml.
+# All host directories must be pre-created with the documented UID and mode.
+x-confined: &confined
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 32
+  user: "1000:1000"
+  network_mode: none
+  command: [slot]
+
+services:
+  gateway:
+    environment: &private
+      GALADRIL_EXECUTION_REQUIRED: "1"
+      GALADRIL_EXECUTION_ENDPOINT: http://127.0.0.1:50071
+    volumes:
+      - ${EXECUTION_HOME:?Set the execution configuration directory}/issuer:/run/credentials:ro
+      - ${EXECUTION_HOME}/approvals:/etc/execution:ro
+  document-compiler:
+    environment: *private
+    volumes:
+      - ${EXECUTION_HOME}/compiler:/run/credentials:ro
+  execution:
+    <<: *confined
+    image: ${EXECUTION_CONTROL_IMAGE:?Pin the execution image by digest}
+    command: [control]
+    user: "10001:1000"
+    network_mode: service:api-proxy
+    environment:
+      EXECUTION_BIND: 127.0.0.1:50071
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    mem_limit: 1g
+    cpus: 1
+    volumes:
+      - ${EXECUTION_HOME}/controller:/run/credentials:ro
+      - ${EXECUTION_HOME}/policy:/etc/execution:ro
+      - ${EXECUTION_HOME}/journal:/var/lib/execution
+      - ${EXECUTION_HOME}/sockets:/run/slots:ro
+    depends_on:
+      execution-verdict:
+        condition: service_started
+      execution-workspace:
+        condition: service_started
+  execution-verdict:
+    <<: *confined
+    image: ${EXECUTION_VERDICT_IMAGE:?Pin the verdict image by digest}
+    mem_limit: 512m
+    cpus: 0.5
+    volumes:
+      - ${EXECUTION_HOME}/sockets/verdict:/run/slot
+      - ${EXECUTION_HOME}/verdict:/etc/execution:ro
+  execution-workspace:
+    <<: *confined
+    image: ${EXECUTION_WORKSPACE_IMAGE:?Pin the workspace image by digest}
+    mem_limit: 1g
+    cpus: 0.5
+    tmpfs:
+      - /scratch:size=64m,mode=0700,uid=1000,gid=1000,noexec,nosuid,nodev
+    volumes:
+      - ${EXECUTION_HOME}/sockets/workspace:/run/slot
+      - ${EXECUTION_HOME}/workspace:/etc/execution:ro
+      - document-worker-root:/worker-root:ro
+    depends_on:
+      document-worker-rootfs:
+        condition: service_completed_successfully
