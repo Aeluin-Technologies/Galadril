@@ -9,7 +9,7 @@ import ssl
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,6 +19,11 @@ from pydantic import JsonValue, TypeAdapter
 
 _HOST = "mistral.example.org"
 _OBJECT = TypeAdapter(dict[str, JsonValue])
+_CLIENT_FILES = {
+    "trusted-client": "trusted-client.pem",
+    "foreign-client": "foreign-client.pem",
+    "unknown-ca-client": "unknown-ca-client.pem",
+}
 
 
 def _client(
@@ -40,7 +45,7 @@ def _client(
         )
         .sign(issuer, hashes.SHA256())
     )
-    path = Path(os.environ["TEST_TMPDIR"]) / f"{name}.pem"
+    path = Path(gettempdir()) / _CLIENT_FILES[name]
     with os.fdopen(
         os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
     ) as stream:
@@ -102,6 +107,7 @@ def _identity(directory: Path) -> tuple[ssl.SSLContext, str]:
         )
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert_path, key_path)
     authority = root.public_bytes(serialization.Encoding.PEM).decode("ascii")
     context.load_verify_locations(cadata=authority)

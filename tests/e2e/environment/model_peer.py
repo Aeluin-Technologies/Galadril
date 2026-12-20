@@ -136,6 +136,7 @@ class Peer(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(ROOT / "cert.pem", ROOT / "key.pem")
     with HTTPServer(("0.0.0.0", 8443), Peer) as server:
         server.socket = tls.wrap_socket(server.socket, server_side=True)

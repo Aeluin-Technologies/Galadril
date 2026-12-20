@@ -31,10 +31,11 @@ impl Resolve for Answers {
 }
 
 fn launch() -> Result<(Child, Peer)> {
-    let path = std::path::PathBuf::from(std::env::var("TEST_SRCDIR")?)
-        .join(std::env::var("TEST_WORKSPACE")?)
-        .join("services/gateway/model_tls_peer");
-    let mut child = Command::new(path).stdout(Stdio::piped()).spawn()?;
+    // Bazel runs tests at the workspace root of the runfiles tree.
+    let mut child = Command::new("./services/gateway/model_tls_peer")
+        .env("TMPDIR", std::env::var("TEST_TMPDIR")?)
+        .stdout(Stdio::piped())
+        .spawn()?;
     let mut metadata = String::new();
     let pipe = child.stdout.take().context("Missing fixture output")?;
     BufReader::new(pipe).read_line(&mut metadata)?;
