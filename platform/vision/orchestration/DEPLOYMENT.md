@@ -35,6 +35,25 @@ types. It has no executable, network destination, device path or actuator field.
    Only successful commits get signed receipts. A lost receipt allows safe
    retry. Diagnostic spans carry no key, tenant, model, observation or URL.
 
+## Local tensors and exceptional exports
+
+The shared `inference::TensorSession` port accepts contiguous float32 inputs
+and lets a consumer borrow the output during one call. Both shapes have
+one to eight positive dimensions and at most 4,194,304 elements. The host
+owns provider installation. The signed `tensorrt.f32.v1` ABI requires a GPU
+and VRAM reservation. `onnx.f32.v1` uses CPU. The model pin and signed plan
+identify the exact transformation. Keep the original assignment at intake
+and resolve it by the report's digest reference to avoid repeated transfer.
+
+Neither an assignment nor a receipt allows sensor export. Only after a
+current operator policy decision may the director call `authorize_raw`
+against an accepted device report, exact payload digest, channel, purpose
+and deadline within the original export lease. The device independently
+checks necessity, retention, one-time consumption and current rights.
+Use authenticated transport, recheck authorization at intake, verify the
+bytes against the permit and audit delivery separately. No raw bytes or
+session buffers belong in observation records or telemetry.
+
 ## Qualification limits
 
 Run `cargo test --locked -p vision-orchestration --test deployment` and

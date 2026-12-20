@@ -9,6 +9,37 @@ use vision_orchestration::model::ResourceVector;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn fixed_tensors_and_accelerators_respect_declared_capacity() -> TestResult {
+    use vision_orchestration::inference::{Backend, Shape};
+    let shape = Shape::try_from(vec![1, 3, 64, 64])?;
+    assert_eq!(shape.elements(), 12288);
+    assert_eq!(shape.dimensions(), &[1, 3, 64, 64]);
+    for dims in [
+        vec![],
+        vec![1, 0],
+        vec![usize::MAX, 2],
+        vec![1; 9],
+        vec![4_194_305],
+    ] {
+        assert!(Shape::try_from(dims).is_err());
+    }
+    let host = ResourceVector::new(1, 4096, 0, 0).try_into()?;
+    assert!(Backend::Cpu.supports(host));
+    assert!(!Backend::TensorRt.supports(host));
+    assert!(
+        !Backend::TensorRt
+            .supports(ResourceVector::new(1, 4096, 10, 0).try_into()?)
+    );
+    assert!(
+        Backend::TensorRt
+            .supports(ResourceVector::new(1, 4096, 10, 4096).try_into()?)
+    );
+    assert_eq!(Backend::TensorRt.abi(), "tensorrt.f32.v1");
+    assert_eq!(Backend::Cpu.abi(), "onnx.f32.v1");
+    Ok(())
+}
+
+#[test]
 fn repository_names_and_provisioned_keys_survive_the_wire_boundary()
 -> TestResult {
     let target = Target::new(b"abc")?;
@@ -62,6 +93,20 @@ fn assignments_require_fresh_enrolled_inventory_and_fitting_resources()
     };
     let signed = director.publish(&grant, &proof, hardware.challenge, 10)?;
     let admitted = director.public().assignment(&signed)?;
+    let mut accelerated = admitted.clone();
+    let mut gpu = hardware.clone();
+    let name = vision_orchestration::inference::Backend::TensorRt.abi();
+    gpu.inference = Some(name.try_into()?);
+    accelerated
+        .workload
+        .model
+        .as_mut()
+        .ok_or("missing model")?
+        .engine = name.try_into()?;
+    assert_eq!(accelerated.admit(&gpu, 10), Err(Error::Incompatible));
+    gpu.capacity = ResourceVector::new(300, 2048, 100, 4096);
+    accelerated.workload.resources = gpu.capacity.try_into()?;
+    accelerated.admit(&gpu, 10)?;
     for tick in 0..=32 {
         assert_eq!(
             admitted.admit(&hardware, tick).is_ok(),
@@ -168,6 +213,61 @@ fn export_requires_a_bound_report_and_durable_acceptance() -> TestResult {
         duration_ns: 1500,
     };
     let signed = key.report(&record)?;
+    let request = RawPermit {
+        assignment: record.assignment,
+        report: Target::new(&signed)?,
+        payload: Target::new(b"frame")?,
+        media: Media::Video,
+        purpose: Purpose::Incident,
+        valid_from: 4,
+        expires: 9,
+    };
+    let permit = director.authorize_raw(
+        &grant.device,
+        &assignment,
+        &signed,
+        &request,
+        4,
+    )?;
+    for tick in 0..=11 {
+        assert_eq!(
+            director.public().raw_permit(&permit, tick).is_ok(),
+            (4..9).contains(&tick)
+        );
+    }
+    assert_eq!(director.public().raw_permit(&permit, 4)?, request);
+    assert!(key.public().raw_permit(&permit, 4).is_err());
+    assert!(director.public().raw_permit(&assignment, 4).is_err());
+    for invalid in [
+        RawPermit {
+            report: request.payload,
+            ..request
+        },
+        RawPermit {
+            assignment: request.payload,
+            ..request
+        },
+        RawPermit {
+            expires: 11,
+            ..request
+        },
+        RawPermit {
+            valid_from: 5,
+            ..request
+        },
+    ] {
+        assert!(
+            director
+                .authorize_raw(
+                    &grant.device,
+                    &assignment,
+                    &signed,
+                    &invalid,
+                    4
+                )
+                .is_err()
+        );
+    }
     assert_eq!(key.public().observation(&signed)?, record);
     let mut invalid = record.clone();
     invalid.trace_id = [0; 16];
