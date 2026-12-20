@@ -38,38 +38,54 @@ struct Runtime {
     output_limit: usize,
 }
 
-fn idle(runtime: &Runtime) -> Result<(bool, bool)> {
-    let members = read_to_string("/sys/fs/cgroup/cgroup.procs")?;
-    let events = read_to_string("/sys/fs/cgroup/cgroup.stat")?;
-    let empty = members.trim() == std::process::id().to_string() &&
-        events.lines().any(|line| line == "nr_descendants 0");
-    let disposed = runtime.slot.budget.scratch_bytes == 0 ||
-        read_dir(SCRATCH)?.next().is_none();
-    ensure!(empty && disposed, "Unconfirmed container cleanup");
-    Ok((empty, disposed))
+/// Verify the only visible cgroup member is this container's supervisor.
+fn exclusive(members: &str, stat: &str) -> bool {
+    members.trim() == std::process::id().to_string() &&
+        stat.lines().any(|line| line == "nr_descendants 0")
 }
 
-fn check_limits(runtime: &Runtime) -> Result<()> {
-    runtime.slot.validate()?;
+/// Require both process cessation and a disposed scratch directory.
+fn idle(runtime: &Runtime) -> Result<()> {
+    let members = read_to_string("/sys/fs/cgroup/cgroup.procs")?;
+    let events = read_to_string("/sys/fs/cgroup/cgroup.stat")?;
     ensure!(
-        std::process::id() == 1 &&
-            nix::unistd::getuid().as_raw() == 1000 &&
-            runtime.program.is_absolute() &&
-            (1..=120).contains(&runtime.wall_seconds) &&
-            runtime.output_limit <= MAX_RPC,
-        "Unsupported runtime"
+        exclusive(&members, &events),
+        "Unconfirmed container cleanup"
+    );
+    if runtime.slot.budget.scratch_bytes != 0 {
+        ensure!(read_dir(SCRATCH)?.next().is_none(), "Dirty scratch");
+    }
+    Ok(())
+}
+
+/// Compare exact cgroup rate and byte limits using wide integer products.
+fn rate_matches(
+    cpu: &str,
+    memory: &str,
+    budget: crate::domain::Budget,
+) -> Result<bool> {
+    let (quota, period) =
+        cpu.trim().split_once(' ').context("Missing CPU limit")?;
+    let period = period.parse::<u64>()?;
+    let quota = quota.parse::<u64>()?;
+    let bytes = memory.trim().parse::<u64>()?;
+    Ok(period != 0 &&
+        u128::from(quota) * 1000 ==
+            u128::from(period) * u128::from(budget.cpu_millis) &&
+        bytes == budget.memory_bytes)
+}
+
+/// Check actual kernel ceilings before admission and again before each spawn.
+fn check_limits(runtime: &Runtime) -> Result<()> {
+    ensure!(
+        std::process::id() == 1 && nix::unistd::getuid().as_raw() == 1000,
+        "Unexpected container identity"
     );
     let budget = runtime.slot.budget;
     let cpu = read_to_string("/sys/fs/cgroup/cpu.max")?;
-    let (quota, period) =
-        cpu.trim().split_once(' ').context("Missing CPU limit")?;
+    let memory = read_to_string("/sys/fs/cgroup/memory.max")?;
     ensure!(
-        quota.parse::<u128>()? * 1000 ==
-            period.parse::<u128>()? * u128::from(budget.cpu_millis) &&
-            read_to_string("/sys/fs/cgroup/memory.max")?
-                .trim()
-                .parse::<u64>()? ==
-                budget.memory_bytes,
+        rate_matches(&cpu, &memory, budget)?,
         "Resource limit mismatch"
     );
     if budget.scratch_bytes != 0 {
@@ -81,11 +97,58 @@ fn check_limits(runtime: &Runtime) -> Result<()> {
             "Scratch mismatch"
         );
     }
-    idle(runtime)?;
+    idle(runtime)
+}
+
+/// Derive the executable pin from the operator's immutable runtime class.
+/// Only a sealed launch may distinguish a launcher pin from its artifact.
+fn expected_program(runtime: &Runtime) -> Result<[u8; 32]> {
+    runtime.slot.validate()?;
+    ensure!(
+        runtime.program.is_absolute() &&
+            (1..=120).contains(&runtime.wall_seconds) &&
+            runtime.output_limit <= MAX_RPC,
+        "Unsupported runtime"
+    );
+    match (runtime.slot.profile, runtime.launcher_sha256) {
+        (Profile::Sealed, Some(pin)) => {
+            ensure!(
+                pin != [0; 32] &&
+                    runtime.args.iter().any(|arg| arg == "@ARTIFACT@") &&
+                    runtime.environment.is_empty(),
+                "Invalid sealed binding"
+            );
+            Ok(pin)
+        },
+        (Profile::Verdict, None) => {
+            ensure!(
+                runtime.output_limit == 0 && runtime.environment.is_empty(),
+                "Invalid verdict binding"
+            );
+            Ok(runtime.slot.artifact)
+        },
+        (Profile::Workspace, None) => {
+            ensure!(runtime.output_limit > 0, "Invalid workspace binding");
+            Ok(runtime.slot.artifact)
+        },
+        _ => anyhow::bail!("Invalid runtime binding"),
+    }
+}
+
+/// Hash the held file, which remains open through every child launch.
+fn verify_program(binary: &mut File, expected: [u8; 32]) -> Result<()> {
+    let mut hash = Sha256::new();
+    std::io::copy(binary, &mut hash)?;
+    ensure!(
+        <[u8; 32]>::from(hash.finalize()) == expected,
+        "Artifact mismatch"
+    );
     Ok(())
 }
 
+/// Reject mutable mounts and verify the runtime before exposing the socket.
 fn attest(runtime: &Runtime) -> Result<File> {
+    let expected = expected_program(runtime)?;
     check_limits(runtime)?;
     let mut binary = File::open(&runtime.program)?;
     ensure!(
@@ -93,37 +156,12 @@ fn attest(runtime: &Runtime) -> Result<File> {
             fstatvfs(&binary)?.flags().contains(FsFlags::ST_RDONLY),
         "Worker requires read-only storage"
     );
-    let expected = match (runtime.slot.profile, runtime.launcher_sha256) {
-        (Profile::Sealed, Some(pin))
-            if runtime.args.iter().any(|arg| arg == "@ARTIFACT@") &&
-                runtime.environment.is_empty() =>
-        {
-            pin
-        },
-        (Profile::Verdict, None)
-            if runtime.output_limit == 0 &&
-                runtime.environment.is_empty() &&
-                runtime.slot.budget.scratch_bytes == 0 =>
-        {
-            runtime.slot.artifact
-        },
-        (Profile::Workspace, None)
-            if runtime.slot.budget.scratch_bytes > 0 &&
-                runtime.output_limit > 0 =>
-        {
-            runtime.slot.artifact
-        },
-        _ => anyhow::bail!("Invalid runtime binding"),
-    };
-    let mut hash = Sha256::new();
-    std::io::copy(&mut binary, &mut hash)?;
-    ensure!(
-        <[u8; 32]>::from(hash.finalize()) == expected,
-        "Artifact mismatch"
-    );
+    verify_program(&mut binary, expected)?;
     Ok(binary)
 }
 
+/// Outer errors invalidate the supervisor. An inner error is a failed
+/// operation whose worker has nevertheless been reaped and disposed.
 async fn execute(
     binary: &File,
     runtime: &Runtime,
@@ -143,6 +181,21 @@ async fn execute(
     let cwd = workspace
         .as_ref()
         .map_or(Path::new("/"), tempfile::TempDir::path);
+    let child = spawn(binary, runtime, cwd)?;
+    let result = supervise(child, runtime, stream, input).await?;
+    if let Some(directory) = workspace {
+        directory.close()?;
+    }
+    idle(runtime)?;
+    Ok(result)
+}
+
+/// Expand only operator-controlled placeholders into a clean process image.
+fn spawn(
+    binary: &File,
+    runtime: &Runtime,
+    cwd: &Path,
+) -> Result<tokio::process::Child> {
     let mut artifact = String::with_capacity(64);
     for byte in runtime.slot.artifact {
         use std::fmt::Write as _;
@@ -153,55 +206,105 @@ async fn execute(
             .replace("@ARTIFACT@", &artifact)
             .replace("@WORK@", cwd.to_string_lossy().as_ref())
     };
-    let mut child =
-        Command::new(format!("/proc/self/fd/{}", binary.as_raw_fd()))
-            .env_clear()
-            .envs(
-                runtime
-                    .environment
-                    .iter()
-                    .map(|(key, value)| (key, expand(value))),
-            )
-            .args(runtime.args.iter().map(expand))
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-    let work = async {
-        let mut stdin = child.stdin.take().context("No input")?;
-        let stdout = child.stdout.take().context("No output")?;
-        let mut output = Vec::new();
-        let write = async {
-            stdin.write_all(&input).await?;
-            drop(stdin);
-            Ok::<_, std::io::Error>(())
-        };
-        let mut reader = stdout.take(u64::try_from(runtime.output_limit)? + 1);
-        tokio::try_join!(write, reader.read_to_end(&mut output))?;
-        ensure!(output.len() <= runtime.output_limit, "Oversized output");
-        let status = child.wait().await?;
-        ensure!(status.success(), "Worker rejected {status}");
-        Ok::<_, anyhow::Error>(output)
+    let child = Command::new(format!("/proc/self/fd/{}", binary.as_raw_fd()))
+        .env_clear()
+        .envs(
+            runtime
+                .environment
+                .iter()
+                .map(|(key, value)| (key, expand(value))),
+        )
+        .args(runtime.args.iter().map(expand))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    Ok(child)
+}
+
+/// Pump pipes concurrently. The extra byte detects excess output even when
+/// the child blocks trying to write a second frame.
+async fn exchange(
+    child: &mut tokio::process::Child,
+    input: &[u8],
+    output_limit: usize,
+) -> Result<Vec<u8>> {
+    let mut stdin = child.stdin.take().context("No input")?;
+    let stdout = child.stdout.take().context("No output")?;
+    let mut output = Vec::new();
+    let write = async {
+        stdin.write_all(input).await?;
+        drop(stdin);
+        Ok::<_, anyhow::Error>(())
     };
+    let mut reader = stdout.take(u64::try_from(output_limit)? + 1);
+    let read = async {
+        reader.read_to_end(&mut output).await?;
+        ensure!(output.len() <= output_limit, "Oversized output");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(write, read)?;
+    let status = child.wait().await?;
+    ensure!(status.success(), "Worker rejected {status}");
+    Ok(output)
+}
+
+/// Retain process ownership through timeout, cancellation and I/O failure.
+async fn supervise(
+    mut child: tokio::process::Child,
+    runtime: &Runtime,
+    stream: &mut UnixStream,
+    input: Vec<u8>,
+) -> Result<Result<Vec<u8>>> {
     let result = tokio::select! {
         biased;
         _=stream.read_u8()=>Err(anyhow::anyhow!("Cancelled")),
         _=tokio::time::sleep(Duration::from_secs(runtime.wall_seconds))=>Err(anyhow::anyhow!("Deadline")),
-        result=work=>result,
+        result=exchange(&mut child,&input,runtime.output_limit)=>result,
     };
     if child.try_wait()?.is_none() {
         child.start_kill()?;
     }
     child.wait().await?;
-    if let Some(directory) = workspace {
-        directory.close()?;
-    }
-    idle(runtime)?;
     Ok(result)
 }
 
+/// Decode and verify the complete bounded request before untrusted work.
+async fn read_dispatch(
+    stream: &mut UnixStream,
+    runtime: &Runtime,
+) -> Result<(Dispatch, Option<Vec<u8>>)> {
+    let command: Dispatch =
+        serde_json::from_slice(&receive(stream, 4096).await?)?;
+    ensure!(command.slot == runtime.slot, "Slot mismatch");
+    let input = if let Some(expected) = command.input {
+        let frame = receive(stream, MAX_RPC).await?;
+        ensure!(
+            galadril_execution_protocol::digest(&frame) == expected,
+            "Dispatch input changed"
+        );
+        Some(frame)
+    } else {
+        None
+    };
+    Ok((command, input))
+}
+
+/// Return no output on failure. A separate challenge carries exit evidence.
+async fn reply(
+    stream: &mut UnixStream,
+    result: Result<Vec<u8>>,
+) -> Result<()> {
+    stream.write_u8(u8::from(result.is_ok())).await?;
+    if let Ok(bytes) = result {
+        send(stream, &bytes).await?;
+    }
+    Ok(())
+}
+
+/// Process a single authenticated connection in the serial accept loop.
 async fn serve_one(
     binary: &File,
     runtime: &Runtime,
@@ -212,51 +315,30 @@ async fn serve_one(
         stream.peer_cred()?.uid() == 10001,
         "Wrong controller identity"
     );
-    let read_header = async {
-        let command: Dispatch =
-            serde_json::from_slice(&receive(&mut stream, 4096).await?)?;
-        ensure!(command.slot == runtime.slot, "Slot mismatch");
-        let input = if let Some(expected) = command.input {
-            let frame = receive(&mut stream, MAX_RPC).await?;
-            ensure!(
-                galadril_execution_protocol::digest(&frame) == expected,
-                "Dispatch input changed"
-            );
-            Some(frame)
-        } else {
-            None
-        };
-        Ok::<_, anyhow::Error>((command, input))
-    };
     let (command, input) =
-        timeout(Duration::from_secs(3), read_header).await??;
-    let (empty, disposed) = idle(runtime)?;
+        timeout(Duration::from_secs(3), read_dispatch(&mut stream, runtime))
+            .await??;
+    idle(runtime)?;
     if let Some(input) = input {
         *busy = true;
         let result = execute(binary, runtime, &mut stream, input).await?;
         *busy = false;
-        timeout(Duration::from_secs(3), async {
-            stream.write_u8(u8::from(result.is_ok())).await?;
-            if let Ok(bytes) = result {
-                send(&mut stream, &bytes).await?;
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+        timeout(Duration::from_secs(3), reply(&mut stream, result)).await??;
     } else {
         // This serial accept loop only reaches a fence after the preceding
         // worker was joined, or after a fresh PID namespace attested idle.
         let evidence = Termination {
             id: command.operation,
             reaped: !*busy,
-            empty,
-            disposed,
+            empty: true,
+            disposed: true,
         };
         send(&mut stream, &serde_json::to_vec(&evidence)?).await?;
     }
     Ok(())
 }
 
+/// Keep the process fail-closed after any uncertain child or cleanup error.
 pub(crate) async fn serve() -> Result<()> {
     let runtime: Runtime = read(Path::new("/etc/execution/runtime.json"))?;
     let binary = attest(&runtime)?;
@@ -278,3 +360,6 @@ pub(crate) async fn serve() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
