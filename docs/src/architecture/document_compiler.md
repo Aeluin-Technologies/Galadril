@@ -27,9 +27,10 @@ introduce another IAM, user database, library or plugin runtime.
    Diesel/libSQL persists only bounded queue state, leases and the original
    delegation; source projects and PDF bytes are in the private S3/RustFS bucket.
 6. Two Tokio worker tasks claim fenced leases. They recheck current use permission
-   during execution and before storing output. Cancellation drops the direct
-   supervisor future and kills and reaps the isolated process. Restart recovery
-   claims expired leases, with at most three attempts; it does not bypass expired delegations.
+   during execution and before storing output. Cancellation closes the execution
+   request. The slot supervisor kills and reaps its child. Restart recovery
+   claims expired leases for at most three attempts and checks the current
+   delegation again.
 7. Gateway fetches completed output after another permission check and publishes
    through its existing staged Pengolo upload and retention mechanisms. One result
    is a PDF. Multiple jobs are exported as one ZIP. Selected template source files
@@ -61,55 +62,46 @@ removing its package also denies access. Existing tombstones are not resurrected
 
 ## Isolation and quotas
 
-The API and supervisor share one trusted Rust process and Tokio runtime. The
-application calls the supervisor directly through its `Sandbox` port; there is no
-API-to-supervisor socket, supervisor service or supervisor image. The API owns bucket
-credentials and the libSQL queue. A separate worker image is used only by a
-trusted init container to prepare the public runtime; it does not remain running.
-Each compilation starts a fresh engine process with no telemetry exporter,
-network client, service configuration or delegated credentials.
+The application calls a single `Sandbox` port. The API owns the bucket
+credentials, object checks and libSQL queue. Each compilation starts a fresh
+engine with a minimal environment, protocol pipes and a private workspace.
+The engine receives only the rendered project. It has no delegated credentials,
+network client or telemetry exporter. Admission is bounded to 256 active jobs
+and 32 per tenant. Projects are at most 2 MiB and PDF/ZIP output is at most
+16 MiB.
 
-On Linux, `nix::spawn::posix_spawn` starts a fresh instance of the Rust worker
-with constant arguments, a minimal environment and its own process group. No
-shell or external LaTeX compiler runs. Before decoding the untrusted project,
-the single-threaded worker closes inherited descriptors, disables dumps, installs
-hard resource limits, requires Landlock ABI v3 in fully enforced mode, and installs
-a default-kill seccompiler BPF filter. Missing kernel support prevents readiness;
-there is no permissive fallback.
+### Dedicated execution deployment
 
-Landlock permits reading only the public runtime and the current job directory;
-only the latter is writable, and neither is executable after restrictions apply.
-The filter denies networking, process creation, exec, ptrace, mount, namespace
-changes and changes to the sandbox policy. The worker runs as UID 1000 with no
-capabilities and no-new-privileges. Process limits are 1 GiB virtual address space,
-32 MiB per file, 64 descriptors, no core files and 40/45 CPU seconds. Tokio kills
-and reaps the process group after 60 wall-clock seconds or cancellation of the
-compilation future.
-Parent death also sends SIGKILL. There are at most two children; the combined API
-container bounds their combined CPU, memory and temporary storage. Further
-process creation is forbidden after restrictions apply; Compose additionally
-sets a container PID limit.
-Admission is bounded to 256 active jobs and 32 per tenant. Projects are at most
-2 MiB; PDF/ZIP output is at most 16 MiB.
+The [isolated execution overlay](isolated_execution.md) selects the private
+RPC and requires a separate worker cgroup and PID namespace. After rendering,
+the API binds a fresh Gateway decision to the exact encoded project's digest.
+The controller verifies the caller, issuer, scope and resource ceilings. The
+operator's immutable `workspace.v1` binding selects a verified worker from
+the read-only runtime. Failure of the Gateway callback, controller or receipt
+verification fails that attempt. Publication still needs current authorization.
+The API cannot run a local worker as recovery for a remote failure.
 
-This is deliberately not equivalent to libcontainer: workers inherit the
-API container's namespaces and cgroup instead of having separate ones per
-job. Per-process rlimits do not provide individual cgroup CPU scheduling or
-per-job disk accounting. Landlock and seccomp provide the intra-container boundary;
-the restricted container and dedicated node pool bound its blast radius. A kernel
-vulnerability remains a residual risk. The supervisor now shares the API's
-filesystem and aggregate CPU/memory budget; it is trusted code, not a sandbox
-boundary. Workers receive a fresh minimal environment and close inherited file
-descriptors before reading project input. Landlock excludes the queue, credentials,
-parent `/proc` files and other job directories. Unlike the previous two-container
-topology, there is no separate mount namespace or cgroup between the API and its
-workers. A successful kernel/sandbox escape could expose API secrets, and aggregate
-memory exhaustion can restart the whole service; durable leases recover afterward.
-Tenant isolation additionally relies on Gateway's
-live authorization and server-derived storage prefixes; it is not delegated to
-LaTeX path validation alone. See the upstream
-[Landlock limitations](https://docs.kernel.org/userspace-api/landlock.html#current-limitations)
-and [seccompiler documentation](https://docs.rs/seccompiler/0.5.0/seccompiler/).
+The API has no path to a local engine. The former direct supervisor is a
+test-only fixture for native process regressions. For local development,
+provision the private execution pool with the Compose overlay. A controller
+failure prevents compilation until the private service can reconcile its
+journal and attest idle slots.
+
+### Common native profile
+
+Before decoding untrusted input, the single-threaded worker verifies its parent,
+arranges SIGKILL on parent death, closes inherited descriptors, disables core
+dumps and installs hard resource limits. The shared native crate requires
+[Landlock ABI v3](https://docs.kernel.org/userspace-api/landlock.html)
+and a default-kill [seccompiler](https://docs.rs/seccompiler/0.5.0/seccompiler/)
+filter. Installation failure ends the worker. Landlock permits file reads in
+the public runtime and the current job directory. Only the latter is writable.
+Neither is executable after restrictions apply. The filter denies networking,
+process creation, exec, ptrace, mount, namespace changes and policy changes.
+The worker runs as UID 1000 with no capabilities and no-new-privileges. Limits
+are 1 GiB of virtual address space, 32 MiB per file, 64 descriptors, no core
+files and 40/45 CPU seconds. Tenant isolation also depends on live Gateway
+authorization and server-derived storage prefixes.
 
 Tectonic 0.17 is linked directly, uses in-memory project assets and output, and
 has shell escape disabled. Packages requiring external Biber, shell commands or
@@ -146,20 +138,16 @@ staging lifecycle. No download URL grants seven days of unauthenticated access.
 
 ## Deployment
 
-`infrastructure/docker/document-compiler.yaml` is a Linux-only opt-in Compose
-overlay. `infrastructure/kubernetes-overlays/document-compiler` is the Kubernetes
-entrypoint; it includes the normal Galadril base and a separate
-`document-compilation` namespace. Galadril's restricted namespace is unchanged.
-Both namespaces enforce restricted PodSecurity. The combined compiler and
-trusted initializer run without capabilities. Deploy compilation only on dedicated
-labeled Linux nodes with Landlock ABI v3 (Linux 6.2 or later), seccomp and a
-container runtime policy that permits installing these restrictions. The
-in-process supervisor startup probe verifies the actual kernel policy.
+Compose the Linux `infrastructure/docker/document-compiler.yaml` and
+`infrastructure/docker/execution.yaml` overlays with the document-compiler
+profile. The Kubernetes production overlay includes
+`infrastructure/kubernetes-overlays/execution`. It moves trusted initializers
+and the public runtime volume into the execution pod. Use dedicated Linux
+nodes with Landlock ABI v3, seccomp and a compatible container runtime.
+Provision the [private pool](isolated_execution.md) and its credentials first.
 
-Before enabling either deployment:
-
-- Build and publish the combined API and worker initializer images with the
-  normal Bazel OCI targets. Pin their deployed references to reviewed image digests.
+- Build and publish the API, worker initializer and execution images with the
+  normal Bazel OCI targets. Pin their deployed references to reviewed digests.
 - Prepare an offline **TTB v1** TeX bundle as `bundle.ttb`, with its exact
   SHA-256 digest. The [local CLI](../../../infrastructure/dev/README.md) downloads
   and verifies the pinned complete official archive automatically. Kubernetes
@@ -176,11 +164,10 @@ Before enabling either deployment:
   beside the public bundle; no manually supplied digest ConfigMap is required.
   Use a dedicated private artifact bucket and scoped object/list/version-delete
   credentials. Configure the retention lifecycle above.
-- Preserve the combined container resource limits (3 CPUs and 3 GiB) and the
-  bounded temporary filesystem. No host cgroup mount, privileged container or unconfined security
-  profile is required. The local Compose overlay uses a trusted, networkless
-  initializer to prepare named-volume ownership; it never handles tenant data.
-  Recreate its public runtime volume when upgrading the worker image or bundle.
+- Preserve the API limits of 3 CPUs and 3 GiB. Keep the 64 MiB job tmpfs
+  exclusively on the workspace slot. The networkless Compose initializer
+  handles public assets only. Recreate its public runtime volume when
+  upgrading the worker image or bundle.
 - In Kubernetes, Ambient strict mTLS and compiler/Gateway waypoint policies bind
   RPC and callback paths to the corresponding workload service accounts. The API
   uses ambient mode explicitly. In standalone Envoy deployments, use
@@ -188,9 +175,10 @@ Before enabling either deployment:
   and Gateway's loopback compiler egress. Compose uses the existing trusted
   shared proxy namespace, as other local services do.
 
-The API becomes ready only after bucket, queue and fresh restricted-worker checks.
+The API needs the bucket, queue and private execution connection at startup.
+The controller challenges each slot before accepting calls.
 SIGTERM stops admission and cancels active execution. OTLP spans, logs, job counts and
-duration come from the combined API using the repository telemetry crate. Raw
+duration come from the API using the repository telemetry crate. Raw
 LaTeX, template bytes, credentials and native error output are not logged.
 
 ## Native build compatibility

@@ -1,19 +1,19 @@
-# Isolated Local plugin executable
+# Sealed native plugin launcher
 
-This Linux launcher replaces its own process with the single native ELF in an
-operator-approved OCI artifact. Vision Local owns the child relationship and
-reaps that same PID. A successful protocol response provides application
-readiness. The operating system provides termination evidence.
+Vision and Scribe send one correlated Start, Load, Execute and Destroy
+transcript to the [execution service](../../../docs/src/architecture/isolated_execution.md).
+Only the dedicated sealed slot needs this launcher and the approved OCI layout.
+The launcher uses the [shared native crate](../../execution/native/src/lib.rs)
+and replaces its own process with the verified static ELF. The slot owns
+the child PID, waits for its exit and attests cleanup before another admission.
+The Vision controller image contains no launcher.
+
+An operator installs the following command as a fixed slot binding. Only the
+supervisor expands the artifact and parent placeholders.
 
 ```text
-isolated-plugin --layout /run/vision-plugin-layout --artifact-sha256 <hex> \
-  --parent-pid <Vision PID> -- <operator-defined plugin arguments>
+/isolated_plugin --layout /artifacts --artifact-sha256 @ARTIFACT@ --parent-pid @PARENT@ -- <fixed plugin arguments>
 ```
-
-The opt-in test image `//platform/vision/rust:plugin_local_amd64` installs
-the trusted launcher as `/usr/local/bin/isolated-plugin`. It reuses the
-native Vision controller and leaves test artifacts in a separate layout.
-Vision Local supplies an empty environment to the launcher.
 
 The operator provisions a local OCI image layout. The Registry approval and
 the controller's deployment configuration must agree on the lowercase SHA-256
@@ -31,7 +31,7 @@ than one approved artifact. The launcher selects the manifest by digest.
 | Config media type | `application/vnd.oci.empty.v1+json`, with exactly `{}` |
 | Sole layer media type | `application/vnd.galadril.plugin.elf.v1` |
 
-The trusted executable must run unprivileged with an actual Vision parent.
+The trusted executable must run unprivileged with its actual supervisor as parent.
 The isolated program receives an empty environment and only the protocol
 pipes. The launcher discards inherited descriptors and redirects stderr to
 `/dev/null` before execution. Landlock ABI v3 and a mandatory seccomp filter
@@ -39,8 +39,8 @@ prevent filesystem access, sockets, and descendant processes. CPU, memory
 and descriptor limits apply to the child. Kernel policy installation failure
 ends the attempt before the artifact executes.
 
-Run Vision in a private PID namespace or equivalent workload boundary. Its
-same-UID peers with ptrace access must be trusted. Linux may reset process
+Run the slot in a private PID namespace. Only the trusted supervisor may
+share the namespace with the executable. Linux may reset process
 dumpability on exec. The launcher disables core dumps, and its policy
 restricts the plugin's own process access.
 

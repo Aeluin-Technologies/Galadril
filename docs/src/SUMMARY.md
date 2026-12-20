@@ -37,6 +37,7 @@
   - [Authenticated MCP Hub](operations/mcp.md)
   - [Law and MCP Quality Evidence](operations/law_mcp_quality.md)
   - [Optional ChatGPT Plan Connection](architecture/chatgpt_plan.md)
+  - [Isolated execution](architecture/isolated_execution.md)
   - [Document Compilation](architecture/document_compiler.md)
   - [Document Signatures](architecture/document_signatures.md)
   - [Embedding Profiles](architecture/embedding-profiles.md)
