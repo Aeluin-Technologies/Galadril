@@ -1,8 +1,9 @@
-"""Use the approved Linux launcher and execution protocol for resource proposals."""
+"""Resolve one resource projection through the private execution service."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
@@ -48,20 +49,18 @@ _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class IsolatedResourceResolver:
-    """A pinned stdio process that produces data proposals under host supervision.
+    """Run a bounded four-frame transcript against a fresh remote generation.
 
-    Deploy Scribe as an unprivileged user in a private PID namespace or with
-    trusted same-UID peers. The operator owns the launcher and immutable layout.
-    The launcher checks its exact parent, verifies and seals the OCI executable,
-    strips environment and file descriptors, and enforces Linux isolation.
-    A successful stdio frame carries no authority to claim process termination.
+    The local permit bounds client processes. Only the authenticated execution
+    receipt confirms remote termination. The service owns the worker quota
+    independently of a disconnected or cancelled Scribe caller.
     """
 
     def __init__(
         self,
         *,
-        launcher: Path,
-        layout: Path,
+        permit: Path,
+        tenant: str,
         capability: ResourceCapability,
         publication_sha256: str,
         approved_artifact_sha256: str,
@@ -69,14 +68,14 @@ class IsolatedResourceResolver:
     ) -> None:
         """Bind a published capability to an independently approved workload."""
         if (
-            not launcher.is_absolute()
-            or not layout.is_absolute()
+            not permit.is_absolute()
+            or not tenant
             or capability.artifact_sha256 != approved_artifact_sha256
             or _DIGEST.fullmatch(publication_sha256) is None
         ):
             raise ValueError("Invalid isolated resource workload")
-        self._launcher = launcher
-        self._layout = layout
+        self._permit = permit
+        self._tenant = tenant
         self._identity = capability
         self._publication_sha256 = publication_sha256
         self._slots = slots
@@ -89,11 +88,12 @@ class IsolatedResourceResolver:
     async def resolve(
         self, payload: bytes, headers: dict[str, str]
     ) -> RuntimeReply:
-        """Release capacity and issue terminal evidence after reaping the child."""
+        """Confirm the GOL effect only after a verified receipt and client exit."""
         request_id = headers.get(EFFECT_REQUEST_HEADER)
         timeout = effect_request_timeout(headers.get(EFFECT_DEADLINE_HEADER))
         if (
-            request_id is None
+            headers.get("x-galadril-execution-tenant") != self._tenant
+            or request_id is None
             or _REQUEST_ID.fullmatch(request_id) is None
             or timeout is None
             or len(payload) > _REQUEST_BYTES
@@ -114,31 +114,27 @@ class IsolatedResourceResolver:
         )
 
     async def _spawn(self) -> asyncio.subprocess.Process:
+        """Launch only the packaged Rust RPC client with a closed environment."""
+        metadata = {
+            "service": "scribe",
+            "tenant": self._tenant,
+            "artifact": list(bytes.fromhex(self._identity.artifact_sha256)),
+            "authorization": list(bytes.fromhex(self._publication_sha256)),
+            "cpu_millis": _RESOURCES.cpu_millis,
+            "memory_bytes": _RESOURCES.memory_bytes,
+        }
         return await asyncio.create_subprocess_exec(
-            self._launcher,
-            "--layout",
-            self._layout,
-            "--artifact-sha256",
-            self._identity.artifact_sha256,
-            "--parent-pid",
-            str(os.getpid()),
-            "--",
-            "--profile",
-            _PROFILE,
-            "--entrypoint",
-            _ENTRYPOINT,
-            "--capability-id",
-            self._identity.capability_id,
-            "--capability-version",
-            self._identity.capability_version,
-            "--publication-sha256",
-            self._publication_sha256,
-            "--artifact-sha256",
-            self._identity.artifact_sha256,
+            "/execution-client",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            env={},
+            env={
+                "GALADRIL_EXECUTION_ENDPOINT": os.environ.get(
+                    "GALADRIL_EXECUTION_ENDPOINT", ""
+                ),
+                "GALADRIL_EXECUTION_PERMIT": str(self._permit),
+                "GALADRIL_EXECUTION_METADATA": json.dumps(metadata),
+            },
             limit=_REPLY_BYTES,
         )
 
@@ -187,15 +183,18 @@ class IsolatedResourceResolver:
                 ),
                 Destroy(type="destroy", worker=worker),
             )
+            for request_id, command in enumerate(commands, start=1):
+                stdin.write(_encode(command, request_id))
+            await stdin.drain()
+            stdin.close()
             proposal: dict[str, JsonValue] | None = None
             for request_id, command in enumerate(commands, start=1):
-                result = await _exchange(stdin, stdout, command, request_id)
+                result = await _receive(stdout, request_id)
                 if isinstance(command, Execute):
                     proposal = _proposal(result)
                 elif not isinstance(result, Ack):
                     raise GolUnavailable("Resource workload lifecycle rejected")
 
-            stdin.close()
             if (
                 await stdout.read(1)
                 or await process.wait() != 0
@@ -215,12 +214,8 @@ class IsolatedResourceResolver:
                 raise asyncio.CancelledError
 
 
-async def _exchange(
-    stdin: asyncio.StreamWriter,
-    stdout: asyncio.StreamReader,
-    operation: Operation,
-    request_id: int,
-) -> Outcome:
+def _encode(operation: Operation, request_id: int) -> bytes:
+    """Encode exactly one bounded frame for the immutable request."""
     frame = (
         Request(version=1, id=request_id, operation=operation)
         .model_dump_json()
@@ -228,8 +223,11 @@ async def _exchange(
     )
     if len(frame) > _REQUEST_BYTES:
         raise GolUnavailable("Resource workload request exceeds limit")
-    stdin.write(frame + b"\n")
-    await stdin.drain()
+    return frame + b"\n"
+
+
+async def _receive(stdout: asyncio.StreamReader, request_id: int) -> Outcome:
+    """Check correlation and reject incomplete output before interpreting it."""
     response = await stdout.readline()
     if not response.endswith(b"\n"):
         raise GolUnavailable("Resource workload response is incomplete")
@@ -256,6 +254,7 @@ def _proposal(response: Outcome) -> dict[str, JsonValue]:
 
 
 async def _terminate(process: asyncio.subprocess.Process) -> None:
+    """Reap the local client on every path including repeated cancellation."""
     if process.stdin is not None:
         process.stdin.close()
     if process.returncode is None:

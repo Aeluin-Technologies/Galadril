@@ -1,4 +1,5 @@
 /* Exercise the shared resolver wire under the native plugin launcher. */
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,8 +39,8 @@ int main(void) {
         if (write(STDOUT_FILENO, "{", 1) != 1) {
           return 1;
         }
-        char unused;
-        return read(STDIN_FILENO, &unused, 1) == 0 ? 0 : 1;
+        /* Input can already be buffered as a complete sealed transcript. */
+        return poll(NULL, 0, 10000) == 0 ? 0 : 1;
       }
       if (strstr(frame,
                  "\"data\":{\"query\":\"invalid\",\"aliases\":[\"one\",\"two\"]}") != NULL) {

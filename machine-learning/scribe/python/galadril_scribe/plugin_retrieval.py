@@ -187,7 +187,10 @@ class ResourceResolver:
         ):
             reply = await self._runtime.resolve(
                 payload.model_dump_json().encode(),
-                effect.request_headers(deadline),
+                {
+                    **effect.request_headers(deadline),
+                    "x-galadril-execution-tenant": scope.tenant_id,
+                },
             )
             effect.confirm(reply.completed_request_ids)
             if len(reply.payload) > _MAX_REPLY_BYTES:

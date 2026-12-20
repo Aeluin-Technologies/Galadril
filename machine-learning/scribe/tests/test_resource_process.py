@@ -74,6 +74,7 @@ if mode == "bad-exit":
 def _headers(duration_ms: int = 2000) -> dict[str, str]:
     return {
         EFFECT_REQUEST_HEADER: _REQUEST_ID,
+        "x-galadril-execution-tenant": "tenant",
         EFFECT_DEADLINE_HEADER: str(time.time_ns() // 1_000_000 + duration_ms),
     }
 
@@ -83,6 +84,74 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+class _ProcessFixture(IsolatedResourceResolver):
+    """Keep the original real Linux launcher regression suite independent of RPC."""
+
+    def __init__(
+        self,
+        *,
+        launcher: Path,
+        layout: Path,
+        capability: ResourceCapability,
+        publication_sha256: str,
+        approved_artifact_sha256: str,
+        slots: asyncio.Semaphore,
+    ) -> None:
+        super().__init__(
+            permit=layout,
+            tenant="tenant",
+            capability=capability,
+            publication_sha256=publication_sha256,
+            approved_artifact_sha256=approved_artifact_sha256,
+            slots=slots,
+        )
+        self._fixture_launcher = launcher
+
+    async def _spawn(self) -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            self._fixture_launcher,
+            "--layout",
+            self._permit,
+            "--artifact-sha256",
+            self._identity.artifact_sha256,
+            "--parent-pid",
+            str(os.getpid()),
+            "--",
+            "--profile",
+            "resource-resolver",
+            "--entrypoint",
+            "resolve",
+            "--capability-id",
+            self._identity.capability_id,
+            "--capability-version",
+            self._identity.capability_version,
+            "--publication-sha256",
+            self._publication_sha256,
+            "--artifact-sha256",
+            self._identity.artifact_sha256,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env={},
+            limit=16 * 1024,
+        )
+
+
+@pytest.mark.anyio
+async def test_remote_resolver_rejects_foreign_tenant_before_rpc(tmp_path: Path) -> None:
+    """An otherwise valid GOL request cannot select a different deployment."""
+    resolver = IsolatedResourceResolver(
+        permit=tmp_path / "permit.json",
+        tenant="foreign",
+        capability=_CAPABILITY,
+        publication_sha256=_PUBLICATION_SHA256,
+        approved_artifact_sha256=_CAPABILITY.artifact_sha256,
+        slots=asyncio.BoundedSemaphore(1),
+    )
+    with pytest.raises(GolUnavailable, match="invocation unavailable"):
+        await resolver.resolve(_LOOKUP, _headers())
+
+
 def _resolver(
     directory: Path, mode: str, *, approved_digest: str | None = None
 ) -> IsolatedResourceResolver:
@@ -90,7 +159,7 @@ def _resolver(
     launcher.write_text(f"#!{sys.executable}\n{_PROCESS_SCRIPT}")
     launcher.chmod(0o700)
     (directory / "mode").write_text(mode)
-    return IsolatedResourceResolver(
+    return _ProcessFixture(
         launcher=launcher,
         layout=directory,
         capability=_CAPABILITY,
@@ -236,7 +305,7 @@ def _native_resolver(
     digest: str,
     slots: asyncio.Semaphore | None = None,
 ) -> IsolatedResourceResolver:
-    return IsolatedResourceResolver(
+    return _ProcessFixture(
         launcher=launcher,
         layout=layout,
         capability=ResourceCapability(
