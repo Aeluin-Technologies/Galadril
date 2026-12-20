@@ -1,0 +1,165 @@
+//! Independent wide-integer oracle for capacity and adversarial exit
+//! schedules.
+
+use super::invariants::{allocate, releasable};
+
+#[test]
+fn bounded_grants_never_overcommit_or_wrap() {
+    let boundaries = [0, 1, 2, 255, 256, u64::MAX / 2, u64::MAX - 1, u64::MAX];
+    for capacity in boundaries {
+        for used in boundaries {
+            for request in boundaries {
+                for ceiling in boundaries {
+                    let ask = request.min(ceiling);
+                    let fits = u128::from(used) + u128::from(ask) <=
+                        u128::from(capacity);
+                    assert_eq!(
+                        allocate(used, capacity, request, ceiling),
+                        (ask != 0 && fits).then_some(ask)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn incomplete_or_foreign_exit_evidence_never_returns_capacity() {
+    for bits in 0..16 {
+        assert_eq!(
+            releasable(
+                bits & 1 != 0,
+                bits & 2 != 0,
+                bits & 4 != 0,
+                bits & 8 != 0
+            ),
+            bits == 15
+        );
+    }
+}
+
+use uuid::Uuid;
+
+use super::{Budget, Ledger, Policy, Slot, Termination, Ticket};
+
+fn budget(cpu: u64) -> Budget {
+    Budget {
+        cpu_millis: cpu,
+        memory_bytes: 4096,
+        scratch_bytes: 0,
+    }
+}
+
+fn ticket(tenant: &str) -> Ticket {
+    Ticket {
+        id: Uuid::new_v4(),
+        service: "service".into(),
+        tenant: tenant.into(),
+        profile: "sealed.v1".into(),
+        artifact: [1; 32],
+        authorization: [2; 32],
+        demand: budget(700),
+        expires: 500,
+    }
+}
+
+#[test]
+fn reservations_survive_restart_and_only_confirmed_exit_releases_the_slot()
+-> anyhow::Result<()> {
+    let policy = Policy {
+        per_service: 2,
+        per_tenant: 1,
+        capacity: Budget {
+            memory_bytes: 8192,
+            ..budget(1500)
+        },
+        slots: (0..2)
+            .map(|id| Slot {
+                name: format!("worker-{id}"),
+                service: "service".into(),
+                profile: "sealed.v1".into(),
+                artifact: [1; 32],
+                budget: budget(500),
+            })
+            .collect(),
+    };
+    let mut ledger = Ledger::default();
+    let a = ticket("a");
+    let lease = ledger.reserve(&policy, &a, 100)?;
+    let mut foreign = a.clone();
+    foreign.tenant = "b".into();
+    assert!(ledger.begin(&lease, &foreign, 100).is_err());
+    let mut changed = a.clone();
+    changed.artifact.fill(4);
+    assert!(ledger.begin(&lease, &changed, 100).is_err());
+    changed = a.clone();
+    changed.profile = "workspace.v1".into();
+    assert!(ledger.begin(&lease, &changed, 100).is_err());
+    ledger.begin(&lease, &a, 100)?;
+    assert!(ledger.begin(&lease, &a, 100).is_err());
+    assert_eq!(lease.slot.budget, budget(500));
+    assert!(ledger.reserve(&policy, &ticket("a"), 100).is_err());
+    let b = ledger.reserve(&policy, &ticket("b"), 100)?;
+    assert_ne!(lease.slot.name, b.slot.name);
+    let mut recovered: Ledger =
+        serde_json::from_slice(&serde_json::to_vec(&ledger)?)?;
+    assert!(recovered.reserve(&policy, &ticket("c"), 100).is_err());
+    assert!(
+        recovered
+            .finish(
+                &lease,
+                Termination {
+                    id: b.id,
+                    reaped: true,
+                    empty: true,
+                    disposed: true
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        recovered
+            .finish(
+                &lease,
+                Termination {
+                    id: lease.id,
+                    reaped: true,
+                    empty: false,
+                    disposed: true
+                }
+            )
+            .is_err()
+    );
+    assert!(recovered.reserve(&policy, &ticket("c"), 100).is_err());
+    recovered.finish(
+        &lease,
+        Termination {
+            id: lease.id,
+            reaped: true,
+            empty: true,
+            disposed: true,
+        },
+    )?;
+    assert!(recovered.reserve(&policy, &a, 100).is_err());
+    assert!(recovered.reserve(&policy, &ticket("c"), 100).is_ok());
+    assert!(recovered.reserve(&policy, &a, 501).is_err());
+    assert!(
+        recovered
+            .finish(
+                &lease,
+                Termination {
+                    id: lease.id,
+                    reaped: true,
+                    empty: true,
+                    disposed: true
+                }
+            )
+            .is_err()
+    );
+    assert!(recovered.deny(&[a.authorization]));
+    assert!(!recovered.deny(&[]));
+    let restarted: Ledger =
+        serde_json::from_slice(&serde_json::to_vec(&recovered)?)?;
+    assert!(restarted.check_authority(&ticket("b"), 100).is_err());
+    Ok(())
+}

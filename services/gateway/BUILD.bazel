@@ -232,6 +232,7 @@ rust_binary(
         normal = True,
     ) + [
         "//platform/document-compiler",
+        "//platform/execution/protocol",
         "//platform/ontology/rust:ontology",
         "//platform/registry",
         "//platform/telemetry",

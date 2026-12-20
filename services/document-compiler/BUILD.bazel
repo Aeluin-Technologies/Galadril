@@ -58,7 +58,7 @@ rust_library(
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = crate_deps(_API_CRATES + ["nix"])
-    + ["//platform/document-compiler", "//platform/execution/native", "//platform/telemetry"],
+    + ["//platform/document-compiler", "//platform/execution/native", "//platform/execution/protocol", "//platform/telemetry"],
     visibility = ["//visibility:public"],
 )
 
@@ -75,7 +75,7 @@ rust_library(
         aliases = aliases(),
         proc_macro_deps = all_crate_deps(proc_macro = True),
         deps = crate_deps(_API_CRATES + extra_crates)
-        + ["//platform/document-compiler", "//platform/execution/native", "//platform/telemetry"],
+        + ["//platform/document-compiler", "//platform/execution/native", "//platform/execution/protocol", "//platform/telemetry"],
         visibility = ["//visibility:private"],
     )
     for name, features, extra_crates in [
@@ -248,6 +248,7 @@ rust_test(
 
 oci_load(
     name = "load_worker",
+    visibility = ["//services/execution:__pkg__"],
     image = ":worker_amd64",
     repo_tags = ["local/document-worker:test"],
 )
@@ -347,6 +348,7 @@ py_test(
 
 py_library(
     name = "worker_fixture",
+    visibility = ["//services/execution:__pkg__"],
     testonly = True,
     srcs = ["tests/worker_fixture.py"],
     imports = ["tests"],

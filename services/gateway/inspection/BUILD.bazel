@@ -7,7 +7,7 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/main.rs",
     target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//services/gateway:__pkg__"],
+    visibility = ["//services/gateway:__pkg__", "//services/execution:__pkg__"],
     deps = all_crate_deps(normal = True) + ["//platform/execution/native", "//platform/ingestion/structured"],
 )
 

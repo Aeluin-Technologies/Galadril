@@ -1,0 +1,186 @@
+//! Scalar reservation invariants shared with the Verus verifier.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (requested > 0 && ceiling > 0 && used <= capacity &&
+        used + (if requested < ceiling { requested } else { ceiling }) <= capacity),
+    match result {
+        Some(grant) => grant > 0 && grant <= requested && grant <= ceiling &&
+            used + grant <= capacity && (grant == requested || grant == ceiling),
+        None => true,
+    },
+))]
+pub(super) fn allocate(
+    used: u64,
+    capacity: u64,
+    requested: u64,
+    ceiling: u64,
+) -> Option<u64> {
+    let grant = if requested < ceiling {
+        requested
+    } else {
+        ceiling
+    };
+    if grant == 0 || used > capacity || grant > capacity - used {
+        None
+    } else {
+        Some(grant)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (matching_incarnation && reaped && empty && disposed),
+))]
+pub(super) fn releasable(
+    matching_incarnation: bool,
+    reaped: bool,
+    empty: bool,
+    disposed: bool,
+) -> bool {
+    matching_incarnation && reaped && empty && disposed
+}
+
+/// Authorization is monotone. A previously observed revocation cannot be
+/// undone by an older snapshot, even if its expiry has not been reached.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (!revoked && now >= watermark && expires > now && expires <= now + 120000),
+))]
+pub(super) fn live(
+    revoked: bool,
+    watermark: u64,
+    now: u64,
+    expires: u64,
+) -> bool {
+    !revoked && now >= watermark && expires > now && expires - now <= 120_000
+}
+
+/// A worker class cannot downsize its enforced limits after admission.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (ceiling>0 && requested>=ceiling && used+ceiling<=capacity),
+))]
+pub(super) fn fits(
+    used: u64,
+    capacity: u64,
+    requested: u64,
+    ceiling: u64,
+) -> bool {
+    match allocate(used, capacity, requested, ceiling) {
+        Some(grant) => grant == ceiling,
+        None => false,
+    }
+}
+
+/// The two halves are an exact encoding of the 32-byte artifact pin.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (approved.0 == presented.0 && approved.1 == presented.1 &&
+        service_matches && tenant_matches && profile_matches),
+))]
+pub(super) fn authorized(
+    approved: (u128, u128),
+    presented: (u128, u128),
+    service_matches: bool,
+    tenant_matches: bool,
+    profile_matches: bool,
+) -> bool {
+    service_matches &&
+        tenant_matches &&
+        profile_matches &&
+        approved.0 == presented.0 &&
+        approved.1 == presented.1
+}
+
+/// Persisted phase plus an independent supervisor incarnation fence.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize
+    )
+)]
+pub(crate) enum Phase {
+    Reserved,
+    Running,
+    Retiring,
+    Released,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == ((*old(phase)) is Reserved && authorized && !revoked),
+    result ==> (*final(phase)) is Running,
+    !result ==> (*final(phase)) == (*old(phase)),
+))]
+pub(super) fn start(
+    phase: &mut Phase,
+    authorized: bool,
+    revoked: bool,
+) -> bool {
+    if matches!(*phase, Phase::Reserved) && authorized && !revoked {
+        *phase = Phase::Running;
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ensures
+    (*old(phase)) is Released ==> (*final(phase)) is Released,
+    !((*old(phase)) is Released) ==> (*final(phase)) is Retiring,
+))]
+pub(super) fn retire(phase: &mut Phase) {
+    if !matches!(*phase, Phase::Released) {
+        *phase = Phase::Retiring;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == ((*old(phase)) is Retiring && incarnation == observed && reaped && empty && disposed),
+    result ==> (*final(phase)) is Released,
+    !result ==> (*final(phase)) == (*old(phase)),
+))]
+pub(super) fn release(
+    phase: &mut Phase,
+    incarnation: u128,
+    observed: u128,
+    reaped: bool,
+    empty: bool,
+    disposed: bool,
+) -> bool {
+    if matches!(*phase, Phase::Retiring) &&
+        releasable(incarnation == observed, reaped, empty, disposed)
+    {
+        *phase = Phase::Released;
+        true
+    } else {
+        false
+    }
+}
+
+/// Reaching the revocation capacity is terminal for the current authority
+/// epoch. Administrative recovery requires a fresh epoch and fresh keys.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (was_closed || observed > capacity),
+))]
+pub(super) fn close_epoch(
+    was_closed: bool,
+    observed: usize,
+    capacity: usize,
+) -> bool {
+    was_closed || observed > capacity
+}

@@ -1,0 +1,139 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_binary(
+    name = "execution",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/main.rs",
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
+    visibility = ["//visibility:public"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True) + [
+        "//platform/execution/protocol",
+        "//platform/telemetry",
+    ],
+)
+
+rust_test(
+    name = "execution_test",
+    crate = ":execution",
+    deps = all_crate_deps(normal_dev = True),
+    rustc_flags = ["--check-cfg=cfg(verus_keep_ghost)", "--check-cfg=cfg(test)"],
+)
+
+engineering_rust_docs(["execution"])
+
+rust_binary(
+    name = "live",
+    testonly = True,
+    srcs = ["tests/live.rs"],
+    deps = [
+        "//platform/execution/protocol",
+        "@crates//:anyhow",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+    ],
+)
+
+pkg_tar(
+    name = "layer",
+    srcs = [":execution"],
+)
+
+oci_image(
+    name = "control",
+    base = "@distroless_cc",
+    entrypoint = ["/execution"],
+    tars = [":layer"],
+    user = "10001:1000",
+)
+
+pkg_tar(
+    name = "verdict_layer",
+    srcs = ["//services/gateway/inspection:upload-inspector"],
+)
+
+oci_image(
+    name = "verdict",
+    base = "@distroless_cc",
+    entrypoint = ["/execution"],
+    tars = [":layer", ":verdict_layer"],
+    user = "1000:1000",
+)
+
+pkg_tar(
+    name = "sealed_layer",
+    srcs = ["//platform/vision/plugin_launcher:isolated_plugin"],
+)
+
+oci_image(
+    name = "sealed",
+    base = "@distroless_cc",
+    entrypoint = ["/execution"],
+    tars = [":layer", ":sealed_layer"],
+    user = "1000:1000",
+)
+
+oci_image(
+    name = "workspace",
+    base = "@distroless_cc",
+    entrypoint = ["/execution"],
+    tars = [":layer"],
+    user = "1000:1000",
+)
+
+pkg_tar(
+    name = "test_layer",
+    testonly = True,
+    srcs = [":live", "//platform/vision/plugin_launcher:kernel_probe"],
+)
+
+oci_image(
+    name = "qualification",
+    testonly = True,
+    base = ":verdict",
+    entrypoint = ["/execution"],
+    tars = [":test_layer", ":sealed_layer"],
+)
+
+oci_load(
+    name = "load_qualification",
+    testonly = True,
+    image = ":qualification",
+    visibility = ["//infrastructure/kubernetes:__pkg__"],
+    repo_tags = ["local/execution:qualification"],
+)
+
+py_test(
+    name = "containers_test",
+    size = "large",
+    srcs = ["tests/test_containers.py"],
+    main = "tests/test_containers.py",
+    args = [
+        "$(rootpath :load_qualification)",
+        "$(rootpath //services/document-compiler:load_worker)",
+        "$(rootpath @document_latex_fixture//:manifest.json)",
+    ],
+    data = [
+        ":load_qualification",
+        "//services/document-compiler:load_worker",
+        "@document_latex_fixture//:files",
+        "@document_latex_fixture//:manifest.json",
+    ],
+    deps = ["//services/document-compiler:worker_fixture"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = ["integration", "requires-docker", "no-sandbox"],
+)
+
+sh_test(
+    name = "reservation_verus_test",
+    srcs = ["tests/verify_reservation.sh"],
+    data = ["proofs/reservation.rs", "src/domain/invariants.rs"],
+    tags = ["local", "manual", "requires-verus"],
+)

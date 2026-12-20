@@ -16,6 +16,7 @@ path = "src/bin/compiler-worker.rs"
 required-features = ["worker"]
 
 [dependencies]
+galadril-execution-protocol = { path = "../../platform/execution/protocol" }
 galadril-native = { path = "../../platform/execution/native" }
 anyhow = "1"
 async-trait = "0.1"

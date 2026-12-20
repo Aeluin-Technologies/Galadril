@@ -1,0 +1,27 @@
+[package]
+name = "galadril-execution"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+tower = { version = "0.5", features = ["limit"] }
+nix = { version = "0.31", features = ["fs", "user"] }
+async-trait = "0.1"
+anyhow = "1"
+galadril-execution-protocol = { path = "../../platform/execution/protocol" }
+galadril-telemetry.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tonic = { version = "0.14", features = ["transport"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio-stream = { version = "0.1", features = ["net"] }
+
+[lints]
+workspace = true

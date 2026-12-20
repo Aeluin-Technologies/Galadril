@@ -2316,6 +2316,7 @@ dependencies = [
  "diesel",
  "diesel-libsql",
  "galadril-document-compiler",
+ "galadril-execution-protocol",
  "galadril-native",
  "galadril-telemetry",
  "landlock",
@@ -2922,6 +2923,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "galadril-execution"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "galadril-execution-protocol",
+ "galadril-telemetry",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic 0.14.7",
+ "tower 0.5.3",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "galadril-execution-protocol"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "prost 0.14.4",
+ "ring",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tonic 0.14.7",
+ "tonic-prost",
+ "uuid",
+]
+
+[[package]]
 name = "galadril-ingestion-delivery"
 version = "0.1.0"
 dependencies = [
@@ -3074,6 +3112,7 @@ dependencies = [
  "flate2",
  "futures",
  "galadril-document-compiler",
+ "galadril-execution-protocol",
  "galadril-ontology",
  "galadril-registry",
  "galadril-telemetry",
