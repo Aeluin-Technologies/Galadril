@@ -259,7 +259,16 @@ impl PipelineRouter {
         tenant: &str,
         pin: Option<&DeliveryPermit>,
     ) -> Result<TenantCacheState> {
-        let definitions = self.storage.published(tenant).await?;
+        let definitions = if let Some(permit) = pin {
+            let identity = PipelineIdentity::new(
+                tenant,
+                &permit.pipeline_id,
+                &permit.revision_id,
+            )?;
+            vec![self.storage.pinned(&identity).await?]
+        } else {
+            self.storage.published(tenant).await?
+        };
         let mut compiled_rules = Vec::new();
         for published in definitions {
             if published.identity.tenant_id() != tenant {
@@ -429,6 +438,59 @@ mod tests {
                     "tenant_a/../tenant_b",
                     "tenant_a/images/a.jpg"
                 )
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    struct FullPage;
+
+    #[async_trait::async_trait]
+    impl PipelineCatalog for FullPage {
+        fn authorize_tenant(&self, tenant: &str) -> Result<()> {
+            validate_pipeline_tenant(tenant)
+        }
+
+        async fn published(&self, _: &str) -> Result<Vec<PublishedPipeline>> {
+            bail!("Cannot infer from a partial catalogue")
+        }
+
+        async fn pinned(
+            &self,
+            pin: &PipelineIdentity,
+        ) -> Result<PublishedPipeline> {
+            SharedSourceCatalog.pinned(pin).await
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_explicit_matching_permit_routes_on_a_full_page()
+    -> Result<()> {
+        let router = PipelineRouter::new(Box::new(FullPage), 10);
+        let key = "tenant_a/images/a.jpg";
+        assert!(router.resolve_routes("tenant_a", key).await.is_err());
+        let mut pin = DeliveryPermit {
+            pipeline_id: "daily".into(),
+            revision_id: "revision_a".into(),
+            source_id: "images".into(),
+            gol_admission: "proof".into(),
+        };
+        let route =
+            router.admitted("tenant_a", key, "image/jpeg", &pin).await?;
+        assert_eq!(route.identity.pipeline_id(), "daily");
+        pin.source_id = "other".into();
+        assert!(
+            router
+                .admitted("tenant_a", key, "image/jpeg", &pin)
+                .await
+                .is_err()
+        );
+        pin.source_id = "images".into();
+        pin.revision_id = "revision_b".into();
+        assert!(
+            router
+                .admitted("tenant_a", key, "image/jpeg", &pin)
                 .await
                 .is_err()
         );

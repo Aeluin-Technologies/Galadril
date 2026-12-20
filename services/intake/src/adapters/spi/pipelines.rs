@@ -33,6 +33,19 @@ impl PipelineCatalog for RegistryPipelineCatalog {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<PublishedPipeline>> {
+        decode_complete_catalog(tenant_id, self.page(tenant_id).await?)
+    }
+
+    async fn pinned(
+        &self,
+        pin: &PipelineIdentity,
+    ) -> Result<PublishedPipeline> {
+        decode_pin(pin, self.page(pin.tenant_id()).await?)
+    }
+}
+
+impl RegistryPipelineCatalog {
+    async fn page(&self, tenant_id: &str) -> Result<Vec<proto::Pipeline>> {
         self.authorize_tenant(tenant_id)?;
         let mut client = self.client.clone();
         let validation = client
@@ -57,8 +70,25 @@ impl PipelineCatalog for RegistryPipelineCatalog {
             .context("Registry published pipeline request failed")?
             .into_inner()
             .pipelines;
-        decode_complete_catalog(tenant_id, pipelines)
+        Ok(pipelines)
     }
+}
+
+/// Match Vision's bounded deployment window without inferring any route from
+/// the absence of other pipelines outside that window.
+fn decode_pin(
+    pin: &PipelineIdentity,
+    page: Vec<proto::Pipeline>,
+) -> Result<PublishedPipeline> {
+    ensure!(
+        page.len() <= PUBLISHED_PIPELINES_LIMIT as usize,
+        "Registry publication limit exceeded"
+    );
+    pin.select(
+        page.into_iter()
+            .map(|p| decode_publication(pin.tenant_id(), p))
+            .collect::<Result<_>>()?,
+    )
 }
 
 fn decode_complete_catalog(
@@ -84,6 +114,7 @@ fn decode_publication(
     tenant_id: &str,
     pipeline: proto::Pipeline,
 ) -> Result<PublishedPipeline> {
+    ensure!(pipeline.deleted_at_ms.is_none(), "Retired pipeline");
     let identity = PipelineIdentity::new(
         tenant_id,
         &pipeline.pipeline_id,
@@ -125,6 +156,33 @@ mod tests {
             decode_complete_catalog("tenant", vec![publication; limit])
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_unique_live_pin_can_use_a_full_page() -> Result<()> {
+        let pin = PipelineIdentity::new("tenant", "daily", "revision_1")?;
+        let selected = proto::Pipeline {
+            pipeline_id: "daily".into(),
+            head_revision_id: "revision_1".into(),
+            definition_json: b"{}".to_vec(),
+            ..Default::default()
+        };
+        let mut page: Vec<_> = (0..99)
+            .map(|i| proto::Pipeline {
+                pipeline_id: format!("pipeline_{i}"),
+                ..selected.clone()
+            })
+            .collect();
+        page.push(selected.clone());
+        assert_eq!(decode_pin(&pin, page.clone())?.identity, pin);
+        let stale = PipelineIdentity::new("tenant", "daily", "revision_2")?;
+        assert!(decode_pin(&stale, page.clone()).is_err());
+        let absent = PipelineIdentity::new("tenant", "hidden", "revision_1")?;
+        assert!(decode_pin(&absent, page.clone()).is_err());
+        page.push(selected.clone());
+        assert!(decode_pin(&pin, page).is_err());
+        assert!(decode_pin(&pin, vec![selected; 2]).is_err());
         Ok(())
     }
 

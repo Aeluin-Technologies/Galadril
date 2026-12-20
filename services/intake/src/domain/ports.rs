@@ -94,6 +94,28 @@ impl PipelineIdentity {
         &self.revision_id
     }
 
+    pub(crate) fn select(
+        &self,
+        publications: Vec<PublishedPipeline>,
+    ) -> Result<PublishedPipeline> {
+        ensure!(
+            publications
+                .iter()
+                .all(|p| p.identity.tenant_id() == self.tenant_id()),
+            "Foreign publication"
+        );
+        let mut candidates = publications
+            .into_iter()
+            .filter(|p| p.identity.pipeline_id() == self.pipeline_id());
+        let target =
+            candidates.next().context("Missing admitted deployment")?;
+        ensure!(
+            candidates.next().is_none() && &target.identity == self,
+            "Ambiguous or stale deployment"
+        );
+        Ok(target)
+    }
+
     /// Returns the canonical identity consumed by Vision command routing.
     pub fn execution_identity(&self) -> String {
         format!(
@@ -143,6 +165,21 @@ pub trait PipelineCatalog: Send + Sync {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<PublishedPipeline>>;
+
+    /// Resolve one immutable deployment for a trusted delivery permit.
+    /// A bounded page may establish membership but cannot be used to infer
+    /// a destination. Implementations must reject revisions outside the page.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing, stale or ambiguous publications.
+    async fn pinned(
+        &self,
+        pin: &PipelineIdentity,
+    ) -> Result<PublishedPipeline> {
+        let publications = self.published(pin.tenant_id()).await?;
+        pin.select(publications)
+    }
 }
 
 /// Driving endpoint for underlying background consumers.

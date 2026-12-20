@@ -16,7 +16,7 @@ use galadril_registry::domain::ingestion::{
 };
 use galadril_registry::proto::{
     GetGolBindingRequest, ListGolOntologiesRequest,
-    ListPublishedPipelinesRequest,
+    ListPublishedPipelinesRequest, Pipeline,
 };
 use sha2::{Digest, Sha256};
 
@@ -49,6 +49,56 @@ struct Caller<'a> {
 struct Selection<'a> {
     declared: &'a Declaration,
     key: &'a str,
+}
+
+// Registry returns a single page in pipeline ID order without a continuation
+// marker. Keep admission inside Vision's subscription window. A full page
+// proves membership for a pin, but never uniqueness for implicit selection.
+const PUBLICATION_LIMIT: u32 = 100;
+const DISCOVERY_LIMIT: usize = 256;
+
+enum Lookup<'a> {
+    Discovery,
+    Inferred,
+    Pinned(&'a str, &'a str),
+}
+
+impl<'a> Lookup<'a> {
+    fn for_request(request: Option<&'a Declaration>) -> Result<Self> {
+        let Some(file) = request else {
+            return Ok(Self::Discovery);
+        };
+        match (&file.pipeline_id, &file.revision_id, &file.source_id) {
+            (None, None, None) => Ok(Self::Inferred),
+            (Some(pipeline), Some(revision), Some(_)) => {
+                Ok(Self::Pinned(pipeline, revision))
+            },
+            _ => Err(DestinationUnavailable.into()),
+        }
+    }
+
+    fn checked(&self, mut page: Vec<Pipeline>) -> Result<Vec<Pipeline>> {
+        ensure!(
+            page.len() <= PUBLICATION_LIMIT as usize,
+            "Registry publication limit exceeded"
+        );
+        match self {
+            Self::Discovery => {},
+            Self::Inferred => ensure!(
+                page.len() < PUBLICATION_LIMIT as usize,
+                DestinationUnavailable
+            ),
+            Self::Pinned(pipeline, revision) => {
+                page.retain(|entry| entry.pipeline_id == *pipeline);
+                ensure!(
+                    matches!(page.as_slice(), [entry]
+                    if entry.head_revision_id == *revision && entry.deleted_at_ms.is_none()),
+                    DestinationUnavailable
+                );
+            },
+        }
+        Ok(page)
+    }
 }
 
 fn selects(
@@ -415,27 +465,19 @@ impl GolService {
         requested_group: Option<&str>,
         filter: Option<Selection<'_>>,
     ) -> Result<Vec<Destination>> {
+        let lookup = Lookup::for_request(filter.as_ref().map(|f| f.declared))?;
         let publications = self
             .registry
             .clone()
             .list_published_pipelines(ListPublishedPipelinesRequest {
                 tenant_id: caller.tenant.into(),
-                limit: 100,
+                limit: PUBLICATION_LIMIT,
             })
             .await?
             .into_inner()
             .pipelines;
-        ensure!(publications.len() < 100, "Incomplete publication catalog");
         let mut results = Vec::new();
-        for root in publications {
-            if filter.as_ref().is_some_and(|f| {
-                f.declared
-                    .pipeline_id
-                    .as_ref()
-                    .is_some_and(|id| *id != root.pipeline_id)
-            }) {
-                continue;
-            }
+        for root in lookup.checked(publications)? {
             if !self
                 .auth
                 .is_authorized(
@@ -488,8 +530,12 @@ impl GolService {
                     item.contract.formats.retain(|f| supported(&f.media_type));
                     if !item.contract.formats.is_empty() {
                         results.push(item);
+                        if filter.is_none() && results.len() == DISCOVERY_LIMIT
+                        {
+                            return Ok(results);
+                        }
                         ensure!(
-                            results.len() <= 256,
+                            results.len() <= DISCOVERY_LIMIT,
                             "Ingestion catalog limit exceeded"
                         );
                     }
