@@ -29,21 +29,23 @@ struct Metadata {
 /// bytes.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let metadata: Metadata =
-        serde_json::from_str(&std::env::var("GALADRIL_EXECUTION_METADATA")?)?;
+    use galadril_execution_protocol::configuration::Record;
+    let raw = std::env::var("GALADRIL_EXECUTION_METADATA")?;
+    let metadata: Metadata = Record::Credential.decode(raw.as_bytes())?;
     ensure!(
-        !metadata.service.is_empty() &&
-            metadata.service.len() <= 128 &&
-            metadata
-                .service
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-        "Invalid service"
+        metadata.service == "scribe" &&
+            (1..=128).contains(&metadata.tenant.len()) &&
+            metadata.cpu_millis > 0 &&
+            metadata.memory_bytes > 0,
+        "Invalid resolver metadata"
     );
-    let permit =
-        Permit::load(Path::new(&std::env::var("GALADRIL_EXECUTION_PERMIT")?))?;
-    let key = Path::new("/run/credentials")
-        .join(format!("caller-{}", metadata.service));
+    ensure!(
+        std::env::var("GALADRIL_EXECUTION_PERMIT")? ==
+            "/run/credentials/permit.json",
+        "Invalid permit location"
+    );
+    let permit = Permit::load(Path::new("/run/credentials/permit.json"))?;
+    let key = Path::new("/run/credentials/caller-scribe");
     let mut input = Vec::new();
     std::io::stdin()
         .lock()
@@ -67,7 +69,7 @@ async fn main() -> Result<()> {
         &configured_endpoint()?,
         &metadata.service,
         "sealed.v1",
-        &key,
+        key,
     )
     .await?;
     let output = client.run(&metadata.tenant, grant, input).await?;

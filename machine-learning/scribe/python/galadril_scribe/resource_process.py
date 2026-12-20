@@ -68,7 +68,7 @@ class IsolatedResourceResolver:
     ) -> None:
         """Bind a published capability to an independently approved workload."""
         if (
-            not permit.is_absolute()
+            permit != Path("/run/credentials/permit.json")
             or not tenant
             or capability.artifact_sha256 != approved_artifact_sha256
             or _DIGEST.fullmatch(publication_sha256) is None

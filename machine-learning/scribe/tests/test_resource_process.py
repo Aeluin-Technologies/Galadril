@@ -98,7 +98,7 @@ class _ProcessFixture(IsolatedResourceResolver):
         slots: asyncio.Semaphore,
     ) -> None:
         super().__init__(
-            permit=layout,
+            permit=Path("/run/credentials/permit.json"),
             tenant="tenant",
             capability=capability,
             publication_sha256=publication_sha256,
@@ -106,12 +106,13 @@ class _ProcessFixture(IsolatedResourceResolver):
             slots=slots,
         )
         self._fixture_launcher = launcher
+        self._layout = layout
 
     async def _spawn(self) -> asyncio.subprocess.Process:
         return await asyncio.create_subprocess_exec(
             self._fixture_launcher,
             "--layout",
-            self._permit,
+            self._layout,
             "--artifact-sha256",
             self._identity.artifact_sha256,
             "--parent-pid",
@@ -142,8 +143,17 @@ async def test_remote_resolver_rejects_foreign_tenant_before_rpc(
     tmp_path: Path,
 ) -> None:
     """An otherwise valid GOL request cannot select a different deployment."""
+    with pytest.raises(ValueError, match="Invalid isolated resource workload"):
+        IsolatedResourceResolver(
+            permit=tmp_path / "permit.json",
+            tenant="tenant",
+            capability=_CAPABILITY,
+            publication_sha256=_PUBLICATION_SHA256,
+            approved_artifact_sha256=_CAPABILITY.artifact_sha256,
+            slots=asyncio.BoundedSemaphore(1),
+        )
     resolver = IsolatedResourceResolver(
-        permit=tmp_path / "permit.json",
+        permit=Path("/run/credentials/permit.json"),
         tenant="foreign",
         capability=_CAPABILITY,
         publication_sha256=_PUBLICATION_SHA256,
