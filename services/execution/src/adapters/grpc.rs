@@ -95,6 +95,29 @@ impl Execution for Endpoint {
     }
 }
 
+/// The same service may own several slots, but a key must never cross
+/// identity boundaries or grant caller access to the issuer credential.
+fn identities(
+    keys: &Path,
+    policy: &Policy,
+) -> Result<(Key, BTreeMap<String, Key>)> {
+    let authority = Key::load(&keys.join("authority"))?;
+    let mut callers = BTreeMap::new();
+    for slot in &policy.slots {
+        if callers.contains_key(&slot.service) {
+            continue;
+        }
+        let caller =
+            Key::load(&keys.join(format!("caller-{}", slot.service)))?;
+        authority.require_distinct(&caller)?;
+        for other in callers.values() {
+            caller.require_distinct(other)?;
+        }
+        callers.insert(slot.service.clone(), caller);
+    }
+    Ok((authority, callers))
+}
+
 pub(crate) async fn serve() -> Result<()> {
     let bind: SocketAddr = std::env::var("EXECUTION_BIND")?.parse()?;
     ensure!(
@@ -104,16 +127,8 @@ pub(crate) async fn serve() -> Result<()> {
     );
     let policy: Policy = read(Path::new("/etc/execution/policy.json"))?;
     policy.validate()?;
-    let keys = Path::new("/run/credentials");
-    let authority = Key::load(&keys.join("authority"))?;
-    let callers = policy
-        .slots
-        .iter()
-        .map(|slot| {
-            let path = keys.join(format!("caller-{}", slot.service));
-            Ok((slot.service.clone(), Key::load(&path)?))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let (authority, callers) =
+        identities(Path::new("/run/credentials"), &policy)?;
     let provisioner = Local("/run/slots".into());
     provisioner.ready(&policy.slots).await?;
     let (store, pending) =
@@ -149,3 +164,6 @@ pub(crate) async fn serve() -> Result<()> {
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

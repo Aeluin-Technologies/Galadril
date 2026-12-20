@@ -101,3 +101,27 @@ fn neither_service_nor_stale_delegation_can_substitute_an_input() -> Result<()>
     assert!(caller.verify_receipt(&claim, &receipt).is_err());
     Ok(())
 }
+
+#[test]
+fn same_key_cannot_supply_both_authorities() -> Result<()> {
+    let caller = fresh_key()?;
+    let claim = Claim {
+        service: "gateway".into(),
+        tenant: "tenant".into(),
+        profile: "verdict.v1".into(),
+        operation_id: vec![1; 16],
+        input_sha256: digest(b"data").to_vec(),
+        artifact_sha256: vec![2; 32],
+        authorization_sha256: vec![3; 32],
+        demand: Some(Demand {
+            cpu_millis: 500,
+            memory_bytes: 4096,
+            scratch_bytes: 0,
+        }),
+        expires_at_ms: 42000,
+    };
+    let delegation = caller.delegate(&claim);
+    let request = caller.request(claim, delegation, b"data".to_vec());
+    assert!(authenticate(&request, &caller, &caller).is_err());
+    Ok(())
+}

@@ -46,7 +46,23 @@ impl Key {
         let mut bytes = Zeroizing::new([0_u8; 32]);
         file.read_exact(bytes.as_mut())?;
         ensure!(file.read(&mut [0_u8])? == 0, "Invalid key");
+        ensure!(*bytes != [0; 32], "Uninitialized key");
         Ok(Self::new(&bytes))
+    }
+
+    /// Detect accidental reuse across service identities without exporting
+    /// either key or a persistent fingerprint.
+    ///
+    /// # Errors
+    /// An indistinguishable MAC key cannot represent a separate authority.
+    pub fn require_distinct(&self, other: &Self) -> Result<()> {
+        const LABEL: &[u8] = b"galadril.execution.v1/key-separation";
+        let tag = hmac::sign(&self.0, LABEL);
+        ensure!(
+            hmac::verify(&other.0, LABEL, tag.as_ref()).is_err(),
+            "Duplicate execution credential"
+        );
+        Ok(())
     }
 
     /// Gateway calls this after its live authority checks have succeeded.
@@ -151,6 +167,7 @@ pub fn authenticate(
     authority: &Key,
     caller: &Key,
 ) -> Result<()> {
+    authority.require_distinct(caller)?;
     let claim = request.claim.as_ref().context("Missing claim")?;
     ensure!(
         request.delegation.len() == 32 && request.caller_mac.len() == 32,
