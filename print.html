@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-e33231ca.js";
+            window.path_to_searchindex_js = "searchindex-665ba207.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-203512eb.js"></script>
+        <script src="toc-df68e22a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -3589,8 +3589,8 @@ collects mail and attachments over IMAP.</li>
 <li>Select folders and choose either all available messages or new messages
 only. The worker opens folders read-only and uses <code>BODY.PEEK</code>. Removing a
 local connection leaves the provider’s messages in place.</li>
-<li>In Pipelines add <strong>Read incoming emails</strong>, select the connection, publish
-the pipeline and enable pipeline collection in the mailbox settings.</li>
+<li>Configure the pipeline source as described below, publish the pipeline
+and enable pipeline collection in the mailbox settings.</li>
 </ol>
 <p>Passwords and refresh tokens are write-only. The account audit records
 access to the username and authentication method. Pipeline definitions
@@ -3622,6 +3622,29 @@ historical ingestion to include messages collected before the initial boundary.
 The worker finalizes each authorized attachment before publishing the primary
 message envelope. Use Intake and pipeline status to verify Kafka delivery and
 downstream persistence separately from mailbox synchronization.</p>
+<h2 id="publish-a-mailbox-source-with-attachments"><a class="header" href="#publish-a-mailbox-source-with-attachments">Publish a mailbox source with attachments</a></h2>
+<p>Generate one source for the account ID displayed by the connector. Use the
+32 lowercase hexadecimal digits of the mailbox ID and the name of the
+first consuming step. The generator reads the installed Utils manifest and
+writes only a source declaration. It needs no mailbox credential.</p>
+<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/ingestion.py \
+  --mailbox "$MAILBOX_ID" --consumer message
+</code></pre>
+<p>In the pipeline definition, use the result as one entry in <code>sources</code>.
+The consumer named <code>message</code> must include <code>mail</code> in <code>input_from</code> and use
+<code>communication.mail::Message</code> as its <code>gol_transfer_symbol_key</code>. Bind that
+symbol on the consuming block in the approved <code>communication.mail</code> package.
+Review and publish the resulting revision. Keep a single matching active
+route per mailbox. Regenerate both matchers when changing accounts. A
+pipeline with only the primary matcher cannot ingest attached messages.</p>
+<p>The primary JSON envelope is limited to 768 KiB. Only this object can
+trigger the pipeline. The secondary contract accepts up to 32 separately
+inspected parts per message, each at most 12 MiB, named with the mailbox,
+occurrence and a zero-based ordinal. The supported part formats are plain
+text, CSV, PDF, PNG, JPEG and WebP. An unsupported part stops delivery of
+that occurrence before the collector advances its checkpoint. The
+declaration belongs to the pipeline revision and leaves the Utils 1.1.0
+approval and package identity unchanged.</p>
 <p>When authorizing secondary document extraction, the operator must populate
 <code>related_resource_bindings</code> and <code>ingress_floors</code> in the Gateway GOL runtime
 profile for the exact tenant and group. The binding selects the trusted issuer
@@ -9544,35 +9567,431 @@ the entire set succeeds. One permit would cover the database commit, with
 uncertain completion invalidating the calculation. The current effect API
 does not provide this contract.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="intake-service"><a class="header" href="#intake-service">Intake service</a></h1>
-<p>Intake service is a Rust binary located in <code>services/intake/</code>. Its sole
-responsibility is ingestion.</p>
-<h2 id="initialization-phase"><a class="header" href="#initialization-phase">Initialization Phase</a></h2>
-<p>At startup, Intake reads trusted settings from <code>connectors.yaml</code>, loads local
-Avro schemas, and connects to Kafka, S3, and the Registry gRPC API.
-Pipeline routing definitions come only from published, non-deleted tenant
-revisions returned by Registry. Compiled routes expire after five seconds.
-See <a href="#registry-storage-configuration">pipeline storage</a>.</p>
-<h2 id="the-event-loop"><a class="header" href="#the-event-loop">The Event Loop</a></h2>
-<p>The service continuously listens to the S3 bucket notification topic. When a
-file arrives:</p>
+<h1 id="published-ingestion-contracts"><a class="header" href="#published-ingestion-contracts">Published ingestion contracts</a></h1>
+<h2 id="publication-and-discovery"><a class="header" href="#publication-and-discovery">Publication and discovery</a></h2>
+<p>Registry owns the relationship between an immutable pipeline revision, its
+source schema, its parser and the GOL binding of the first consuming block.
+Gateway returns only destinations available to the current principal, group
+and tenant. A catalog entry does not authorize an upload. Each operation must
+resolve the current publication and check the caller’s authority again.</p>
+<p>Gateway and Intake share Vision’s subscription limit of 100 published
+pipelines per tenant, ordered by pipeline ID. Registry omits retired
+activations. At the limit, clients must specify a pipeline, revision and
+source in this window. A full page cannot prove an implicit match is
+unique. Studio offers up to 256 authorized pipeline destinations. Library
+scopes are added separately. Review the active window before publishing a
+new pipeline that could displace an existing subscription.</p>
+<p>For example, the following source accepts a single inspected text format.
+The pipeline must also declare the direct consumer <code>describe</code>, reference
+<code>notes</code> in its <code>input_from</code> and bind <code>example.notes::Note</code> in GOL.
+The SDK example in <code>platform/plugin_sdk/examples/ingestion.py</code> targets
+pipeline <code>research</code> and supplies <code>title</code> with the upload.</p>
+<pre><code class="language-json">{
+  "id": "notes",
+  "topic": "notes.raw",
+  "group_id": "research",
+  "match_pattern": "^[A-Za-z0-9_-]+/raw/research/[a-f0-9]{32}/[^/]+[.]txt$",
+  "schema_path": "schemas/avro/text.avsc",
+  "parser": "text",
+  "content_types": ["text/plain"],
+  "ingestion_block": "describe",
+  "ingestion": {
+    "destination": "research-notes",
+    "ontology_id": "example.notes",
+    "symbol_key": "example.notes::Note",
+    "formats": [{"media_type": "text/plain", "extensions": ["txt"]}],
+    "max_bytes": 65536,
+    "metadata": ["filename", "size", "media_type", "sha256", "title"],
+    "effects": ["store", "read"],
+    "model_requirements": [{"slot": "notes.describe", "capability": "generation"}]
+  }
+}
+</code></pre>
+<p>The parser and declared media types must agree. Inline text is limited to
+768 KiB to reserve space for the Avro envelope. Structured rows require
+distinct identifiers within each file, including the zero-based fallback
+used when a JSON record omits its identifier. Gateway intersects the
+contract with its installed inspection capabilities. The first consumer’s
+logical model request is included in the projection. A conflicting capability
+for the same slot fails admission. Tenant bindings select the actual model at
+execution time. Unversioned addresses, credentials and provider choices have
+no place in an upload declaration.</p>
+<p>An approved Avro writer must preserve the authorization record, including
+the GOL admission and relationship tuples. Binary sources also need a
+complete observation with a payload reference. Only parsers that supply
+inline records can use the older envelope. Validate the release against the
+shared Avro schemas before deploying it.</p>
+<p>Gateway derives filename, media type, byte count and SHA-256 from the
+admitted upload. Additional declared metadata may contain personal or
+confidential information. It stays in the tenant-scoped upload journal.
+No automatic projection into S3 metadata, Kafka headers, model inputs or
+downstream observations is authorized. Any future disclosure requires a
+separate published data contract and a live authorization decision.</p>
+<p>Registry projects the source’s capability and release separately from those
+of its consumer. Plugin manifests can reference a source using
+<code>ingestion_requirements</code> entries with <code>slot</code>, <code>pipeline_id</code> and <code>source_id</code>.
+A plugin cannot use this declaration to issue its own grant. A source may
+also declare <code>secondary_ingestion</code> with a distinct matcher and destination,
+the same ontology, only the <code>attach</code> effect and no model requests. Its
+secondary objects remain subject to inspection and resource authorization.
+They cannot independently trigger the pipeline. An attachment must belong
+to the same owner, issuer, tenant, group, context and published source as
+the triggering object. Its authorization target is resolved separately.
+An attachment must remain admitted while the primary is being published or
+has been published. A different pipeline revision cannot borrow it.</p>
+<p>Set <code>ingestion_block</code> to a direct streaming consumer with the default
+<code>manual</code> trigger. A scheduled or on-demand step cannot serve as the upload
+entry point. Set the block’s <code>params.gol_transfer_symbol_key</code> to the
+declared symbol. Another consumer of
+the same topic does not inherit the upload. For an existing Utils mailbox,
+use the generator in <code>plugins/utils/deploy/ingestion.py</code>, bind the resulting
+source to the approved consumer and republish. An installation grant on
+<code>gol-authoring/&lt;installation&gt;</code> permits editor operations only. Physical
+objects require their own journal entries and resource permissions.</p>
+<p>For Library, project and temporary document scopes, publish the reserved
+operator package <code>galadril.ingestion</code> per tenant through the ordinary Registry
+save, validate and publish workflow. Use the exact source bytes at
+<code>infrastructure/gol/ingestion.gol</code>, with logical path <code>ingestion.gol</code>. The
+first line commits to the SHA-256 of <code>infrastructure/gol/ingestion.json</code>.
+Update the projection, GOL source and approved service binaries together,
+then republish. An obsolete or differently owned package cannot acquire the
+new projection’s permissions.</p>
+<h2 id="delivery-and-revocation"><a class="header" href="#delivery-and-revocation">Delivery and revocation</a></h2>
 <ol>
-<li><strong>Authorization</strong>: It extracts the exact tenant partition from the object key
-and asks Registry to verify the tenant’s S3 marker for that request.</li>
-<li><strong>Routing</strong>: It compares the tenant-scoped path with every published source
-rule. A shared source can produce one route for each matching immutable
-pipeline publication.</li>
-<li><strong>Parsing</strong>: It downloads the tenant object once and selects the configured
-parser for each route.</li>
-<li><strong>Emitting</strong>: It publishes the parsed record with mandatory
-<code>galadril-tenant-id</code>, <code>galadril-pipeline-id</code>, and
-<code>galadril-pipeline-revision</code> Kafka headers. Vision rejects missing,
-malformed, or conflicting identity metadata.</li>
+<li>Gateway binds the inspected content to the principal, context, logical
+destination, publication and object version. A staging upload or S3 copy
+alone grants no right to process that content.</li>
+<li>Intake treats an object notification as a hint. It verifies storage
+metadata against the Gateway journal through the authenticated permit
+endpoint. The storage marker identifies the inspected promotion. Gateway
+gives Intake a separate Kafka locator derived from the tenant, object and
+delegation using a dedicated HMAC domain. The journal stores only hashes
+of the marker and locator.</li>
+<li>Intake reloads the pinned deployment, reads the object conditionally and
+checks its SHA-256 before parsing. Structured records must pass the same
+bounded syntax validation as the inspection worker. The observation
+contains the whole object’s digest even when one file yields many rows.</li>
+<li>Intake renews the publication lease at batch boundaries, authenticates the
+Kafka topic, key, publication coordinates and exact serialized bytes, then
+confirms delivery with Gateway. A terminal refusal stops further sends.
+A promotion conflict retries with bounded backoff and the same attempt.
+Unsettled failures leave the notification offset uncommitted.</li>
+<li>Vision ingress rejects a missing, duplicated or invalid MAC before Avro
+decoding. Gateway checks the locator against the journal, revalidates
+the active destination, owner and GOL transfer, then returns a short-lived
+admission for the first block. The locator survives a Gateway restart or
+a Kafka backlog longer than the worker lifetime. A confirmed revocation
+settles the rejected record. A transport or authority outage leaves the
+offset pending. On resume, Gateway verifies the recorded context digest,
+uses the current time, drops interactive MFA and resolves the original
+destination again. A new publication requires a new admission.</li>
+<li>GOL signs the exact input of direct inference, algorithm and language
+model routing commands. The worker verifies it before ledger lookup.
+Indirect scientific steps verify their parent’s committed result in the
+execution ledger and reauthorize signed lineage, source access and the
+current block before execution. Workers do not hold the ingress signing
+credential. Scientific reads check the expected S3 identity and bytes
+before decoding. GOL
+checks the owner, marker, ETag and SHA-256 against the committed upload
+journal on raw reads, including related attachments.</li>
 </ol>
-<p>S3 keys are partitioned as <code>&lt;tenant&gt;/raw/...</code> and tenant comparison is exact and
-case-sensitive. Intake does not create PostgreSQL temporary state. Components
-that use PostgreSQL set the tenant transaction context before accessing tables
-protected by row-level security.</p>
+<p>A crash between broker acknowledgement and journal completion can replay
+an observation. The source object version, record ID or row ordinal and
+publication determine stable identities. Consumers check the execution
+ledger and obtain fresh authorization before releasing a stored result.
+All Gateway replicas must use the same GOL signing key. Drain partial sends
+and outstanding deliveries before rotating that key. A new key changes the
+locator produced by a retried read. Drain or re-admit unsigned deliveries
+during rollout.
+The operational key mounts and rotation procedure are in
+<code>services/intake/README.md</code>.</p>
+<h2 id="verification-9"><a class="header" href="#verification-9">Verification</a></h2>
+<p>The Registry semantics and GOL publication suites cover mismatched contracts,
+unauthorized packages and attachments. Intake tests exercise bounded reads,
+revocation, conflicting publishers and changes of revision or content. The
+Vision Kafka smoke fixture stages real data through Gateway, lets Intake emit
+the authenticated frame and replays it with a single changed MAC bit. It
+checks an explicit ingress rejection as well as model output, durable state
+and caller isolation. Workload measurements now include Gateway completion,
+inspection and Intake delivery after staging.</p>
+<p>Run the declaration checks and live scenarios in separate BuildBuddy batches.
+Use Linux runners with the repository’s Docker integration environment for
+the second batch. The browser test uses synthetic notes and checks the actual
+same-origin PUT headers, keyboard controls, accessibility and reload.</p>
+<pre><code class="language-sh">bazel test --config=remote \
+  //platform/plugin_sdk/examples:ingestion_test \
+  //platform/registry:utils_approval_test \
+  //services/gateway:gol_upload_test \
+  //services/gateway/inspection:sandbox_test
+
+bazel test --config=ci --config=ci-test \
+  //tests/e2e:upload_browser_test \
+  //tests/e2e:pipeline_lifecycle_test \
+  //tests/e2e:embedding_spaces_test \
+  //tests/e2e:vision_kafka_smoke_rust_local
+</code></pre>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="file-admission-and-recovery"><a class="header" href="#file-admission-and-recovery">File admission and recovery</a></h1>
+<p>Studio, approved extensions and SDK clients select a logical destination from
+<a href="#published-ingestion-contracts">the published contract</a>. Gateway owns the admission
+decision. The object store accepts only a short-lived conditional PUT to an
+isolated staging key. A successful PUT means the transfer completed. A
+storage notification, a known object key or a schema grant alone cannot
+authorize a read, ingestion or inference.</p>
+<h2 id="deployment-2"><a class="header" href="#deployment-2">Deployment</a></h2>
+<ol>
+<li>
+<p>Apply the Gateway migrations including <code>202612200001_ingestion_uploads.sql</code>.
+Use the application role with forced tenant row-level security. Provision
+a dedicated staging bucket with no public reads, no user listing and no
+ingestion notification. Grant Gateway the permissions to inspect versions,
+issue conditional PUTs, promote objects and clean up expired versions.
+Use strong read-after-write and list consistency. Permit only Gateway to
+write promoted objects. Enable versioning where supported.</p>
+</li>
+<li>
+<p>Install the pinned Gateway image with both <code>/gateway</code> and
+<code>/upload-inspector</code>. Deploy the local ClamAV workload in the same trust
+boundary. Share only the Unix socket directory with Gateway. Keep scanner
+scratch storage ephemeral and prevent outbound document transmission.
+Verify the socket, a clean upload and the rejection of a test upload with
+the scanner stopped before allowing traffic.</p>
+</li>
+<li>
+<p>Generate three distinct 32-byte binary secrets in the operator’s secret
+manager. The Kubernetes deployment uses the Secret names and keys below.
+In Compose, point the corresponding variables at read-only <strong>files</strong>.
+Never store the secret values in Compose, a pipeline definition or a
+browser session. Keep the existing GOL effect and worker keys separate.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Workloads</th><th>Kubernetes Secret</th><th>Key</th><th>Compose path variable</th></tr>
+</thead>
+<tbody>
+<tr><td>Gateway and Intake</td><td><code>ingestion-secrets</code></td><td><code>intake-key</code></td><td><code>GALADRIL_INGESTION_SECRETS_PATH</code></td></tr>
+<tr><td>Intake and Vision ingress</td><td><code>ingestion-delivery</code></td><td><code>kafka-key</code></td><td><code>GALADRIL_INGESTION_DELIVERY_PATH</code></td></tr>
+<tr><td>Gateway and Vision ingress</td><td><code>gol-handoff-secrets</code></td><td><code>issuer-key</code></td><td><code>GALADRIL_GOL_HANDOFF_KEY_PATH</code></td></tr>
+</tbody>
+</table>
+</div>
+</li>
+<li>
+<p>Restrict <code>POST /internal/ingestion/permit</code> on port 8081 to Intake. Protect
+this internal channel with workload identity and mesh transport security
+across pods. Compose uses loopback inside the shared proxy network namespace.
+Configure Vision ingress with <code>attest_native_inputs</code>. Only ingress receives
+the handoff issuer key. Drain pending deliveries before rotating keys or
+switching an unsigned producer over to authenticated delivery. Rotate both
+endpoints together, restart them, then resume admissions.</p>
+</li>
+<li>
+<p>Serve the staging path through the same HTTPS origin as Studio. Strip
+cookies and authentication headers at the object-store route and exclude
+query strings from logging. If storage uses a separate host, set
+<code>NUXT_PUBLIC_UPLOAD_STORAGE_ORIGIN</code> to that exact HTTPS origin, restrict
+CSP and CORS to the deployment, and disable redirects there. The extension
+transport uses its configured internal storage origin. Both transports
+validate staging coordinates and signed headers.</p>
+</li>
+<li>
+<p>Publish and authorize the relevant ontology and deployment in each tenant.
+For document access, install the exact approved operator bundle described
+in <a href="#published-ingestion-contracts">Published ingestion contracts</a>. Check that
+querying <code>uploadDestinations</code> as the intended actor returns the expected
+scopes and format limits. Never synthesize a default when discovery fails.
+Re-admit older unpinned objects under the approved contract before use.</p>
+</li>
+</ol>
+<h3 id="authorizing-document-scopes"><a class="header" href="#authorizing-document-scopes">Authorizing document scopes</a></h3>
+<p>Use the ordinary tenant membership and ontology permissions. Authorize the
+GOL schema and destination separately. The following example describes a
+Library writer in tenant <code>research</code>. Apply the grants via the deployment’s
+authorized identity provisioning process.</p>
+<ul>
+<li>Use the ontology object <code>research/galadril.ingestion</code>. Encode each SpiceDB
+object ID exactly once using the production bridge. A literal dot becomes
+<code>=2E</code>. Grant the appropriate view and edit permissions.</li>
+<li>For each GOL resource, encode the UTF-8 bytes of the tenant, module,
+entity name and instance independently as lowercase hex. Join the four
+encoded components with hyphens, as in <code>Instance::object_id</code>.</li>
+<li>Bind the schema instance <code>__schema</code> of <code>LibraryDocument</code> to the tenant and
+ontology. Grant <code>metadata_readers</code> to the actor. Bind the data instance
+<code>ingestion:library</code> to the same tenant and ontology and to a protected source
+such as <code>research/ingestion/library</code>. The source must have a tenant parent
+and an effective view grant. Grant <code>writers</code> for upload and <code>readers</code> for
+read-only access. Revoke both to withdraw access.</li>
+<li>Repeat with <code>ProjectDocument</code> and <code>ingestion:project</code> or <code>TemporaryDocument</code>
+and <code>ingestion:temporary</code> as needed. Project membership, file ownership,
+temporary session and privacy rules apply in addition to the GOL check.
+See <code>provision_document_contract</code> in <code>tests/e2e/gateway_scenario.py</code> for
+executable test provisioning. Its fixture administrator is unnecessary for
+ordinary document use.</li>
+</ul>
+<h2 id="client-protocol"><a class="header" href="#client-protocol">Client protocol</a></h2>
+<p>Discover destinations before selecting files. An explicit pipeline selection
+includes all three identifiers. Server-side resolution of an omitted selection
+requires exactly one matching, authorized publication. A changed revision
+requires a new decision. An extension must also match its approved source
+capability and release.</p>
+<pre><code class="language-graphql">query Destinations($group: String) {
+  uploadDestinations(groupId: $group) {
+    destination scope groupId pipelineId revisionId sourceId
+    formats { mediaType extensions }
+    maxBytes metadata effects
+  }
+}
+</code></pre>
+<p>Generate a UUID per operation. Compute SHA-256 over the full original and
+encode it as standard base64. Reserve via <code>requestStagingUpload</code> or
+<code>beginPengoloUpload</code>. Use the name, size, media type, checksum, published
+selection and declared metadata consistently on every retry. Never log the
+ticket. Send the exact bytes with the returned headers, including
+<code>If-None-Match: *</code>. Do not send dashboard cookies to storage.</p>
+<p>Call <code>completeUpload</code> or <code>finishPengoloUpload</code> to start verification.
+A 412 response after a lost PUT acknowledgement is safe to reconcile only by
+asking Gateway to verify the existing object. A retry of an interrupted PUT
+starts from byte zero. A completed admission can be replayed idempotently.
+Studio retains the queue across navigation within the same tab, clears it on
+identity changes and does not persist file handles or URLs across reloads.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Observable state</th><th>What it establishes</th></tr>
+</thead>
+<tbody>
+<tr><td>Reserved</td><td>Identity and quota are bound. No content is available.</td></tr>
+<tr><td>Transferred</td><td>Storage received the PUT. Processing remains prohibited.</td></tr>
+<tr><td>Verifying</td><td>The decision is pending, including any interrupted copy.</td></tr>
+<tr><td>Admitted</td><td>Required checks and release have succeeded. Processing may still be pending.</td></tr>
+<tr><td>Indexed</td><td>Library returned a completed index projection for the file.</td></tr>
+<tr><td>Processed</td><td>The workflow returned the matching execution result.</td></tr>
+<tr><td>Rejected or cancelled</td><td>A new action may be required. A rejected record batch cannot start a pipeline.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Query <code>uploadStatus(stagingKey: ...)</code> to reconcile an interrupted pipeline
+transfer. Use <code>cancelUpload</code> before the promotion claim. For Library, use
+the file receipt and <code>deletePengoloFile</code> to abandon the reservation. Pending
+reservations never appear in the shared project listing or become pagination
+cursors. Byte percentages are reported only when the transport observes
+bytes. Same-origin cookie-free transfers use an indeterminate indicator.</p>
+<h2 id="isolation-and-content-controls"><a class="header" href="#isolation-and-content-controls">Isolation and content controls</a></h2>
+<p>The controls follow the <a href="https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html">OWASP file upload guidance</a>.
+They combine a server-selected path, suffix and media allowlists, signed
+length and digest, streaming identity verification and bounded parsing.
+Two concurrent inspections are permitted per Gateway process. Each Linux
+worker handles one file, with an empty environment, no filesystem or network
+syscalls after initialization, no output, 384 MiB of address space and six
+CPU seconds. Gateway limits parser wall time to ten seconds and the local
+<a href="https://docs.clamav.net/manual/Usage/ClamdProtocol.html">ClamAV INSTREAM exchange</a>
+to twenty seconds. Failure, timeout, malformed reply or an unavailable
+mandatory control blocks admission.</p>
+<p>The policy rejects unsafe content. It never silently rewrites evidence.
+PDFs must parse in strict mode with bounded structure and page count. Scripts,
+launch actions, embedded files, interactive forms and encrypted files are
+rejected. Raster images must decode within pixel and allocation limits. Text
+acceptance requires UTF-8 and screens for binary signatures and active markup.
+Structured parsers enforce record limits and reject spreadsheet formula
+payloads in delimited input. ZIP inspection rejects nested archives, links,
+overlapping entries, traversal and excessive expansion. At most 128 entries,
+25 MiB per file, 64 MiB total and 100-fold expansion are allowed in the
+document profile. Administrative plugin imports have a separate, stricter
+declarative profile and still require Registry review. No archive member is
+extracted onto the host.</p>
+<p>Keep originals immutable. Generated documents receive a distinct receipt
+and checksum. Retain the source references and transformation provenance
+alongside derived outputs. Redacted and private projections do not replace
+their sources. Rejection and isolated parsing are the neutralization strategy
+for unsupported active content. No general-purpose PDF rewriting service is
+assumed. Neither static inspection nor antivirus guarantees that an accepted
+file is harmless. Continue treating extracted text as untrusted evidence.</p>
+<p>The pinned scanner uses bundled definitions and no cloud submission.
+Operators must periodically rebuild or replace the pinned scanner image with
+a reviewed <a href="https://docs.clamav.net/manual/Installing/Docker.html">ClamAV release and updated databases</a>.
+Check database freshness before rollout and at runtime. Disable admissions
+if the freshness policy is exceeded. Socket readiness alone cannot establish
+the age of definitions.</p>
+<h2 id="recovery-revocation-and-diagnostics"><a class="header" href="#recovery-revocation-and-diagnostics">Recovery, revocation and diagnostics</a></h2>
+<p>Gateway charges a shared one-hour quota across document and pipeline
+reservations under a tenant-scoped transaction lock. Each actor may have
+64 pending uploads and reserve up to 256 files or 1 GiB per hour. The
+corresponding tenant limits are 2,048 files and 4 GiB. Published limits can
+be stricter. Cancellation does not immediately release a quota charge while
+a signed PUT could still be used.</p>
+<p>A versioned journal arbitrates verification, promotion, cancellation and
+delivery. PostgreSQL, SpiceDB, object storage and Kafka do not share a
+transaction. Conditional writes, repeated authorization, terminal audit and
+a committed release fence keep partial copies unavailable. Reconciliation
+claims expired promotions and verifies the exact storage identity before
+removing orphaned effects. A separate bounded sweep revisits staging objects
+and delete markers older than 90 minutes, including late PUTs after
+cancellation. Grant the maintenance workload access to the staging version
+inventory. Monitor deferred cleanup and retained capacity.</p>
+<p>For raw transfers the audit resource ID is the lowercase hexadecimal
+SHA-256 of the UTF-8 staging key. This reference joins the reservation,
+retry, cancellation, completion and invalid-record decisions for one
+ticket, even when two files have the same name. Look it up only within
+the authorized tenant. Document events use the document ID. Neither
+reference authorizes an operation.</p>
+<p>Intake validates the entire encoded batch before sending its first record.
+After a broker interruption, a prefix can be delivered again. Keep the
+execution ledger and deduplicate by stable identities. A saved Kafka locator
+permits a fresh authorization attempt after Gateway restarts. A revoked
+subject cannot redeem it. Existing signed object URLs remain usable until
+their short expiry under the storage policy. Already delivered bytes and
+committed model calls cannot be recalled. Recheck access before each
+subsequent protected effect and before disclosure.</p>
+<p>On chat replay, a present source must still be readable under its pinned
+document contract, including when a cursor returns no new events. The
+author’s existing terminal-history exception applies only to a document
+whose absence the store confirms. A revoked grant, a changed contract and
+an unavailable authority cannot qualify as a deletion.</p>
+<p>Observe <code>upload.inspect</code>, <code>upload.inspection.completed</code>,
+<code>upload.promotion.reclaimed</code>, <code>upload.staging.cleanup_deferred</code>,
+<code>upload.promotion.cleanup_deferred</code> and the Intake-to-Vision command trace.
+Keep tokens, filenames, signed URLs, request bodies and document metadata
+out of exported diagnostics. Verify deployments using the pipeline lifecycle,
+embedding spaces and Vision Kafka smoke tests in <code>tests/e2e</code>. Use synthetic
+data and isolated tenants for interruption and revocation tests.
+When a Kafka command appears in the execution ledger but its span is
+missing, check <code>tempo_discarded_spans_total</code> for trace size rejections.
+The integration deployment keeps Gateway diagnostics at debug level
+and dependency logs at info. It retains all three command spans and
+their authorized Gateway effects within the existing trace size limit.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="intake-service"><a class="header" href="#intake-service">Intake service</a></h1>
+<p>Intake consumes S3 notifications and emits admitted observations. Gateway
+owns the upload journal and Registry owns the published source contract.
+See <a href="#file-admission-and-recovery">File admission and recovery</a> for deployment settings
+and <a href="#published-ingestion-contracts">Published ingestion contracts</a> for authoring.</p>
+<h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
+<ol>
+<li>Read the actual object metadata. Validate the tenant partition, delegation,
+issuer, authenticated storage marker, size and digest. A missing object
+requires consistent absence in the configured bucket before Intake can
+retire a late notification.</li>
+<li>Obtain a read permit from Gateway for this attempt. A raw key match alone
+cannot select a pipeline. Use the authorized tenant, pipeline, immutable
+revision and source. A secondary attachment never triggers a separate run.</li>
+<li>Load the published deployment, read the object conditionally and check its
+digest. Validate the whole batch against the parser and pinned writer
+schema before sending any observations. A deterministic failure closes the
+attempt through the rejected phase.</li>
+<li>Renew the grant during delivery. Send each observation with tenant, pipeline
+and revision headers and a MAC over its exact envelope. Vision verifies the
+envelope and reopens the GOL authority for the first block. Authentication
+and authorization are repeated before execution and delivery.</li>
+<li>Acknowledge the delivery in Gateway after the broker confirms publication.
+An interruption can replay a prefix of the batch. Maintain stable identifiers
+and consume idempotently. Keep the notification offset uncommitted on
+dependency failure.</li>
+</ol>
+<p>Intake does not write PostgreSQL transaction state directly. Gateway uses
+tenant-scoped transactions and a generation check to arbitrate competing
+deliveries. A storage event can arrive before promotion commits. The permit
+endpoint returns a retry during that window and a terminal refusal when the
+object is ineligible.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="vision-service"><a class="header" href="#vision-service">Vision Service</a></h1>
 <p>Vision Service is the brain of the platform, located in <code>platform/vision/</code>.
@@ -9919,7 +10338,7 @@ the bounded bytes and digest before parsing and returns terminal proof for the
 exact request. Mail’s index, message structure and thread semantics belong to
 its plugin. The existing Mail-specific receiver is a residual path to replace
 before enabling the generic binding.</p>
-<h2 id="verification-9"><a class="header" href="#verification-9">Verification</a></h2>
+<h2 id="verification-10"><a class="header" href="#verification-10">Verification</a></h2>
 <p>The shared lifecycle tests cover scoped warm reuse, admission saturation,
 logical cancellation, confirmed process or actor stop, and rejection of
 malformed and uncorrelated replies. Application tests cover exact publication

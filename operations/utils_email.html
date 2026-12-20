@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-e33231ca.js";
+            window.path_to_searchindex_js = "../searchindex-665ba207.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-203512eb.js"></script>
+        <script src="../toc-df68e22a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -347,8 +347,8 @@ collects mail and attachments over IMAP.</li>
 <li>Select folders and choose either all available messages or new messages
 only. The worker opens folders read-only and uses <code>BODY.PEEK</code>. Removing a
 local connection leaves the provider’s messages in place.</li>
-<li>In Pipelines add <strong>Read incoming emails</strong>, select the connection, publish
-the pipeline and enable pipeline collection in the mailbox settings.</li>
+<li>Configure the pipeline source as described below, publish the pipeline
+and enable pipeline collection in the mailbox settings.</li>
 </ol>
 <p>Passwords and refresh tokens are write-only. The account audit records
 access to the username and authentication method. Pipeline definitions
@@ -380,6 +380,29 @@ historical ingestion to include messages collected before the initial boundary.
 The worker finalizes each authorized attachment before publishing the primary
 message envelope. Use Intake and pipeline status to verify Kafka delivery and
 downstream persistence separately from mailbox synchronization.</p>
+<h2 id="publish-a-mailbox-source-with-attachments"><a class="header" href="#publish-a-mailbox-source-with-attachments">Publish a mailbox source with attachments</a></h2>
+<p>Generate one source for the account ID displayed by the connector. Use the
+32 lowercase hexadecimal digits of the mailbox ID and the name of the
+first consuming step. The generator reads the installed Utils manifest and
+writes only a source declaration. It needs no mailbox credential.</p>
+<pre><code class="language-sh">uv run --package galadril-plugin-utils python plugins/utils/deploy/ingestion.py \
+  --mailbox "$MAILBOX_ID" --consumer message
+</code></pre>
+<p>In the pipeline definition, use the result as one entry in <code>sources</code>.
+The consumer named <code>message</code> must include <code>mail</code> in <code>input_from</code> and use
+<code>communication.mail::Message</code> as its <code>gol_transfer_symbol_key</code>. Bind that
+symbol on the consuming block in the approved <code>communication.mail</code> package.
+Review and publish the resulting revision. Keep a single matching active
+route per mailbox. Regenerate both matchers when changing accounts. A
+pipeline with only the primary matcher cannot ingest attached messages.</p>
+<p>The primary JSON envelope is limited to 768 KiB. Only this object can
+trigger the pipeline. The secondary contract accepts up to 32 separately
+inspected parts per message, each at most 12 MiB, named with the mailbox,
+occurrence and a zero-based ordinal. The supported part formats are plain
+text, CSV, PDF, PNG, JPEG and WebP. An unsupported part stops delivery of
+that occurrence before the collector advances its checkpoint. The
+declaration belongs to the pipeline revision and leaves the Utils 1.1.0
+approval and package identity unchanged.</p>
 <p>When authorizing secondary document extraction, the operator must populate
 <code>related_resource_bindings</code> and <code>ingress_floors</code> in the Gateway GOL runtime
 profile for the exact tenant and group. The binding selects the trusted issuer

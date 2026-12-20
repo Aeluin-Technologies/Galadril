@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-e33231ca.js";
+            window.path_to_searchindex_js = "../searchindex-665ba207.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-203512eb.js"></script>
+        <script src="../toc-df68e22a.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -181,40 +181,43 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="intake-service"><a class="header" href="#intake-service">Intake service</a></h1>
-<p>Intake service is a Rust binary located in <code>services/intake/</code>. Its sole
-responsibility is ingestion.</p>
-<h2 id="initialization-phase"><a class="header" href="#initialization-phase">Initialization Phase</a></h2>
-<p>At startup, Intake reads trusted settings from <code>connectors.yaml</code>, loads local
-Avro schemas, and connects to Kafka, S3, and the Registry gRPC API.
-Pipeline routing definitions come only from published, non-deleted tenant
-revisions returned by Registry. Compiled routes expire after five seconds.
-See <a href="../configuration/pipeline_storage.html">pipeline storage</a>.</p>
-<h2 id="the-event-loop"><a class="header" href="#the-event-loop">The Event Loop</a></h2>
-<p>The service continuously listens to the S3 bucket notification topic. When a
-file arrives:</p>
+<p>Intake consumes S3 notifications and emits admitted observations. Gateway
+owns the upload journal and Registry owns the published source contract.
+See <a href="secure_uploads.html">File admission and recovery</a> for deployment settings
+and <a href="ingestion_contracts.html">Published ingestion contracts</a> for authoring.</p>
+<h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
 <ol>
-<li><strong>Authorization</strong>: It extracts the exact tenant partition from the object key
-and asks Registry to verify the tenant’s S3 marker for that request.</li>
-<li><strong>Routing</strong>: It compares the tenant-scoped path with every published source
-rule. A shared source can produce one route for each matching immutable
-pipeline publication.</li>
-<li><strong>Parsing</strong>: It downloads the tenant object once and selects the configured
-parser for each route.</li>
-<li><strong>Emitting</strong>: It publishes the parsed record with mandatory
-<code>galadril-tenant-id</code>, <code>galadril-pipeline-id</code>, and
-<code>galadril-pipeline-revision</code> Kafka headers. Vision rejects missing,
-malformed, or conflicting identity metadata.</li>
+<li>Read the actual object metadata. Validate the tenant partition, delegation,
+issuer, authenticated storage marker, size and digest. A missing object
+requires consistent absence in the configured bucket before Intake can
+retire a late notification.</li>
+<li>Obtain a read permit from Gateway for this attempt. A raw key match alone
+cannot select a pipeline. Use the authorized tenant, pipeline, immutable
+revision and source. A secondary attachment never triggers a separate run.</li>
+<li>Load the published deployment, read the object conditionally and check its
+digest. Validate the whole batch against the parser and pinned writer
+schema before sending any observations. A deterministic failure closes the
+attempt through the rejected phase.</li>
+<li>Renew the grant during delivery. Send each observation with tenant, pipeline
+and revision headers and a MAC over its exact envelope. Vision verifies the
+envelope and reopens the GOL authority for the first block. Authentication
+and authorization are repeated before execution and delivery.</li>
+<li>Acknowledge the delivery in Gateway after the broker confirms publication.
+An interruption can replay a prefix of the batch. Maintain stable identifiers
+and consume idempotently. Keep the notification offset uncommitted on
+dependency failure.</li>
 </ol>
-<p>S3 keys are partitioned as <code>&lt;tenant&gt;/raw/...</code> and tenant comparison is exact and
-case-sensitive. Intake does not create PostgreSQL temporary state. Components
-that use PostgreSQL set the tenant transaction context before accessing tables
-protected by row-level security.</p>
+<p>Intake does not write PostgreSQL transaction state directly. Gateway uses
+tenant-scoped transactions and a generation check to arbitrate competing
+deliveries. A storage event can arrive before promotion commits. The permit
+endpoint returns a retry during that window and a terminal refusal when the
+object is ineligible.</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../architecture/eskg.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../architecture/secure_uploads.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -228,7 +231,7 @@ protected by row-level security.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../architecture/eskg.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../architecture/secure_uploads.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
