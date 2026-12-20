@@ -30,6 +30,7 @@ py_library(
         ":business_mail",
         ":retrieval_benchmark",
         "//machine-learning/scribe/python/galadril_scribe",
+        "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
         "//plugins:utils",
         "@pip//pydantic",
     ],

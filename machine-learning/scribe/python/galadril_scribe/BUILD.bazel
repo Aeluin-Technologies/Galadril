@@ -161,7 +161,7 @@ py_library(
     testonly = True,
     srcs = ["retrieval_benchmarks.py", "retrieval_ocr.py"],
     imports = [".."],
-    visibility = ["//machine-learning/scribe/tests:__pkg__", "//tests/e2e/fixtures:__pkg__"],
+    visibility = ["//machine-learning/scribe/tests:__pkg__", "//tests/e2e:__pkg__", "//tests/e2e/fixtures:__pkg__"],
     deps = [
         ":galadril_scribe",
         "@pip//rapidocr",
