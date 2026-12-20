@@ -8,17 +8,15 @@ use crate::kernel::{Limits, guard_parent, install};
 ///
 /// # Errors
 /// A missing parent, elevated UID or incomplete kernel policy aborts startup.
-pub fn restrict_verdict() -> Result<()> {
-    guard_parent(nix::unistd::getppid())?;
+pub fn restrict_verdict(parent: i32) -> Result<()> {
+    guard_parent(nix::unistd::Pid::from_raw(parent))?;
     let arch = std::env::consts::ARCH;
     ensure!(matches!(arch, "x86_64" | "aarch64"));
     let mut calls: Vec<Value> = [
         "brk",
-        "mmap",
         "munmap",
         "mremap",
         "madvise",
-        "mprotect",
         "futex",
         "getrandom",
         "clock_gettime",
@@ -37,6 +35,7 @@ pub fn restrict_verdict() -> Result<()> {
     .iter()
     .map(|name| json!({"syscall":name}))
     .collect();
+    crate::workspace::memory_rules(&mut calls);
     for call in ["read", "readv"] {
         calls.push(json!({"syscall":call,"args":[{"index":0,"type":"qword","op":"eq","val":0}]}));
     }

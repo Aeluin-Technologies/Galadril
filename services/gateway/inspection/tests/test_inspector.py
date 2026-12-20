@@ -3,6 +3,8 @@
 import os
 import select
 import subprocess
+import sys
+import tempfile
 import unittest
 
 from native_measurement import measure
@@ -14,7 +16,10 @@ class IsolatedInspector(unittest.TestCase):
         reader, writer = os.pipe()
         try:
             with subprocess.Popen(
-                ["services/gateway/inspection/upload-inspector"],
+                [
+                    "services/gateway/inspection/upload-inspector",
+                    str(os.getpid()),
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -33,10 +38,59 @@ class IsolatedInspector(unittest.TestCase):
         finally:
             os.close(reader)
 
+    def test_regular_file_cannot_replace_the_protocol_pipe(self) -> None:
+        with tempfile.TemporaryFile() as source:
+            source.write(b"text/plain\0ok")
+            source.seek(0)
+            result = subprocess.run(
+                [
+                    "services/gateway/inspection/upload-inspector",
+                    str(os.getpid()),
+                ],
+                env={},
+                stdin=source,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout or result.stderr)
+
+    def test_untrusted_parent_and_partial_install_never_read(self) -> None:
+        binary = "services/gateway/inspection/upload-inspector"
+        for setup, parent in (
+            ("", "0"),
+            ("signal.signal(signal.SIGXCPU, signal.SIG_IGN)", str(os.getpid())),
+            (
+                "resource.setrlimit(resource.RLIMIT_CPU, (1,1))",
+                str(os.getpid()),
+            ),
+        ):
+            with self.subTest(setup=setup):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        f"import os,resource,signal,sys\nsignal.signal(signal.SIGXFSZ,signal.SIG_DFL)\n{setup}\nos.execve(sys.argv[1],sys.argv[1:],{{}})",
+                        binary,
+                        parent,
+                    ],
+                    input=b"text/plain\0ok",
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout or result.stderr)
+
     def test_checked_text(self) -> None:
         def run() -> None:
             result = subprocess.run(
-                ["services/gateway/inspection/upload-inspector"],
+                [
+                    "services/gateway/inspection/upload-inspector",
+                    str(os.getpid()),
+                ],
                 env={},
                 capture_output=True,
                 input=b"text/plain\0" + b"x" * 65536,
@@ -58,7 +112,10 @@ class IsolatedInspector(unittest.TestCase):
         ):
             with self.subTest(declaration=declaration):
                 process = subprocess.run(
-                    ["services/gateway/inspection/upload-inspector"],
+                    [
+                        "services/gateway/inspection/upload-inspector",
+                        str(os.getpid()),
+                    ],
                     env={},
                     capture_output=True,
                     input=declaration + b"\0" + data,

@@ -79,6 +79,11 @@ fn resources_are_canonical_disjoint_and_workspaces_are_fresh()
     assert_eq!(paths.workspace, workspace);
     assert_eq!(paths.bundle, runtime.join("bundle.ttb"));
     assert!(paths.formats.is_dir());
+    #[cfg(target_os = "linux")]
+    {
+        assert!(std::env::var_os("DOCUMENT_COMPILER_PARENT_PID").is_none());
+        assert!(paths.restrict().is_err());
+    }
     assert!(paths::WorkerPaths::new(&runtime, &workspace).is_err());
     Ok(())
 }

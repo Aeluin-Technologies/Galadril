@@ -19,8 +19,6 @@ const COMMON_SYSCALLS: &[&str] = &[
     "close",
     "close_range",
     "lseek",
-    "fcntl",
-    "ioctl",
     "dup",
     "dup3",
     "openat",
@@ -35,8 +33,6 @@ const COMMON_SYSCALLS: &[&str] = &[
     "getdents64",
     "getcwd",
     "chdir",
-    "mmap",
-    "mprotect",
     "munmap",
     "mremap",
     "madvise",
@@ -50,9 +46,7 @@ const COMMON_SYSCALLS: &[&str] = &[
     "unlinkat",
     "renameat",
     "renameat2",
-    "fchmod",
     "umask",
-    "utimensat",
     "rt_sigaction",
     "rt_sigprocmask",
     "rt_sigreturn",
@@ -76,7 +70,6 @@ const COMMON_SYSCALLS: &[&str] = &[
     "gettimeofday",
     "nanosleep",
     "clock_nanosleep",
-    "sched_getaffinity",
     "sched_yield",
     "exit",
     "exit_group",
@@ -112,6 +105,13 @@ pub fn seccomp_policy(architecture: &str) -> Result<Value> {
         .chain(extra)
         .map(|name| json!({"syscall": name}))
         .collect();
+    crate::workspace::memory_rules(&mut filter);
+    for command in [1, 2, 3, 4, 1030] {
+        filter.push(json!({"syscall":"fcntl","args":[{"index":1,"type":"qword","op":"eq","val":command}]}));
+    }
+    for request in [0x5401, 0x5413] {
+        filter.push(json!({"syscall":"ioctl","args":[{"index":1,"type":"qword","op":"eq","val":request}]}));
+    }
     filter.push(json!({"syscall":"prlimit64","args":[
         {"index":0,"type":"qword","op":"eq","val":0},
         {"index":2,"type":"qword","op":"eq","val":0}
@@ -119,4 +119,13 @@ pub fn seccomp_policy(architecture: &str) -> Result<Value> {
     Ok(
         json!({"engine":{"mismatch_action":"kill_process","match_action":"allow","filter":filter}}),
     )
+}
+
+/// Native workers never JIT or load executable pages through a mapping.
+/// Linux protection bits 0..=3 exclude PROT_EXEC and architecture extensions.
+pub(crate) fn memory_rules(filter: &mut Vec<Value>) {
+    for syscall in ["mmap", "mprotect"] {
+        filter.push(json!({"syscall":syscall, "args":[{"index":2,"type":"qword","op":"le","val":3}]}));
+    }
+    filter.push(json!({"syscall":"sched_getaffinity","args":[{"index":0,"type":"qword","op":"eq","val":0}]}));
 }

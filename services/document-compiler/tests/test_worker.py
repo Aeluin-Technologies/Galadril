@@ -238,6 +238,25 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertTrue(result.stdout.startswith(b"%PDF-"))
 
+    def test_trusted_startup_rejects_regular_file_as_stdin(self) -> None:
+        with (
+            tempfile.TemporaryDirectory(dir=self.root) as workspace,
+            tempfile.TemporaryFile() as source,
+        ):
+            source.write(rendered(b"filesystem"))
+            source.seek(0)
+            result = subprocess.run(
+                [str(self.probe_runtime / "compiler-worker")],
+                env=self.environment(self.probe_runtime, Path(workspace)),
+                stdin=source,
+                capture_output=True,
+                timeout=10,
+                check=False,
+                **worker_credentials(),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
     def test_network_syscall_kills_the_process(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:
             result = subprocess.run(

@@ -1,6 +1,7 @@
 //! Process setup must complete on the sole thread before receiving input.
 use std::fs::read_dir;
 use std::os::fd::RawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -9,10 +10,12 @@ use landlock::{
     Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
 };
 use nix::errno::Errno;
+use nix::fcntl::{OFlag, open};
 use nix::sys::prctl;
 use nix::sys::resource::{Resource, setrlimit};
-use nix::sys::signal::Signal;
-use nix::unistd::{Pid, close, geteuid, getppid, getuid};
+use nix::sys::signal::{SigSet, Signal};
+use nix::sys::stat::{Mode, umask};
+use nix::unistd::{Pid, close, dup2_stderr, geteuid, getppid, getuid};
 use serde_json::Value;
 
 use crate::workspace;
@@ -23,6 +26,55 @@ pub(crate) struct Limits {
     pub(crate) cpu: (u64, u64),
     pub(crate) descriptors: u64,
     pub(crate) file: u64,
+}
+
+fn check_attributes() -> Result<()> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let field = |key: &str| -> Result<u64> {
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .context("Missing process attribute")?;
+        Ok(u64::from_str_radix(value.trim(), 16)?)
+    };
+    for key in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:", "TracerPid:"] {
+        ensure!(field(key)? == 0, "Privileged worker or debugger");
+    }
+    let ignored = field("SigIgn:")?;
+    for signal in [Signal::SIGXCPU, Signal::SIGXFSZ, Signal::SIGTERM] {
+        let bit = u32::try_from(signal as i32 - 1)?;
+        ensure!(ignored & (1_u64 << bit) == 0, "Ignored supervision signal");
+    }
+    SigSet::empty().thread_set_mask()?;
+    umask(Mode::from_bits_truncate(0o077));
+    ensure!(
+        !prctl::get_dumpable()? &&
+            prctl::get_no_new_privs()? &&
+            prctl::get_pdeathsig()? == Some(Signal::SIGKILL),
+        "Process protection unavailable"
+    );
+    Ok(())
+}
+
+fn standard_streams(verdict: bool) -> Result<()> {
+    ensure!(
+        std::fs::metadata("/proc/self/fd/0")?.file_type().is_fifo(),
+        "Expected stdin pipe"
+    );
+    let out = std::fs::metadata("/proc/self/fd/1")?;
+    ensure!(
+        out.file_type().is_fifo() ||
+            (verdict &&
+                out.file_type().is_char_device() &&
+                out.rdev() == std::fs::metadata("/dev/null")?.rdev()),
+        "Expected stdout pipe"
+    );
+    dup2_stderr(open(
+        "/dev/null",
+        OFlag::O_WRONLY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?)?;
+    Ok(())
 }
 
 pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
@@ -41,7 +93,8 @@ pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
     ensure!(getppid() == parent, "Supervisor exited during setup");
     prctl::set_dumpable(false)?;
     prctl::set_no_new_privs()?;
-    Ok(())
+    setrlimit(Resource::RLIMIT_CORE, 0, 0)?;
+    check_attributes()
 }
 
 fn close_inherited(keep: Option<RawFd>) -> Result<()> {
@@ -116,11 +169,11 @@ pub(crate) fn install(
         std::env::consts::ARCH.try_into()?,
     )?;
     let filter = filters.get(name).context("Missing syscall filter")?;
+    standard_streams(name == "inspect")?;
     close_inherited(executable)?;
     // Landlock needs a ruleset descriptor even for the three-FD profile.
     restrict_filesystem(directories)?;
     for (resource, bound) in [
-        (Resource::RLIMIT_CORE, 0),
         (Resource::RLIMIT_NPROC, 0),
         (Resource::RLIMIT_AS, limits.memory),
         (Resource::RLIMIT_FSIZE, limits.file),

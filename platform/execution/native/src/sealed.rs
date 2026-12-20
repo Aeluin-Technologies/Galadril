@@ -1,17 +1,15 @@
 //! A verified, sealed executable, one PID and only protocol pipes.
 use std::convert::Infallible;
 use std::ffi::{CStr, CString};
-use std::fs::{File, metadata};
+use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
-use nix::fcntl::{AtFlags, FcntlArg, OFlag, SealFlag, fcntl, open};
+use nix::fcntl::{AtFlags, FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};
-use nix::sys::stat::Mode;
-use nix::unistd::{Pid, dup2_stderr, execveat};
+use nix::unistd::{Pid, execveat};
 use serde_json::{Value, json};
 
 use crate::kernel::{Limits, guard_parent, install};
@@ -28,8 +26,6 @@ const SYSCALLS: &[&str] = &[
     "getrandom",
     "gettid",
     "madvise",
-    "mmap",
-    "mprotect",
     "mremap",
     "munmap",
     "ppoll",
@@ -37,7 +33,6 @@ const SYSCALLS: &[&str] = &[
     "rt_sigaction",
     "rt_sigprocmask",
     "rt_sigreturn",
-    "sched_getaffinity",
     "set_robust_list",
     "set_tid_address",
     "sigaltstack",
@@ -58,6 +53,7 @@ fn seccomp_policy(fd: RawFd) -> Result<Value> {
         .iter()
         .map(|name| json!({"syscall": name}))
         .collect();
+    crate::workspace::memory_rules(&mut filter);
     if arch == "x86_64" {
         filter.extend(
             ["arch_prctl", "poll"]
@@ -107,19 +103,6 @@ pub fn launch(
 ) -> Result<Infallible> {
     guard_parent(Pid::from_raw(parent))?;
     let bytes = crate::artifact::verified_executable(layout, digest)?;
-    for stream in 0..=1 {
-        ensure!(
-            metadata(format!("/proc/self/fd/{stream}"))?
-                .file_type()
-                .is_fifo(),
-            "Isolated plugin requires standard pipes"
-        );
-    }
-    dup2_stderr(open(
-        "/dev/null",
-        OFlag::O_WRONLY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?)?;
     let mut executable = File::from(memfd_create(
         c"galadril-plugin",
         MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,

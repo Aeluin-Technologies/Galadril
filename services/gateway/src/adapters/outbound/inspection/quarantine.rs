@@ -22,6 +22,7 @@ pub(crate) struct LocalControls;
 
 async fn parse(mime: &str, content: &[u8]) -> Result<()> {
     let mut worker = Command::new("/upload-inspector")
+        .arg(std::process::id().to_string())
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
