@@ -437,6 +437,7 @@ services:
     extends:
       file: ../../../infrastructure/docker/dashboard.yaml
       service: upload-antivirus
+    container_name: !reset null
     restart: "no"
 
   gateway:

@@ -1,5 +1,6 @@
 services:
   upload-antivirus:
+    container_name: upload-antivirus
     image: clamav/clamav:1.5.5-debian@sha256:e079692100c1c8b4d615dcecf9f198f192193cd384c66575680859823868676a
     entrypoint: ["/bin/sh", "-ec"]
     command:
