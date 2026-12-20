@@ -1,5 +1,6 @@
 """Plugin choices use the same validation and model runtime as native features."""
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -563,10 +564,9 @@ async def test_private_chat_projects_provider_context_before_generation(
     import base64
     from collections.abc import AsyncIterator
 
-    from galadril_scribe.contracts import Attachment, RunRequest
-    from galadril_scribe.media import StorageMedia
+    from galadril_scribe.contracts import RunRequest
     from galadril_scribe.redaction import RedactionRuntime
-    from pydantic_ai.messages import BinaryContent, ModelMessage
+    from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models.function import AgentInfo, FunctionModel
 
     for file in (
@@ -600,20 +600,20 @@ async def test_private_chat_projects_provider_context_before_generation(
                 result.append(value.replace("Marie Testot", "M. T."))
         return tuple(result)
 
-    async def download(
-        self: StorageMedia, attachment: Attachment
-    ) -> BinaryContent:
-        assert (
-            attachment.url
-            == "https://storage.test/private.pdf?signature=PRIVATE_SIGNATURE"
+    def download(incoming: httpx.Request) -> httpx.Response:
+        assert str(incoming.url) == (
+            "https://127.0.0.1/private.pdf?signature=PRIVATE_SIGNATURE"
         )
-        return BinaryContent(
-            data=b"%PDF-1.7 Marie Testot", media_type="application/pdf"
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/pdf"},
+            content=b"%PDF-1.7 Marie Testot",
         )
 
     monkeypatch.setattr(RedactionRuntime, "run_private", redact)
-    monkeypatch.setattr(StorageMedia, "download", download)
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(download)
+    ) as client:
         runtime = Runtime(
             settings().model_copy(update={"private_model_dir": str(tmp_path)}),
             client,
@@ -642,8 +642,11 @@ async def test_private_chat_projects_provider_context_before_generation(
                     {
                         "kind": "document",
                         "media_type": "application/pdf",
-                        "url": "https://storage.test/private.pdf?signature=PRIVATE_SIGNATURE",
+                        "url": "https://127.0.0.1/private.pdf?signature=PRIVATE_SIGNATURE",
                         "trusted_storage": True,
+                        "sha256": hashlib.sha256(
+                            b"%PDF-1.7 Marie Testot"
+                        ).hexdigest(),
                     },
                 ],
             }

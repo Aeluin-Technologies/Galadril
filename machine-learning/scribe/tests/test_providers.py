@@ -1,6 +1,7 @@
 """Verify provider isolation and agent tool parity at the HTTP protocol boundary."""
 
 import asyncio
+import hashlib
 import json
 import sys
 from typing import Literal
@@ -594,12 +595,14 @@ def event_stream(events: list[dict[str, object]]) -> httpx.Response:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("changed", [False, True])
 async def test_signed_private_pdf_preserves_the_s3_authority(
-    monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
 ) -> None:
     from galadril_scribe.contracts import RunRequest
 
     downloads: list[str] = []
+    provider_calls: list[str] = []
     documents: list[dict[str, JsonValue]] = []
 
     def transport(incoming: httpx.Request) -> httpx.Response:
@@ -611,8 +614,11 @@ async def test_signed_private_pdf_preserves_the_s3_authority(
             return httpx.Response(
                 200,
                 headers={"content-type": "application/pdf"},
-                content=b"%PDF-1.7\nprivate document",
+                content=b"%PDF-1.7\nprivate documEnt"
+                if changed
+                else b"%PDF-1.7\nprivate document",
             )
+        provider_calls.append(incoming.method)
         payload = _JSON_OBJECT.validate_json(incoming.content)
         for message in _JSON_OBJECTS.validate_python(payload["input"]):
             parts = message.get("content")
@@ -641,14 +647,21 @@ async def test_signed_private_pdf_preserves_the_s3_authority(
                                 "url": "http://127.0.0.1:9000/lake/opaque?X-Amz-Signature=fixture",
                                 "media_type": "application/pdf",
                                 "trusted_storage": True,
+                                "sha256": hashlib.sha256(
+                                    b"%PDF-1.7\nprivate document"
+                                ).hexdigest(),
                             }
                         ],
                     }
                 )
             )
         ]
-    assert chunks[-1].kind == "completed"
     assert downloads == ["127.0.0.1:9000"]
+    if changed:
+        assert chunks[-1].kind == "failed"
+        assert not provider_calls
+        return
+    assert chunks[-1].kind == "completed"
     assert len(documents) == 1
     assert str(documents[0]["file_data"]).startswith(
         "data:application/pdf;base64,"
