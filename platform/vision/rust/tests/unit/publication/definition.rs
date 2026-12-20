@@ -156,3 +156,37 @@ fn invalid_compiled_graphs_fail_closed() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn logical_inference_is_bound_without_permitting_direct_artifacts()
+-> Result<(), Box<dyn Error>> {
+    let identity = PublicationId::new("one", "mail", REVISION)?;
+    let mut definition = json!({
+        "name":"mail",
+        "sources":[{"id":"mail","topic":"raw","schema_path":"schemas/mail.avsc"}],
+        "pipeline":[{"step":"classify","type":"inference","input_from":["mail"],
+            "model_requirement":{"slot":"document.summary","capability":"generation"},
+            "ontology_required":true,
+            "params":{"gol_transfer_symbol_key":"text"}}]
+    });
+    let publication = Publication::from_runtime_definition(
+        identity.clone(),
+        &serde_json::to_vec(&definition)?,
+    )?;
+    let step = publication.step("classify").ok_or("missing logical step")?;
+    assert_eq!(step.inference_affinity(), Some("no-model"));
+    assert!(step.model().is_none());
+    definition
+        .pointer_mut("/pipeline/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("missing logical step")?
+        .insert("artifact_path".into(), json!("alternative"));
+    assert!(
+        Publication::from_runtime_definition(
+            identity,
+            &serde_json::to_vec(&definition)?
+        )
+        .is_err()
+    );
+    Ok(())
+}

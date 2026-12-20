@@ -119,7 +119,12 @@ impl Journal {
 
 #[async_trait::async_trait]
 impl EmbeddingProfiles for Journal {
-    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+    async fn profiles(
+        &self,
+        tenant: &str,
+        role: crate::application::ports::embedding_profiles::EmbeddingUse,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        anyhow::ensure!(matches!(role,crate::application::ports::embedding_profiles::EmbeddingUse::Document));
         ensure!(matches!(tenant, TENANT | SEARCH_TENANT), "Invalid tenant");
         Ok(vec![fixture_profile(1, "r1")?])
     }

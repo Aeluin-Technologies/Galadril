@@ -35,6 +35,27 @@ py_library(
     ],
 )
 
+py_library(
+    name = "model_listener",
+    srcs = [
+        "galadril_scientific_worker/model_actor.py",
+        "galadril_scientific_worker/model_batches.py",
+        "galadril_scientific_worker/model_listener.py",
+    ],
+    imports = ["."],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/models:gguf_generation",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:retrieval",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//fastapi",
+        "@pip//pandas",  # keep: Ray Data block access
+        "@pip//pyarrow",  # keep: Ray Data index batches
+        "@pip//pydantic",
+        "@pip//ray",
+        "@pip//uvicorn",
+    ],
+)
+
 _CPU_MODEL_DEPS = [
     "//machine-learning/galadril-inference/src/galadril_inference/models:discovery",  # keep: model discovery
     "//machine-learning/galadril-inference/src/galadril_inference/models:process",  # keep: model discovery
@@ -59,6 +80,7 @@ py_binary(
     main = "galadril_scientific_worker/__main__.py",
     visibility = ["//visibility:public"],
     deps = _CPU_MODEL_DEPS + [
+        ":model_listener",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
     ],
 )
@@ -76,6 +98,7 @@ py_binary(
         ":worker_lib",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",  # keep: model discovery
         "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery and CUDA libraries
+        ":model_listener",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
     ],
 )
@@ -104,8 +127,10 @@ py_binary(
     main = "//tests/e2e/fixtures:vision_native_ray_fixture.py",
     visibility = ["//platform/vision/rust:__pkg__"],
     deps = _CPU_MODEL_DEPS + [
+        ":model_listener",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
         "//tests/e2e/fixtures:vision_native_siglip_fixture",
+        "//tests/e2e/fixtures:workload_probe",
     ],
 )
 
@@ -125,6 +150,7 @@ py_binary(
         "//machine-learning/galadril-inference/src/galadril_inference/models/image:image",  # keep: model discovery
         "//machine-learning/galadril-inference/src/galadril_inference/models/osint:osint",  # keep: model discovery
         "//machine-learning/galadril-inference/src/galadril_inference/models/text:text",  # keep: model discovery
+        ":model_listener",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
     ],
 )
@@ -187,6 +213,7 @@ py_test(
     deps = [
         ":worker_lib",
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
+        ":model_listener",
         "//platform/vision/execution_adapter/galadril_execution_adapter:ray_backend",
         "@pip//pytest",
     ],
@@ -196,4 +223,43 @@ filegroup(
     name = "plugin_boundary_sources",
     srcs = glob(["galadril_scientific_worker/*.py"]),
     visibility = ["//tests/architecture:__pkg__"],
+)
+
+py_test(
+    name = "test_model_actor",
+    srcs = ["tests/test_model_actor.py"],
+    deps = [":model_listener"],
+)
+
+py_test(
+    name = "test_model_listener",
+    srcs = ["tests/test_model_listener.py"],
+    deps = [
+        ":model_listener",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_model_ray_live",
+    size = "large",
+    timeout = "long",
+    srcs = ["tests/test_model_ray_live.py"],
+    exec_properties = {
+        "test.EstimatedMemory": "12GB",
+        "test.EstimatedFreeDiskBytes": "10GB",
+        "test.network": "external",
+    },
+    tags = ["manual", "requires-network"],
+    deps = [
+        ":model_listener",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/examples/models:profiles",
+        "@pip//httpx",
+        "@pip//huggingface_hub",
+        "@pip//pydantic",
+        "@pip//ray",
+    ],
 )

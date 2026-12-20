@@ -38,6 +38,11 @@ static_resources:
               - '*'
               routes:
               - match:
+                  path: /galadril.registry.v1.Registry/PutModelProfile
+                route:
+                  cluster: application
+                  timeout: 900s
+              - match:
                   prefix: /galadril.registry.v1.Registry/
                 route:
                   cluster: application
@@ -149,6 +154,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/PutModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveModel
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles

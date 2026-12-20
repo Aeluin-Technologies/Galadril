@@ -96,7 +96,23 @@ fn validate_pipeline_internal(
         ) {
             issues.push(format!("invalid_step_type:{id}:{kind}"));
         }
-        if kind == "inference" &&
+        if kind == "inference" {
+            for field in ["model", "capability_id"] {
+                ensure!(
+                    !step
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(direct_retrieval),
+                    "Retrieval requires a logical model slot"
+                );
+            }
+        }
+        if let Some(requirement) = step
+            .get("model_requirement")
+            .filter(|value| !value.is_null())
+        {
+            validate_model_requirement(step, kind, requirement)?;
+        } else if kind == "inference" &&
             step.get("model").and_then(Value::as_str).is_none() &&
             step.get("capability_id").and_then(Value::as_str).is_none()
         {
@@ -376,6 +392,89 @@ fn validate_study(study: &Value, outcome: &str) -> Result<()> {
     ensure!(
         names.contains(response) && names.contains(treatment),
         "missing_causal_binding"
+    );
+    Ok(())
+}
+
+/// Retired native names and catalog IDs cannot bypass the model broker.
+fn direct_retrieval(selector: &str) -> bool {
+    matches!(
+        selector.trim(),
+        "qwen_embedding" |
+            "bge_m3" |
+            "bge_reranker_v2_m3" |
+            "qwen3_reranker" |
+            "galadril_inference.models.embedding.bgem3.BgeM3Model" |
+            "galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel" |
+            "galadril_inference.models.embedding.qwen_vl.Qwen3VLEmbeddingModel" |
+            "galadril_inference.models.qwen_reranking.QwenRerankerModel" |
+            "galadril_inference.models.reranking.BgeRerankerModel" |
+            "core.model.bgem3" |
+            "core.model.qwen3" |
+            "core.model.bge-reranker" |
+            "core.model.qwen3-reranker"
+    )
+}
+
+fn validate_model_requirement(
+    step: &Value,
+    kind: &str,
+    requirement: &Value,
+) -> Result<()> {
+    let contract: crate::domain::models::ModelRequirement =
+        serde_json::from_value(requirement.clone())
+            .context("Invalid model requirement")?;
+    let params = step
+        .get("params")
+        .and_then(Value::as_object)
+        .context("Missing disclosure parameters")?;
+    ensure!(
+        kind == "inference" &&
+            crate::domain::models::name(&contract.slot) &&
+            step.get("ontology_required").and_then(Value::as_bool) ==
+                Some(true) &&
+            step.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| match key.as_str() {
+                    "step" | "type" | "input_from" | "model_requirement" |
+                    "branches" | "routing" | "pipeline_ref" | "origin" |
+                    "ontology_required" | "params" => true,
+                    "model" | "artifact_path" | "capability_id" |
+                    "capability_version" | "capability_binding" => {
+                        value.is_null()
+                    },
+                    _ => false,
+                })
+            }) &&
+            params.keys().all(|key| matches!(
+                key.as_str(),
+                "gol_transfer_symbol_key" |
+                    "trigger" |
+                    "cron" |
+                    "retry_policy"
+            )) &&
+            params.get("trigger").is_none_or(|value| matches!(
+                value.as_str(),
+                Some("manual" | "on_demand")
+            )) &&
+            params.get("cron").is_none_or(Value::is_null) &&
+            params.get("retry_policy").is_none_or(|value| value
+                .as_object()
+                .is_some_and(|policy| policy.iter().all(
+                    |(key, value)| match key.as_str() {
+                        "max_retries" => value.as_u64() == Some(0),
+                        "delay_seconds" =>
+                            value.as_f64().is_some_and(|delay| delay
+                                .is_finite() &&
+                                delay >= 0.0),
+                        _ => false,
+                    }
+                ))) &&
+            params
+                .get("gol_transfer_symbol_key")
+                .and_then(Value::as_str)
+                .is_some_and(|symbol| !symbol.trim().is_empty() &&
+                    symbol.chars().count() <= 1024),
+        "Invalid logical inference step"
     );
     Ok(())
 }

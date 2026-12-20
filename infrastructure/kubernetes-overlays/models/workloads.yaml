@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+spec:
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: registry
+          env:
+            - {name: GALADRIL_MODEL_ARTIFACT_ROOT, value: /var/lib/galadril/model-snapshots}
+          volumeMounts:
+            - {name: snapshots, mountPath: /var/lib/galadril/model-snapshots}
+      volumes:
+        - name: snapshots
+          persistentVolumeClaim: {claimName: model-snapshots}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: gateway
+          env:
+            - name: GALADRIL_MODEL_PLATFORM_OWNER
+              valueFrom:
+                configMapKeyRef: {name: model-operator, key: owner}
+            - name: GALADRIL_MODEL_PRIVATE_ROUTES
+              valueFrom:
+                configMapKeyRef: {name: model-operator, key: routes, optional: true}
+            - {name: GALADRIL_MODEL_SCRIBE_KEY_FILE, value: /run/model-secrets/scribe-key}
+            - {name: GALADRIL_MODEL_RAY_KEY_FILE, value: /run/model-secrets/ray-key}
+            - {name: GALADRIL_MODEL_VISION_KEY_FILE, value: /run/model-secrets/vision-key}
+            - {name: GALADRIL_MODEL_RAY_URL, value: "http://vision-models:8409"}
+          volumeMounts:
+            - {name: model-keys, mountPath: /run/model-secrets, readOnly: true}
+      volumes:
+        - name: model-keys
+          secret:
+            secretName: model-workloads
+            defaultMode: 0440
+            items:
+              - {key: vision-key, path: vision-key}
+              - {key: ray-key, path: ray-key}
+              - {key: scribe-key, path: scribe-key}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scribe
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: scribe
+          env:
+            - {name: GALADRIL_MODEL_WORKLOAD_KEY_FILE, value: /run/model-secrets/scribe-key}
+            - {name: GALADRIL_MODEL_GATEWAY_URL, value: "http://gateway:8081"}
+            - {name: GALADRIL_MODEL_ARTIFACT_ROOT, value: /var/lib/galadril/model-snapshots}
+            - {name: SCRIBE_DEFAULT_MODEL, value: registry}
+            - {name: SCRIBE_OPENAI_API_KEY, value: ""}
+            - {name: SCRIBE_DOCUMENT_EXTRACTION_MODEL, value: ""}
+            - name: SCRIBE_MODELS
+              value: '{"registry":{"provider":"registry","model":"scribe.generation"}}'
+          volumeMounts:
+            - {name: snapshots, mountPath: /var/lib/galadril/model-snapshots, readOnly: true}
+            - {name: model-keys, mountPath: /run/model-secrets, readOnly: true}
+      volumes:
+        - name: snapshots
+          persistentVolumeClaim: {claimName: model-snapshots, readOnly: true}
+        - name: model-keys
+          secret:
+            secretName: model-workloads
+            defaultMode: 0440
+            items:
+              - {key: scribe-key, path: scribe-key}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision-worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/aeluin-technologies/galadril-vision-native-ray-cpu:latest
+          env:
+            - name: VISION_RAY_JOURNAL_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: vision-runtime, key: journal_database_url}
+          volumeMounts:
+            - {name: model-keys, mountPath: /run/model-secrets, readOnly: true}
+            - {name: snapshots, mountPath: /var/lib/galadril/model-snapshots, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: ray-auth, mountPath: /run/vision-ray, readOnly: true}
+      volumes:
+        - name: config
+          secret:
+            secretName: vision-ray-worker
+        - name: model-keys
+          secret:
+            secretName: model-workloads
+            defaultMode: 0440
+            items:
+              - {key: vision-key, path: vision-key}
+              - {key: ray-key, path: ray-key}
+        - name: ray-auth
+          secret:
+            secretName: vision-ray-auth
+            defaultMode: 0440
+        - name: snapshots
+          persistentVolumeClaim: {claimName: model-snapshots, readOnly: true}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 4Gi}

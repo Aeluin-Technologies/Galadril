@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Protocol, runtime_checkable
 
 import numpy as np
 from pydantic import BaseModel as Payload
@@ -33,6 +33,19 @@ if TYPE_CHECKING:
 
 _REPOSITORY = "onnx-community/bge-reranker-v2-m3-ONNX"
 _REVISION = "6f5ff65298512715a1e669753bc754d2bc8f367b"
+
+
+@runtime_checkable
+class _Padding(Protocol):
+    def enable_truncation(self, *, max_length: int, strategy: str) -> None: ...
+    def enable_padding(self, *, pad_id: int, pad_token: str) -> None: ...
+
+
+def _configure(tokenizer: object, pad_id: int) -> None:
+    if not isinstance(tokenizer, _Padding):
+        raise TypeError("Missing tokenizer padding support")
+    tokenizer.enable_truncation(max_length=1024, strategy="only_second")
+    tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
 
 
 class Features(Payload):
@@ -71,7 +84,13 @@ class BgeRerankerModel(BaseModel):
                 local_dir=target_path,
             )
 
-    def load(self, artifact_path: str, device: str = "cpu") -> None:
+    def load(
+        self,
+        artifact_path: str,
+        device: str = "cpu",
+        *,
+        local_snapshot: bool = False,
+    ) -> None:
         from tokenizers import Tokenizer
 
         root = Path(artifact_path)
@@ -82,6 +101,8 @@ class BgeRerankerModel(BaseModel):
                 not (root / "tokenizer.json").is_file()
                 or not (root / "onnx/model_quantized.onnx").is_file()
             ):
+                if local_snapshot:
+                    raise ValueError("Incomplete immutable reranker")
                 self.download(artifact_path)
             tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
             pad_id = tokenizer.token_to_id("<pad>")
@@ -89,8 +110,7 @@ class BgeRerankerModel(BaseModel):
                 raise ModelLoadError(
                     "bge_reranker_v2_m3", "Tokenizer has no padding token"
                 )
-            tokenizer.enable_truncation(max_length=1024, strategy="only_second")
-            tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
+            _configure(tokenizer, pad_id)
             with (root / "onnx/model_quantized.onnx").open("rb") as source:
                 weights = hashlib.file_digest(source, "sha256").hexdigest()
             with (root / "tokenizer.json").open("rb") as source:
@@ -98,8 +118,13 @@ class BgeRerankerModel(BaseModel):
             self.profile_id = hashlib.sha256(
                 f"bge-reranker-v2-m3:int8:{weights}:{vocabulary}:1024:only-second:sigmoid".encode()
             ).hexdigest()
+            graph = root / "onnx/model_quantized.onnx"
+            # Imported graphs must be self-contained. Supplying bytes keeps
+            # ONNX Runtime from resolving external data relative to the mount.
+            if local_snapshot and graph.stat().st_size > 1 << 30:
+                raise ValueError("Imported BGE graph exceeds capacity")
             self._session = create_session(
-                root / "onnx/model_quantized.onnx", device=device
+                graph.read_bytes() if local_snapshot else graph, device=device
             )
             self._tokenizer = tokenizer
 
@@ -118,7 +143,8 @@ class BgeRerankerModel(BaseModel):
         if len(values) != expected or not np.isfinite(values).all():
             raise ValueError("Invalid reranking output")
         np.clip(values, -80.0, 80.0, out=values)
-        return [float(value) for value in 1.0 / (1.0 + np.exp(-values))]
+        normalized = np.asarray(1.0 / (1.0 + np.exp(-values)), dtype=np.float32)
+        return [normalized.item(index) for index in range(expected)]
 
     def predict(self, request: PredictionRequest) -> PredictionResult:
         try:

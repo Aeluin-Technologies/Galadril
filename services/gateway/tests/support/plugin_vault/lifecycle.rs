@@ -30,6 +30,9 @@ async fn vault_postgres_lifecycle() -> Result<()> {
     lifecycle(&database).await?;
     super::documents::documents(&database).await?;
     super::credential::credential(&database).await?;
+    super::models::models(&database).await?;
+    super::models::executions(&database).await?;
+    super::model_broker::admission(&database).await?;
     pseudonyms(&database).await?;
     expiry(&database).await
 }

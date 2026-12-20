@@ -26,6 +26,8 @@ struct Manifest {
     version: String,
     #[serde(default)]
     requires: BTreeMap<String, String>,
+    #[serde(default)]
+    model_requirements: Vec<crate::domain::models::ModelRequirement>,
     capabilities: Vec<Capability>,
     bindings: BTreeMap<String, Binding>,
     #[serde(default)]
@@ -222,6 +224,14 @@ impl Manifest {
                 self.ontologies.len() <= 32 &&
                 self.document_templates.len() <= 32,
             "Invalid plugin manifest identity or inventory"
+        );
+        let mut slots = BTreeSet::new();
+        ensure!(
+            self.model_requirements.len() <= 32 &&
+                self.model_requirements
+                    .iter()
+                    .all(|item| slots.insert(item.slot.as_str())),
+            "Invalid model requirement"
         );
         let prefix = format!("{}.", self.id);
         let mut capabilities = BTreeSet::new();

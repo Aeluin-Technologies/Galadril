@@ -243,7 +243,7 @@ class Qwen3VLEmbeddingModel:
             f"{_REPO}:{_REVISION}:{self.precision}:{self.dimensions}:{_MAX_LENGTH}:{_MAX_PIXELS}:{self.instruction}:last-token:mrl-l2:v1".encode()
         ).hexdigest()
 
-    def load(self, path: str) -> None:
+    def load(self, path: str, *, local_snapshot: bool = False) -> None:
         """Load the backbone directly; no generative head or remote Python is needed."""
         if self._runtime is not None:
             return
@@ -264,17 +264,21 @@ class Qwen3VLEmbeddingModel:
                 quantization.Int8WeightOnlyConfig(version=2)
             )
 
-        snapshot = snapshot_download(
-            repo_id=_REPO,
-            revision=_REVISION,
-            cache_dir=path,
-            allow_patterns=[
-                "*.safetensors",
-                "*.json",
-                "*.jinja",
-                "merges.txt",
-                "tokenizer.model",
-            ],
+        snapshot = (
+            path
+            if local_snapshot
+            else snapshot_download(
+                repo_id=_REPO,
+                revision=_REVISION,
+                cache_dir=path,
+                allow_patterns=[
+                    "*.safetensors",
+                    "*.json",
+                    "*.jinja",
+                    "merges.txt",
+                    "tokenizer.model",
+                ],
+            )
         )
         artifact = ModelArtifact.measure(Path(snapshot))
         loaded = _load_native(

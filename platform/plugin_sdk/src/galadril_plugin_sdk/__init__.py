@@ -1,5 +1,8 @@
 """Public plugin contracts, independent of discovery and execution."""
 
+from galadril_pipeline.config import ModelRequirement
+from galadril_pipeline.model_contracts import ModelDefinition
+
 from galadril_plugin_sdk.analytics import (
     AnalyticalDashboard,
     AnalyticalField,
@@ -61,6 +64,8 @@ __all__ = [
     "InstallationInput",
     "InstallationParameters",
     "MarketplaceDescriptor",
+    "ModelDefinition",
+    "ModelRequirement",
     "MarketplaceIllustration",
     "MarketplaceInstallation",
     "PluginManifest",

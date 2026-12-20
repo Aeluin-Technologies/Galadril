@@ -1,0 +1,60 @@
+services:
+  model-peer:
+    image: local/galadril-chat-model:e2e
+    pull_policy: never
+    entrypoint: ["/usr/bin/python3.13", "-I", "/peer/server.py"]
+    read_only: true
+    mem_limit: 128m
+    user: "1000:1000"
+    volumes:
+      - model-peer:/peer:ro
+    networks:
+      default:
+        aliases: [embeddings.example.test, mistral.example.test]
+  registry:
+    environment:
+      GALADRIL_MODEL_ARTIFACT_ROOT: /var/lib/galadril/model-snapshots
+    volumes:
+      - snapshots:/var/lib/galadril/model-snapshots
+  gateway:
+    environment:
+      GALADRIL_MODEL_PRIVATE_ROUTES: ${E2E_MODEL_ROUTES:-[]}
+      GALADRIL_MODEL_SCRIBE_KEY_FILE: /run/model-secrets/scribe-key
+      GALADRIL_MODEL_VISION_KEY_FILE: /run/model-secrets/vision-key
+      GALADRIL_MODEL_RAY_KEY_FILE: /run/model-secrets/ray-key
+      GALADRIL_MODEL_RAY_URL: http://127.0.0.1:8409
+    volumes:
+      - gateway-model-keys:/run/model-secrets:ro
+  scribe:
+    mem_limit: 1536m
+    environment:
+      GALADRIL_E2E_QUALIFICATION: registry
+      SCRIBE_MODELS: '{"registry":{"provider":"registry","model":"scribe.generation"}}'
+      SCRIBE_DEFAULT_MODEL: registry
+      SCRIBE_OPENAI_API_KEY: ""
+      SCRIBE_DOCUMENT_REMOTE_RELATIONS: "false"
+      SCRIBE_MAX_OUTPUT_TOKENS: "1024"
+      GALADRIL_MODEL_GATEWAY_URL: http://127.0.0.1:8081
+      GALADRIL_MODEL_WORKLOAD_KEY_FILE: /run/model-secrets/scribe-key
+    volumes:
+      - scribe-model-keys:/run/model-secrets:ro
+  vision-cpu-worker:
+    volumes:
+      - vision-model-keys:/run/model-secrets:ro
+      - snapshots:/var/lib/galadril/model-snapshots:ro
+volumes:
+  model-peer:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-model-peer
+  snapshots:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-snapshots
+  gateway-model-keys:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-gateway-model-keys
+  vision-model-keys:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-vision-model-keys
+  scribe-model-keys:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-scribe-model-keys

@@ -13,6 +13,7 @@ pub mod evidence;
 pub mod federation;
 pub(crate) mod instance_workspace;
 pub mod mcp_workspace;
+pub(crate) mod models;
 pub mod navigation;
 pub mod pengolo;
 pub(crate) mod plugin_vault;

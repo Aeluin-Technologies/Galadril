@@ -65,7 +65,7 @@ class Generation:
 
 
 async def disconnect_after_first_content(
-    token: str, conversation_id: str, plan: Mapping[str, object]
+    token: str, conversation_id: str, plan: Mapping[str, object] | str
 ) -> Generation:
     """Closes the actual WebSocket while model streaming is still underway."""
     async with (
@@ -93,7 +93,9 @@ async def disconnect_after_first_content(
                     "query": "subscription Ask($conversation: String!, $prompt: String!) { ask(conversationId: $conversation, prompt: $prompt) { messageId responseMessageId kind content } }",
                     "variables": {
                         "conversation": conversation_id,
-                        "prompt": json.dumps(plan),
+                        "prompt": plan
+                        if isinstance(plan, str)
+                        else json.dumps(plan),
                     },
                 },
             }

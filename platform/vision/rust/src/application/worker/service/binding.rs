@@ -352,9 +352,9 @@ impl ScientificBinding {
         }
 
         let model = match (&self.kind, step.kind()) {
-            (ScientificStep::Inference, StepKind::Inference) => {
-                step.model().ok_or(WorkerServiceError::UnsupportedStep)?
-            },
+            (ScientificStep::Inference, StepKind::Inference) => step
+                .inference_affinity()
+                .ok_or(WorkerServiceError::UnsupportedStep)?,
             (
                 ScientificStep::ReadOnlyResolution |
                 ScientificStep::Journaled(JournaledStep::Identity),

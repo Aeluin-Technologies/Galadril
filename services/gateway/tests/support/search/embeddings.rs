@@ -100,11 +100,17 @@ async fn shared_entity_visibility_never_exposes_foreign_event_evidence()
     Ok(())
 }
 
-struct ExpiringProfiles(std::sync::atomic::AtomicUsize);
+use crate::application::ports::embedding_profiles::EmbeddingUse;
+struct ExpiringProfiles(std::sync::atomic::AtomicUsize, EmbeddingUse);
 
 #[async_trait::async_trait]
 impl EmbeddingProfiles for ExpiringProfiles {
-    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+    async fn profiles(
+        &self,
+        tenant: &str,
+        role: EmbeddingUse,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        ensure!(role == self.1);
         ensure!(tenant == "tenant_a");
         let previous = self.0.fetch_update(
             std::sync::atomic::Ordering::Relaxed,
@@ -124,7 +130,8 @@ async fn revocation_during_inference_or_result_authorization_blocks_release()
 -> Result<()> {
     for remaining in [1, 2] {
         let mut search = service(AuthorizationDecision::Allow);
-        search.profiles = Arc::new(ExpiringProfiles(remaining.into()));
+        search.profiles =
+            Arc::new(ExpiringProfiles(remaining.into(), EmbeddingUse::Entity));
         let result = search
             .search_embeddings_explicit(
                 "tenant_a",
@@ -183,7 +190,10 @@ async fn evidence_graph_is_bound_to_the_live_text_pair() -> Result<()> {
     let context = QueryContext::default();
     for remaining in [0, 1, 2] {
         let mut search = service(AuthorizationDecision::Allow);
-        search.profiles = Arc::new(ExpiringProfiles(remaining.into()));
+        search.profiles = Arc::new(ExpiringProfiles(
+            remaining.into(),
+            EmbeddingUse::Document,
+        ));
         let result = search
             .evidence(
                 "tenant_a",

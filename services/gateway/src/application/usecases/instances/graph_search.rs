@@ -16,7 +16,7 @@ use crate::application::ports::conversation_agent::{
     ConversationAgent, DocumentOperation,
 };
 use crate::application::ports::embedding_profiles::{
-    EmbeddingProfile, EmbeddingProfiles,
+    EmbeddingProfile, EmbeddingProfiles, EmbeddingUse,
 };
 use crate::application::usecases::embedding::verify_response;
 use crate::application::usecases::gol::instances::InstanceOperation;
@@ -62,7 +62,7 @@ impl InstanceService {
         let profile = self
             .graph_runtime()?
             .registry
-            .profiles(actor.tenant)
+            .profiles(actor.tenant, EmbeddingUse::Document)
             .await?
             .into_iter()
             .find(|p| supports_labels(p) && p.metric() == "cosine")
@@ -91,8 +91,10 @@ impl Session<'_> {
         );
         tokio::time::timeout(Duration::from_secs(30), async {
             let runtime = self.service.graph_runtime()?;
-            let approved =
-                runtime.registry.profiles(self.actor.tenant).await?;
+            let approved = runtime
+                .registry
+                .profiles(self.actor.tenant, EmbeddingUse::Document)
+                .await?;
             let profiles = space_ids
                 .iter()
                 .map(|id| {
@@ -135,7 +137,7 @@ impl GraphRequest<'_> {
         let approved = self
             .runtime
             .registry
-            .profiles(self.session.actor.tenant)
+            .profiles(self.session.actor.tenant, EmbeddingUse::Document)
             .await?;
         ensure!(
             self.profiles.iter().all(|p| approved.contains(p)),
@@ -150,11 +152,12 @@ impl GraphRequest<'_> {
         texts: &[&str],
         query: bool,
     ) -> Result<Vec<ProfiledEmbedding>> {
-        let (encoder, purpose) = if query {
-            (profile.query(), "entity")
+        let encoder = if query {
+            profile.query()
         } else {
-            (profile.index(), "document")
+            profile.index()
         };
+        let purpose = "document";
         let agent = self
             .runtime
             .agent
@@ -166,7 +169,11 @@ impl GraphRequest<'_> {
         });
         self.recheck().await?;
         let response = agent
-            .document_operation(DocumentOperation::Embed, payload)
+            .tenant_document_operation(
+                self.session.actor.tenant,
+                DocumentOperation::Embed,
+                payload,
+            )
             .await
             .map_err(|_| anyhow::anyhow!("Graph inference unavailable"))?;
         let vectors = verify_response(response, profile, query, texts.len())?;

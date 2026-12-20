@@ -11,7 +11,7 @@ from galadril_pipeline.capabilities import Capability
 from galadril_plugin_runtime import PluginRegistry
 from galadril_scribe.contracts import HistoryMessage, RunRequest, Settings
 from galadril_scribe.extensions import ToolExtension
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from galadril_scribe.teams import AgentDefinition, TeamDefinition, WorkflowSkill
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.messages import (
@@ -24,6 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 

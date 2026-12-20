@@ -86,3 +86,18 @@ fn matching_dimensions_never_substitute_for_the_authorized_role() -> Result<()>
     }
     Ok(())
 }
+
+pub(crate) fn fixture_plan()
+-> Result<galadril_registry::domain::models::ModelPlan> {
+    Ok(serde_json::from_value(json!({
+        "execution":{"tenant":"consumer","slot":"scribe.generation","capability":"generation","origin":"platform",
+            "profile_revision":"a".repeat(40),"execution_id":uuid::Uuid::new_v4().to_string(),
+            "deployment":"model","model":"small","revision":"one","provider":"example",
+            "adapter":"openai_chat","contract_sha256":"a".repeat(64),"remote_weights_unverified":true},
+        "definition":{"id":"model","model":"small","capabilities":["generation"],"modalities":["text"],
+            "input_schema":"text","output_schema":"text","max_batch":1,"context":4096,
+            "streaming":false,"partition":"none","composition":"none"},
+        "target":{"kind":"remote","connection":{"id":"service","provider":"example","protocol":"openai_chat",
+           "endpoint":"https://models.example.org/v1","auth":"bearer","credential":uuid::Uuid::new_v4().to_string()}}
+    }))?)
+}

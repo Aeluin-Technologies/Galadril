@@ -41,6 +41,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["python/galadril_scribe", "python/galadril_sandbox"]
+exclude = [
+    "/python/galadril_scribe/chatgpt_model.py",
+    "/python/galadril_scribe/retrieval_benchmarks.py",
+    "/python/galadril_scribe/retrieval_ocr.py",
+]
 
 [tool.uv.sources]
 galadril-ontology = { workspace = true }

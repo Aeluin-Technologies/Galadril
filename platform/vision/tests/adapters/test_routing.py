@@ -131,6 +131,7 @@ def test_slm_uses_scribe_aliases_and_records_the_actual_fallback() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         body = _scribe_request(request)
         assert request.url == "http://scribe/pipeline/route"
+        assert request.headers["x-galadril-model-tenant"] == "a"
         assert body["model_alias"] == "local"
         assert body["fallback_models"] == ["api"]
         assert body["labels"] == ["legal", "general"]

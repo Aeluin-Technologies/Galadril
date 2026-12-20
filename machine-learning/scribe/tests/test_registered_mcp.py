@@ -26,7 +26,6 @@ from galadril_scribe.registered_mcp import (
     registered_mcp_ids,
     registered_mcp_toolsets,
 )
-from galadril_scribe.runtime import Runtime
 from pydantic import JsonValue, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ToolFailed
@@ -34,6 +33,7 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 _AUDIENCE = "https://mcp.example/observation/mcp"
 _ENDPOINT = "https://observations.operator.internal/mcp"

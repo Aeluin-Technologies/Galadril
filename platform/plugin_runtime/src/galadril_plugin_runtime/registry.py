@@ -47,6 +47,12 @@ from pydantic import (
 )
 from structlog.stdlib import get_logger
 
+from galadril_plugin_runtime.model_steps import (
+    handler_step,
+    validate_model_pipeline,
+    validate_plugin_step,
+)
+
 logger = get_logger(__name__)
 
 _MAX_DEPLOYED_PLUGINS = 32
@@ -144,7 +150,9 @@ class _ScopedHandler:
             set_status_on_exception=False,
         ) as span:
             try:
-                return await self.delegate.execute(command, self.step)
+                return await self.delegate.execute(
+                    command, handler_step(self.step)
+                )
             except Exception as error:
                 span.set_status(StatusCode.ERROR)
                 logger.warning(
@@ -500,6 +508,32 @@ class PluginRegistry:
             for name in manifest.services
         )
 
+    def _installed_manifest(
+        self, plugin_id: str, version: str
+    ) -> PluginManifest:
+        manifest = self._manifests.get(plugin_id)
+        if manifest is None or manifest.version != version:
+            raise ValueError("Plugin version unavailable")
+        return manifest
+
+    def model_step(
+        self,
+        plugin_id: str,
+        version: str,
+        slot: str,
+        *,
+        step: str,
+        input_from: tuple[str, ...],
+        transfer_symbol: str,
+    ) -> PipelineStep:
+        """Build a native model step for an installed release without importing code."""
+        return self._installed_manifest(plugin_id, version).model_step(
+            slot,
+            step=step,
+            input_from=input_from,
+            transfer_symbol=transfer_symbol,
+        )
+
     def handler(
         self,
         scope: PluginScope,
@@ -529,6 +563,7 @@ class PluginRegistry:
         )
         self._validate_selection(capability, selected, model=step.model)
         self._validate_reference(capability.id, step.capability_version)
+        validate_plugin_step(step, capability, self.catalog.capabilities)
         validate_parameters(
             self._parameters[capability.id], step.params.model_extra or {}
         )
@@ -537,7 +572,7 @@ class PluginRegistry:
             raise ValueError("Pipeline capability has no execution binding")
         factory = self._factory(path)
         snapshot = step.model_copy(deep=True)
-        delegate = cast(HandlerFactory, factory)(scope, snapshot)
+        delegate = cast(HandlerFactory, factory)(scope, handler_step(snapshot))
         if not callable(getattr(delegate, "execute", None)):
             raise ValueError("Plugin factory did not return a step handler")
         return _ScopedHandler(
@@ -676,7 +711,13 @@ class PluginRegistry:
             )
             validate_parameters(self._parameters[identifier], parameters)
 
-    def validate_pipeline(self, definition: Mapping[str, object]) -> None:
+    def validate_pipeline(
+        self,
+        definition: Mapping[str, object],
+        *,
+        plugin_id: str | None = None,
+        plugin_version: str | None = None,
+    ) -> None:
         """Checks authoring choices without importing another runtime's clients."""
         if not set(definition).issubset(
             {"name", "version", "sources", "pipeline", "editor"}
@@ -706,6 +747,24 @@ class PluginRegistry:
         selected = frozenset(
             item.capability_id for item in items if item.capability_id
         )
+        if plugin_id is not None or plugin_version is not None:
+            if plugin_id is None or plugin_version is None:
+                raise ValueError("Plugin pipeline requires a pinned release")
+            owner = self._installed_manifest(plugin_id, plugin_version)
+            validate_model_pipeline(pipeline, (owner,))
+        else:
+            owners = {
+                item.plugin_id
+                for item in self.catalog.capabilities
+                if item.id in selected and item.plugin_id is not None
+            }
+            declared = [
+                manifest
+                for manifest in self._manifests.values()
+                if manifest.id in owners and manifest.model_requirements
+            ]
+            if declared:
+                validate_model_pipeline(pipeline, declared)
         for source in pipeline.sources:
             if source.capability_id:
                 self.validate_input(source.capability_id, source)
@@ -739,6 +798,9 @@ class PluginRegistry:
                 if capability.step_type != step.type.value:
                     raise ValueError("Incompatible pipeline capability")
                 self._validate_selection(capability, selected, model=step.model)
+                validate_plugin_step(
+                    step, capability, self.catalog.capabilities
+                )
                 parameters = step.params.model_extra or {}
                 if capability.id in self._proposals:
                     if step.model is not None or step.artifact_path is not None:

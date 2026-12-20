@@ -33,6 +33,7 @@ py_test(
         "//platform/vision:pyproject.toml",
         "//platform/vision/tests/actors:test_actor_inference",
         "//platform/vision/tests/adapters:test_entity_embedding",
+        "//platform/vision/tests/adapters:test_logical_model",
         "//platform/vision/tests/adapters:test_memory",
         "//platform/vision/tests/adapters:test_scenarios",
         "//platform/vision/tests/application:test_execution",

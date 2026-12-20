@@ -422,6 +422,16 @@ impl StepRoute {
         self.definition.model.as_deref()
     }
 
+    /// Logical slots defer model choice to the admitted Gateway execution.
+    /// Their scientific worker binds the immutable step, with no local asset.
+    pub fn inference_affinity(&self) -> Option<&str> {
+        if self.definition.model_requirement.is_some() {
+            Some("no-model")
+        } else {
+            self.model()
+        }
+    }
+
     /// Returns the capability selected by the published definition.
     pub fn capability_id(&self) -> Option<&str> {
         self.definition.capability_id.as_deref()
@@ -559,6 +569,8 @@ struct StepDefinition {
     branches: HashMap<String, Vec<String>>,
     origin: Option<StepOrigin>,
     model: Option<String>,
+    model_requirement:
+        Option<galadril_registry::domain::models::ModelRequirement>,
     capability_id: Option<String>,
     capability_version: Option<String>,
     #[serde(default, deserialize_with = "published_resolver")]

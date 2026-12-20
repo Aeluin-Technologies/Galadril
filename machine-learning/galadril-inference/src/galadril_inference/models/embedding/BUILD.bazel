@@ -59,3 +59,14 @@ py_library(
         "@pip//torchao",  # keep
     ],
 )
+
+py_library(
+    name = "observation",
+    srcs = ["observation.py"],
+    imports = ["../../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":qwen_vl",
+        "//platform/pipeline/src/galadril_pipeline",
+    ],
+)

@@ -36,17 +36,20 @@ fn independently_pinned_asymmetric_encoders_share_an_explicit_space()
     assert!(profile.verify_execution(
         false,
         index.execution_id(),
-        index.artifact_sha256()
+        index.artifact_sha256(),
+        None
     ));
     assert!(!profile.verify_execution(
         true,
         index.execution_id(),
-        index.artifact_sha256()
+        index.artifact_sha256(),
+        None
     ));
     assert!(!profile.verify_execution(
         false,
         index.execution_id(),
-        profile.query().artifact_sha256()
+        profile.query().artifact_sha256(),
+        None
     ));
     assert_eq!(
         serde_json::to_value(profile)?,
@@ -199,6 +202,7 @@ async fn only_the_gateway_can_resolve_approved_profiles_for_an_existing_tenant()
         .await?
         .into_inner();
     assert_eq!(visible.tenant_id, "tenant_a");
+    assert!(visible.operator_catalog);
     assert_eq!(visible.profiles_json.len(), 1);
     assert!(
         service
@@ -223,5 +227,107 @@ async fn only_the_gateway_can_resolve_approved_profiles_for_an_existing_tenant()
             .profiles_json
             .is_empty()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_model_profile_supersedes_operator_file_approvals() -> Result<()>
+{
+    let approval = manifest(&[serde_json::from_str(GOLDEN)?])?;
+    let empty = json!({
+        "version":1,"definitions":[],"deployments":[],"connections":[],"bindings":[]
+    });
+    let generation = json!({
+        "version":1,
+        "definitions":[{
+            "id":"chat","model":"tiny","capabilities":["generation"],"modalities":["text"],
+            "input_schema":"messages.v1","output_schema":"completion.v1","max_batch":1,
+            "context":1024,"streaming":false,"partition":"none","composition":"single"
+        }],
+        "connections":[{
+            "id":"api","provider":"example","protocol":"openai_chat","auth":"bearer",
+            "endpoint":"https://models.example.org/v1","credential":"9503b2cc-80a3-4f34-9b26-9c2c37b85731"
+        }],
+        "deployments":[{
+            "id":"primary","definition":"chat","revision":"v1","available":true,
+            "target":{"kind":"remote","connection":"api"}
+        }],
+        "bindings":[{"capability":"generation","deployment":"primary"}]
+    });
+    for candidate in [empty, generation] {
+        for platform in [false, true] {
+            let registry = Arc::new(
+                Registry::new(memory::MemoryStore::default())
+                    .with_embedding_catalog(EmbeddingCatalog::parse(
+                        &approval,
+                    )?),
+            );
+            let tenant = registry.put_tenant("tenant_a").await?;
+            let profile = serde_json::from_value(candidate.clone())?;
+            if platform {
+                registry.put_platform_models(None, profile, "owner").await?;
+            } else {
+                registry
+                    .put_tenant_models(
+                        "tenant_a",
+                        &tenant.head_revision_id,
+                        profile,
+                        "admin",
+                    )
+                    .await?;
+            }
+            let service =
+                RegistryGrpc::new(registry).with_gateway_key(&[7; 32])?;
+            let mut request = Request::new(ListEmbeddingProfilesRequest {
+                tenant_id: "tenant_a".into(),
+            });
+            request
+                .metadata_mut()
+                .insert("x-galadril-registry-key", "07".repeat(32).parse()?);
+            let response =
+                service.list_embedding_profiles(request).await?.into_inner();
+            assert!(!response.operator_catalog);
+            assert!(response.profiles_json.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn remote_declarations_are_never_weight_evidence() -> Result<()> {
+    let mut profile: Value = serde_json::from_str(GOLDEN)?;
+    let fields = profile.as_object_mut().context("profile")?;
+    fields.remove("space_id");
+    fields.insert("version".to_owned(), json!(2));
+    let query = fields
+        .get_mut("query")
+        .and_then(Value::as_object_mut)
+        .context("query")?;
+    query.remove("artifact_sha256");
+    query.remove("execution_id");
+    query.insert("remote_identity_sha256".to_owned(), json!("e".repeat(64)));
+    let execution_id = canonical_sha256(&json!(query))?;
+    query.insert("execution_id".to_owned(), json!(execution_id));
+    let space_id = canonical_sha256(&json!(fields))?;
+    fields.insert("space_id".to_owned(), json!(space_id));
+    let remote: EmbeddingProfile = serde_json::from_value(profile.clone())?;
+    assert_eq!(remote.query().artifact_sha256(), None);
+    assert_eq!(
+        remote.query().remote_identity_sha256(),
+        Some("e".repeat(64).as_str())
+    );
+    assert!(!remote.verify_execution(
+        true,
+        &execution_id,
+        Some(&"e".repeat(64)),
+        None
+    ));
+    assert!(remote.verify_execution(
+        true,
+        &execution_id,
+        None,
+        Some(&"e".repeat(64))
+    ));
+    assert_eq!(serde_json::to_value(remote)?, profile);
     Ok(())
 }

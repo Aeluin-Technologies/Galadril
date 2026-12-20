@@ -129,3 +129,32 @@ py_library(
         "//machine-learning/galadril-inference/src/galadril_inference/partition",
     ],
 )
+
+py_library(
+    name = "retrieval",
+    srcs = ["retrieval.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":qwen_reranking",
+        ":reranking",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:embedding",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:observation",
+        "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
+    name = "gguf_generation",
+    srcs = ["gguf_generation.py"],
+    imports = ["../.."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
+    deps = [
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//llama_cpp_python",
+        "@pip//pydantic",
+    ],
+)

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from galadril_pipeline.config import (
+    ModelRequirement,
     PipelineConfig,
     PipelineOrigin,
     RoutingStrategy,
@@ -245,6 +246,7 @@ class PipelineStepConfig(BaseModel):
     step: str
     type: str
     input_from: list[str]
+    model_requirement: ModelRequirement | None = None
     model: str | None = None
     artifact_path: str | None = None
     capability_id: str | None = None

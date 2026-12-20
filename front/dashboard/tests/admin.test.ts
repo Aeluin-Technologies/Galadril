@@ -946,3 +946,81 @@ test("paged search cancels superseded requests and bounds retained results", asy
   assert.equal(signals.length, before);
   assert.equal(required(state).failed, true);
 });
+
+test("model bindings replace only one slot and never select a foreign deployment", async () => {
+  const { emptyProfile, bindModel, parseModelView } =
+    await import("../app/utils/model-profile.ts");
+  const initial = emptyProfile();
+  const binding = {
+    capability: "generation",
+    slot: "summary",
+    deployment: "one",
+  };
+  assert.throws(() => bindModel(initial, binding));
+  assert.throws(() =>
+    parseModelView(
+      JSON.stringify({
+        revision: null,
+        profile: { ...initial, connections: [{ secret: "never" }] },
+      }),
+    ),
+  );
+  assert.equal(
+    parseModelView('{"revision":null,"profile":null}').profile.version,
+    1,
+  );
+  assert.throws(() => parseModelView('{"revision":"short","profile":null}'));
+});
+
+test("a private snapshot can only bind the isolated preprocessing slot", async () => {
+  const { emptyProfile, bindModel, parseModelView } =
+    await import("../app/utils/model-profile.ts");
+  const target = {
+    kind: "private",
+    runtime: "gliner",
+    artifact: {
+      version: "v1",
+      license: "approved",
+      weights: "1".repeat(64),
+      tokenizer: "2".repeat(64),
+      preprocessing: "3".repeat(64),
+    },
+  };
+  const source = {
+    ...emptyProfile(),
+    definitions: [
+      {
+        id: "filter",
+        model: "filter",
+        capabilities: ["scientific"],
+        modalities: ["text"],
+        input_schema: "private-sources",
+        output_schema: "pseudonymized-text",
+        max_batch: 1,
+        context: 65536,
+        streaming: false,
+        partition: "none",
+        composition: "single",
+      },
+    ],
+    deployments: [
+      {
+        id: "detector",
+        revision: "v1",
+        available: true,
+        definition: "filter",
+        target,
+      },
+    ],
+  };
+  const { profile } = parseModelView(
+    JSON.stringify({ revision: "a".repeat(64), profile: source }),
+  );
+  const binding = {
+    capability: "scientific",
+    slot: "document.privacy",
+    deployment: "detector",
+  };
+  assert.deepEqual(bindModel(profile, binding).bindings, [binding]);
+  assert.throws(() => bindModel(profile, { ...binding, slot: null }));
+});

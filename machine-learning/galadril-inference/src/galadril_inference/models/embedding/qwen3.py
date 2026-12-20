@@ -56,7 +56,12 @@ class EmbeddingContext(Protocol):
     ) -> list[int]: ...
     def detokenize(self, tokens: list[int]) -> bytes: ...
     def embed(
-        self, text: str, /, *, normalize: bool = False, truncate: bool = True
+        self,
+        text: str | list[str],
+        /,
+        *,
+        normalize: bool = False,
+        truncate: bool = True,
     ) -> object: ...
     def close(self) -> None: ...
 
@@ -84,6 +89,7 @@ class _LoadConfiguration:
     gpu_layers: int
     context_tokens: int
     mode: _EmbeddingMode
+    local_snapshot: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +152,8 @@ class Qwen3EmbeddingModel(BaseModel):
         n_gpu_layers: int = -1,
         n_ctx: int = 32768,
         embedding_mode: str = "pooled",
+        *,
+        local_snapshot: bool = False,
     ) -> None:
         """Publish a complete replacement before retiring the previous context.
 
@@ -169,6 +177,7 @@ class Qwen3EmbeddingModel(BaseModel):
             n_gpu_layers,
             n_ctx,
             mode,
+            local_snapshot,
         )
 
         with self._lock:
@@ -200,8 +209,12 @@ class Qwen3EmbeddingModel(BaseModel):
         try:
             from llama_cpp import Llama
 
-            model_path = self._download_artifact(
-                configuration.artifact_path, repo, filename
+            model_path = (
+                str(configuration.artifact_path / filename)
+                if configuration.local_snapshot
+                else self._download_artifact(
+                    configuration.artifact_path, repo, filename
+                )
             )
             with Path(model_path).open("rb") as source:
                 checksum = hashlib.file_digest(source, "sha256").hexdigest()
@@ -264,6 +277,53 @@ class Qwen3EmbeddingModel(BaseModel):
             self._loaded = None
             if loaded is not None:
                 loaded.context.close()
+
+    def pooled_batch(
+        self, texts: tuple[str, ...], *, dimensions: int, instruction: str
+    ) -> tuple[tuple[tuple[float, ...], ...], int]:
+        """Run one ordered llama.cpp batch and return normalized vectors with token usage."""
+        if not 1 <= len(texts) <= 32 or len(instruction) > 512:
+            raise ValueError("Invalid retrieval batch")
+        with self._lock:
+            loaded = self._loaded
+            if (
+                loaded is None
+                or loaded.configuration.mode is not _EmbeddingMode.POOLED
+                or not 1
+                <= dimensions
+                <= _DIMENSIONS[loaded.configuration.model_tier]
+            ):
+                raise ValueError("Invalid pooled embedding configuration")
+            inputs: list[str] = []
+            total = 0
+            for text in texts:
+                if not text.strip() or len(text.encode()) > _MAX_TEXT_BYTES:
+                    raise ValueError("Invalid retrieval text")
+                value = (
+                    f"Instruct: {instruction}\nQuery: {text}"
+                    if instruction
+                    else text
+                )
+                count = len(loaded.context.tokenize(value.encode()))
+                if not 1 <= count <= loaded.configuration.context_tokens:
+                    raise ValueError("Invalid embedding context length")
+                total += count
+                inputs.append(value)
+            output = loaded.context.embed(
+                inputs, normalize=False, truncate=False
+            )
+            matrix = np.asarray(output, dtype=np.float32, copy=True)
+        if (
+            matrix.ndim != 2
+            or matrix.shape[0] != len(inputs)
+            or matrix.shape[1] < dimensions
+        ):
+            raise ValueError("Invalid retrieval matrix")
+        vectors: list[tuple[float, ...]] = []
+        for index in range(len(inputs)):
+            vector = self._normalize(matrix[index, :dimensions])
+            vectors.append(tuple(vector.item(i) for i in range(dimensions)))
+        return tuple(vectors), total
 
     def token_byte_offsets(self, text: str) -> tuple[int, ...]:
         """Return the UTF-8 byte offset after each contextual document token.

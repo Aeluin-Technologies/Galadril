@@ -6,7 +6,11 @@ py_library(
         "__init__.py",
         "builtin.py",
         "decisions.py",
+        "entity_embedding.py",
+        "eru.py",
         "inference.py",
+        "logical_model.py",
+        "model_policy.py",
         "opportunities.py",
         "partition.py",
         "partition_projection.py",
@@ -20,6 +24,8 @@ py_library(
     ],
     deps = [
         ":routing",
+        "//machine-learning/eru/src/eru/common",
+        "//machine-learning/galadril-inference/src/galadril_model_client",
         ":memory",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/core",
@@ -67,7 +73,7 @@ py_library(
 
 py_library(
     name = "memory",
-    srcs = ["entity_embedding.py", "memory.py"],
+    srcs = ["memory.py"],
     imports = ["../.."],
     visibility = [
         "//platform/vision/scientific_worker:__pkg__",

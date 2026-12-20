@@ -399,7 +399,7 @@ async def _publish_fixture_graph(
     registry = RegistryFixtures()
     try:
         runtime_definition = await registry.get_runtime_pipeline(
-            published_revision
+            published_revision, tenant_id=scenario.tenant_id
         )
     finally:
         await registry.close()

@@ -579,8 +579,10 @@ async fn build_services(
         )
             as Arc<dyn crate::application::usecases::pengolo::McpAuthority>
     });
-    let registry_store =
-        Arc::new(RegistryStore::new(registry_client, database.clone()));
+    let registry_store = Arc::new(
+        RegistryStore::new(registry_client, database.clone())
+            .with_model_writer(startup.registry.model_writer()?),
+    );
     let control_plane_store = Arc::clone(&registry_store);
     let control_plane = ControlPlaneService::new(
         control_plane_store,
@@ -625,7 +627,7 @@ async fn build_services(
             >,
     ));
 
-    let pipeline_store = registry_store;
+    let pipeline_store = Arc::clone(&registry_store);
     let causal = Arc::new(crate::application::usecases::causal::CausalService::new(
         Arc::new(crate::adapters::outbound::database::causal::PgCausalStore::new(database.clone())),
         Arc::clone(&authorization),
@@ -653,6 +655,12 @@ async fn build_services(
             },
         },
     )?);
+    let models = crate::adapters::outbound::models::compose(
+        registry_store,
+        Arc::clone(&vault),
+        Box::new(crate::adapters::outbound::database::model_executions::PgModelExecutions(database.clone())),
+    )?;
+    let control_plane = control_plane.with_models(models);
     let archives = gol.artifact_bucket().map(|bucket| {
         ArchiveWorker::new(
             Box::new(PgArchiveQueue(database.clone())),

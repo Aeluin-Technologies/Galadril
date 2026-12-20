@@ -367,3 +367,349 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
     fixture.container.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn model_snapshots_are_verified_before_atomic_installation() -> Result<()>
+{
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use galadril_registry::adapters::model_artifacts::S3ModelArtifacts;
+    use galadril_registry::domain::embedding::canonical_sha256;
+    use galadril_registry::domain::models::ModelProfile;
+    use galadril_registry::storage::RevisionStore;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let fixture = rustfs::start()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    // This Docker fixture must not inherit its cleanup root from TMPDIR.
+    let scratch = Path::new("/tmp").canonicalize()?;
+    let name = format!("galadril-models-{}", uuid::Uuid::new_v4());
+    let root = scratch.join(&name);
+    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    for invalid in [
+        root.join("..").join(&name),
+        root.join("."),
+        Path::new("/").to_owned(),
+    ] {
+        assert!(
+            S3ModelArtifacts::new(
+                fixture.client.clone(),
+                rustfs::BUCKET,
+                &invalid
+            )
+            .is_err()
+        );
+    }
+    let store = memory::MemoryStore::default();
+    let initial = store.ensure_tenant("a").await?.revision_id;
+    store.ensure_tenant("b").await?;
+    let registry = Registry::new(store.clone()).with_model_artifacts(
+        Arc::new(S3ModelArtifacts::new(
+            fixture.client.clone(),
+            rustfs::BUCKET,
+            &root,
+        )?),
+    );
+    let bytes = b"GGUF\x03\x00\x00\x00data";
+    let name = "Qwen3-Embedding-0.6B-Q8_0.gguf";
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let manifest = json!({(name):digest});
+    let weights = canonical_sha256(&manifest)?;
+    let profile: ModelProfile = serde_json::from_value(json!({
+        "version":1,"definitions":[{"id":"encoder","model":"encoder","capabilities":["embedding"],"modalities":["text"],
+        "input_schema":"text.v1","output_schema":"vector.v1","max_batch":8,"context":1024,"streaming":false,"partition":"none","composition":"single"}],
+        "connections":[],"bindings":[],"deployments":[{"id":"local","definition":"encoder","revision":"v1","available":true,
+            "target":{"kind":"ray","runtime":"qwen3","cpus":2,"gpus":0,"artifact":{"version":"v1","license":"Apache-2.0","weights":weights,"tokenizer":digest,"preprocessing":format!("{:x}",Sha256::digest(b"qwen3"))}}}]
+    }))?;
+    let put = |file: &str, data: Vec<u8>| {
+        fixture
+            .client
+            .put_object()
+            .bucket(rustfs::BUCKET)
+            .key(format!("staging/tenants/a/{weights}/{file}"))
+            .body(data.into())
+            .send()
+    };
+    put("manifest.json", serde_json::to_vec(&manifest)?).await?;
+    put(name, b"substitution".to_vec()).await?;
+    assert!(
+        registry
+            .put_tenant_models("a", &initial, profile.clone(), "admin")
+            .await
+            .is_err()
+    );
+    let target = root.join("tenants/a").join(&weights);
+    assert!(!target.exists());
+    assert_eq!(store.load("a", None).await?.revision_id, initial);
+    put(name, bytes.to_vec()).await?;
+    assert!(
+        registry
+            .put_tenant_models("b", &initial, profile.clone(), "admin")
+            .await
+            .is_err()
+    );
+    let revision = registry
+        .put_tenant_models("a", &initial, profile.clone(), "admin")
+        .await?;
+    assert_eq!(std::fs::read(target.join(name))?, bytes);
+    put(name, b"replacement".to_vec()).await?;
+    let redirected = target.join("onnx");
+    std::os::unix::fs::symlink(&root, &redirected)?;
+    assert!(
+        registry
+            .put_tenant_models("a", &revision, profile.clone(), "admin")
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(redirected)?;
+    let updated = registry
+        .put_tenant_models("a", &revision, profile, "admin")
+        .await?;
+    assert_eq!(std::fs::read(target.join(name))?, bytes);
+    check_generation_import(&fixture.client, &registry, &updated, &root)
+        .await?;
+    let other = root.join("tenants/b");
+    std::fs::create_dir_all(&other)?;
+    std::fs::write(other.join("owned"), b"preserve")?;
+    fixture
+        .client
+        .put_object()
+        .bucket(rustfs::BUCKET)
+        .key("staging/tenants/ab/owned")
+        .body(b"retain".to_vec().into())
+        .send()
+        .await?;
+    assert!(registry.delete_tenant("a", "b").await.is_err());
+    assert!(target.exists());
+    registry.delete_tenant("a", "a").await?;
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(other.join("owned"))?, b"preserve");
+    let keys = rustfs::object_keys(&fixture.client)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    assert_eq!(keys, ["staging/tenants/ab/owned"]);
+    check_private_import(&fixture.client, &registry, &root).await?;
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+async fn check_generation_import(
+    client: &Client,
+    registry: &Registry<memory::MemoryStore>,
+    expected: &str,
+    root: &std::path::Path,
+) -> Result<()> {
+    use galadril_registry::domain::embedding::canonical_sha256;
+    use galadril_registry::domain::models::Capability;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let bytes = b"GGUF\x03\x00\x00\x00generation-fixture";
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let manifest = json!({"model.gguf":digest});
+    let weights = canonical_sha256(&manifest)?;
+    let put = |file: &str, data: Vec<u8>| {
+        client
+            .put_object()
+            .bucket(rustfs::BUCKET)
+            .key(format!("staging/tenants/a/{weights}/{file}"))
+            .body(data.into())
+            .send()
+    };
+    put("model.gguf", bytes.to_vec()).await?;
+    put("manifest.json", serde_json::to_vec(&manifest)?).await?;
+    let target = root.join("tenants/a").join(&weights);
+    let profile = json!({
+        "version":1,"definitions":[{"id":"chat","model":"tiny","capabilities":["generation"],"modalities":["text"],
+        "input_schema":"messages.v1","output_schema":"completion.v1","max_batch":1,"context":1024,
+        "streaming":false,"partition":"none","composition":"single"}],
+        "connections":[],"bindings":[{"capability":"generation","deployment":"local"}],
+        "deployments":[{"id":"local","definition":"chat","revision":"v1","available":true,
+            "target":{"kind":"ray","runtime":"llama-gguf","cpus":2,"gpus":0,"artifact":{
+            "version":"v1","license":"Apache-2.0","weights":weights,"tokenizer":digest,
+            "preprocessing":format!("{:x}",Sha256::digest(b"llama-gguf"))}}}]
+    });
+    for (field, invalid) in [
+        ("/definitions/0/max_batch", json!(2)),
+        ("/definitions/0/context", json!(8193)),
+        ("/definitions/0/context", json!(511)),
+        ("/definitions/0/streaming", json!(true)),
+        ("/definitions/0/modalities", json!(["image"])),
+        (
+            "/definitions/0/capabilities",
+            json!(["generation", "vision"]),
+        ),
+        ("/deployments/0/target/gpus", json!(1)),
+        (
+            "/deployments/0/target/artifact/tokenizer",
+            json!("a".repeat(64)),
+        ),
+        (
+            "/deployments/0/target/artifact/preprocessing",
+            json!("b".repeat(64)),
+        ),
+    ] {
+        let mut candidate = profile.clone();
+        *candidate.pointer_mut(field).context("invalid test field")? = invalid;
+        assert!(
+            registry
+                .put_tenant_models(
+                    "a",
+                    expected,
+                    serde_json::from_value(candidate)?,
+                    "admin"
+                )
+                .await
+                .is_err(),
+            "{field}"
+        );
+        assert!(!target.exists());
+    }
+    registry
+        .put_tenant_models(
+            "a",
+            expected,
+            serde_json::from_value(profile)?,
+            "admin",
+        )
+        .await?;
+    let receipt = registry
+        .resolve_model("a", Capability::Generation, "summary")
+        .await?;
+    assert_eq!(receipt.model(), "tiny");
+    assert_eq!(std::fs::read(target.join("model.gguf"))?, bytes);
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_transfer_must_belong_to_the_published_block_binding()
+-> Result<()> {
+    use galadril_registry::domain::PutPipeline;
+    use galadril_registry::state::GolBindingRecord;
+    use serde_json::json;
+
+    let fixture = rustfs::start()
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let registry =
+        registry(memory::MemoryStore::default(), fixture.client.clone())?;
+    let leaf = registry
+        .save_gol_ontology(draft(LEAF, "1.0.0", "Leaf", "", None))
+        .await?;
+    publish(&registry, LEAF, &leaf.summary.source_revision, None, &[]).await?;
+    for (pipeline, selector, accepted) in [
+        ("foreign", "fixture.other::Leaf", false),
+        ("local", "fixture.leaf::Leaf", true),
+    ] {
+        let draft = registry.put_pipeline(PutPipeline {
+            tenant_id:TENANT, pipeline_id:pipeline, name:"Summary", owner_id:"alice",
+            definition:json!({"sources":[{"id":"input"}],"pipeline":[{
+                "step":"summary","type":"inference","input_from":["input"],"ontology_required":true,
+                "model_requirement":{"slot":"summary","capability":"generation"},
+                "params":{"gol_transfer_symbol_key":selector}
+            }]}),
+            author:"alice",message:"Draft",expected_revision_id:None,create_only:true,
+        }).await?;
+        let (_, revision) = registry
+            .put_binding(
+                TENANT,
+                &draft.head_revision_id,
+                GolBindingRecord {
+                    pipeline_id: pipeline.into(),
+                    block_id: "summary".into(),
+                    ontology_id: LEAF.into(),
+                    generation: String::new(),
+                    source_revision: String::new(),
+                    symbols: vec!["fixture.leaf::Leaf".into()],
+                    updated_at_ms: 0,
+                },
+            )
+            .await?;
+        let publication =
+            registry.publish_pipeline(TENANT, pipeline, &revision).await;
+        if accepted {
+            publication?;
+        } else {
+            let error = publication
+                .err()
+                .context("Released a foreign transfer selector")?;
+            ensure!(
+                error.to_string().contains("unbound model selector"),
+                "Unexpected rejection: {error}"
+            );
+        }
+    }
+    fixture.container.stop().await?;
+    Ok(())
+}
+
+async fn check_private_import(
+    client: &Client,
+    registry: &Registry<memory::MemoryStore>,
+    root: &std::path::Path,
+) -> Result<()> {
+    use std::collections::BTreeMap;
+
+    use galadril_registry::domain::models::{Capability, ModelProfile};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let manifest: BTreeMap<_, _> = [
+        "config.json",
+        "gliner_config.json",
+        "model.safetensors",
+        "spm.model",
+        "tokenizer_config.json",
+    ]
+    .into_iter()
+    .map(|name| (name, hash(name.as_bytes())))
+    .collect();
+    let bytes = serde_json::to_vec(&manifest)?;
+    let weights = hash(&bytes);
+    let put = |name: &str, data: Vec<u8>| {
+        client
+            .put_object()
+            .bucket(rustfs::BUCKET)
+            .key(format!("staging/platform/{weights}/{name}"))
+            .body(data.into())
+            .send()
+    };
+    for file in manifest.keys() {
+        put(file, file.as_bytes().to_vec()).await?;
+    }
+    put("manifest.json", bytes).await?;
+    let profile: ModelProfile = serde_json::from_value(json!({
+        "version":1,"connections":[],
+        "definitions":[{"id":"detector","model":"gliner","capabilities":["scientific"],
+            "modalities":["text"],"input_schema":"private-sources","output_schema":"pseudonymized-text",
+            "max_batch":1,"context":512,"streaming":false,"partition":"none","composition":"single"}],
+        "deployments":[{"id":"local","definition":"detector","revision":"v1","available":true,
+            "target":{"kind":"private","runtime":"gliner","artifact":{"version":"v1","license":"Apache-2.0",
+            "weights":weights,"tokenizer":hash(b"spm.model"),"preprocessing":hash(b"gliner")}}}],
+        "bindings":[{"slot":"document.privacy","capability":"scientific","deployment":"local"}]
+    }))?;
+    let revision = registry
+        .put_platform_models(None, profile.clone(), "operator")
+        .await?;
+    let receipt = registry
+        .resolve_model("b", Capability::Scientific, "document.privacy")
+        .await?;
+    assert_eq!(receipt.provider, "private");
+    let installed = root.join("platform").join(weights);
+    assert_eq!(std::fs::read_dir(&installed)?.count(), manifest.len());
+    for name in manifest.keys() {
+        assert_eq!(std::fs::read(installed.join(name))?, name.as_bytes());
+    }
+    std::fs::write(installed.join("spm.model"), b"tampered")?;
+    assert!(
+        registry
+            .put_platform_models(Some(&revision), profile, "operator")
+            .await
+            .is_err()
+    );
+    Ok(())
+}

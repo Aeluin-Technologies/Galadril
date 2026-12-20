@@ -1541,3 +1541,89 @@ async fn assert_managed_release(client: &mut RegistryClient) -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn model_bindings_and_platform_inheritance_survive_restart() -> Result<()>
+{
+    use galadril_registry::domain::models::{Capability, Origin};
+
+    let storage = RegistryStorage::start("model-profiles").await?;
+    let profile = |model: &str| {
+        serde_json::to_vec(&json!({
+            "version":1,"definitions":[{
+                "id":"rank","model":model,"capabilities":["reranking"],"modalities":["text"],
+                "input_schema":"pairs.v1","output_schema":"scores.v1","max_batch":8,"context":1024,
+                "streaming":false,"partition":"none","composition":"single"
+            }],
+            "connections":[{"id":"private","provider":"example","protocol":"rerank","endpoint":"https://model.example.org/v1","auth":"bearer","credential":"0e27ab8e-fbf4-4a04-bbf8-0a44169df509"}],
+            "deployments":[{"id":"deployed","definition":"rank","revision":"v1","available":true,
+                "target":{"kind":"remote","connection":"private"}}],
+            "bindings":[{"capability":"reranking","deployment":"deployed"}]
+        }))
+    };
+    let mut revision = String::new();
+    run_registry(
+        Registry::new(storage.source_store()?),
+        async |mut client| {
+            let response = client
+                .put_model_profile(proto::PutModelProfileRequest {
+                    tenant_id: String::new(),
+                    platform: true,
+                    author: "owner".into(),
+                    expected_revision: None,
+                    profile_json: profile("shared")?,
+                })
+                .await?
+                .into_inner();
+            revision = response.revision;
+            for tenant in ["a", "b"] {
+                let tenant_head = client
+                    .put_tenant(proto::PutTenantRequest {
+                        tenant_id: tenant.into(),
+                    })
+                    .await?
+                    .into_inner();
+                if tenant == "b" {
+                    client
+                        .put_model_profile(proto::PutModelProfileRequest {
+                            tenant_id: tenant.into(),
+                            platform: false,
+                            author: "tenant-admin".into(),
+                            expected_revision: Some(
+                                tenant_head.head_revision_id,
+                            ),
+                            profile_json: profile("custom")?,
+                        })
+                        .await?;
+                }
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    run_registry(
+        Registry::new(storage.source_store()?),
+        async |mut client| {
+            assert_eq!(client.discover_tenants().await?, ["a", "b"]);
+            let primary = client
+                .model_plan("a", Capability::Reranking, "search")
+                .await?;
+            assert_eq!(primary.execution.origin, Origin::Platform);
+            assert_eq!(primary.execution.profile_revision, revision);
+            assert_eq!(primary.execution.model, "shared");
+            let custom = client
+                .model_plan("b", Capability::Reranking, "search")
+                .await?;
+            assert_eq!(custom.execution.origin, Origin::TenantDefault);
+            assert_eq!(custom.execution.model, "custom");
+            assert!(
+                client
+                    .model_plan("b", Capability::Generation, "search")
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        },
+    )
+    .await
+}

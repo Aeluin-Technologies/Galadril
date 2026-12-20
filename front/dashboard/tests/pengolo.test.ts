@@ -226,6 +226,25 @@ test("new chat is a draft without a durable identifier", () => {
   }
 });
 
+test("logical text generation needs no provider reasoning setting", () => {
+  const model = {
+    alias: "registry",
+    provider: "registry",
+    model: "scribe.generation",
+    reasoningEfforts: [],
+  };
+  assert.deepEqual(
+    compatibleModels({
+      models: [
+        model,
+        { ...model, provider: "legacy" },
+        { ...model, model: "untrusted" },
+      ],
+    }),
+    [model],
+  );
+});
+
 test("catalog preserves dynamic aliases and excludes models without medium", () => {
   const available = compatibleModels({
     models: [

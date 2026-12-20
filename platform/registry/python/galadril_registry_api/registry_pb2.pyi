@@ -708,12 +708,14 @@ class ListEmbeddingProfilesRequest(_message.Message):
     def __init__(self, tenant_id: _Optional[str] = ...) -> None: ...
 
 class ListEmbeddingProfilesResponse(_message.Message):
-    __slots__ = ("tenant_id", "profiles_json")
+    __slots__ = ("tenant_id", "profiles_json", "operator_catalog")
     TENANT_ID_FIELD_NUMBER: _ClassVar[int]
     PROFILES_JSON_FIELD_NUMBER: _ClassVar[int]
+    OPERATOR_CATALOG_FIELD_NUMBER: _ClassVar[int]
     tenant_id: str
     profiles_json: _containers.RepeatedScalarFieldContainer[bytes]
-    def __init__(self, tenant_id: _Optional[str] = ..., profiles_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
+    operator_catalog: bool
+    def __init__(self, tenant_id: _Optional[str] = ..., profiles_json: _Optional[_Iterable[bytes]] = ..., operator_catalog: bool = ...) -> None: ...
 
 class ListExecutableCapabilitiesRequest(_message.Message):
     __slots__ = ("tenant_id", "limit", "page_token")
@@ -790,3 +792,53 @@ class PluginArchiveReceipt(_message.Message):
     sha256: str
     files: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, plugin_id: _Optional[str] = ..., version: _Optional[str] = ..., sha256: _Optional[str] = ..., files: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class GetModelProfileRequest(_message.Message):
+    __slots__ = ("tenant_id", "platform")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    PLATFORM_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    platform: bool
+    def __init__(self, tenant_id: _Optional[str] = ..., platform: bool = ...) -> None: ...
+
+class PutModelProfileRequest(_message.Message):
+    __slots__ = ("tenant_id", "platform", "author", "expected_revision", "profile_json")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    PLATFORM_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    PROFILE_JSON_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    platform: bool
+    author: str
+    expected_revision: str
+    profile_json: bytes
+    def __init__(self, tenant_id: _Optional[str] = ..., platform: bool = ..., author: _Optional[str] = ..., expected_revision: _Optional[str] = ..., profile_json: _Optional[bytes] = ...) -> None: ...
+
+class ModelProfileView(_message.Message):
+    __slots__ = ("tenant_id", "platform", "revision", "profile_json")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    PLATFORM_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    PROFILE_JSON_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    platform: bool
+    revision: str
+    profile_json: bytes
+    def __init__(self, tenant_id: _Optional[str] = ..., platform: bool = ..., revision: _Optional[str] = ..., profile_json: _Optional[bytes] = ...) -> None: ...
+
+class ResolveModelRequest(_message.Message):
+    __slots__ = ("tenant_id", "capability", "slot")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITY_FIELD_NUMBER: _ClassVar[int]
+    SLOT_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    capability: str
+    slot: str
+    def __init__(self, tenant_id: _Optional[str] = ..., capability: _Optional[str] = ..., slot: _Optional[str] = ...) -> None: ...
+
+class ModelResolution(_message.Message):
+    __slots__ = ("execution_json",)
+    EXECUTION_JSON_FIELD_NUMBER: _ClassVar[int]
+    execution_json: bytes
+    def __init__(self, execution_json: _Optional[bytes] = ...) -> None: ...

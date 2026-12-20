@@ -23,7 +23,6 @@ from galadril_scribe.contracts import (
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.execution import StreamingText, safe_to_replay
 from galadril_scribe.media import StorageMedia
-from galadril_scribe.runtime import Runtime
 from galadril_scribe.teams import AgentDefinition, TeamDefinition
 from galadril_scribe.workflows import TaskGraph, TaskResult, TaskSpec
 from pydantic import JsonValue, SecretStr
@@ -41,6 +40,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage, UsageLimits
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 class ToolExecutionPolicyTest(unittest.IsolatedAsyncioTestCase):

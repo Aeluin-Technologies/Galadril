@@ -115,3 +115,33 @@ fn write_requires_the_exact_index_execution_in_the_admitted_tenant()
     }
     Ok(())
 }
+
+#[test]
+fn logical_encoder_slot_cannot_authorize_foreign_or_mixed_lineage()
+-> Result<()> {
+    for (capability, model, admitted) in [
+        ("embedding", None, true),
+        ("generation", None, false),
+        ("embedding", Some("plugin.model"), false),
+    ] {
+        let publication: Publication = serde_json::from_value(
+            json!({"pipeline":[
+                {"step":"encode","type":"inference","ontology_required":true,
+                 "model_requirement":{"slot":"watch","capability":capability},
+                 "model":model,"params":{"gol_transfer_symbol_key":"sample::Text"}},
+                {"step":"write","type":"sink","input_from":["encode"]}
+            ]}),
+        )?;
+        for (id, target) in [("encode", Some("sample::Text")), ("write", None)]
+        {
+            let selected = publication.selection(id, target);
+            if admitted {
+                assert!(matches!(selected?, Selection::Slot("watch")));
+            } else {
+                assert!(selected.is_err());
+            }
+        }
+        assert!(publication.selection("encode", Some("foreign")).is_err());
+    }
+    Ok(())
+}

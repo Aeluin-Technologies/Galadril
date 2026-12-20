@@ -8,6 +8,7 @@ py_library(
         "capabilities.py",
         "embedding_profiles.py",
         "events.py",
+        "model_contracts.py",
         "telemetry_contract.py",
         "parser.py",
         "routing.py",

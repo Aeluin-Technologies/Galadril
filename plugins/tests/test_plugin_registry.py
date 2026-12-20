@@ -17,7 +17,11 @@ from galadril_plugin_runtime.registry import (
     PluginExecutionError,
     UnavailablePlugin,
 )
-from galadril_plugin_sdk import MarketplaceDescriptor, PluginScope
+from galadril_plugin_sdk import (
+    MarketplaceDescriptor,
+    PluginManifest,
+    PluginScope,
+)
 from galadril_plugin_sdk.approval import bind_ontology
 from galadril_plugin_sdk.contracts import HandlerFactory, StepHandler
 from pydantic import JsonValue
@@ -51,8 +55,254 @@ def _manifest(
     }
 
 
+def test_plugin_model_requirements_declare_only_unique_logical_slots() -> None:
+    manifest = _manifest("geometry")
+    slot: dict[str, JsonValue] = {"slot": "count", "capability": "scientific"}
+    manifest["model_requirements"] = [slot]
+    parsed = PluginManifest.model_validate(manifest)
+    assert parsed.model_requirements[0].slot == "count"
+    manifest["model_requirements"] = [slot, slot]
+    with pytest.raises(ValueError):
+        PluginManifest.model_validate(manifest)
+    manifest["model_requirements"] = [
+        slot | {"endpoint": "https://example.org"}
+    ]
+    with pytest.raises(ValueError):
+        PluginManifest.model_validate(manifest)
+
+
 _PROPOSAL_ID = "geometry.algorithm.count"
 _PROPOSAL_FUNCTION = "galadril_plugins.geometry.projection.propose"
+
+
+def _model_registry() -> PluginRegistry:
+    manifest = _manifest("geometry")
+    manifest["model_requirements"] = [
+        {"slot": "count", "capability": "scientific"}
+    ]
+    return PluginRegistry.from_manifests([manifest])
+
+
+def _model_definition(step: dict[str, JsonValue]) -> dict[str, object]:
+    return {
+        "name": "geometry",
+        "sources": [
+            {"id": "input", "match_pattern": ".*", "schema_path": "text.avsc"}
+        ],
+        "pipeline": [step],
+    }
+
+
+def test_logical_model_step_uses_the_installed_manifest_without_loading_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(_path: str) -> object:
+        pytest.fail("A logical requirement must never load a factory")
+
+    monkeypatch.setattr(module, "_load", refuse)
+    registry = _model_registry()
+
+    def build(version: str, slot: str) -> PipelineStep:
+        return registry.model_step(
+            "geometry",
+            version,
+            slot,
+            step="measure",
+            input_from=("input",),
+            transfer_symbol="geometry::Observation",
+        )
+
+    with pytest.raises(ValueError):
+        build("2.0.0", "count")
+    with pytest.raises(ValueError):
+        build("1.0.0", "unknown")
+    step = build("1.0.0", "count")
+    assert step.type is StepType.INFERENCE
+    assert step.ontology_required and step.model_requirement is not None
+    assert step.model_requirement.slot == "count"
+    assert step.model_requirement.capability == "scientific"
+    assert step.params.model_extra == {
+        "gol_transfer_symbol_key": "geometry::Observation"
+    }
+    assert step.model is step.artifact_path is step.capability_id is None
+    projected = step.model_dump(mode="json", exclude_none=True)
+    registry.validate_pipeline(
+        _model_definition(projected),
+        plugin_id="geometry",
+        plugin_version="1.0.0",
+    )
+    changes: tuple[dict[str, JsonValue], ...] = (
+        {"model_requirement": {"slot": "count", "capability": "forecast"}},
+        {"model_requirement": {"slot": "other", "capability": "scientific"}},
+        {"model_requirement": None, "model": "direct"},
+        {"artifact_path": "local"},
+        {
+            "params": {
+                "gol_transfer_symbol_key": "x",
+                "endpoint": "https://external.example",
+            }
+        },
+    )
+    for changed in changes:
+        with pytest.raises(ValueError):
+            registry.validate_pipeline(
+                _model_definition(projected | changed),
+                plugin_id="geometry",
+                plugin_version="1.0.0",
+            )
+    registry.mark_unavailable(
+        "geometry", stage="operator", error_type="Disabled"
+    )
+    with pytest.raises(ValueError):
+        build("1.0.0", "count")
+    with pytest.raises(ValueError):
+        registry.validate_pipeline(
+            _model_definition(projected),
+            plugin_id="geometry",
+            plugin_version="1.0.0",
+        )
+
+
+def test_plugin_model_overrides_are_rejected_before_authoring_and_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(_path: str) -> object:
+        pytest.fail("Unexpected executable import")
+
+    monkeypatch.setattr(module, "_load", refuse)
+    registry = _model_registry()
+    step: dict[str, JsonValue] = {
+        "step": "count",
+        "input_from": ["input"],
+        "type": "algorithm",
+        "capability_id": _PROPOSAL_ID,
+        "capability_version": "1.0.0",
+    }
+    registry.validate_pipeline(_model_definition(step))
+    fields: tuple[dict[str, JsonValue], ...] = (
+        {"model": "external"},
+        {"artifact_path": "private"},
+        {"params": {"model": "direct"}},
+        {"params": {"provider": "private"}},
+        {"params": {"config": {"api_key": "forbidden"}}},
+    )
+    for field in fields:
+        invalid = step | field
+        with pytest.raises(ValueError):
+            registry.validate_pipeline(_model_definition(invalid))
+        with pytest.raises(ValueError):
+            registry.handler(
+                PluginScope("tenant", "pipeline", "revision"),
+                PipelineStep.model_validate(invalid),
+            )
+
+
+def test_legacy_compatibility_cannot_select_an_executable_model() -> None:
+    original = PluginManifest.model_validate(_manifest("geometry"))
+    capability = original.capabilities[0]
+    allowed = (
+        "whisper",
+        "core.model.whisper",
+        "vendor/model",
+        "https://external.example",
+    )
+    updated = capability.model_copy(
+        update={
+            "compatibility": capability.compatibility.model_copy(
+                update={"allowed_models": allowed}
+            )
+        }
+    )
+    registry = PluginRegistry(
+        (original.model_copy(update={"capabilities": (updated,)}),)
+    )
+    for model in allowed:
+        with pytest.raises(ValueError):
+            registry.validate_pipeline(
+                _model_definition(
+                    {
+                        "step": "count",
+                        "input_from": ["input"],
+                        "type": "algorithm",
+                        "capability_id": _PROPOSAL_ID,
+                        "model": model,
+                    }
+                )
+            )
+
+
+def test_legacy_compatibility_label_stays_at_the_admission_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = PluginManifest.model_validate(_manifest("catalog"))
+    capability = original.capabilities[0]
+    legacy = capability.model_copy(
+        update={
+            "compatibility": capability.compatibility.model_copy(
+                update={"allowed_models": ("model-a",)}
+            )
+        }
+    )
+    registry = PluginRegistry(
+        (original.model_copy(update={"capabilities": (legacy,)}),)
+    )
+    seen: list[str | None] = []
+
+    class Handler:
+        async def execute(
+            self, command: PipelineCommand, step: PipelineStep
+        ) -> dict[str, JsonValue]:
+            seen.append(step.model)
+            return command.payload
+
+    def factory(scope: PluginScope, step: PipelineStep) -> Handler:
+        seen.append(step.model)
+        return Handler()
+
+    def load(path: str) -> HandlerFactory:
+        return factory
+
+    monkeypatch.setattr(module, "_load", load)
+    step = _step().model_copy(update={"model": "model-a"})
+    scope = PluginScope("tenant_a", "pipeline_a", "revision_a")
+    handler = registry.handler(scope, step)
+    assert asyncio.run(handler.execute(_command(), step)) == {"count": 3}
+    assert seen == [None, None]
+    with pytest.raises(ValueError):
+        registry.handler(scope, step.model_copy(update={"model": "model-b"}))
+
+
+def test_plugin_authoring_rechecks_slot_ownership_and_native_step_type() -> (
+    None
+):
+    registry = _model_registry()
+    plugin: dict[str, JsonValue] = {
+        "step": "count",
+        "input_from": ["input"],
+        "type": "algorithm",
+        "capability_id": _PROPOSAL_ID,
+        "capability_version": "1.0.0",
+    }
+    native = registry.model_step(
+        "geometry",
+        "1.0.0",
+        "count",
+        step="project",
+        input_from=("count",),
+        transfer_symbol="geometry::Observation",
+    ).model_dump(mode="json", exclude_none=True)
+    definition = _model_definition(plugin)
+    registry.validate_pipeline({**definition, "pipeline": [plugin, native]})
+    changes: tuple[dict[str, JsonValue], ...] = (
+        {"model_requirement": {"slot": "count", "capability": "forecast"}},
+        {"model_requirement": None, "model": "whisper"},
+        {"model_requirement": None, "capability_id": "core.model.whisper"},
+    )
+    for changed in changes:
+        with pytest.raises(ValueError):
+            registry.validate_pipeline(
+                {**definition, "pipeline": [plugin, native | changed]}
+            )
 
 
 def _proposal_manifest() -> dict[str, JsonValue]:

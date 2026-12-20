@@ -16,9 +16,10 @@ from galadril_scribe.retrieval_contracts import (
 )
 from galadril_scribe.retrieval_models import PdfParser
 from galadril_scribe.retrieval_runtime import DocumentRuntime
-from galadril_scribe.runtime import Runtime
 from galadril_scribe.sandbox import Sandbox
 from retrieval_benchmark import CachedEmbedder, CachedReranker, load_benchmark
+from scribe_fixture_runtime import FixtureRuntime as Runtime
+from workload_probe import probe
 
 
 class FixtureDocuments(DocumentRuntime):
@@ -82,7 +83,14 @@ def factory(
         or settings.chatgpt_enabled
     ):
         raise ValueError("Invalid qualification configuration")
-    if mode == "lexical":
+    if mode == "registry":
+        if (
+            set(settings.models) != {"registry"}
+            or settings.models["registry"].provider != "registry"
+            or settings.openai_api_key
+        ):
+            raise ValueError("Only Registry inference is admitted")
+    elif mode == "lexical":
         if runtime.models or settings.openai_api_key:
             raise ValueError("Model-free retrieval required")
     elif (
@@ -96,6 +104,7 @@ def factory(
 
 
 if __name__ == "__main__":
+    probe("scribe")
     if os.environ.get("GALADRIL_E2E_QUALIFICATION") == "draft":
         secret = Path("/run/secrets/qualification-openai")
         os.environ["SCRIBE_OPENAI_API_KEY"] = secret.read_text().strip()

@@ -1,9 +1,17 @@
 """Admitted inline text fixtures shared by the Vision Scribe clients."""
 
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
+from galadril_model_client import ModelClient
 from galadril_ontology import AuthorizedSymbol, GolLease, GolSymbolKind
 from galadril_pipeline.config import StepType
+from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from galadril_pipeline.events import PipelineCommand, ResourceClass
 from galadril_vision.common.config import VisionConfig
 
@@ -87,3 +95,74 @@ def scribe_lease(tenant_id: str = "tenant_a") -> GolLease:
             ),
         ),
     )
+
+
+def local_plan(profile: EmbeddingProfile, tenant: str) -> dict[str, object]:
+    """Describe distinct pinned roles while preserving one admission."""
+    ticket = str(uuid4())
+
+    def route(encoder: Encoder, name: str) -> dict[str, object]:
+        return {
+            "execution": {
+                "tenant": tenant,
+                "slot": "entity.embedding",
+                "capability": "embedding",
+                "model": encoder.model,
+                "adapter": "qwen3",
+                "deployment": name,
+                "revision": encoder.revision,
+                "profile_revision": "a" * 32,
+                "provider": "ray",
+                "remote_weights_unverified": False,
+                "execution_id": ticket,
+                "origin": "platform",
+                "contract_sha256": encoder.execution_id,
+            },
+            "target": {
+                "kind": "ray",
+                "runtime": "qwen3",
+                "cpus": 1,
+                "gpus": 0,
+                "artifact": {
+                    "version": "v1",
+                    "license": "test",
+                    "weights": encoder.artifact_sha256,
+                    "tokenizer": "a" * 64,
+                    "preprocessing": "b" * 64,
+                },
+            },
+            "definition": {
+                "id": name,
+                "model": encoder.model,
+                "capabilities": ["embedding"],
+                "modalities": list(encoder.modalities),
+                "input_schema": "text",
+                "output_schema": "vector",
+                "max_batch": 1,
+                "context": 4096,
+                "streaming": False,
+                "partition": "none",
+                "composition": "single",
+            },
+        }
+
+    return {
+        **route(profile.index, "index"),
+        "query": route(profile.query, "query"),
+        "embedding_profile": profile.model_dump(mode="json"),
+    }
+
+
+@contextmanager
+def broker(
+    respond: Callable[[httpx.Request], httpx.Response],
+) -> Generator[None]:
+    """Run the actual model client on a synthetic, credential-free transport."""
+    with TemporaryDirectory() as root:
+        key = Path(root) / "key"
+        key.write_bytes(b"a" * 32)
+        client = ModelClient(
+            "http://gateway", key, httpx.MockTransport(respond)
+        )
+        with patch.object(ModelClient, "configured", return_value=client):
+            yield

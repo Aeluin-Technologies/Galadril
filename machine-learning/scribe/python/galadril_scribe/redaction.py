@@ -22,18 +22,33 @@ _OUTCOMES = metrics.get_meter("galadril.scribe.redaction").create_counter(
 )
 
 
-def private_model_directory(configured: str) -> Path:
-    """Resolve deployment-owned assets without following links out of the model mount."""
-    if not configured:
-        raise ValueError("Private model directory is not configured")
-    directory = Path(configured).resolve(strict=True)
-    for name in (
-        "gliner_config.json",
-        "model.safetensors",
-        "config.json",
-        "tokenizer_config.json",
-        "spm.model",
+PRIVATE_MODEL_ASSETS = (
+    "gliner_config.json",
+    "model.safetensors",
+    "config.json",
+    "tokenizer_config.json",
+    "spm.model",
+)
+
+
+def private_mount(configured: str) -> Path:
+    """Accept only absolute canonical mount names with no redirected components."""
+    directory = Path(configured)
+    if (
+        not directory.is_absolute()
+        or ".." in directory.parts
+        or str(directory) != configured
     ):
+        raise ValueError("Invalid private model mount")
+    if directory.resolve(strict=True) != directory or not directory.is_dir():
+        raise ValueError("Invalid private model mount")
+    return directory
+
+
+def private_model_directory(configured: str) -> Path:
+    """Validate the fixed assets beneath an administrator-owned model mount."""
+    directory = private_mount(configured)
+    for name in PRIVATE_MODEL_ASSETS:
         asset = directory / name
         if asset.is_symlink() or not asset.is_file():
             raise ValueError("Invalid private model assets")

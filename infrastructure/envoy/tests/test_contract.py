@@ -26,6 +26,9 @@ _GATEWAY_REGISTRY_RPCS = {
         "PutAnalyticArtifact",
         "GetAnalyticArtifact",
         "ListAnalyticArtifacts",
+        "GetModelProfile",
+        "PutModelProfile",
+        "ResolveModel",
         "ListEmbeddingProfiles",
         "ListExecutableCapabilities",
         "ResolveExecutableCapability",
@@ -865,6 +868,56 @@ class TrustBoundaryTest(unittest.TestCase):
             "match: {path: /plugin-vault/v1}\n                requires: {provider_name: identity}",
             local,
         )
+
+    def test_model_credentials_are_post_only_and_isolated_from_internal_calls(
+        self,
+    ) -> None:
+        for name in ("local", "gateway"):
+            config = load_yaml(ROOT / f"{name}.yaml")
+            public = next(
+                item
+                for item in mappings(
+                    configuration_at(config, "static_resources", "listeners")
+                )
+                if item["name"] == "public"
+            )
+            manager = configuration_at(
+                public, "filter_chains", 0, "filters", 0, "typed_config"
+            )
+            routes = mappings(
+                configuration_at(
+                    manager, "route_config", "virtual_hosts", 0, "routes"
+                )
+            )
+            (credential,) = [
+                route
+                for route in routes
+                if mapping(route["match"]).get("path")
+                == "/model-credentials/v1"
+            ]
+            self.assertEqual(
+                configuration_at(
+                    credential, "match", "headers", 0, "string_match", "exact"
+                ),
+                "POST",
+            )
+            self.assertEqual(
+                configuration_at(credential, "route", "cluster"), "application"
+            )
+            self.assertEqual(
+                configuration_at(
+                    credential, "tracing", "overall_sampling", "numerator"
+                ),
+                0,
+            )
+            self.assertNotIn("/internal/models/", json.dumps(routes))
+        for path in [
+            ROOT / "local.yaml",
+            ROOT.parent / "kubernetes/ingress.yaml",
+        ]:
+            source = path.read_text()
+            self.assertIn('path == "/model-credentials/v1"', source)
+            self.assertIn("/model-credentials/v1", source)
 
     def test_pengolo_browser_files_are_authenticated_on_every_public_route(
         self,

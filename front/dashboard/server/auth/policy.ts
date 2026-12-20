@@ -17,6 +17,7 @@ export function isDashboardDocument(path: string) {
       "/pipeline/new",
       "/pipeline",
       "/settings/sso",
+      "/settings/models",
       "/settings/email",
       "/pengolo",
     ].includes(canonical) ||

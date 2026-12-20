@@ -3,6 +3,7 @@ load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
+load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//build:oci_test.bzl", "multiarch_index_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
@@ -234,6 +235,14 @@ rust_binary(
     ],
 )
 
+py_binary(
+    name = "model_tls_peer",
+    testonly = True,
+    srcs = ["tests/model_tls_peer.py"],
+    main = "tests/model_tls_peer.py",
+    deps = ["@pip//cryptography", "@pip//pydantic"],
+)
+
 rust_test(
     name = "gateway_test",
     size = "large",
@@ -255,6 +264,7 @@ rust_test(
         "tests/fixtures/saml-metadata.xml",
     ],
     crate = ":gateway",
+    data = [":model_tls_peer"],
     exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
     tags = [
         "integration",

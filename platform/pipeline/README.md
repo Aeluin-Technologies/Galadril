@@ -1,5 +1,7 @@
 # Galadril Pipeline Contracts
 
+[Interchangeable model profiles](examples/models/README.md) covers logical inference slots, local Ray deployments, API credentials and reindexing.
+
 [Automatic discovery](../vision/automatic-discovery.md) covers detector contracts, authorized evidence, investigation routing and temporal analysis with Amarth.
 
 See [Partitioned inference](../vision/partition-inference.md) for GOL plans, the model SDK, Studio and replay.
@@ -17,14 +19,14 @@ stream processor that defines replay, watermarks, and late data semantics.
 
 ## Profiled entity indexing
 
-Select the built-in `core.model.entity_embedding` inference step and bind it
-to a published ontology in Registry. The model identifier is
-`galadril_scribe.retrieval_models.ProfiledEmbeddings`.
-Vision delegates inference to the [Scribe workload](../../machine-learning/scribe/README.md#shared-entity-embedding-profile).
-The identifier selects a fixed route. It does not authorize an arbitrary
-model endpoint, artifact or caller-selected profile.
+Declare `model_requirement: {slot: entity.embedding, capability: embedding}`
+on an inference step with `ontology_required: true`. Vision verifies the
+Registry encoder pair, obtains a GOL transfer receipt and invokes the
+authenticated Gateway port. The historical `core.model.entity_embedding`
+identifier reaches this same route with an additional equality check against
+its pinned `params.embedding_space_id`. Republish that legacy pin before
+changing spaces. New logical steps follow the active binding on each run.
 
-Set `params.embedding_space_id` to the canonical space approved for the active tenant.
 Use `params.gol_transfer_symbol_key` for a symbol covered by the active
 ontology binding. The worker needs an authorized source, a live GOL lease
 and inline text. Configure the ESKG sink's own write targets separately.

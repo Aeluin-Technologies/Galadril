@@ -13,15 +13,23 @@ from galadril_inference.core.engine import InferenceEngine
 from galadril_inference.partition.execution import Memo
 from galadril_pipeline.config import PipelineStep, StepType
 from galadril_pipeline.events import PipelineCommand
+from galadril_pipeline.model_contracts import ModelExecution
 from jsonschema import Draft202012Validator
 from pydantic import JsonValue, TypeAdapter
 
 from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
+from galadril_vision.adapters.eru import extract_eru
 from galadril_vision.adapters.inference import (
     get_inference_engine,
     predict_with_admission,
 )
+from galadril_vision.adapters.logical_model import LogicalModelStep
 from galadril_vision.adapters.memory import MemorySink
+from galadril_vision.adapters.model_policy import (
+    broker_configured,
+    check_model_step,
+    is_eru,
+)
 from galadril_vision.adapters.partition import (
     partition_event,
     requires_host_snapshot,
@@ -91,6 +99,9 @@ class BuiltinAdapterFactory:
 
     def __call__(self, config: VisionConfig) -> Mapping[str, StepHandler]:
         """Fails closed when one tenant is assigned incompatible resolvers."""
+        steps = config.to_pipeline_config().pipeline
+        for step in steps:
+            check_model_step(step)
         state = IdentityRuntimeState()
         if config.identity_resolution.enabled:
             key = (
@@ -113,6 +124,8 @@ class BuiltinAdapterFactory:
         return {
             step.step: MemorySink(config)
             if step.capability_id == "core.output.hipporag2"
+            else LogicalModelStep()
+            if step.model_requirement is not None
             else EntityEmbeddingStep(config)
             if step.model == EntityEmbeddingStep.MODEL
             else RoutingStepAdapter(step, config.connectors.scribe_endpoint)
@@ -122,7 +135,7 @@ class BuiltinAdapterFactory:
             else ForwardingStepAdapter()
             if step.type is StepType.FORWARD
             else adapter
-            for step in config.to_pipeline_config().pipeline
+            for step in steps
         }
 
 
@@ -135,6 +148,7 @@ class BuiltinStepAdapter:
         "_s3_client",
         "_identity_state",
         "_memo",
+        "_bindings",
     )
 
     def __init__(
@@ -142,9 +156,11 @@ class BuiltinStepAdapter:
         config: VisionConfig,
         *,
         identity_state: IdentityRuntimeState | None = None,
+        bindings: frozenset[str] = frozenset(),
     ) -> None:
         """Defers I/O until execution inside the owning Ray worker."""
         self._config = config
+        self._bindings = frozenset[str]() if broker_configured() else bindings
         self._memo = Memo()
         self._postgres_state = PostgresRuntimeState()
         self._s3_client: S3Client | None = None
@@ -203,14 +219,20 @@ class BuiltinStepAdapter:
         self, step: PipelineStep
     ) -> InferenceEngine:
         """Load the selected model from this route's trusted artifact store."""
-        if step.type is not StepType.INFERENCE or step.model is None:
+        if (
+            step.type is not StepType.INFERENCE
+            or step.model is None
+            or is_eru(step.model)
+        ):
             raise CommandProcessingError(
                 "Step does not bind an inference model"
             )
 
+        check_model_step(step, self._bindings)
         models_store = self._config.models_store
         return await get_inference_engine(
             model_name=step.model,
+            bindings=self._bindings,
             models_bucket=models_store.bucket,
             models_prefix=models_store.prefix,
             endpoint_url=models_store.endpoint_url,
@@ -230,6 +252,12 @@ class BuiltinStepAdapter:
             raise CommandProcessingError(
                 f"Inference step '{step.step}' has no model"
             )
+        check_model_step(step, self._bindings)
+        if (
+            not command.admission
+            or command.tenant_id != config.runtime_tenant_id
+        ):
+            raise CommandProcessingError("Missing native calculation admission")
         record = _required_object(command.payload, "record")
         params = step.params.model_extra or {}
         if requires_host_snapshot(step, config):
@@ -243,6 +271,16 @@ class BuiltinStepAdapter:
             command.tenant_id,
             partitioned="partition" in params,
         )
+        if is_eru(step.model):
+            if raw_data["modality"] != "text":
+                raise CommandProcessingError("Eru requires text")
+            graph = await extract_eru(
+                config.connectors.scribe_endpoint,
+                command.tenant_id,
+                params.get("gol_transfer_symbol_key"),
+                raw_data["data"],
+            )
+            return {"record": record, "data": graph}
         action = str(params.get("action") or "embed")
         engine = await self.prepare_inference_model(step)
         modality = raw_data["modality"]
@@ -262,10 +300,12 @@ class BuiltinStepAdapter:
         }
         if modality in {"image", "text", "audio", "video"}:
             features[modality] = data
-        prediction = await predict_with_admission(
-            engine,
-            PredictionRequest(model_name=step.model, features=features),
+        request = PredictionRequest(
+            model_name=step.model,
+            features=features,
+            authenticated_tenant=command.tenant_id,
         )
+        prediction = await predict_with_admission(engine, request)
 
         output = _json_object(
             {
@@ -382,7 +422,7 @@ class BuiltinStepAdapter:
         """Resolves a single inference result using the actor-local vector pool."""
         record = _required_object(command.payload, "record")
         inference = _required_object(command.payload, "data")
-        _require_embedding_path(config, step, [inference])
+        _require_embedding_path(config, step, [inference], command.tenant_id)
         params = step.params.model_extra or {}
         identity_config = config.identity_resolution
         threshold = cast("Mapping[str, object]", params).get("threshold")
@@ -419,6 +459,12 @@ class BuiltinStepAdapter:
                     or identity_config.candidate_top_k
                 ),
             )
+            if (
+                "embedding_profile" in inference
+                and "model_execution" in inference
+            ):
+                (observation,) = resolved[0]
+                observation["model_execution"] = inference["model_execution"]
             return _json_object({"record": record, "data": resolved[0]})
 
         if execution_fence is None or not infer_identity:
@@ -449,7 +495,7 @@ class BuiltinStepAdapter:
                 "Sink command data must be a JSON array of objects"
             )
         items = [item for item in resolved if isinstance(item, dict)]
-        _require_embedding_path(config, step, items)
+        _require_embedding_path(config, step, items, command.tenant_id)
         for item in items:
             if "embedding_profile" in item and (
                 item.get("resolved_entity_id")
@@ -537,6 +583,7 @@ def _require_embedding_path(
     config: VisionConfig,
     step: PipelineStep,
     items: list[dict[str, JsonValue]],
+    tenant: str,
 ) -> None:
     """Only direct inference → resolve → sink edges can convey a profile."""
     profiled = any("embedding_profile" in item for item in items)
@@ -550,6 +597,35 @@ def _require_embedding_path(
             return
         inputs = resolver.input_from
     producer = steps.get(inputs[0]) if len(inputs) == 1 else None
+    if producer is not None and producer.model_requirement is not None:
+        requirement = producer.model_requirement
+        if requirement.capability != "embedding" and not profiled:
+            return
+        if (
+            producer.type != StepType.INFERENCE.value
+            or not producer.ontology_required
+            or requirement.capability != "embedding"
+            or not profiled
+            or len(items) != 1
+            or producer.model is not None
+            or producer.capability_id is not None
+            or "embedding_space_id" in producer.params
+        ):
+            raise CommandProcessingError("Unbound logical embedding")
+        (observation,) = items
+        run = ModelExecution.model_validate(observation.get("model_execution"))
+        if (
+            run.tenant != tenant
+            or run.slot != requirement.slot
+            or run.capability != requirement.capability
+            or run.model != observation.get("model_name")
+            or run.revision != observation.get("model_version")
+            or run.remote_weights_unverified
+            != ("embedding_remote_identity_sha256" in observation)
+        ):
+            raise CommandProcessingError("Unbound logical execution")
+        # Gateway re-resolves the published slot under the ESKG write permit.
+        return
     if not profiled and (
         producer is None or producer.model != EntityEmbeddingStep.MODEL
     ):

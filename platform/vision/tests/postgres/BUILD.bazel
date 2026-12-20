@@ -19,7 +19,9 @@ py_library(
     data = ["//platform/pipeline/tests:fixtures/embedding_profile.json"],
     imports = ["."],
     deps = [
+        "//platform/vision/tests/adapters:vision_scribe_fixtures",
         ":vision_sink_fixtures",
+        "//machine-learning/galadril-inference/src/galadril_model_client",
         "//platform/ontology/src/galadril_ontology",
         "//platform/pipeline/src/galadril_pipeline",
         "//platform/pipeline/src/galadril_pipeline/config",

@@ -52,6 +52,9 @@ fn registry_dependencies_point_inward() -> io::Result<()> {
         "tonic::",
         "RemoteStore",
         "RemoteArchive",
+        ".gguf",
+        ".safetensors",
+        "onnx/model_quantized.onnx",
     ];
     for layer in ["application", "domain"] {
         inspect(&source.join(layer), &infrastructure)?;

@@ -6,11 +6,11 @@ import hashlib
 from pathlib import Path
 from typing import Literal
 
-from galadril_scribe.retrieval_contracts import EmbedTexts
-from galadril_scribe.retrieval_models import (
+from galadril_scribe.retrieval_benchmarks import (
     LegacyTextEmbeddings as LocalEmbeddings,
 )
-from galadril_scribe.retrieval_models import LocalReranker
+from galadril_scribe.retrieval_benchmarks import LocalReranker
+from galadril_scribe.retrieval_contracts import EmbedTexts
 from hotpot_benchmark import (
     HotpotCache,
     HotpotQuestion,

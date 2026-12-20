@@ -1,143 +1,58 @@
 # Galadril Scribe
 
 Scribe runs PydanticAI agents behind Gateway's authenticated GraphQL API.
-Inference is delegated to official OpenAI and/or administrator-configured vLLM servers;
+The Registry resolves deployments and Gateway dispatches each operation.
 Gateway owns conversations, generation events, attachments and authorization.
 Scribe holds no database, SpiceDB or S3 credentials. The LaTeX report generator
 and embedded mistralrs runtime have been removed.
 
 ## Running the service
 
-Configure approved model aliases through environment variables or a deployment
-secret store. vLLM is only required for aliases using that provider:
+Provision the [model profiles and workload mounts](../../platform/pipeline/examples/models/README.md).
+The deployed entrypoint exposes a single logical alias, `registry`, when the
+broker is configured. Without a workload identity it exposes no generation
+models. A historical provider setting, personal account or plugin factory
+cannot initialize a second route. Do not mount provider secrets in Scribe.
 
-```sh
-export SCRIBE_GATEWAY_TOOLS_URL='http://127.0.0.1:8082/internal/chat/tools'
-export SCRIBE_MODELS='{"local":{"model":"<served-model-id>","base_url":"http://127.0.0.1:8000/v1"}}'
-export SCRIBE_DEFAULT_MODEL='local'
-bazel run //machine-learning/scribe/python/galadril_scribe:server
-```
+Gateway supplies the tenant over the trusted mesh. Every model turn resolves
+and consumes one single-use receipt. `GET /models` describes logical aliases.
+Use Studio's **Models & Providers** to view effective deployments, configure
+credentials and inspect usage. Omit the model alias and reasoning effort on
+ordinary turns. Unknown aliases fail before any provider request.
 
-To combine local inference with official OpenAI, supply `SCRIBE_OPENAI_API_KEY`
-from your secret store and configure both providers:
-
-```sh
-export SCRIBE_MODELS='{
-  "local": {
-    "provider": "vllm",
-    "model": "<served-model-id>",
-    "base_url": "http://127.0.0.1:8000/v1"
-  },
-  "cloud": {
-    "provider": "openai",
-    "model": "gpt-6.1-sol",
-    "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
-    "default_reasoning_effort": "medium"
-  }
-}'
-export SCRIBE_DEFAULT_MODEL='local'
-```
-
-With the shipped Compose stack, also set `SCRIBE_ENABLED=true` to enable
-Gateway's chatbot adapter. Use `http://host.docker.internal:8000/v1` for a vLLM
-server running on the Mac host; container loopback refers to the shared proxy
-network, not the host. Compose forwards `SCRIBE_MODELS`, `SCRIBE_DEFAULT_MODEL`
-and `SCRIBE_OPENAI_API_KEY` to Scribe. Kubernetes supplies them through the
-existing `scribe-runtime` secret.
-
-Each alias may override `api_key`; vLLM keys are separate from the shared OpenAI
-key. Official OpenAI always uses `https://api.openai.com/v1/responses`, with
-response storage disabled. vLLM uses the configured `/v1/chat/completions` API.
-SDK environment variables such as `OPENAI_BASE_URL` cannot override these routes.
-Existing aliases without `provider` remain compatible and default to `vllm`.
-
-Remove all `vllm` aliases and select a cloud default for OpenAI-only operation.
-Remove all `openai` aliases for local-only operation; no OpenAI key is required.
-To run without inference, set `SCRIBE_MODELS='{}'` and unset
-`SCRIBE_DEFAULT_MODEL` (or set it empty in Compose). The catalog is empty and
-`POST /runs` returns 503. Neither absent provider is initialized or contacted.
-Failures never switch providers automatically, preserving the selected data
-destination. Set `SCRIBE_MAX_CONCURRENT_RUNS` to admit concurrent generations;
-the default remains one across all providers.
-
-The default listener is `127.0.0.1:8091`. Ambient deployments explicitly set
-`SCRIBE_HOST=0.0.0.0` and `SCRIBE_PROXY_MODE=ambient`; the OCI target is
-`//machine-learning/scribe/python/galadril_scribe:linux`. The service accepts
-`POST /runs` and `GET /models` behind its workload proxy. Envoy admits the
-Gateway's workload certificate. Frontends call Gateway.
-
-Configure Gateway's `scribe.endpoint` as `http://127.0.0.1:8092`; its Envoy egress
-listener establishes mTLS to Scribe. The reverse tool connection uses Scribe's
-local egress port 8082 and the generation capability. See the
-[proxy operation guide](../../docs/src/operations/proxies.md). Disable the optional chatbot
-explicitly with `scribe.enabled: false` when no runtime is deployed.
-
-On Apple Silicon, use the official [vLLM Metal plugin](https://docs.vllm.ai/projects/vllm-metal/en/stable/installation/)
-in its own supported environment. On GPU servers, use vLLM's normal serving
-deployment. Both share this HTTP adapter. An alternative OpenAI-compatible
-server requires configuration only. Benchmark the selected model's peak memory,
-prompt processing and generation throughput with PostgreSQL running before
-setting concurrency; Scribe admits one generation at a time by default.
+The standalone server runs with the existing HTTP, sandbox and telemetry
+settings. Serve on loopback behind the local proxy or use the ambient mesh
+deployment. A workload key file contains exactly 32 random bytes. The path
+belongs in `GALADRIL_MODEL_WORKLOAD_KEY_FILE`. The private broker address
+belongs in `GALADRIL_MODEL_GATEWAY_URL`. Never publish either private port.
 
 ## Model discovery and selection
 
-Private `GET /models` returns the configured default and approved aliases:
+| Operation | Logical slot | Output |
+| --- | --- | --- |
+| Chat, Eru and classification | `scribe.generation` | Text or validated JSON |
+| Fact extraction and recognition | `document.extraction` | Typed JSON |
+| Scanned pages | `document.ocr` | Ordered text lines |
+| Retrieval | `document.embedding`, `entity.embedding` | Qualified vectors |
+| Passage ordering | `document.reranking` | One relevance in [0, 1] per passage |
 
-```json
-{
-  "default_model": "cloud",
-  "models": [{
-    "alias": "cloud",
-    "provider": "openai",
-    "model": "gpt-6.1-sol",
-    "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
-    "default_reasoning_effort": "medium"
-  }]
-}
-```
+A tenant can bind each operation explicitly. Otherwise the tenant's capability
+default applies, followed by the platform default. For example, an explicit
+chat binding does not select the same provider for extraction. Structured
+generation supplies a schema in the prompt and validates the reply at the
+consumer. Provider failures never select a different deployment. Scribe
+returns a completed text turn only after Gateway revalidates the receipt.
 
-The catalog contains configuration, not a live provider health check or the
-provider's unrestricted model inventory. Credentials and backend URLs are never
-included. Only models supporting function calling should be configured.
-Declare the efforts actually supported by each selected model; the values are
-model-dependent, as described in the [official OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
-and [GPT-6.1 Sol model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol).
-For vLLM, enable the server's tool-call parser and, where required, its reasoning
-parser. An empty `reasoning_efforts` list exposes no effort selection and sends
-no reasoning parameter; an omitted default leaves the provider default intact.
-
-Authenticated clients discover the same catalog through Gateway:
-
-```graphql
-query {
-  scribeModels {
-    defaultModel
-    models { alias provider model reasoningEfforts defaultReasoningEffort }
-  }
-}
-```
-
-Choose an alias and optional effort on each turn:
-
-```graphql
-subscription {
-  ask(conversationId: "<id>", prompt: "Find evidence and calculate the total",
-      modelAlias: "cloud", reasoningEffort: "high") {
-    content
-  }
-}
-```
-
-Gateway forwards the choices to Scribe as `model_alias` and `reasoning_effort`.
-Scribe rejects unknown aliases and unsupported efforts with 422 before reserving
-capacity or calling a provider. Omitting the effort uses the alias's configured
-default. The effort controls inference only; hidden reasoning is neither
-streamed nor persisted. Gateway retains the existing model alias on messages.
+The deployed alias accepts plain text and schema-guided generation. It
+rejects native tools, attachments, specialist teams, research workflows and
+reasoning controls before provider dispatch. The harness documentation
+below describes those facilities for adapters that implement them. Direct
+OpenAI, personal account and vLLM constructors belong to test-only targets.
+An account quota event cannot trigger a billed request through this alias.
 
 ## Tools and data access
 
-Every provider uses the same PydanticAI agent loop, native tools, sandbox limits,
-MCP toolsets and authorization checks. The native loop runs typed `search`,
+The agent harness owns PydanticAI tools, sandbox limits, MCP toolsets and authorization checks. An adapter must support a requested operation before Scribe can expose it. The native loop runs typed `search`,
 `graph` and `causal` tools in
 parallel. Gateway supplies a short-lived generation capability outside tool
 arguments and checks the actor, conversation, tenant and live Loth permissions
@@ -183,7 +98,7 @@ operations, malformed compiler responses and failed extension initialization.
 `tool_recovery_transport_test` starts an actual MCP server after initial failure
 and also restores a plugin backend within one run. It checks fresh sessions,
 absence of automatic action replay and absence of Gateway delegation headers.
-All 40 Scribe/plugin Bazel targets pass on BuildBuddy. A cold Licorne wheel build
+A cold Licorne wheel build
 uses the repository's `rbe_network_linux_x86_64`/`rbe_network_linux_arm64`
 execution platforms to fetch its Cargo dependencies; tests are not switched to
 local execution.
@@ -323,13 +238,21 @@ must never be committed as test fixtures or uploaded to CI.
 
 ## Pseudonymized execution contexts
 
-A registered plugin can require a pseudonymized context. Scribe runs the pinned
-GLiNER multilingual detector on CPU and applies local rules for contact details and
-abbreviated names to supplied attachments when the corresponding specialist
-team is active. Chat messages and answers follow the ordinary path. Without
-the team, explicitly attached documents use the ordinary chat path. The chat
-model can still see names missed by the detector. The isolated reviewer
-retains its explicit attachment boundary.
+The protected document path requires an explicit platform binding for
+`scientific/document.privacy`. In Studio, choose the scientific capability in
+the platform profile and the isolated Scribe runtime. Register the verified
+snapshot and bind its deployment. Follow the [Registry manifest contract](../../platform/registry/README.md).
+Mount the snapshot volume read-only at `/var/lib/galadril/model-snapshots`.
+Set `GALADRIL_MODEL_ARTIFACT_ROOT` to that exact path. Scribe rejects other
+mounts and redirected directory components.
+The historical directory setting has no authority in the service.
+
+Only the isolated CPU child reads the original sources and invokes the
+GLiNER detector. The detector receives no provider credential. Scribe checks
+the entire snapshot before use, applies local rules for contact details and
+abbreviations and requires a fresh release confirmation before returning
+the projection. The confirmation contains one boolean. Detection remains
+fallible and the projection requires review for sensitive use.
 
 The project library keeps the authorized originals. Its search index contains
 only the projected text, with source identifiers and PDF page numbers. Private
@@ -365,9 +288,10 @@ user-requested rules.
 ## Shared entity embedding profile
 
 Vision and Gateway resolve the tenant's approved space before sending
-content. Vision calls `POST /pipeline/embed` with the GOL request ID and
-deadline. The route admits only pinned entity indexing and returns the
-correlated completion ID after inference. Gateway calls
+content. Vision invokes Gateway's private model port within a GOL transfer
+and checks its completion ID. The private Scribe compatibility route
+`POST /pipeline/embed` accepts only pinned entity indexing and invokes the
+same broker. Gateway calls
 `POST /documents/embed` through the trusted document transport. Both send
 `purpose` set to `entity`, one nonblank text (up to 16,384 characters) and
 the `execution_id` of the selected role. Vision indexes with `query=false`.
@@ -403,44 +327,31 @@ with `DocumentRuntime(private_memory=True)`.
 
 ### Provisioning
 
-Use a dedicated immutable model snapshot under
-`$SCRIBE_DOCUMENT_MODEL_CACHE/qwen3-vl`. Scribe hashes the bytes of every
-snapshot asset, including all weight shards, model and processor settings,
-tokenizer and chat templates. The artifact digest is SHA-256 of a compact
-UTF-8 JSON object mapping sorted relative POSIX paths to lowercase file
-SHA-256 values. The adapter verifies file identities, sizes and timestamps
-across loading and pinned inference. Changing any asset requires a new
-approval and reindexing from authorized sources.
+Set `GALADRIL_MODEL_GATEWAY_URL` and `GALADRIL_MODEL_WORKLOAD_KEY_FILE`
+on Scribe. Supply the distinct Scribe workload key through a read-only file
+containing exactly 32 raw bytes without a line ending.
+The trusted caller provides the authenticated tenant for each operation.
+Scribe resolves `document.embedding`, `entity.embedding` and
+`document.reranking` for that tenant before sending content. Registry
+provides the pair of qualified encoder roles. The actor verifies local
+artifacts and the broker owns all remote provider credentials. Unavailable
+bindings and mismatched encoder receipts fail closed. Native retrieval model
+loaders are packaged only for the benchmark fixtures.
 
-To derive a candidate in a trusted provisioning environment, load the pinned
-model with the deployment's precision, dimensions and instruction. Inspect
-the observation before approving it in Registry. For example, a symmetric
-candidate uses the same encoder for each role.
+For an asymmetric encoder pair, Scribe submits the original admission for
+both roles and checks the effective encoder receipt against the selected
+route. The admission UUID must be identical across the two roles.
 
-```python
-import os
+A missing extraction binding produces a structured failure or an explicit
+document warning. The source remains available for a later authorized retry.
+Private pseudonymization runs before any model transfer. A provider key,
+model cache or installed wheel cannot authorize a model call.
 
-from galadril_inference.models.embedding.qwen_vl import Qwen3VLEmbeddingModel
-from galadril_pipeline.embedding_profiles import EmbeddingProfile
-from galadril_scribe.retrieval_models import observed_encoder
+The alias works with plain text chat. Tool calls, attachments, research
+workflows and reasoning controls are unsupported. Scribe emits the complete
+answer after verifying the execution receipt. Choose an output budget that
+leaves room for input and system instructions within the deployment context.
+The provider, endpoint and authentication remain outside this alias.
 
-model = Qwen3VLEmbeddingModel(
-    compute_type="bf16", dimensions=1024, instruction="Represent the user's input."
-)
-model.load(os.environ["SCRIBE_DOCUMENT_MODEL_CACHE"] + "/qwen3-vl")
-try:
-    encoder = observed_encoder(model.observation)
-    candidate = EmbeddingProfile.create(
-        query=encoder, index=encoder, dimension=1024, metric="cosine"
-    )
-    print(candidate.model_dump_json())
-finally:
-    model.cleanup()
-```
-
-Set `SCRIBE_EMBEDDING_ENCODERS` on each replica to a JSON object with up to
-eight entries keyed by the observed execution ID. Each value contains
-`adapter` (`qwen3_vl`), `compute_type` (`bf16` or `int8`), `dimensions`
-(64 through 2,048) and the exact `instruction`. For asymmetric retrieval,
-measure both encoders and configure both entries. An empty map disables
-pinned inference. The map only routes requests. It grants no tenant approval.
+See the [Vision model execution guide](../../platform/vision/scientific_worker/README.md#registry-model-execution)
+for local model provisioning, artifact checks and reindexing.

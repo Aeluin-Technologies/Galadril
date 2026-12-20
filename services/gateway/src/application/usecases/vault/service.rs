@@ -1,9 +1,10 @@
 mod credential;
 mod injection;
-
+mod models;
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use galadril_registry::domain::frontend::VaultRequirement;
+pub(crate) use models::ModelCredential;
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;

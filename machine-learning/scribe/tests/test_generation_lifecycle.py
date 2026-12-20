@@ -15,8 +15,8 @@ from galadril_scribe.chatgpt_accounts import (
 )
 from galadril_scribe.contracts import Chunk, ModelConfig, RunRequest, Settings
 from galadril_scribe.execution import ExecutionState, pack_text
-from galadril_scribe.runtime import Runtime
 from pydantic import SecretStr, TypeAdapter
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 _ACTIVITY = TypeAdapter(Activity)
 

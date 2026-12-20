@@ -80,6 +80,12 @@ static_resources:
                 tracing: {overall_sampling: {numerator: 0, denominator: HUNDRED}}
                 route: {cluster: pengolo_staging, timeout: 120s}
               - match:
+                  path: /model-credentials/v1
+                  headers: [{name: ':method', string_match: {exact: POST}}]
+                request_headers_to_remove: [cookie, traceparent, tracestate, baggage]
+                tracing: {overall_sampling: {numerator: 0, denominator: HUNDRED}}
+                route: {cluster: application, timeout: 60s}
+              - match:
                   path: /plugin-vault/v1
                   headers: [{name: ':method', string_match: {exact: POST}}]
                 request_headers_to_remove: [cookie]
@@ -176,10 +182,10 @@ static_resources:
                 function envoy_on_request(handle)
                   local headers = handle:headers()
                   local path = headers:get(":path") or ""
-                  if path:match("^/plugin%-vault/v1") or path:match("^/graphql") or path:match("^/auth/") or path:match("^/media/") or path:match("^/pengolo/files/") then
+                  if path:match("^/model%-credentials/v1") or path:match("^/plugin%-vault/v1") or path:match("^/graphql") or path:match("^/auth/") or path:match("^/media/") or path:match("^/pengolo/files/") then
                     handle:streamInfo():dynamicMetadata():set("galadril.cache", "private", true)
                   end
-                  if path:match("^/graphql[?]?") or path:match("^/plugin%-vault/v1") then
+                  if path:match("^/model%-credentials/v1") or path:match("^/graphql[?]?") or path:match("^/plugin%-vault/v1") then
                     local cookies = headers:get("cookie") or ""
                     local browser = cookies:find("__Host%-galadril%-token=") or headers:get("upgrade")
                     if browser and headers:get("origin") ~= "https://" .. (headers:get(":authority") or "") then
@@ -253,6 +259,8 @@ static_resources:
                   - header_name: x-galadril-mfa-generation
                     claim_name: mfa_generation
               rules:
+              - match: {path: /model-credentials/v1}
+                requires: {provider_name: identity}
               - match: {path: /plugin-vault/v1}
                 requires: {provider_name: identity}
               - match: {prefix: /pengolo/files/}
@@ -269,7 +277,7 @@ static_resources:
                 function envoy_on_request(handle)
                   local headers = handle:headers()
                   local path = (headers:get(":path") or ""):match("^[^?]*")
-                  if path == "/graphql" or path == "/plugin-vault/v1" or path:match("^/pengolo/files/") then
+                  if path == "/model-credentials/v1" or path == "/graphql" or path == "/plugin-vault/v1" or path:match("^/pengolo/files/") then
                     local expiration = tonumber(headers:get("x-galadril-exp"))
                     if not expiration or expiration <= os.time() then
                       handle:respond({[":status"] = "401"}, "Expired credential")
@@ -359,6 +367,11 @@ static_resources:
               domains:
               - '*'
               routes:
+              - match:
+                  path: /galadril.registry.v1.Registry/PutModelProfile
+                route:
+                  cluster: registry
+                  timeout: 900s
               - match:
                   prefix: /galadril.registry.v1.Registry/
                 route:
@@ -471,6 +484,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/PutModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveModel
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles
@@ -609,6 +631,11 @@ static_resources:
               - '*'
               routes:
               - match:
+                  path: /galadril.registry.v1.Registry/PutModelProfile
+                route:
+                  cluster: registry
+                  timeout: 900s
+              - match:
                   prefix: /galadril.registry.v1.Registry/
                 route:
                   cluster: registry
@@ -718,6 +745,15 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListAnalyticArtifacts
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/PutModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ResolveModel
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/ListEmbeddingProfiles

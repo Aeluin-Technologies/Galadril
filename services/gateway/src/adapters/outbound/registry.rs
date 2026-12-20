@@ -1,6 +1,7 @@
 //! Registry gRPC adapter with PostgreSQL retained only for execution records.
 
 use anyhow::{Context, Result};
+use galadril_registry::domain::models::{Capability, ModelPlan, ModelProfile};
 use galadril_registry::grpc::RegistryClient;
 use galadril_registry::proto;
 use sqlx::Row;
@@ -14,7 +15,7 @@ use crate::application::ports::control_plane_store::{
     PipelineOntologyBinding,
 };
 use crate::application::ports::embedding_profiles::{
-    EmbeddingProfile, EmbeddingProfiles,
+    EmbeddingProfile, EmbeddingProfiles, EmbeddingUse,
 };
 use crate::application::ports::pipeline_store::{
     NewPipelineRevision, PipelineDefinition, PipelineStore,
@@ -24,20 +25,54 @@ const HARD_LIMIT: usize = 100;
 
 #[async_trait::async_trait]
 impl EmbeddingProfiles for RegistryClient {
-    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
-        self.embedding_profiles(tenant).await
+    async fn profiles(
+        &self,
+        tenant: &str,
+        role: EmbeddingUse,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        let slot = match role {
+            EmbeddingUse::Document => "document.embedding",
+            EmbeddingUse::Entity => "entity.embedding",
+        };
+        let plan =
+            match self.model_plan(tenant, Capability::Embedding, slot).await {
+                Ok(plan) => plan,
+                Err(error)
+                    if error
+                        .downcast_ref::<tonic::Status>()
+                        .is_some_and(|s| s.code() == Code::NotFound) =>
+                {
+                    // Registry checks for the absence of both model profiles.
+                    return self.legacy_embedding_profiles(tenant).await;
+                },
+                Err(error) => return Err(error),
+            };
+        Ok(vec![
+            plan.embedding_profile.context("Missing embedding pair")?,
+        ])
     }
 }
 
 pub struct RegistryStore {
     client: RegistryClient,
+    model_writer: RegistryClient,
     database: Database,
 }
 
 impl RegistryStore {
     /// Composes remote artifact persistence with local audit/execution reads.
     pub fn new(client: RegistryClient, database: Database) -> Self {
-        Self { client, database }
+        Self {
+            model_writer: client.clone(),
+            client,
+            database,
+        }
+    }
+
+    /// Use a longer deadline only for an operator-staged artifact import.
+    pub(crate) fn with_model_writer(mut self, writer: RegistryClient) -> Self {
+        self.model_writer = writer;
+        self
     }
 
     /// Converts a Registry pipeline message into the Gateway domain model.
@@ -661,6 +696,86 @@ impl ControlPlaneStore for RegistryStore {
             });
         }
         Ok(executions)
+    }
+}
+
+use crate::application::ports::models::{ModelRegistry, ProfileView};
+
+fn profile_view(
+    tenant: Option<&str>,
+    response: proto::ModelProfileView,
+) -> Result<ProfileView> {
+    anyhow::ensure!(
+        response.platform == tenant.is_none() &&
+            response.tenant_id == tenant.unwrap_or_default(),
+        "Mismatched model owner"
+    );
+    let profile = (!response.profile_json.is_empty())
+        .then(|| {
+            serde_json::from_slice::<ModelProfile>(&response.profile_json)
+        })
+        .transpose()?;
+    anyhow::ensure!(
+        galadril_registry::storage::valid_revision(&response.revision) ||
+            (tenant.is_none() &&
+                response.revision.is_empty() &&
+                profile.is_none()),
+        "Invalid model revision"
+    );
+    Ok(ProfileView {
+        revision: (!response.revision.is_empty()).then_some(response.revision),
+        profile,
+    })
+}
+
+#[async_trait::async_trait]
+impl ModelRegistry for RegistryStore {
+    async fn profile(&self, tenant: Option<&str>) -> Result<ProfileView> {
+        let view = self
+            .client
+            .clone()
+            .get_model_profile(proto::GetModelProfileRequest {
+                tenant_id: tenant.unwrap_or_default().into(),
+                platform: tenant.is_none(),
+            })
+            .await?
+            .into_inner();
+        profile_view(tenant, view)
+    }
+
+    async fn save(
+        &self,
+        tenant: Option<&str>,
+        author: &str,
+        profile: ModelProfile,
+        expected: Option<String>,
+    ) -> Result<ProfileView> {
+        let writer = if profile.has_local_deployments() {
+            &self.model_writer
+        } else {
+            &self.client
+        };
+        let view = writer
+            .clone()
+            .put_model_profile(proto::PutModelProfileRequest {
+                tenant_id: tenant.unwrap_or_default().into(),
+                platform: tenant.is_none(),
+                author: author.to_owned(),
+                profile_json: serde_json::to_vec(&profile)?,
+                expected_revision: expected,
+            })
+            .await?
+            .into_inner();
+        profile_view(tenant, view)
+    }
+
+    async fn resolve(
+        &self,
+        tenant: &str,
+        capability: Capability,
+        slot: &str,
+    ) -> Result<ModelPlan> {
+        self.client.model_plan(tenant, capability, slot).await
     }
 }
 

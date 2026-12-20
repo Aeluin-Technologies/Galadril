@@ -257,7 +257,11 @@ impl SearchService {
             });
             let ranked: Ranking = serde_json::from_value(
                 agent
-                    .document_operation(DocumentOperation::Rank, request)
+                    .tenant_document_operation(
+                        tenant,
+                        DocumentOperation::Rank,
+                        request,
+                    )
                     .await?,
             )?;
             (engine, warnings) = ranked.apply(&mut items)?;
@@ -280,7 +284,7 @@ impl SearchService {
                     current.push(row);
                 }
             }
-            self.approved(tenant, user, context, profile).await?;
+            self.approved_for(tenant,user,context,profile,crate::application::ports::embedding_profiles::EmbeddingUse::Document).await?;
             items = current;
         }
         tracing::debug!(

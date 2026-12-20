@@ -371,7 +371,7 @@ class TokenWindow(BaseModel):
 
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    provider: Literal["openai", "vllm"] = "vllm"
+    provider: Literal["openai", "vllm", "registry"] = "vllm"
     model: str = Field(min_length=1, max_length=256)
     base_url: str | None = None
     api_key: SecretStr | None = Field(default=None, min_length=1)
@@ -385,7 +385,18 @@ class ModelConfig(BaseModel):
         """Keep official credentials off compatible servers and fail closed on effort."""
         from urllib.parse import urlsplit
 
-        if self.provider == "openai":
+        if self.provider == "registry":
+            if (
+                self.model != "scribe.generation"
+                or self.api_key is not None
+                or self.base_url is not None
+                or self.reasoning_efforts
+                or self.structured_window
+            ):
+                raise ValueError(
+                    "Registry generation requires only the logical slot"
+                )
+        elif self.provider == "openai":
             if self.base_url is not None:
                 raise ValueError(
                     "Official OpenAI does not accept a custom endpoint"
@@ -423,7 +434,7 @@ class ModelConfig(BaseModel):
 class AvailableModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     alias: ModelAlias
-    provider: Literal["openai", "vllm"]
+    provider: Literal["openai", "vllm", "registry"]
     model: str
     reasoning_efforts: tuple[ReasoningEffort, ...]
     default_reasoning_effort: ReasoningEffort | None
@@ -506,6 +517,26 @@ class Settings(BaseSettings):
     research_token_limit: int = Field(default=8000000, ge=1)
     chat_cost_limit_usd: Decimal | None = Field(default=None, ge=0)
     research_cost_limit_usd: Decimal | None = Field(default=None, ge=0)
+
+    def for_registry(self) -> "Settings":
+        """Remove every provider selector and credential before creating workloads."""
+        return self.model_copy(
+            update={
+                "models": {
+                    "registry": ModelConfig(
+                        provider="registry", model="scribe.generation"
+                    )
+                },
+                "default_model": "registry",
+                "chatgpt_enabled": False,
+                "chatgpt_encryption_key": None,
+                "openai_api_key": None,
+                "document_extraction_model": None,
+                "document_model_cache": "",
+                "web_search_provider": "gateway",
+                "embedding_encoders": {},
+            }
+        )
 
     @model_validator(mode="after")
     def configured_model(self) -> "Settings":

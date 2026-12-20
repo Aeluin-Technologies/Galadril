@@ -13,13 +13,13 @@ from galadril_pipeline.capabilities import Capability
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import ToolExtension
-from galadril_scribe.runtime import Runtime
 from pydantic import SecretStr
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 from structlog.testing import capture_logs
 
 

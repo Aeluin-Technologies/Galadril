@@ -14,12 +14,12 @@ from galadril_pipeline.capabilities import Capability
 from galadril_scribe.contracts import RunRequest, Settings
 from galadril_scribe.dependencies import Dependencies
 from galadril_scribe.extensions import ToolExtension
-from galadril_scribe.runtime import Runtime
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import SecretStr
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 from starlette.requests import Request
 
 

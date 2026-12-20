@@ -13,9 +13,10 @@ from galadril_scribe.contracts import (
     ModelCatalog,
     Settings,
 )
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from galadril_scribe.sandbox import Sandbox
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _JSON_OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
@@ -226,7 +227,7 @@ async def test_structured_pipeline_generation_uses_scribe_and_releases_admission
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("remote", [True, False])
-async def test_document_relations_use_service_key_and_strict_responses_schema(
+async def test_document_relations_never_infer_a_binding_from_a_service_key(
     remote: bool,
 ) -> None:
     from galadril_scribe.retrieval_contracts import ExtractFacts, ExtractPassage
@@ -293,8 +294,9 @@ async def test_document_relations_use_service_key_and_strict_responses_schema(
                 )
             )
         )
-    assert len(calls) == int(remote)
-    assert bool(result.passages[0].facts) == remote
+    assert not calls
+    assert not result.passages[0].facts
+    assert result.warnings == ("graph_extraction_unconfigured",)
 
 
 @pytest.mark.anyio

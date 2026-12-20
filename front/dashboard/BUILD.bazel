@@ -337,6 +337,7 @@ js_test(
         "//plugins:utils_manifest",
         "tests/extension-fixture.ts",
         "tests/extension-ui.spec.ts",
+        "tests/models-ui.spec.ts",
         "tests/marketplace.spec.ts",
         "tests/email-profile.spec.ts",
         "tests/email-ui.spec.ts",
@@ -409,6 +410,7 @@ exports_files([
     "tests/email-profile.spec.ts",
     "tests/extension-fixture.ts",
     "tests/extension-ui.spec.ts",
+    "tests/models-ui.spec.ts",
     "tests/marketplace.spec.ts",
     "tests/graphql-fixture.ts",
 ], visibility = ["//tests/e2e:__pkg__"])

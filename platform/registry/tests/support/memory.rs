@@ -11,6 +11,8 @@ use galadril_registry::storage::{
     RevisionStore, Snapshot, TenantPage, TenantSnapshot,
 };
 
+const PLATFORM_MODELS: &str = ".platform-models";
+
 type TenantHistories = BTreeMap<String, Vec<Snapshot>>;
 
 #[derive(Default, Clone)]
@@ -21,6 +23,38 @@ pub struct MemoryStore {
 
 #[async_trait]
 impl RevisionStore for MemoryStore {
+    async fn has_platform_models(&self) -> Result<bool> {
+        self.tenant_exists(PLATFORM_MODELS).await
+    }
+
+    async fn platform_models(
+        &self,
+        revision: Option<&str>,
+    ) -> Result<Snapshot> {
+        self.load(PLATFORM_MODELS, revision).await
+    }
+
+    async fn ensure_platform_models(&self) -> Result<()> {
+        self.ensure_tenant(PLATFORM_MODELS).await?;
+        Ok(())
+    }
+
+    async fn commit_platform_models(
+        &self,
+        expected: &str,
+        state: &TenantState,
+        author: &str,
+    ) -> Result<String> {
+        self.commit(
+            PLATFORM_MODELS,
+            expected,
+            state,
+            author,
+            "Update platform model profile",
+        )
+        .await
+    }
+
     async fn list_tenants(
         &self,
         limit: u32,
@@ -33,6 +67,7 @@ impl RevisionStore for MemoryStore {
         Ok(TenantPage {
             tenant_ids: tenants
                 .keys()
+                .filter(|key| key.as_str() != PLATFORM_MODELS)
                 .filter(|key| page.is_none_or(|page| key.as_str() > page))
                 .take(usize::try_from(limit)?)
                 .cloned()
@@ -98,10 +133,7 @@ impl RevisionStore for MemoryStore {
                 state: TenantState::default(),
             });
         };
-        Ok(Snapshot {
-            revision_id: selected.revision_id.clone(),
-            state: selected.state.clone(),
-        })
+        Snapshot::loaded(selected.revision_id.clone(), selected.state.clone())
     }
 
     async fn commit(

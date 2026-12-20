@@ -10,19 +10,28 @@ from fastapi import HTTPException, Request
 from galadril_ontology.effect_deadline import (
     EFFECT_DEADLINE_HEADER,
     EFFECT_REQUEST_HEADER,
+    RemoteEffect,
     effect_request_timeout,
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-_FENCED_TRANSFER = ContextVar("fenced_scribe_transfer", default=False)
+_FENCED_TRANSFER: ContextVar[float | None] = ContextVar(
+    "fenced_scribe_transfer", default=None
+)
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}", re.ASCII)
 
 
 def is_fenced_scribe_request() -> bool:
     """Whether a private caller expects terminal evidence for this request."""
-    return _FENCED_TRANSFER.get()
+    return _FENCED_TRANSFER.get() is not None
+
+
+def delegated_effect() -> tuple[RemoteEffect, float] | None:
+    """Preserve the incoming transfer deadline across the model broker hop."""
+    deadline = _FENCED_TRANSFER.get()
+    return None if deadline is None else (RemoteEffect(), deadline)
 
 
 def bounded_provider_model(model: Model) -> Model:
@@ -81,7 +90,7 @@ async def scientific_effect_window(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + remaining
     (request_id,) = ids if ids else (None,)
-    token = _FENCED_TRANSFER.set(request_id is not None)
+    token = _FENCED_TRANSFER.set(deadline if request_id else None)
     try:
         async with asyncio.timeout_at(deadline):
             yield request_id

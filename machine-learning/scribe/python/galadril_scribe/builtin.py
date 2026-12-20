@@ -339,11 +339,9 @@ def capabilities(
     *,
     answerer: Answerer | None = None,
     agent_id: str | None = None,
+    text_only: bool = False,
 ) -> list[AbstractCapability[Dependencies]]:
     result: list[AbstractCapability[Dependencies]] = [
-        Planning[Dependencies](
-            tools=("write_plan", "read_plan", "update_task_status")
-        ),
         Progress(emit=emit, policy=policy, agent_id=agent_id),
         InputGuardrail[Dependencies](guard=policy.guard),
         ToolGuardrail[Dependencies](
@@ -351,6 +349,14 @@ def capabilities(
         ),
         OutputGuardrail[Dependencies](guard=policy.guard),
     ]
+    if text_only:
+        return result
+    result.insert(
+        0,
+        Planning[Dependencies](
+            tools=("write_plan", "read_plan", "update_task_status")
+        ),
+    )
     if answerer is not None:
         result.append(AskUser[Dependencies](answerer=answerer, timeout=120))
     return result

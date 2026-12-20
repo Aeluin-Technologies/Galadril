@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from galadril_scribe.contracts import Settings
-from galadril_scribe.runtime import Runtime
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 
 
 class EmailIngestionTest(unittest.TestCase):

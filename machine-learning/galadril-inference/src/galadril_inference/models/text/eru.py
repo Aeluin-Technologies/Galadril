@@ -202,7 +202,7 @@ def parse_relation_config(
 
 
 class EruExtractorModel(GaladrilBaseModel):
-    """Agnostic relation extraction using the Eru 3-layer architecture."""
+    """Local-library pipeline. Managed Vision uses eru.common.managed directly."""
 
     def __init__(self) -> None:
         self._runtime: _LoadedEru | None = None
@@ -238,6 +238,18 @@ class EruExtractorModel(GaladrilBaseModel):
         Raises:
             ModelLoadError: If the local artifact or backend cannot be loaded.
         """
+        if any(
+            name in os.environ
+            for name in (
+                "GALADRIL_MODEL_GATEWAY_URL",
+                "GALADRIL_MODEL_WORKLOAD_KEY_FILE",
+                "GALADRIL_MODEL_RAY_BIND",
+                "GALADRIL_MODEL_RAY_KEY_FILE",
+            )
+        ):
+            raise ModelLoadError(
+                _MODEL_NAME, "Use managed Eru structured generation"
+            )
         with self._lifecycle:
             try:
                 path = self._resolve_gliner2_path(Path(artifact_path))
@@ -317,6 +329,11 @@ class EruExtractorModel(GaladrilBaseModel):
     def _predict_loaded(
         self, request: PredictionRequest, runtime: _LoadedEru
     ) -> PredictionResult:
+        if request.authenticated_tenant is None:
+            raise SchemaValidationError(
+                _MODEL_NAME, ["Eru requires an authenticated tenant"]
+            )
+        scribe = runtime.scribe.for_tenant(request.authenticated_tenant)
         features: Mapping[str, object] = request.features
         text = self._require_text(features)
         labels = self._string_list_feature(
@@ -351,14 +368,12 @@ class EruExtractorModel(GaladrilBaseModel):
 
         try:
             extractor = _RequestGliner(runtime, labels)
-            coreference = OutlinesReferenceResolver(model=runtime.scribe)
-            normalizer = OutlinesSemanticNormalizer(model=runtime.scribe)
+            coreference = OutlinesReferenceResolver(model=scribe)
+            normalizer = OutlinesSemanticNormalizer(model=scribe)
             relation_candidates = DefaultRelationCandidateGenerator(
                 schema=schema
             )
-            reasoner = OutlinesReasoner(
-                model=runtime.scribe, max_new_tokens=256
-            )
+            reasoner = OutlinesReasoner(model=scribe, max_new_tokens=256)
 
             def entities(graph: BaseModel) -> list[ExtractionEntity]:
                 return _extraction_graph(graph).entities
@@ -383,8 +398,8 @@ class EruExtractorModel(GaladrilBaseModel):
                 validator=validator,
             )
             result_graph = _extraction_graph(engine.process(text))
-        except Exception as exc:
-            raise RuntimeError(f"Eru extraction failed: {exc}") from exc
+        except Exception:
+            raise RuntimeError("Eru extraction failed") from None
 
         return PredictionResult(
             model_name=_MODEL_NAME,

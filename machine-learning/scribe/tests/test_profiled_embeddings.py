@@ -12,12 +12,12 @@ from galadril_inference.models.embedding.qwen_vl import (
 )
 from galadril_pipeline.embedding_profiles import EmbeddingProfile, Encoder
 from galadril_scribe.retrieval_api import install_documents
-from galadril_scribe.retrieval_contracts import EmbeddedTexts, EmbedTexts
-from galadril_scribe.retrieval_models import (
+from galadril_scribe.retrieval_benchmarks import (
     LocalEmbeddings,
     ProfiledEmbeddings,
     observed_encoder,
 )
+from galadril_scribe.retrieval_contracts import EmbeddedTexts, EmbedTexts
 from galadril_scribe.retrieval_runtime import DocumentRuntime
 
 

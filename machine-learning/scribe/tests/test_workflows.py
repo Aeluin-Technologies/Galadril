@@ -360,7 +360,7 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         from galadril_scribe.builtin import SecretPolicy
         from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
         from galadril_scribe.media import StorageMedia
-        from galadril_scribe.runtime import Runtime, web_search
+        from galadril_scribe.runtime import web_search
         from galadril_scribe.teams import WorkflowSkill
         from galadril_scribe.workflow_execution import WorkflowExecutor
         from pydantic import SecretStr
@@ -376,6 +376,7 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
             DeltaToolCall,
             FunctionModel,
         )
+        from scribe_fixture_runtime import FixtureRuntime as Runtime
 
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -515,10 +516,10 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         from galadril_scribe.builtin import SecretPolicy
         from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
         from galadril_scribe.media import StorageMedia
-        from galadril_scribe.runtime import Runtime
         from galadril_scribe.teams import WorkflowSkill
         from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
+        from scribe_fixture_runtime import FixtureRuntime as Runtime
 
         async def emit(_activity: str) -> None:
             return None

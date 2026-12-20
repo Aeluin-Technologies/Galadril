@@ -30,6 +30,23 @@ use crate::domain::state::{
     GolBindingRecord, GolSourceRecord, PipelineRecord, TenantState,
 };
 
+// This key cannot pass tenant validation or appear in runtime discovery.
+const PLATFORM_MODELS: &str = ".platform-models";
+
+fn storage_scope(id: &str) -> bool {
+    id == PLATFORM_MODELS || valid_tenant(id)
+}
+
+const SCOPE_MARKER: &str = "_registry/tenant.json";
+
+/// Recognize only the exact, decoded Registry markers in shared bucket events.
+/// The platform scope is never a valid pipeline tenant.
+pub fn is_scope_marker(key: &str) -> bool {
+    key.split_once('/').is_some_and(|(scope, path)| {
+        path == SCOPE_MARKER && storage_scope(scope)
+    })
+}
+
 const ONTOLOGY_STATE_PATH: &str = "gol/sources.json";
 const PIPELINE_STATE_PATH: &str = "pipeline/state.json";
 const TENANT_MARKER_VERSION: u8 = 1;
@@ -96,6 +113,10 @@ struct TenantMarker {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PipelineState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_profile_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_profile: Option<crate::domain::models::ModelProfile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     analytic_artifacts: BTreeMap<String, crate::domain::state::AnalyticRecord>,
     #[serde(default)]
@@ -110,6 +131,10 @@ struct PipelineState {
 
 #[derive(Serialize)]
 struct PipelineStateRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_profile_revision: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_profile: &'a Option<crate::domain::models::ModelProfile>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     analytic_artifacts:
         &'a BTreeMap<String, crate::domain::state::AnalyticRecord>,
@@ -226,6 +251,11 @@ impl LakeFsStore {
     /// tenant ID format.
     pub fn repository_for_tenant(&self, tenant_id: &str) -> Result<String> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
+        self.repository_for_scope(tenant_id)
+    }
+
+    fn repository_for_scope(&self, tenant_id: &str) -> Result<String> {
+        ensure!(storage_scope(tenant_id), "Invalid storage scope");
         let digest = Sha256::digest(tenant_id.as_bytes());
         Ok(format!("{}-{:x}", self.config.repository_prefix, digest)
             .chars()
@@ -234,7 +264,7 @@ impl LakeFsStore {
     }
 
     fn namespace_for_tenant(&self, tenant_id: &str) -> Result<String> {
-        ensure!(valid_tenant(tenant_id), "invalid tenant ID");
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
         Ok(format!(
             "{}{tenant_id}/_lakefs/",
             self.config.storage_namespace
@@ -242,12 +272,12 @@ impl LakeFsStore {
     }
 
     fn marker_key(&self, tenant_id: &str) -> Result<String> {
-        ensure!(valid_tenant(tenant_id), "invalid tenant ID");
-        Ok(format!("{tenant_id}/_registry/tenant.json"))
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
+        Ok(format!("{tenant_id}/{SCOPE_MARKER}"))
     }
 
     async fn marker(&self, tenant_id: &str) -> Result<Option<TenantMarker>> {
-        ensure!(valid_tenant(tenant_id), "invalid tenant ID");
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
         if let Some(marker) = self.tenant_cache.get(tenant_id).await {
             tracing::debug!(
                 tenant_id,
@@ -288,7 +318,7 @@ impl LakeFsStore {
             marker.version == TENANT_MARKER_VERSION &&
                 marker.tenant_id == tenant_id &&
                 marker.repository ==
-                    self.repository_for_tenant(tenant_id)?,
+                    self.repository_for_scope(tenant_id)?,
             "tenant marker integrity check failed"
         );
         Ok(())
@@ -302,7 +332,7 @@ impl LakeFsStore {
         &self,
         tenant_id: &str,
     ) -> Result<MutexGuard<'_, ()>> {
-        ensure!(valid_tenant(tenant_id), "invalid tenant ID");
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
         let hash = self.lock_hasher.hash_one(tenant_id);
         let stripe = usize::try_from(
             hash % u64::try_from(TENANT_LOCK_STRIPES)
@@ -316,8 +346,107 @@ impl LakeFsStore {
         Ok(lock.lock().await)
     }
 
+    async fn ensure_tenant_scope(
+        &self,
+        tenant_id: &str,
+    ) -> Result<TenantSnapshot> {
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
+        let _guard = self.tenant_lock(tenant_id).await?;
+        if let Some(marker) = self.marker(tenant_id).await? {
+            return Ok(TenantSnapshot {
+                revision_id: self.branch_head(&marker.repository).await?,
+            });
+        }
+        let repository = self.ensure_repository(tenant_id).await?;
+        let revision_id = self.branch_head(&repository).await?;
+        let marker = TenantMarker {
+            version: TENANT_MARKER_VERSION,
+            tenant_id: tenant_id.to_owned(),
+            repository,
+        };
+        self.directory
+            .write(&self.marker_key(tenant_id)?, serde_json::to_vec(&marker)?)
+            .await?;
+        self.tenant_cache
+            .insert(tenant_id.to_owned(), Some(marker))
+            .await;
+        tracing::info!(tenant_id, revision_id, "registry_tenant_initialized");
+        Ok(TenantSnapshot { revision_id })
+    }
+
+    async fn load_scope(
+        &self,
+        tenant_id: &str,
+        revision_id: Option<&str>,
+    ) -> Result<Snapshot> {
+        ensure!(storage_scope(tenant_id), "invalid tenant ID");
+        if let Some(value) = revision_id {
+            ensure!(valid_revision(value), "invalid revision ID");
+        }
+        let repository = self.require_tenant(tenant_id).await?.repository;
+        let revision = match revision_id {
+            Some(value) => value.to_owned(),
+            None => self.branch_head(&repository).await?,
+        };
+        let state = self.read_state(&repository, &revision).await?;
+        Snapshot::loaded(revision, state)
+    }
+
+    async fn commit_scope(
+        &self,
+        tenant_id: &str,
+        expected_revision_id: &str,
+        state: &TenantState,
+        author: &str,
+        message: &str,
+    ) -> Result<String> {
+        ensure!(
+            valid_revision(expected_revision_id),
+            "invalid expected revision ID"
+        );
+        ensure!(!author.is_empty() && author.len() <= 256, "invalid author");
+        ensure!(
+            !message.is_empty() && message.len() <= 4096,
+            "invalid message"
+        );
+        let guard = self.tenant_lock(tenant_id).await?;
+        let repository = self.require_tenant(tenant_id).await?.repository;
+        let head = self.branch_head(&repository).await?;
+        ensure!(head == expected_revision_id, "registry revision changed");
+        let branch =
+            format!("registry-write-{}", uuid::Uuid::new_v4().simple());
+        let created=self.authorize(self.http.post(self.url(&format!("repositories/{repository}/branches")))).json(&json!({"name":branch,"source":expected_revision_id,"hidden":true})).send().await?;
+        ensure!(
+            created.status().is_success(),
+            "lakeFS private branch creation failed"
+        );
+        let result = self
+            .commit_isolated(
+                &repository,
+                &branch,
+                expected_revision_id,
+                state,
+                author,
+                message,
+            )
+            .await;
+
+        // The write attempt has finished. Cleanup addresses only this
+        // write's branch and can run alongside later tenant operations.
+        drop(guard);
+        if let Err(_cleanup_error) =
+            self.discard_write_branch(&repository, &branch).await
+        {
+            tracing::error!(event.name="registry.write_branch_cleanup_failed",write_branch=%branch);
+        }
+        if let Ok(revision) = &result {
+            tracing::info!(tenant_id,revision_id=%revision,"registry_revision_committed");
+        }
+        result
+    }
+
     async fn ensure_repository(&self, tenant_id: &str) -> Result<String> {
-        let repository = self.repository_for_tenant(tenant_id)?;
+        let repository = self.repository_for_scope(tenant_id)?;
         let branch_url = self.url(&format!(
             "repositories/{repository}/branches/{}",
             self.config.branch
@@ -478,6 +607,8 @@ impl LakeFsStore {
             crate::domain::gol::validate_files(&paths)?;
         }
         Ok(TenantState {
+            model_profile_revision: pipeline.model_profile_revision,
+            model_profile: pipeline.model_profile,
             analytic_artifacts: pipeline.analytic_artifacts,
             pipelines: pipeline.pipelines,
             ontologies: ontology.ontologies,
@@ -634,6 +765,8 @@ impl LakeFsStore {
             branch,
             PIPELINE_STATE_PATH,
             &PipelineStateRef {
+                model_profile_revision: &state.model_profile_revision,
+                model_profile: &state.model_profile,
                 analytic_artifacts: &state.analytic_artifacts,
                 pipelines: &state.pipelines,
                 bindings: &state.bindings,
@@ -907,6 +1040,20 @@ impl S3TenantDirectory {
         Ok(())
     }
 
+    pub(super) async fn purge_model_staging(
+        client: &S3Client,
+        bucket: &str,
+        tenant: &str,
+    ) -> Result<()> {
+        ensure!(valid_tenant(tenant), "Invalid model tenant");
+        let directory = Self {
+            client: client.clone(),
+            bucket: bucket.to_owned(),
+            prefix: "staging/tenants/".to_owned(),
+        };
+        directory.purge_prefix(&format!("{tenant}/")).await
+    }
+
     async fn purge_prefix(&self, relative_prefix: &str) -> Result<()> {
         let prefix = self.key(relative_prefix)?;
         loop {
@@ -929,6 +1076,10 @@ impl S3TenantDirectory {
                     let key = object
                         .key()
                         .context("S3 returned an object without a key")?;
+                    ensure!(
+                        key.starts_with(&prefix),
+                        "Unexpected S3 object outside deletion scope"
+                    );
                     ObjectIdentifier::builder()
                         .key(key)
                         .build()
@@ -958,6 +1109,38 @@ impl S3TenantDirectory {
 
 #[async_trait]
 impl RevisionStore for LakeFsStore {
+    async fn has_platform_models(&self) -> Result<bool> {
+        Ok(self.marker(PLATFORM_MODELS).await?.is_some())
+    }
+
+    async fn platform_models(
+        &self,
+        revision: Option<&str>,
+    ) -> Result<Snapshot> {
+        self.load_scope(PLATFORM_MODELS, revision).await
+    }
+
+    async fn ensure_platform_models(&self) -> Result<()> {
+        self.ensure_tenant_scope(PLATFORM_MODELS).await?;
+        Ok(())
+    }
+
+    async fn commit_platform_models(
+        &self,
+        expected: &str,
+        state: &TenantState,
+        author: &str,
+    ) -> Result<String> {
+        self.commit_scope(
+            PLATFORM_MODELS,
+            expected,
+            state,
+            author,
+            "Update platform model profile",
+        )
+        .await
+    }
+
     async fn list_tenants(
         &self,
         limit: u32,
@@ -983,9 +1166,11 @@ impl RevisionStore for LakeFsStore {
                 .prefix()
                 .and_then(|prefix| prefix.strip_prefix(&directory.prefix))
                 .and_then(|relative| relative.strip_suffix('/'))
-                .filter(|tenant| valid_tenant(tenant))
+                .filter(|tenant| storage_scope(tenant))
                 .context("S3 returned invalid tenant discovery prefix")?;
-            if self.marker(tenant).await?.is_some() {
+            if tenant != PLATFORM_MODELS &&
+                self.marker(tenant).await?.is_some()
+            {
                 tenant_ids.push(tenant.to_owned());
             }
         }
@@ -1020,27 +1205,7 @@ impl RevisionStore for LakeFsStore {
 
     async fn ensure_tenant(&self, tenant_id: &str) -> Result<TenantSnapshot> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
-        let _guard = self.tenant_lock(tenant_id).await?;
-        if let Some(marker) = self.marker(tenant_id).await? {
-            return Ok(TenantSnapshot {
-                revision_id: self.branch_head(&marker.repository).await?,
-            });
-        }
-        let repository = self.ensure_repository(tenant_id).await?;
-        let revision_id = self.branch_head(&repository).await?;
-        let marker = TenantMarker {
-            version: TENANT_MARKER_VERSION,
-            tenant_id: tenant_id.to_owned(),
-            repository,
-        };
-        self.directory
-            .write(&self.marker_key(tenant_id)?, serde_json::to_vec(&marker)?)
-            .await?;
-        self.tenant_cache
-            .insert(tenant_id.to_owned(), Some(marker))
-            .await;
-        tracing::info!(tenant_id, revision_id, "registry_tenant_initialized");
-        Ok(TenantSnapshot { revision_id })
+        self.ensure_tenant_scope(tenant_id).await
     }
 
     async fn delete_tenant(&self, tenant_id: &str) -> Result<()> {
@@ -1062,19 +1227,7 @@ impl RevisionStore for LakeFsStore {
         revision_id: Option<&str>,
     ) -> Result<Snapshot> {
         ensure!(valid_tenant(tenant_id), "invalid tenant ID");
-        if let Some(value) = revision_id {
-            ensure!(valid_revision(value), "invalid revision ID");
-        }
-        let repository = self.require_tenant(tenant_id).await?.repository;
-        let revision = match revision_id {
-            Some(value) => value.to_owned(),
-            None => self.branch_head(&repository).await?,
-        };
-        let state = self.read_state(&repository, &revision).await?;
-        Ok(Snapshot {
-            revision_id: revision,
-            state,
-        })
+        self.load_scope(tenant_id, revision_id).await
     }
 
     async fn load_gol_sources(
@@ -1099,49 +1252,15 @@ impl RevisionStore for LakeFsStore {
         author: &str,
         message: &str,
     ) -> Result<String> {
-        ensure!(
-            valid_revision(expected_revision_id),
-            "invalid expected revision ID"
-        );
-        ensure!(!author.is_empty() && author.len() <= 256, "invalid author");
-        ensure!(
-            !message.is_empty() && message.len() <= 4096,
-            "invalid message"
-        );
-        let guard = self.tenant_lock(tenant_id).await?;
-        let repository = self.require_tenant(tenant_id).await?.repository;
-        let head = self.branch_head(&repository).await?;
-        ensure!(head == expected_revision_id, "registry revision changed");
-        let branch =
-            format!("registry-write-{}", uuid::Uuid::new_v4().simple());
-        let created=self.authorize(self.http.post(self.url(&format!("repositories/{repository}/branches")))).json(&json!({"name":branch,"source":expected_revision_id,"hidden":true})).send().await?;
-        ensure!(
-            created.status().is_success(),
-            "lakeFS private branch creation failed"
-        );
-        let result = self
-            .commit_isolated(
-                &repository,
-                &branch,
-                expected_revision_id,
-                state,
-                author,
-                message,
-            )
-            .await;
-
-        // The write attempt has finished. Cleanup addresses only this
-        // write's branch and can run alongside later tenant operations.
-        drop(guard);
-        if let Err(_cleanup_error) =
-            self.discard_write_branch(&repository, &branch).await
-        {
-            tracing::error!(event.name="registry.write_branch_cleanup_failed",write_branch=%branch);
-        }
-        if let Ok(revision) = &result {
-            tracing::info!(tenant_id,revision_id=%revision,"registry_revision_committed");
-        }
-        result
+        ensure!(valid_tenant(tenant_id), "invalid tenant ID");
+        self.commit_scope(
+            tenant_id,
+            expected_revision_id,
+            state,
+            author,
+            message,
+        )
+        .await
     }
 }
 

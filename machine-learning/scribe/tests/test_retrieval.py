@@ -751,7 +751,8 @@ async def test_private_document_api_has_bounded_inputs_and_no_storage_authority(
 ):
     import httpx
     from galadril_scribe.contracts import Settings
-    from galadril_scribe.runtime import Runtime, create_app
+    from galadril_scribe.runtime import create_app
+    from scribe_fixture_runtime import FixtureRuntime as Runtime
 
     async with httpx.AsyncClient() as transport:
         runtime = Runtime(
@@ -895,7 +896,7 @@ async def test_invalid_visual_embedding_encoding_never_loads_weights(
     from galadril_inference.models.embedding.qwen_vl import (
         Qwen3VLEmbeddingModel,
     )
-    from galadril_scribe.retrieval_models import LocalEmbeddings
+    from galadril_scribe.retrieval_benchmarks import LocalEmbeddings
 
     def unexpected_load(_model: Qwen3VLEmbeddingModel, _path: str) -> None:
         pytest.fail("Invalid visual input must never load embedding weights")
@@ -916,7 +917,7 @@ async def test_local_embeddings_preserve_sparse_image_alignment(
     from galadril_inference.models.embedding.qwen_vl import (
         Qwen3VLEmbeddingModel,
     )
-    from galadril_scribe.retrieval_models import LocalEmbeddings
+    from galadril_scribe.retrieval_benchmarks import LocalEmbeddings
     from PIL import Image
 
     seen: list[tuple[str, bytes | None]] = []

@@ -47,7 +47,7 @@ from vision_cpu_fixture import (
     VisionCpuConfiguration,
 )
 
-from infrastructure.envoy.testing import identity_files
+from infrastructure.envoy.testing import identity_files, provider_identity
 
 _JSON = TypeAdapter(JsonValue, config=ConfigDict(hide_input_in_errors=True))
 
@@ -67,6 +67,13 @@ _AVRO_SCHEMA_NAMES = (
 # The two empirical cohorts run through the same authorizing worker pipeline.
 EMPIRICAL_STATE_TIMEOUT_SECONDS = 2 * 60 * 60.0
 PIPELINE_LIFECYCLE_TIMEOUT_SECONDS = 5 * 60 * 60.0
+_MODEL_VOLUMES = (
+    "model-peer",
+    "gateway-model-keys",
+    "vision-model-keys",
+    "scribe-model-keys",
+    "snapshots",
+)
 _CONFIG_CATEGORIES = (
     "application",
     "observability",
@@ -428,6 +435,7 @@ def _qualification_authority(source: bytes) -> bytes:
 def configuration_archive(
     *,
     streaming: bool = True,
+    model_runtime: bool = False,
     qualification: bool = False,
     synthetic_legal: bool = False,
     scribe_plugins: tuple[str, ...] = (),
@@ -507,11 +515,17 @@ def configuration_archive(
         profile_file = tarfile.TarInfo("application/embedding-profiles.json")
         profile_file.size = len(profiles)
         archive.addfile(profile_file, io.BytesIO(profiles))
-        _add_archive_file(
-            archive,
-            runfile("tests/e2e/fixtures/gol-runtime.json"),
-            "application/gol-runtime.json",
-        )
+        gol = runfile("tests/e2e/fixtures/gol-runtime.json").read_bytes()
+        if model_runtime:
+            runtime = require_mapping(_JSON.validate_json(gol), "GOL runtime")
+            floors = require_mapping(runtime["ingress_floors"], "source floors")
+            floors["isolated_e2e_tenant/default"] = floors[
+                "debug_tenant/default"
+            ]
+            gol = json.dumps(runtime).encode()
+        receipt_config = tarfile.TarInfo("application/gol-runtime.json")
+        receipt_config.size = len(gol)
+        archive.addfile(receipt_config, io.BytesIO(gol))
         worker_key = secrets.token_bytes(32)
         worker_metadata = tarfile.TarInfo("worker-secrets/worker-key")
         worker_metadata.size = len(worker_key)
@@ -740,6 +754,7 @@ class ComposeEnvironment:
         "_config_volume",
         "_environment",
         "_images",
+        "_markers",
         "_scribe_plugins",
         "_qualification_key",
         "_synthetic_legal",
@@ -760,6 +775,7 @@ class ComposeEnvironment:
         self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
+        self._markers: dict[str, str] = {}
         self._images = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
         self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
@@ -770,6 +786,11 @@ class ComposeEnvironment:
             "--file",
             str(compose_file),
         )
+        if os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1":
+            self._command += (
+                "--file",
+                str(runfile("tests/e2e/environment/models.yaml")),
+            )
         self._environment = {
             "COMPOSE_PROJECT_NAME": project,
             "E2E_SCRIBE_ENABLED": "true"
@@ -924,11 +945,194 @@ class ComposeEnvironment:
                 flush=True,
             )
 
+    async def _prepare_model_volumes(self) -> None:
+        """Generate peer keys inside the disposable daemon without emitting them."""
+        volumes: list[str] = []
+        for name in _MODEL_VOLUMES:
+            volume = f"{self._config_volume}-{name}"
+            await _run(("docker", "volume", "create", volume))
+            volumes.extend(("--volume", f"{volume}:/config/{name}"))
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                *volumes,
+                CONFIGURATION_IMAGE,
+                "sh",
+                "-ec",
+                "cd /config && umask 077; "
+                "chown 1000:1000 snapshots; "
+                "for role in vision scribe ray; do "
+                'peer="$role"; if [ "$role" = ray ]; then peer=vision; fi; '
+                'head -c 32 /dev/urandom > "gateway-model-keys/$role-key"; '
+                'cp "gateway-model-keys/$role-key" "$peer-model-keys/$role-key"; '
+                "done; chmod 0444 *-model-keys/*-key",
+            )
+        )
+
+    def model_marker(self, capability: str) -> str:
+        """Return a synthetic bearer token scoped to one isolated provider."""
+        return self._markers[capability]
+
+    async def _start_model_peer(self) -> None:
+        """Pin the simulated peer to this disposable network, CA and two identities."""
+        files = provider_identity()
+        ca = files["identity/provider/ca.pem"].decode()
+        bundle = io.BytesIO()
+        with tarfile.open(fileobj=bundle, mode="w") as archive:
+            items = {
+                "server.py": runfile(
+                    "tests/e2e/environment/model_peer.py"
+                ).read_bytes(),
+                "cert.pem": files["identity/provider/cert.pem"],
+                "key.pem": files["identity/provider/key.pem"],
+            }
+            for capability in (
+                "generation",
+                "embedding",
+                "rotated-embedding",
+                "reranking",
+            ):
+                marker = secrets.token_urlsafe(32)
+                self._markers[capability] = marker
+                items[capability] = hashlib.sha256(
+                    ("Bearer " + marker).encode()
+                ).digest()
+            for name, content in items.items():
+                entry = tarfile.TarInfo(name)
+                entry.uid, entry.gid = 1000, 1000
+                entry.size, entry.mode = len(content), 0o400
+                archive.addfile(entry, io.BytesIO(content))
+        await _run(
+            (
+                "docker",
+                "run",
+                "--rm",
+                "--network=none",
+                "--interactive",
+                "--volume",
+                f"{self._config_volume}-model-peer:/peer",
+                CONFIGURATION_IMAGE,
+                "tar",
+                "-xf",
+                "-",
+                "-C",
+                "/peer",
+            ),
+            input_bytes=bundle.getvalue(),
+        )
+        await _run(
+            (*self._command, "up", "--detach", "--wait", "model-peer"),
+            environment=self._environment,
+        )
+        (peer,) = await self.cpu_vision_container_ids(("model-peer",))
+        address = await _run(
+            (
+                "docker",
+                "inspect",
+                "--format",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                peer,
+            )
+        )
+        self._environment["E2E_MODEL_ROUTES"] = json.dumps(
+            [
+                {
+                    "tenant": tenant,
+                    "host": host,
+                    "port": 8443,
+                    "address": address.strip(),
+                    "ca_pem": ca,
+                }
+                for tenant, host in (
+                    ("other_tenant", "mistral.example.test"),
+                    ("isolated_e2e_tenant", "embeddings.example.test"),
+                )
+            ]
+        )
+
+    async def check_model_redaction(self, marker: str) -> None:
+        """Reject a synthetic canary in container logs and exported OTLP logs."""
+        logs = await _run(
+            (
+                *self._command,
+                "logs",
+                "--no-color",
+                "--tail",
+                "2000",
+                "gateway",
+                "api-proxy",
+                "registry",
+                *(
+                    ("vision-cpu-worker", "scribe", "model-peer")
+                    if self._markers
+                    else ()
+                ),
+            ),
+            environment=self._environment,
+        )
+        if marker in logs:
+            raise AssertionError("Model credential found in service logs")
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "collector.jsonl"
+            if not await self._copy_collector_log(path):
+                raise AssertionError("Missing collector evidence")
+
+            def leaked() -> bool:
+                with path.open("rb") as stream:
+                    return any(marker.encode() in line for line in stream)
+
+            if await asyncio.to_thread(leaked):
+                raise AssertionError("Model credential found in exported logs")
+
+    async def wait_model_listener(self) -> None:
+        """Wait for the operator socket before issuing any single-use admission."""
+        await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                "vision-cpu-worker",
+                "/app",
+                "--wait-model-listener",
+            ),
+            environment=self._environment,
+        )
+
+    async def call_model(
+        self,
+        service: Literal["scribe", "vision-cpu-worker"],
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        """Run the actual typed model client inside the caller with its own mount."""
+        output = await _run(
+            (
+                *self._command,
+                "exec",
+                "--no-TTY",
+                service,
+                "/app",
+                "--test-model",
+            ),
+            environment=self._environment,
+            input_bytes=json.dumps(body).encode(),
+        )
+        line = next(
+            (line for line in output.splitlines() if line.startswith("MODEL ")),
+            "",
+        )
+        return require_mapping(
+            _JSON.validate_json(line.removeprefix("MODEL ")), "model response"
+        )
+
     async def prepare_configuration(self) -> None:
         """Copies runfiles through Docker stdin into isolated daemon volumes."""
         print("E2E stage: preparing configuration", flush=True)
         print(await _run(("docker", "version")), flush=True)
         print(await _run((self._command[0], "version")), flush=True)
+        if os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1":
+            await self._prepare_model_volumes()
         mounts: list[str] = []
         for category in _CONFIG_CATEGORIES:
             volume = f"{self._config_volume}-{category}"
@@ -953,6 +1157,7 @@ class ComposeEnvironment:
                 'cp -a "/bundle/$category/." "/config/$category/"; done',
             ),
             input_bytes=configuration_archive(
+                model_runtime=os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1",
                 streaming=any(
                     service in self._images
                     for service in ("vision_postgres_admin", "intake")
@@ -1028,6 +1233,8 @@ class ComposeEnvironment:
 
     async def start_core(self) -> None:
         """Starts the control plane and the selected scenario entry points."""
+        if os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1":
+            await self._start_model_peer()
         print("E2E stage: starting Registry and SpiceDB", flush=True)
         await _run(
             (
@@ -1969,6 +2176,7 @@ sys.stdout.buffer.write(response.read(100_000))
                     f"{self._config_volume}-{category}"
                     for category in (
                         *_CONFIG_CATEGORIES,
+                        *_MODEL_VOLUMES,
                         "operator",
                         "workload",
                     )

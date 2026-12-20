@@ -84,5 +84,13 @@ const { saveOrganization, organizationName, busy } = toRefs(props.controller);
         }}</span></span
       >
     </NuxtLink>
+    <UiNavigationLink variant="section">
+      <NuxtLink to="/settings/models">
+        <span class="font-medium">{{ $t("models.title") }}</span>
+        <span class="mt-1 block text-xs text-muted">{{
+          $t("models.intro")
+        }}</span>
+      </NuxtLink>
+    </UiNavigationLink>
   </UiCard>
 </template>

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from structlog.stdlib import get_logger
 
 from galadril_scribe.gol_transport import scientific_effect_window
+from galadril_scribe.model_gateway import model_tenant
 from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
     ExtractFacts,
@@ -91,16 +92,18 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
 
     @app.post("/documents/parse")
     async def parse(incoming: Request) -> Response:
-        return await execute(
-            "parse", await payload(incoming, ParseDocument, 35_000_000)
-        )
+        with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+            return await execute(
+                "parse", await payload(incoming, ParseDocument, 35_000_000)
+            )
 
     @app.post("/documents/embed")
     async def embed(incoming: Request) -> Response:
         async with scientific_effect_window(incoming) as request_id:
-            response = await execute(
-                "embed", await payload(incoming, EmbedTexts, 36_000_000)
-            )
+            with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+                response = await execute(
+                    "embed", await payload(incoming, EmbedTexts, 36_000_000)
+                )
         if request_id is not None:
             response.headers[EFFECT_COMPLETE_HEADER] = request_id
         return response
@@ -118,16 +121,18 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
                 or request.execution_id is None
             ):
                 raise HTTPException(422, "Invalid indexing effect")
-            response = await execute("embed", request)
+            with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+                response = await execute("embed", request)
         response.headers[EFFECT_COMPLETE_HEADER] = request_id
         return response
 
     @app.post("/documents/extract")
     async def extract(incoming: Request) -> Response:
         async with scientific_effect_window(incoming) as request_id:
-            response = await execute(
-                "extract", await payload(incoming, ExtractFacts)
-            )
+            with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+                response = await execute(
+                    "extract", await payload(incoming, ExtractFacts)
+                )
         if request_id is not None:
             response.headers[EFFECT_COMPLETE_HEADER] = request_id
         return response
@@ -140,10 +145,12 @@ def install_documents(app: FastAPI, runtime: DocumentRuntime) -> None:
             and request.embedding_profile is None
         ):
             raise HTTPException(422, "Missing graph profile")
-        return await execute("rank", request)
+        with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+            return await execute("rank", request)
 
     @app.post("/documents/recognize")
     async def recognize(incoming: Request) -> Response:
-        return await execute(
-            "recognize", await payload(incoming, RecognizeFacts)
-        )
+        with model_tenant(incoming.headers.get("x-galadril-model-tenant")):
+            return await execute(
+                "recognize", await payload(incoming, RecognizeFacts)
+            )

@@ -19,6 +19,18 @@ export interface PipelineReference {
   revision_id: string;
   input_source: string;
 }
+interface LogicalModel {
+  slot: string;
+  capability:
+    | "generation"
+    | "embedding"
+    | "reranking"
+    | "vision"
+    | "ocr"
+    | "transcription"
+    | "forecast"
+    | "scientific";
+}
 export interface NodeConfig {
   ontology_required?: boolean;
   connector?: string;
@@ -30,6 +42,7 @@ export interface NodeConfig {
   group_id?: string;
   content_types?: string[];
   model?: string;
+  model_requirement?: LogicalModel;
   artifact_path?: string;
   capability_id?: string;
   capability_version?: string;
@@ -80,6 +93,7 @@ export interface StepDefinition {
   type: string;
   input_from: string[];
   model?: string;
+  model_requirement?: LogicalModel;
   capability_id?: string;
   capability_version?: string;
   artifact_path?: string;
@@ -289,6 +303,9 @@ export function copyConfig(config: NodeConfig): NodeConfig {
           copyJson(value),
         ]),
       ),
+    model_requirement: config.model_requirement && {
+      ...config.model_requirement,
+    },
     pipeline_ref: config.pipeline_ref && { ...config.pipeline_ref },
     branch_labels: config.branch_labels && [...config.branch_labels],
     content_types: config.content_types && [...config.content_types],
@@ -317,6 +334,76 @@ export function parseDefinition(value: unknown): Definition {
   if (!isDefinition(decoded)) throw new Error("PIPELINE_UNAVAILABLE");
   return decoded;
 }
+
+const validLogicalParams = (params: Record<string, unknown>) => {
+  if (
+    !Object.keys(params).every((key) =>
+      ["trigger", "cron", "retry_policy", "gol_transfer_symbol_key"].includes(
+        key,
+      ),
+    )
+  )
+    return false;
+  if (
+    params.cron != null ||
+    (params.trigger !== undefined &&
+      params.trigger !== "manual" &&
+      params.trigger !== "on_demand")
+  )
+    return false;
+  const policy = params.retry_policy;
+  return (
+    policy === undefined ||
+    (record(policy) &&
+      Object.entries(policy).every(([key, value]) =>
+        key === "max_retries"
+          ? value === 0
+          : key === "delay_seconds" &&
+            typeof value === "number" &&
+            Number.isFinite(value) &&
+            value >= 0,
+      ))
+  );
+};
+const validLogicalStep = (step: Record<string, unknown>) => {
+  const requirement = step.model_requirement;
+  const params = step.params;
+  return (
+    step.type === "inference" &&
+    step.ontology_required === true &&
+    [
+      "model",
+      "artifact_path",
+      "capability_id",
+      "capability_version",
+      "capability_binding",
+      "endpoint",
+      "provider",
+      "credential",
+      "api_key",
+    ].every((key) => step[key] == null) &&
+    record(requirement) &&
+    Object.keys(requirement).length === 2 &&
+    typeof requirement.slot === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(requirement.slot) &&
+    typeof requirement.capability === "string" &&
+    [
+      "generation",
+      "embedding",
+      "reranking",
+      "vision",
+      "ocr",
+      "transcription",
+      "forecast",
+      "scientific",
+    ].includes(requirement.capability) &&
+    record(params) &&
+    validLogicalParams(params) &&
+    typeof params.gol_transfer_symbol_key === "string" &&
+    params.gol_transfer_symbol_key.trim().length > 0 &&
+    params.gol_transfer_symbol_key.length <= 1024
+  );
+};
 
 function isDefinition(value: unknown): value is Definition {
   if (
@@ -347,6 +434,8 @@ function isDefinition(value: unknown): value is Definition {
         step.params !== undefined &&
         (!record(step.params) || !json(step.params))
       )
+        return false;
+      if (step.model_requirement != null && !validLogicalStep(step))
         return false;
       const reference = step.pipeline_ref;
       if (
@@ -519,6 +608,7 @@ export function definitionFromGraph(
       type: node.data.stepType,
       input_from: inputs,
       model: config.model,
+      model_requirement: config.model_requirement,
       capability_id: config.capability_id,
       capability_version: config.capability_version,
       artifact_path: config.artifact_path,
@@ -688,7 +778,12 @@ export function diagnoseGraph(
         nodeId: node.id,
         field: "gol_event_symbol_key",
       });
-    if (kind === "inference" && !config.model && !config.capability_id)
+    if (
+      kind === "inference" &&
+      !config.model &&
+      !config.model_requirement &&
+      !config.capability_id
+    )
       issues.push({ code: "model", nodeId: node.id, field: "model" });
     if (kind === "source") {
       for (const field of ["topic", "match_pattern", "schema_path"] as const)

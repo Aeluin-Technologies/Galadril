@@ -12,6 +12,7 @@ pub mod gol_instances;
 pub(crate) mod gol_native_settlements;
 pub mod iam;
 pub(crate) mod instance_archives;
+pub(crate) mod model_executions;
 pub mod pengolo;
 pub(crate) mod plugin_vault;
 pub mod relations_age;

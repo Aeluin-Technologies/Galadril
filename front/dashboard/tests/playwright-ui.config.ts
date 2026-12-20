@@ -16,6 +16,7 @@ export function configuration(env: NodeJS.ProcessEnv): PlaywrightTestConfig {
           "email-profile.spec.ts",
           "email-ui.spec.ts",
           "extension-ui.spec.ts",
+          "models-ui.spec.ts",
           "marketplace.spec.ts",
           "library-ui.spec.ts",
           "ontology-ui.spec.ts",

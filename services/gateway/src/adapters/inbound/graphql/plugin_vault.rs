@@ -265,7 +265,9 @@ struct WireReceipt<'a> {
 /// Count bytes across frames, independently of the declared length. Replace
 /// each full allocation under a wiping guard, since Vec growth can release
 /// plaintext without clearing it. Shared frames remain transport-owned.
-async fn protected_body(body: Body) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
+pub(super) async fn protected_body(
+    body: Body,
+) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
     let mut buffer = Zeroizing::new(Vec::new());
     let mut stream = body.into_data_stream();
     while let Some(frame) = stream.next().await {

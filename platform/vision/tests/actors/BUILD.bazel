@@ -9,6 +9,8 @@ py_test(
     deps = [
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//platform/vision/src/galadril_vision/adapters",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/tests/adapters:vision_scribe_fixtures",
         "@pip//anyio",  # keep: pytest plugin loaded at runtime
         "@pip//pytest",
     ],

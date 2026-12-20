@@ -27,7 +27,13 @@ from galadril_vision.adapters.builtin import (
     builtin_validator,
 )
 from galadril_vision.adapters.entity_embedding import EntityEmbeddingStep
+from galadril_vision.adapters.logical_model import LogicalModelStep
 from galadril_vision.adapters.memory import MemorySink
+from galadril_vision.adapters.model_policy import (
+    broker_configured,
+    check_model_step,
+    is_eru,
+)
 from galadril_vision.application.errors import execution_failure
 from galadril_vision.application.execution import (
     StepHandler,
@@ -129,6 +135,8 @@ class PublishedWorker:
         profile: WorkerProfile,
         config: VisionConfig,
         gateway: WorkerGateway,
+        *,
+        bindings: frozenset[str] = frozenset(),
     ) -> None:
         """Bind an immutable Registry snapshot to actor-owned resources."""
         if (
@@ -162,10 +170,23 @@ class PublishedWorker:
             RoutingStrategy.SLM,
         }:
             raise WorkerBindingError("Profile route is unsupported")
+        if broker_configured():
+            bindings = frozenset()
+        try:
+            check_model_step(step, bindings)
+        except ValueError as error:
+            raise WorkerBindingError(
+                "Profile requires a logical model binding"
+            ) from error
         _validate_builtin(step)
-        if step.type is StepType.INFERENCE and step.model is None:
+        if (
+            step.type is StepType.INFERENCE
+            and step.model is None
+            and step.model_requirement is None
+        ):
             raise WorkerBindingError("Profile does not bind an inference model")
 
+        self._requires_admission = step.type is StepType.INFERENCE
         self._profile = profile
         self._step = step
         self._gateway = gateway
@@ -181,6 +202,8 @@ class PublishedWorker:
             self._adapter = CausalStep(config)
         elif step.capability_id == "core.output.hipporag2":
             self._adapter = MemorySink(config)
+        elif step.model_requirement is not None:
+            self._adapter = LogicalModelStep()
         elif step.model == EntityEmbeddingStep.MODEL:
             self._adapter = EntityEmbeddingStep(config)
         elif step.type is StepType.ROUTE:
@@ -193,7 +216,7 @@ class PublishedWorker:
             except ValueError:
                 raise WorkerBindingError("Profile route is invalid") from None
         else:
-            self._adapter = BuiltinStepAdapter(config)
+            self._adapter = BuiltinStepAdapter(config, bindings=bindings)
         self._runner = asyncio.Runner()
         self._engine: InferenceEngine | None = None
         self._loaded = False
@@ -202,7 +225,11 @@ class PublishedWorker:
 
     @classmethod
     def from_registry(
-        cls, profile: WorkerProfile, connectors_path: Path
+        cls,
+        profile: WorkerProfile,
+        connectors_path: Path,
+        *,
+        bindings: frozenset[str] = frozenset(),
     ) -> PublishedWorker:
         """Resolve the pinned publication using only operator-owned credentials."""
         config = VisionConfig.from_yaml(str(connectors_path))
@@ -222,6 +249,7 @@ class PublishedWorker:
                 publication.gol_gateway_endpoint,
                 worker_key_path=publication.gol_worker_key_path,
             ),
+            bindings=bindings,
         )
 
     def load(self, model: str) -> None:
@@ -231,6 +259,7 @@ class PublishedWorker:
         expected = (
             self._step.model
             if self._step.type is StepType.INFERENCE
+            and self._step.model_requirement is None
             else NO_MODEL
         )
         if model != expected:
@@ -240,8 +269,10 @@ class PublishedWorker:
         if self._loaded:
             return
 
-        if self._step.type is StepType.INFERENCE and isinstance(
-            self._adapter, BuiltinStepAdapter
+        if (
+            self._step.type is StepType.INFERENCE
+            and not is_eru(self._step.model)
+            and isinstance(self._adapter, BuiltinStepAdapter)
         ):
             self._engine = self._runner.run(
                 self._adapter.prepare_inference_model(self._step)
@@ -279,6 +310,9 @@ class PublishedWorker:
             raise WorkerBindingError(
                 "Command scope does not match the capability"
             )
+
+        if self._requires_admission and not command.admission:
+            raise WorkerBindingError("Model command has no Gateway admission")
 
         invoke: Callable[
             [PipelineCommand, PipelineStep], Awaitable[dict[str, JsonValue]]

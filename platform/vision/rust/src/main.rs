@@ -549,7 +549,7 @@ fn binding(
         ResolutionMode::Identity
     ) && kind == StepKind::Resolve;
     let binding = match kind {
-        StepKind::Inference if step.model().is_some() => {
+        StepKind::Inference if step.inference_affinity().is_some() => {
             ScientificBinding::new(
                 identity.clone(),
                 config.step,

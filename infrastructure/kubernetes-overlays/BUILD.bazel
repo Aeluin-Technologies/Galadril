@@ -4,6 +4,7 @@ filegroup(
     srcs = glob([
         "document-compiler/*.yaml",
         "production/*.yaml",
+        "models/*.yaml",
         "vision-ray/*.json",
         "vision-ray/*.yaml",
     ], allow_empty = True),

@@ -85,6 +85,16 @@ pub trait ConversationAgent: Send + Sync {
         anyhow::bail!("ChatGPT plan usage is disabled")
     }
 
+    /// Propagates the authenticated tenant independently of model parameters.
+    async fn tenant_document_operation(
+        &self,
+        _tenant: &str,
+        operation: DocumentOperation,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.document_operation(operation, request).await
+    }
+
     async fn document_operation(
         &self,
         _operation: DocumentOperation,
@@ -127,6 +137,7 @@ pub trait ConversationAgent: Send + Sync {
     /// returns.
     async fn submit_generation(
         &self,
+        _tenant: &str,
         _request: serde_json::Value,
     ) -> Result<()> {
         anyhow::bail!("Background generation is unavailable")

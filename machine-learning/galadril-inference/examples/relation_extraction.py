@@ -1,69 +1,29 @@
-"""Inference script for the Eru extraction model."""
+"""Execute from an admitted Vision calculation with an active GOL lease.
+
+The workload supplies GALADRIL_GOL_TRANSFER_SYMBOL for its published ontology.
+Neither tenant nor endpoint is selected by the sample text. No local weights
+or third-party provider keys are required.
+"""
 
 import asyncio
-import logging
-import sys
+import os
 from collections.abc import Mapping
-from pathlib import Path
 
-import structlog
-from galadril_inference.common.types import PredictionRequest
-from galadril_inference.core.engine import InferenceEngine
-from galadril_inference.loading.loader import ArtifactLoader
+import httpx
+from eru.common.managed import extraction_request, extraction_response
+from galadril_ontology import active_gol_lease, protected_gol_effect
+from galadril_ontology.effect_deadline import (
+    EFFECT_COMPLETE_HEADER,
+    EFFECT_WINDOW_SECONDS,
+    RemoteEffect,
+)
+from galadril_pipeline.model_contracts import ModelExecution
 from pydantic import AliasChoices, BaseModel, Field
 
 TEXT = (
     "On March 12, the airstrike destroyed the main bridge in Kyiv, "
     "causing the enemy army's logistics to collapse by 40%."
 )
-
-
-class EruLoader(ArtifactLoader):
-    """Resolve local aliases to the artifacts used by the example."""
-
-    def __init__(self, artifacts_dir: Path) -> None:
-        self._artifacts_dir = artifacts_dir
-
-    async def resolve(self, model_name: str, version: str) -> str:
-        if model_name != "eru":
-            return ""
-
-        return await asyncio.to_thread(self._resolve_artifacts)
-
-    def _resolve_artifacts(self) -> str:
-        base_dir = self._artifacts_dir
-        llm_dir = base_dir / "llm"
-        gliner_dir = base_dir / "gliner2"
-
-        llm_dir.mkdir(parents=True, exist_ok=True)
-        gliner_dir.mkdir(parents=True, exist_ok=True)
-
-        from huggingface_hub import hf_hub_download, snapshot_download
-
-        hf_gguf_path = hf_hub_download(
-            repo_id="bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF",
-            filename="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        )
-        hf_gliner_path = snapshot_download(
-            repo_id="knowledgator/gliner-bi-base-v2.0"
-        )
-
-        target_gguf = llm_dir / Path(hf_gguf_path).name
-        if not target_gguf.exists() and not target_gguf.is_symlink():
-            target_gguf.symlink_to(hf_gguf_path)
-
-        if not gliner_dir.exists() and not gliner_dir.is_symlink():
-            gliner_dir.symlink_to(hf_gliner_path, target_is_directory=True)
-
-        return str(base_dir)
-
-    async def exists(self, model_name: str, version: str) -> bool:
-        return model_name == "eru"
-
-    async def upload(
-        self, model_name: str, version: str, local_path: str
-    ) -> None:
-        pass
 
 
 class _Entity(BaseModel):
@@ -120,37 +80,64 @@ def print_results(
 
 
 async def main() -> None:
-    """Load the extraction model and render its sample graph."""
-    structlog.configure(
-        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
-        processors=[
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.add_log_level,
-            structlog.dev.ConsoleRenderer(colors=True),
-        ],
-    )
-    machine_learning = Path(__file__).resolve().parents[2]
-    loader = EruLoader(machine_learning / "models" / "eru_artifacts")
-    engine = InferenceEngine(loader=loader)
-    model_id = "eru"
-
-    try:
-        await engine.load_model(model_id)
-
-        features = {"text": TEXT}
-        req = PredictionRequest(model_name=model_id, features=features)
-
-        result = engine.predict(req)
-        print_results(model_id, result.prediction, result.latency_ms)
-
-    except Exception as e:
-        print(f"Error with {model_id}: {e}", file=sys.stderr)
-
-    finally:
-        try:
-            engine.unload_model(model_id)
-        except Exception:
-            pass
+    """Extract a graph under the caller's existing tenant and GOL authorization."""
+    lease = active_gol_lease()
+    symbol = os.environ.get("GALADRIL_GOL_TRANSFER_SYMBOL")
+    if lease is None or not symbol:
+        raise RuntimeError(
+            "Run within a Vision calculation with a transfer symbol"
+        )
+    start = asyncio.get_running_loop().time()
+    deadline = start + EFFECT_WINDOW_SECONDS
+    remote = RemoteEffect()
+    async with (
+        asyncio.timeout_at(deadline),
+        protected_gol_effect(
+            operation="transfer",
+            target=symbol,
+            tenant_id=lease.tenant_id,
+            destination="llm",
+            purpose="extraction",
+            remote_effect=remote,
+        ),
+        httpx.AsyncClient(follow_redirects=False, trust_env=False) as client,
+        client.stream(
+            "POST",
+            "http://127.0.0.1:8092/pipeline/generate",
+            json=extraction_request(TEXT),
+            headers={
+                "x-galadril-model-tenant": lease.tenant_id,
+                "accept-encoding": "identity",
+                **remote.request_headers(deadline),
+            },
+            timeout=EFFECT_WINDOW_SECONDS,
+        ) as response,
+    ):
+        if (
+            response.status_code != 200
+            or response.headers.get("content-encoding", "identity")
+            != "identity"
+        ):
+            raise RuntimeError("Eru generation unavailable")
+        body = bytearray()
+        async for part in response.aiter_bytes():
+            if len(body) + len(part) > 1_048_576:
+                raise ValueError("Eru result too large")
+            body.extend(part)
+        remote.confirm(response.headers.get_list(EFFECT_COMPLETE_HEADER))
+        receipts = response.headers.get_list("x-galadril-model-execution")
+        if len(receipts) != 1 or len(receipts[0]) > 2048:
+            raise ValueError("Missing Eru execution")
+        execution = ModelExecution.model_validate_json(receipts[0])
+        if (
+            execution.tenant != lease.tenant_id
+            or execution.slot != "scribe.generation"
+            or execution.capability != "generation"
+        ):
+            raise ValueError("Unexpected Eru execution")
+        graph = extraction_response(TEXT, bytes(body))
+    elapsed = (asyncio.get_running_loop().time() - start) * 1000
+    print_results(execution.model, graph, elapsed)
 
 
 if __name__ == "__main__":

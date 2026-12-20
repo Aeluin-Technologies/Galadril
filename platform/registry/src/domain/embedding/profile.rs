@@ -28,7 +28,10 @@ struct Encoder {
     execution_id: DigestId,
     model: String,
     revision: String,
-    artifact_sha256: DigestId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_sha256: Option<DigestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_identity_sha256: Option<DigestId>,
     modalities: Vec<String>,
     preprocessing: String,
     tokenizer: String,
@@ -116,6 +119,11 @@ impl TryFrom<Encoder> for EncoderProfile {
                 )),
             "Invalid encoder modalities"
         );
+        ensure!(
+            value.artifact_sha256.is_some() !=
+                value.remote_identity_sha256.is_some(),
+            "Ambiguous encoder identity"
+        );
         value.execution_id.verify(&value, "execution_id")?;
         Ok(Self(value))
     }
@@ -129,8 +137,13 @@ impl EncoderProfile {
     }
 
     /// Content digest of the exact execution assets, including tokenization.
-    pub fn artifact_sha256(&self) -> &str {
-        self.0.artifact_sha256.as_str()
+    pub fn artifact_sha256(&self) -> Option<&str> {
+        self.0.artifact_sha256.as_ref().map(DigestId::as_str)
+    }
+
+    /// Declarative provider identity. This never attests remote weights.
+    pub fn remote_identity_sha256(&self) -> Option<&str> {
+        self.0.remote_identity_sha256.as_ref().map(DigestId::as_str)
     }
 
     /// Logical model identity independent of its execution assets.
@@ -170,7 +183,15 @@ impl TryFrom<Space> for EmbeddingProfile {
 
     fn try_from(value: Space) -> Result<Self> {
         ensure!(
-            value.version == 1 && (1..=4096).contains(&value.dimension),
+            (1..=4096).contains(&value.dimension) &&
+                value.version ==
+                    if value.query.remote_identity_sha256().is_some() ||
+                        value.index.remote_identity_sha256().is_some()
+                    {
+                        2
+                    } else {
+                        1
+                    },
             "Invalid embedding space"
         );
         for encoder in [&value.query, &value.index] {
@@ -221,10 +242,12 @@ impl EmbeddingProfile {
         &self,
         query: bool,
         execution_id: &str,
-        artifact_sha256: &str,
+        artifact_sha256: Option<&str>,
+        remote_identity_sha256: Option<&str>,
     ) -> bool {
         let encoder = if query { self.query() } else { self.index() };
         encoder.execution_id() == execution_id &&
-            encoder.artifact_sha256() == artifact_sha256
+            encoder.artifact_sha256() == artifact_sha256 &&
+            encoder.remote_identity_sha256() == remote_identity_sha256
     }
 }

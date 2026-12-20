@@ -8,6 +8,7 @@ py_test(
     main = "test_generation_lifecycle.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
         "@pip//pydantic",
@@ -21,6 +22,7 @@ py_test(
     main = "test_specialist_consultation.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
         "@pip//pydantic",
@@ -35,6 +37,7 @@ py_test(
     main = "test_background_lifecycle.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//fastapi",
         "@pip//httpx",
@@ -49,7 +52,8 @@ py_test(
     srcs = ["test_legal_mcp_unavailable.py"],
     main = "test_legal_mcp_unavailable.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
+    deps = [
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//plugins:galadril_plugins", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_library(
@@ -88,6 +92,7 @@ py_test(
     main = "test_registered_mcp.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
         "//plugins:galadril_plugins",
@@ -102,7 +107,8 @@ py_test(
     srcs = ["test_dynamic_workflow.py"],
     main = "test_dynamic_workflow.py",
     legacy_create_init = False,
-    deps = ["//plugins:law", "//plugins:recours_contentieux_administratif", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
+    deps = [
+        ":fixture_runtime","//plugins:law", "//plugins:recours_contentieux_administratif", "//machine-learning/scribe/python/galadril_scribe", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_test(
@@ -110,7 +116,8 @@ py_test(
     srcs = ["test_workflows.py"],
     main = "test_workflows.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
+    deps = [
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim"],
 )
 
 py_test(
@@ -126,7 +133,8 @@ py_test(
     srcs = ["test_tool_recovery_transport.py"],
     main = "test_tool_recovery_transport.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//mcp", "@pip//pydantic_ai_slim", "@pip//uvicorn", "@pip//starlette"],
+    deps = [
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//mcp", "@pip//pydantic_ai_slim", "@pip//uvicorn", "@pip//starlette"],
 )
 
 py_test(
@@ -134,7 +142,8 @@ py_test(
     srcs = ["test_tool_resilience.py"],
     main = "test_tool_resilience.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim", "@pip//structlog"],
+    deps = [
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "//platform/pipeline/src/galadril_pipeline", "@pip//httpx", "@pip//pydantic_ai_slim", "@pip//structlog"],
 )
 
 py_test(
@@ -142,7 +151,8 @@ py_test(
     srcs = ["test_email_ingestion.py"],
     main = "test_email_ingestion.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//fastapi", "@pip//httpx"],
+    deps = [
+        ":fixture_runtime","//machine-learning/scribe/python/galadril_scribe", "@pip//fastapi", "@pip//httpx"],
 )
 
 py_test(
@@ -150,7 +160,8 @@ py_test(
     srcs = ["test_chatgpt_model.py"],
     main = "test_chatgpt_model.py",
     legacy_create_init = False,
-    deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic_ai_slim", "@pip//pydantic", "@pip//httpx", "@pip//pytest", "@pip//anyio"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe:account_fixture","//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic_ai_slim", "@pip//pydantic", "@pip//httpx", "@pip//pytest", "@pip//anyio"],
 )
 
 py_test(
@@ -175,6 +186,8 @@ py_test(
     main = "test_retrieval.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
+        "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
         "//machine-learning/eru/src/eru:documents",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
         "//machine-learning/scribe/python/galadril_scribe",
@@ -213,6 +226,7 @@ py_test(
     main = "test_providers.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//plugins:law",
         "//plugins:recours_contentieux_administratif",
         "//machine-learning/scribe/python/galadril_scribe",
@@ -229,6 +243,7 @@ py_test(
     main = "test_runtime.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx",
         "@pip//httpx2",
@@ -262,6 +277,7 @@ py_test(
     main = "test_extensions.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest", "@pip//anyio",
@@ -274,6 +290,7 @@ py_test(
     main = "test_teams.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
         "//plugins:galadril_plugins",
@@ -311,6 +328,7 @@ py_test(
     main = "test_interactive_runtime.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest", "@pip//anyio",
     ],
@@ -322,6 +340,7 @@ py_test(
     main = "test_pipeline_routing.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
         "@pip//anyio", "@pip//fastapi", "@pip//httpx", "@pip//pydantic", "@pip//pydantic_ai_slim", "@pip//pytest",
@@ -334,6 +353,7 @@ py_test(
     main = "test_plugin_integration.py",
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
         "//plugins:galadril_plugins",
@@ -352,6 +372,7 @@ py_test(
     data = ["//plugins/tests:fixture_bundle"],
     legacy_create_init = False,
     deps = [
+        ":fixture_runtime",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/ontology/src/galadril_ontology",
         "//platform/vision/src/galadril_vision/application",
@@ -480,6 +501,7 @@ py_test(
     main = "test_profiled_embeddings.py",
     legacy_create_init = False,
     deps = [
+        "//machine-learning/scribe/python/galadril_scribe:retrieval_benchmarks",
         "//machine-learning/galadril-inference/src/galadril_inference/models/embedding:qwen_vl",
         "//machine-learning/scribe/python/galadril_scribe",
         "//platform/pipeline/src/galadril_pipeline",
@@ -495,4 +517,51 @@ py_test(
     srcs = ["context_budget_test.py"],
     legacy_create_init = False,
     deps = ["//machine-learning/scribe/python/galadril_scribe", "@pip//pydantic_ai_slim"],
+)
+
+py_test(
+    name = "model_gateway_test",
+    srcs = ["test_model_gateway.py"],
+    main = "test_model_gateway.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+        "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "generation_test",
+    srcs = ["test_generation.py"],
+    main = "test_generation.py",
+    legacy_create_init = False,
+    deps = [
+        "//machine-learning/eru/src/eru/common",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//fastapi",
+        "@pip//httpx",
+        "@pip//pydantic",
+        "@pip//pydantic_ai_slim",
+        "@pip//pytest",
+    ],
+)
+
+py_library(
+    name = "fixture_runtime",
+    testonly = True,
+    srcs = ["scribe_fixture_runtime.py"],
+    imports = ["."],
+    visibility = ["//tests/e2e:__pkg__", "//tests/e2e/fixtures:__pkg__"],
+    deps = [
+        "//machine-learning/scribe/python/galadril_scribe:account_fixture",
+        "//machine-learning/scribe/python/galadril_scribe",
+        "@pip//httpx",
+        "@pip//pydantic_ai_slim",
+    ],
 )

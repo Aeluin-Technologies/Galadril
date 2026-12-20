@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from time import monotonic, sleep
@@ -803,6 +804,7 @@ def run_ray_bridge(
     factories: Mapping[str, WorkerFactory],
     *,
     max_frame_bytes: int = DEFAULT_FRAME_BYTES,
+    models: AbstractContextManager[None] | None = None,
 ) -> None:
     """Serve the private Vision stdio link in a dedicated Python process.
 
@@ -834,11 +836,12 @@ def run_ray_bridge(
                 factories,
                 max_workers=settings.max_workers,
             )
-            serve(
-                sys.stdin.buffer,
-                sink,
-                bridge.dispatch,
-                max_frame_bytes=max_frame_bytes,
-            )
+            with models or nullcontext():
+                serve(
+                    sys.stdin.buffer,
+                    sink,
+                    bridge.dispatch,
+                    max_frame_bytes=max_frame_bytes,
+                )
         finally:
             runtime.shutdown()

@@ -150,6 +150,45 @@ class ComposeRenderingTest(unittest.TestCase):
 
 
 class ComposeModelTest(unittest.TestCase):
+    def test_existing_worker_owns_the_private_model_listener(self) -> None:
+        path = "infrastructure/docker/docker-compose.yaml"
+        settings = _FIXTURE_ENVIRONMENT | {
+            "GALADRIL_MODEL_SNAPSHOT_DIR": "/operator/snapshots",
+            "GALADRIL_RAY_WORKER_IMAGE": "ray-cpu-fixture",
+            "SCRIBE_OPENAI_API_KEY": "synthetic-legacy-key",
+            "SCRIBE_DOCUMENT_EXTRACTION_MODEL": "legacy",
+            "GALADRIL_MODEL_PLATFORM_OWNER": "tenant:owner",
+            "VISION_RAY_JOURNAL_DATABASE_URL": "test-only-journal",
+        }
+        services = _render_services(
+            path,
+            profiles=("vision-local-worker",),
+            environment=settings,
+            overlays=("infrastructure/docker/models.yaml",),
+        )
+        self.assertEqual(services["vision-worker"]["image"], "ray-cpu-fixture")
+        self.assertNotIn("ports", services["vision-worker"])
+        scribe = mapping(services["scribe"]["environment"])
+        self.assertEqual(scribe["SCRIBE_OPENAI_API_KEY"], "")
+        self.assertEqual(scribe["SCRIBE_DOCUMENT_EXTRACTION_MODEL"], "")
+        self.assertEqual(
+            mapping(services["scribe"]["environment"])["SCRIBE_DEFAULT_MODEL"],
+            "registry",
+        )
+        self.assertEqual(
+            mapping(services["gateway"]["environment"])[
+                "GALADRIL_MODEL_RAY_URL"
+            ],
+            "http://127.0.0.1:8409",
+        )
+        self.assertIn(
+            "registry-gateway-key", str(services["registry"]["volumes"])
+        )
+        self.assertNotIn(
+            "model-scribe-key", str(services["vision-worker"]["volumes"])
+        )
+        self.assertNotIn("model-vision-key", str(services["scribe"]["volumes"]))
+
     def test_studio_accepts_oauth_pins_at_startup_without_changing_image(
         self,
     ) -> None:

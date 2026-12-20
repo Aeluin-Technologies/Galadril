@@ -17,6 +17,7 @@ from galadril_execution_adapter.wire import (
     serve,
 )
 from galadril_execution_adapter.worker import Worker, WorkerFactory
+from galadril_vision.adapters.model_policy import broker_configured
 
 from galadril_scientific_worker.local import LocalWorkerSession
 from galadril_scientific_worker.profiles import WorkerProfile, read_profiles
@@ -63,18 +64,28 @@ def parse_arguments(
     return parser.parse_args(arguments, namespace=LaunchOptions())
 
 
-def _create_worker(profile: WorkerProfile, connectors_path: Path) -> Worker:
+def _create_worker(
+    profile: WorkerProfile, connectors_path: Path, bindings: frozenset[str]
+) -> Worker:
     # Preserve the selected process's device environment before loading ML libraries.
     from galadril_scientific_worker.worker import PublishedWorker
 
-    return PublishedWorker.from_registry(profile, connectors_path)
+    return PublishedWorker.from_registry(
+        profile, connectors_path, bindings=bindings
+    )
 
 
-def provisioned_factories(options: LaunchOptions) -> dict[str, WorkerFactory]:
+def provisioned_factories(
+    options: LaunchOptions, *, bindings: frozenset[str] = frozenset()
+) -> dict[str, WorkerFactory]:
     """Build factories from operator profiles without serializing credentials."""
     connectors_path = options.connectors.resolve()
+    # The production composition contributes no additional native bindings.
+    # A configured driver drops even test-only bindings before serialization.
+    if broker_configured():
+        bindings = frozenset()
     return {
-        identifier: partial(_create_worker, profile, connectors_path)
+        identifier: partial(_create_worker, profile, connectors_path, bindings)
         for identifier, profile in read_profiles(options.profiles).items()
     }
 

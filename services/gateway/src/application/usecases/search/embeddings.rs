@@ -8,7 +8,9 @@ use super::service::{
     EmbeddingSearch, GlobalSearchHit, HARD_LIMIT, SearchService,
 };
 use crate::application::ports::conversation_agent::DocumentOperation;
-use crate::application::ports::embedding_profiles::EmbeddingProfile;
+use crate::application::ports::embedding_profiles::{
+    EmbeddingProfile, EmbeddingUse,
+};
 use crate::application::ports::search_store::EmbeddingRow;
 use crate::application::usecases::authorization::{Permission, QueryContext};
 use crate::application::usecases::embedding::verify_response;
@@ -44,12 +46,17 @@ impl SearchService {
         if !self.may_query(tenant, user, context).await? {
             return Ok(None);
         }
-        Ok(self.profiles.profiles(tenant).await?.into_iter().find(|p| {
-            p.metric() == "cosine" &&
-                [p.index(), p.query()].iter().all(|encoder| {
-                    encoder.modalities().iter().any(|mode| mode == "text")
-                })
-        }))
+        Ok(self
+            .profiles
+            .profiles(tenant, EmbeddingUse::Document)
+            .await?
+            .into_iter()
+            .find(|p| {
+                p.metric() == "cosine" &&
+                    [p.index(), p.query()].iter().all(|encoder| {
+                        encoder.modalities().iter().any(|mode| mode == "text")
+                    })
+            }))
     }
 
     pub(in crate::application::usecases) async fn approved(
@@ -59,9 +66,24 @@ impl SearchService {
         context: &QueryContext,
         profile: &EmbeddingProfile,
     ) -> Result<()> {
+        self.approved_for(tenant, user, context, profile, EmbeddingUse::Entity)
+            .await
+    }
+
+    pub(in crate::application::usecases) async fn approved_for(
+        &self,
+        tenant: &str,
+        user: &str,
+        context: &QueryContext,
+        profile: &EmbeddingProfile,
+        role: EmbeddingUse,
+    ) -> Result<()> {
         anyhow::ensure!(
             self.may_query(tenant, user, context).await? &&
-                self.profiles.profiles(tenant).await?.contains(profile),
+                self.profiles
+                    .profiles(tenant, role)
+                    .await?
+                    .contains(profile),
             "Embedding approval changed"
         );
         Ok(())
@@ -75,7 +97,8 @@ impl SearchService {
         modality: Option<&str>,
         requested: Option<&str>,
     ) -> Result<Option<EmbeddingProfile>> {
-        let profiles = self.profiles.profiles(tenant).await?;
+        let profiles =
+            self.profiles.profiles(tenant, EmbeddingUse::Entity).await?;
         for profile in profiles {
             if requested.is_some_and(|id| id != profile.space_id()) ||
                 profile.dimension() != 1024 ||
@@ -139,7 +162,11 @@ impl SearchService {
             .context("Entity inference unavailable")?;
         let payload = serde_json::json!({"texts":[text], "query":true, "purpose":"entity","execution_id":profile.query().execution_id()});
         let response = agent
-            .document_operation(DocumentOperation::Embed, payload)
+            .tenant_document_operation(
+                tenant,
+                DocumentOperation::Embed,
+                payload,
+            )
             .await
             .map_err(|_| anyhow::anyhow!("Entity inference unavailable"))?;
         let vector = verify_response(response, &profile, true, 1)?

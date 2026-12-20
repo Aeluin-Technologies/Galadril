@@ -2113,3 +2113,49 @@ test("signed scenarios require complete outcomes and valid probabilities on the 
     ),
   );
 });
+
+test("editing a pipeline keeps the logical model and rejects provider overrides", () => {
+  const model_requirement = {
+    slot: "document.embedding",
+    capability: "embedding",
+  };
+  const step = {
+    step: "index",
+    type: "inference",
+    ontology_required: true,
+    input_from: [],
+    model_requirement,
+    params: { gol_transfer_symbol_key: "article" },
+  };
+  const value = { name: "search", version: 1, sources: [], pipeline: [step] };
+  const graph = graphFromDefinition(value);
+  const saved = definitionFromGraph("search", graph.nodes, graph.edges, true);
+  assert.deepEqual(
+    required(saved.pipeline[0]).model_requirement,
+    model_requirement,
+  );
+  const scheduled = {
+    ...step,
+    params: {
+      ...step.params,
+      trigger: "manual",
+      cron: null,
+      retry_policy: { max_retries: 0, delay_seconds: 5 },
+    },
+  };
+  assert.doesNotThrow(() =>
+    graphFromDefinition({ ...value, pipeline: [scheduled] }),
+  );
+  for (const invalid of [
+    { model: "m" },
+    { endpoint: "https://example.org" },
+    { params: { ...step.params, retry_policy: { max_retries: 1 } } },
+    { params: { endpoint: "url" } },
+    { ontology_required: false },
+    { model_requirement: { ...model_requirement, slot: ".." } },
+  ]) {
+    assert.throws(() =>
+      graphFromDefinition({ ...value, pipeline: [{ ...step, ...invalid }] }),
+    );
+  }
+});

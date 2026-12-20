@@ -47,6 +47,7 @@ def test_canonical_profile_matches_rust_and_separates_encoder_roles() -> None:
             metric="l2",
         ).space_id
     )
+    assert profile.query.artifact_sha256 is not None
     assert (
         Encoder.observe(
             model=profile.query.model,
@@ -101,6 +102,36 @@ def test_even_a_rehashed_space_must_match_declared_encoder_widths() -> None:
             index=profile.index,
             dimension=2048,
             metric="cosine",
+        )
+
+
+def test_remote_identity_is_distinct_from_local_weights() -> None:
+    local = fixture()
+    query = local.query
+    remote = Encoder.declare_remote(
+        model=query.model,
+        revision=query.revision,
+        remote_identity_sha256="e" * 64,
+        modalities=("text",),
+        preprocessing=query.preprocessing,
+        tokenizer=query.tokenizer,
+        pooling=query.pooling,
+        normalization="l2",
+        parameters=query.parameters,
+        instruction=query.instruction,
+    )
+    mixed = EmbeddingProfile.create(
+        query=remote, index=local.index, dimension=1024, metric="cosine"
+    )
+    assert mixed.version == 2
+    assert mixed.space_id != local.space_id
+    assert "artifact_sha256" not in remote.model_dump(mode="json")
+    assert (
+        EmbeddingProfile.model_validate_json(mixed.model_dump_json()) == mixed
+    )
+    with pytest.raises(ValidationError):
+        Encoder.model_validate(
+            remote.model_dump(mode="json") | {"artifact_sha256": "e" * 64}
         )
 
 

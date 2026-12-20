@@ -61,9 +61,14 @@ class _Gliner:
 
 class _Scribe:
     def __init__(self) -> None:
+        self.tenants: list[str] = []
         self.started = Event()
         self.closed = Event()
         self.resume: Event | None = None
+
+    def for_tenant(self, tenant: str) -> "_Scribe":
+        self.tenants.append(tenant)
+        return self
 
     def __call__[T: BaseModel](
         self, prompt: str, schema: type[T], *, max_new_tokens: int
@@ -133,7 +138,8 @@ def offline_backends(
 def _request(text: str, label: str) -> PredictionRequest:
     return PredictionRequest(
         model_name="eru",
-        features={"text": text, "entity_labels": [label]},
+        features={"text": text, "entity_labels": [label], "tenant": "forged"},
+        authenticated_tenant="owner",
     )
 
 
@@ -167,6 +173,28 @@ def test_relation_configuration_rejects_coerced_relation_names() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "GALADRIL_MODEL_GATEWAY_URL",
+        "GALADRIL_MODEL_WORKLOAD_KEY_FILE",
+        "GALADRIL_MODEL_RAY_BIND",
+        "GALADRIL_MODEL_RAY_KEY_FILE",
+    ],
+)
+def test_managed_eru_never_initializes_legacy_weights(
+    monkeypatch: pytest.MonkeyPatch,
+    offline_backends: _OfflineBackends,
+    configured: str,
+) -> None:
+    monkeypatch.setenv(configured, "")
+    model = eru.EruExtractorModel()
+    with pytest.raises(ModelLoadError, match="managed"):
+        model.load(str(offline_backends.artifact.parent))
+    assert not offline_backends.loads
+    assert not offline_backends.scribes
+
+
 def test_model_reuses_local_weights_and_encodes_every_request(
     offline_backends: _OfflineBackends,
 ) -> None:
@@ -191,6 +219,29 @@ def test_model_reuses_local_weights_and_encodes_every_request(
     assert backend.encoded == [("PERSON",), ("PLACE",), ("PERSON",)]
     assert backend.placed == []
     assert offline_backends.scribes[0].closed.is_set()
+    assert offline_backends.scribes[0].tenants == ["owner"] * 3
+
+
+def test_features_cannot_authorize_scribe(
+    offline_backends: _OfflineBackends,
+) -> None:
+    model = eru.EruExtractorModel()
+    model.load(str(offline_backends.artifact.parent))
+    try:
+        with pytest.raises(SchemaValidationError, match="tenant"):
+            model.predict(
+                PredictionRequest(
+                    model_name="eru",
+                    features={
+                        "text": "Alice",
+                        "authenticated_tenant": "forged",
+                    },
+                )
+            )
+        assert not offline_backends.gliners[0].encoded
+        assert not offline_backends.scribes[0].tenants
+    finally:
+        model.cleanup()
 
 
 def test_concurrent_requests_keep_label_encoding_and_native_extraction_together(
@@ -288,6 +339,7 @@ def test_model_rejects_empty_labels_before_native_encoding(
         request = PredictionRequest(
             model_name="eru",
             features={"text": "Alice", "entity_labels": []},
+            authenticated_tenant="owner",
         )
         with pytest.raises(SchemaValidationError, match="entity_labels"):
             model.predict(request)

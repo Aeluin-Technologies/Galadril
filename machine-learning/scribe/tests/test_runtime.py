@@ -9,9 +9,10 @@ from typing import Literal
 import httpx
 import pytest
 from galadril_scribe.contracts import ModelConfig, RunRequest, Settings
-from galadril_scribe.runtime import Runtime, create_app
+from galadril_scribe.runtime import create_app
 from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from pydantic_ai.models.test import TestModel
+from scribe_fixture_runtime import FixtureRuntime as Runtime
 from structlog.testing import capture_logs
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])

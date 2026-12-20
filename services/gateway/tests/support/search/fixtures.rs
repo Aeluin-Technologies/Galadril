@@ -188,7 +188,12 @@ struct MemoryEmbedding;
 
 #[async_trait::async_trait]
 impl EmbeddingProfiles for MemoryEmbedding {
-    async fn profiles(&self, tenant: &str) -> Result<Vec<EmbeddingProfile>> {
+    async fn profiles(
+        &self,
+        tenant: &str,
+        role: crate::application::ports::embedding_profiles::EmbeddingUse,
+    ) -> Result<Vec<EmbeddingProfile>> {
+        let _ = role;
         ensure!(tenant == "tenant_a");
         Ok(vec![fixture()?])
     }

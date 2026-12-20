@@ -20,6 +20,17 @@
     ]
   },
   {
+    "id": "models",
+    "administrator": true,
+    "href": "/settings/models",
+    "labels": { "fr": "Modèles et fournisseurs", "en": "Models & Providers" },
+    "descriptions": {
+      "fr": "Gérer les modèles, les connexions et les usages",
+      "en": "Manage models, providers and usage"
+    },
+    "aliases": ["models", "providers", "modèles", "fournisseurs", "embeddings"]
+  },
+  {
     "id": "people",
     "administrator": true,
     "href": "/settings/sso#users",

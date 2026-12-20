@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::application::ports::access_store::AccessStore;
 use crate::application::ports::conversation_agent::{
-    AgentModelCatalog, ConversationAgent,
+    AgentModel, AgentModelCatalog, ConversationAgent,
 };
 use crate::application::ports::conversation_store::EvidenceSource;
 use crate::application::ports::iam_store::IamStore;
@@ -654,6 +654,28 @@ fn agent_tools(
     Ok(tools)
 }
 
+/// Only capable agent adapters accept tool authority and reasoning controls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChatMode {
+    Text,
+    Agent,
+}
+
+impl ChatMode {
+    fn from_model(model: &AgentModel) -> Option<Self> {
+        if model.provider == "registry" {
+            return (model.model == "scribe.generation" &&
+                model.alias == "registry")
+                .then_some(Self::Text);
+        }
+        model
+            .reasoning_efforts
+            .iter()
+            .any(|effort| effort == "medium")
+            .then_some(Self::Agent)
+    }
+}
+
 impl PengoloService {
     pub fn new(
         store: Arc<dyn PengoloStore>,
@@ -1069,12 +1091,9 @@ impl PengoloService {
         } else {
             self.agent.models().await?
         };
-        catalog.models.retain(|model| {
-            model
-                .reasoning_efforts
-                .iter()
-                .any(|effort| effort == "medium")
-        });
+        catalog
+            .models
+            .retain(|model| ChatMode::from_model(model).is_some());
         if !catalog
             .models
             .iter()
@@ -2006,12 +2025,24 @@ impl PengoloService {
             );
         }
         let catalog = self.models(actor).await?;
+        let mode = catalog
+            .models
+            .iter()
+            .find(|model| model.alias == input.model_alias)
+            .and_then(ChatMode::from_model)
+            .context("Select an available model")?;
+        let agent = mode == ChatMode::Agent;
         ensure!(
-            catalog
-                .models
-                .iter()
-                .any(|model| model.alias == input.model_alias),
-            "Select an available model with medium reasoning"
+            agent ||
+                (input.agent_ids.is_empty() &&
+                    input.file_ids.is_empty() &&
+                    input.graph_context.is_none() &&
+                    input.web_query.is_none() &&
+                    !input.web_search &&
+                    input.plugin_context.is_none() &&
+                    input.execution_mode.as_deref() != Some("research") &&
+                    resume_state.is_none()),
+            "Selected model accepts plain text only"
         );
         let project = if let Some(id) = &input.project_id {
             Some(self.project(actor, id).await?)
@@ -2026,6 +2057,7 @@ impl PengoloService {
             .flatten();
         let branch = registered_context(&catalog, branch.as_deref())?;
         let private = private_context(&catalog, branch.as_deref())?;
+        ensure!(agent || branch.is_none(), "Unsupported model context");
         ensure!(
             branch.is_none() || input.graph_context.is_none(),
             "Graph context is unavailable for isolated projects"
@@ -2183,7 +2215,7 @@ impl PengoloService {
                 } else {
                     Vec::new()
                 };
-            let mut request = json!({"id":reservation.generation.id,"prompt":input.prompt,"model_alias":input.model_alias,"reasoning_effort":"medium","execution_mode":if input.execution_mode.as_deref()==Some("research") || !input.agent_ids.is_empty() {"research"} else {"chat"},"resume_state":resume_state,"resume_source":input.resume_source,"capability":capability,"graph_context":input.graph_context,"web_query":input.web_query,"web_search":input.web_search,"library_enabled":true,"conversation_memory":!input.temporary,"team":team,"tool_ids":mcp_tools.legacy,"openai_owner_id":owner,"user_instructions":user_instructions,"project_instructions":project_instructions,"execution_context":branch,"shared_attachment_indices":defense_attachment_indices});
+            let mut request = json!({"id":reservation.generation.id,"prompt":input.prompt,"model_alias":input.model_alias,"reasoning_effort":agent.then_some("medium"),"execution_mode":if input.execution_mode.as_deref()==Some("research") || !input.agent_ids.is_empty() {"research"} else {"chat"},"resume_state":resume_state,"resume_source":input.resume_source,"capability":capability,"graph_context":input.graph_context,"web_query":input.web_query,"web_search":input.web_search,"library_enabled":agent,"conversation_memory":agent && !input.temporary,"team":team,"tool_ids":mcp_tools.legacy,"openai_owner_id":owner.filter(|_|agent),"user_instructions":user_instructions,"project_instructions":project_instructions,"execution_context":branch,"shared_attachment_indices":defense_attachment_indices});
             let payload = request
                 .as_object_mut()
                 .context("Invalid generation request")?;
@@ -2206,7 +2238,12 @@ impl PengoloService {
             if let Some(descriptors) = registered_mcp {
                 payload.insert(mcp::REGISTERED_MCP.into(), descriptors);
             }
-            if self.agent.submit_generation(request).await.is_err() {
+            if self
+                .agent
+                .submit_generation(actor.tenant, request)
+                .await
+                .is_err()
+            {
                 self.store
                     .append(
                         actor.tenant,
@@ -3099,6 +3136,23 @@ fn search_results(value: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn registry_turn_uses_the_logical_slot_without_medium_effort_or_tools() {
+        let mut model = AgentModel {
+            alias: "registry".into(),
+            provider: "registry".into(),
+            model: "scribe.generation".into(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+        };
+        assert_eq!(ChatMode::from_model(&model), Some(ChatMode::Text));
+        model.model = "other".into();
+        assert_eq!(ChatMode::from_model(&model), None);
+        model.provider = "legacy".into();
+        assert_eq!(ChatMode::from_model(&model), None);
+        model.reasoning_efforts.push("medium".into());
+        assert_eq!(ChatMode::from_model(&model), Some(ChatMode::Agent));
+    }
     #[test]
     fn project_projection_preserves_the_legacy_context_under_the_generic_key()
     -> Result<()> {

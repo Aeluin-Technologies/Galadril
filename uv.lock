@@ -1713,6 +1713,9 @@ version = "0.1.0"
 source = { editable = "machine-learning/galadril-inference" }
 dependencies = [
     { name = "aioboto3" },
+    { name = "galadril-ontology" },
+    { name = "galadril-pipeline" },
+    { name = "httpx" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "structlog" },
@@ -1782,6 +1785,9 @@ requires-dist = [
     { name = "aioboto3", specifier = ">=15.5.0" },
     { name = "faster-whisper", marker = "extra == 'audio'", specifier = ">=1.2.1" },
     { name = "geoclip", marker = "extra == 'legacy-torch'", git = "https://github.com/YelloooBlue/geo-clip.git" },
+    { name = "galadril-ontology", editable = "platform/ontology" },
+    { name = "galadril-pipeline", editable = "platform/pipeline" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "huggingface-hub", marker = "extra == 'audio'", specifier = ">=0.20.0" },
     { name = "huggingface-hub", marker = "extra == 'embeddings'", specifier = ">=0.20.0" },
     { name = "huggingface-hub", marker = "extra == 'legacy-torch'", specifier = ">=0.20.0" },

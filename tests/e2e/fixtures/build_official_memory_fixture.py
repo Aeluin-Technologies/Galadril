@@ -6,16 +6,16 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from galadril_scribe.retrieval_benchmarks import (
+    LegacyTextEmbeddings as LocalEmbeddings,
+)
+from galadril_scribe.retrieval_benchmarks import LocalReranker
 from galadril_scribe.retrieval_contracts import (
     EmbedTexts,
     FactCandidate,
     RecognizeFacts,
 )
 from galadril_scribe.retrieval_eru import anchored_indices
-from galadril_scribe.retrieval_models import (
-    LegacyTextEmbeddings as LocalEmbeddings,
-)
-from galadril_scribe.retrieval_models import LocalReranker
 from official_memory import MemoryFixture, MemoryQuestion
 from retrieval_benchmark import Benchmark, Document, cosine, load_benchmark
 

@@ -260,80 +260,6 @@
       "model_class": "galadril_inference.models.audio.whisper.WhisperModel"
     },
     {
-      "id": "core.model.bgem3",
-      "plugin_id": "core",
-      "plugin_version": "1.0.0",
-      "kind": "model",
-      "targets": [
-        "pipeline"
-      ],
-      "name": "BgeM3Model",
-      "description": "BGE-M3 embedding model supporting dense, sparse and ColBERT.",
-      "parameters_schema": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "gol_transfer_symbol_key": {
-            "type": "string",
-            "description": "Authorized GOL target for Kafka release under the original admitted calculation."
-          },
-          "gol_state_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for shared state reads and native state effects."
-          },
-          "gol_derived_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for exact derived values persisted by this step."
-          }
-        },
-        "additionalProperties": true,
-        "required": [
-          "gol_transfer_symbol_key"
-        ]
-      },
-      "step_type": "inference",
-      "model_class": "galadril_inference.models.embedding.bgem3.BgeM3Model"
-    },
-    {
-      "id": "core.model.qwen3",
-      "plugin_id": "core",
-      "plugin_version": "1.0.0",
-      "kind": "model",
-      "targets": [
-        "pipeline"
-      ],
-      "name": "Qwen3EmbeddingModel",
-      "description": "Text embeddings with explicit GGUF pooling, dimensions and reproducible profile identity.",
-      "parameters_schema": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "gol_transfer_symbol_key": {
-            "type": "string",
-            "description": "Authorized GOL target for Kafka release under the original admitted calculation."
-          },
-          "gol_state_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for shared state reads and native state effects."
-          },
-          "gol_derived_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for exact derived values persisted by this step."
-          }
-        },
-        "additionalProperties": true,
-        "required": [
-          "gol_transfer_symbol_key"
-        ]
-      },
-      "step_type": "inference",
-      "model_class": "galadril_inference.models.embedding.qwen3.Qwen3EmbeddingModel"
-    },
-    {
       "id": "core.model.entity_embedding",
       "plugin_id": "core",
       "plugin_version": "1.0.0",
@@ -342,7 +268,7 @@
         "pipeline"
       ],
       "name": "Profiled entity embeddings",
-      "description": "Index authorized text in a Registry-approved space through Scribe. Requires an ontology-bound inference step.",
+      "description": "Compatibility binding for the entity.embedding slot in a pinned Registry space. Requires an ontology-bound inference step.",
       "parameters_schema": {
         "type": "object",
         "properties": {
@@ -353,7 +279,7 @@
           },
           "gol_transfer_symbol_key": {
             "type": "string",
-            "description": "GOL symbol authorizing the transfer of text to Scribe for this embedding space."
+            "description": "GOL symbol authorizing the transfer of text for this embedding space."
           },
           "gol_state_symbol_key": {
             "type": "string",
@@ -742,74 +668,6 @@
       },
       "step_type": "inference",
       "model_class": "galadril_inference.models.text.got_ocr.GotOcrModel"
-    },
-    {
-      "id": "core.model.bge-reranker",
-      "plugin_id": "core",
-      "plugin_version": "1.0.0",
-      "kind": "model",
-      "targets": [
-        "pipeline"
-      ],
-      "name": "BgeRerankerModel",
-      "description": "Local multilingual BGE v2-m3 ONNX int8 reranking.",
-      "parameters_schema": {
-        "type": "object",
-        "properties": {
-          "gol_transfer_symbol_key": {
-            "type": "string",
-            "description": "Authorized GOL target for Kafka release under the original admitted calculation."
-          },
-          "gol_state_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for shared state reads and native state effects."
-          },
-          "gol_derived_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for exact derived values persisted by this step."
-          }
-        },
-        "additionalProperties": true,
-        "required": [
-          "gol_transfer_symbol_key"
-        ]
-      },
-      "step_type": "inference",
-      "model_class": "galadril_inference.models.reranking.BgeRerankerModel"
-    },
-    {
-      "id": "core.model.qwen3-reranker",
-      "plugin_id": "core",
-      "plugin_version": "1.0.0",
-      "kind": "model",
-      "targets": [
-        "pipeline"
-      ],
-      "name": "QwenRerankerModel",
-      "description": "Local Qwen3 reranking with trained yes/no logits.",
-      "parameters_schema": {
-        "type": "object",
-        "properties": {
-          "gol_transfer_symbol_key": {
-            "type": "string",
-            "description": "Authorized GOL target for Kafka release under the original admitted calculation."
-          },
-          "gol_state_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for shared state reads and native state effects."
-          },
-          "gol_derived_symbol_key": {
-            "type": "string",
-            "description": "GOL contract for exact derived values persisted by this step."
-          }
-        },
-        "additionalProperties": true,
-        "required": [
-          "gol_transfer_symbol_key"
-        ]
-      },
-      "step_type": "inference",
-      "model_class": "galadril_inference.models.qwen_reranking.QwenRerankerModel"
     },
     {
       "id": "core.route.regex",

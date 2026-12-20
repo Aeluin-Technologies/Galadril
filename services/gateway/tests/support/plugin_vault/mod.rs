@@ -5,5 +5,7 @@ mod documents;
 mod fixture;
 mod isolation;
 mod lifecycle;
+mod model_broker;
+mod models;
 mod pseudonyms;
 mod retention;
