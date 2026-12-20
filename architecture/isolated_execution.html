@@ -1,0 +1,714 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Isolated execution - Galadril Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for Galadril project.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../css/chrome-d279d366.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "light";
+            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-a9c2f0a3.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Galadril Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/RealHinome/Galadril/tree/main/docs/src/architecture/isolated_execution.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="isolated-execution"><a class="header" href="#isolated-execution">Isolated execution</a></h1>
+<h2 id="deployment-decision"><a class="header" href="#deployment-decision">Deployment decision</a></h2>
+<p>Treat all native input as hostile. Use the private execution deployment for new
+multi-tenant workloads. Keep admission in the service that understands the
+operation. The execution API accepts bounded bytes and signed claims. It exposes
+no shell, path, environment, syscall, image-pull or Kubernetes controls.</p>
+<p>Each participant has a separate role in enforcing isolation.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Component</th><th>Authority and obligations</th></tr>
+</thead>
+<tbody>
+<tr><td>Gateway and requesting workload</td><td>Check live business authorization, resolve approved artifacts, minimize data, authenticate the exact request and validate the output.</td></tr>
+<tr><td>Execution controller</td><td>Verify two independent MACs, own one journal, reserve a pre-provisioned class, check revocations and return a receipt only after a termination fence.</td></tr>
+<tr><td>Operator and container runtime</td><td>Pin all images and configurations, isolate PID, mount and cgroup namespaces, enforce CPU, memory, process and scratch limits, configure transport and remove infrastructure credentials.</td></tr>
+<tr><td>Per-container supervisor</td><td>Run as PID 1 with no capabilities. Hold the verified executable open, supervise exactly one direct child, discard scratch and attest idle before re-use.</td></tr>
+<tr><td>Child</td><td>Consume one bounded request or the existing sealed stdio protocol. No authority keys, queue, object-store credentials, telemetry exporter or orchestration clients. Output remains untrusted.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The service’s domain owns the ledger and transition predicates. Its application
+depends on persistence, revocation and provisioning ports. File storage, gRPC
+and the per-container Unix socket are adapters. Static provisioning avoids
+granting a pod create/delete rights, a Docker socket or cgroup write access.
+A future gVisor or Kata class must supply lifecycle evidence from its runtime.
+A future Monty adapter needs equivalent budgeting and isolation evidence for
+its interpreter. Ray remains a separate scheduler and its distributed ownership
+protocol still applies. No such backend is qualified by the native tests.</p>
+<h2 id="authority-and-data-flow"><a class="header" href="#authority-and-data-flow">Authority and data flow</a></h2>
+<ol>
+<li>Gateway admits the staging operation under the existing tenant, actor and
+object authorization. It verifies the complete immutable object before
+inspection. A Registry archive uses its package digest. ClamAV is still
+mandatory. The parser sees only MIME, NUL and bytes.</li>
+<li>Document Compiler reuses the bearer capability, current template policy,
+<code>Use</code> decision and dedicated binding credential on the existing Gateway
+callback. Gateway checks exactly one input digest and issues a short-lived
+execution delegation only after authorization succeeds. The compiler
+verifies equality of the returned grant. Its normal lease, authorization
+and publication checks continue. The engine receives the rendered project
+only. Any data deliberately rendered into the document is visible to the
+engine. Treat the rendered bytes as confidential.</li>
+<li>Vision and Scribe retain their correlated Start, Load, Execute and Destroy
+operations. Each native call encodes the four frames into one authenticated
+transcript for a fresh <code>sealed.v1</code> generation. Registry selection, GOL
+checks, projection, correlation and result validation stay in the host.
+The controller sees opaque bytes. The isolated launcher alone loads the
+approved OCI layout. Vision reserves before dispatch. It quarantines the
+local reservation when an interruption prevents confirmation. Scribe
+supervises a trusted Rust RPC client and confirms a remote GOL effect only
+after a verified receipt and successful client exit. Its semaphore accounts
+for local clients. Remote capacity stays with the controller.</li>
+<li><code>galadril.execution.v1.Execution/Run</code> authenticates a length-framed protobuf
+claim with purpose-separated HMAC-SHA256 tags using ring. The claim covers
+the service, tenant, random operation ID, authorization-record digest,
+profile, artifact and exact input SHA-256, three ceilings and expiry.
+Each workload receives only its own caller key. The controller and Gateway
+share the issuer key. The controller authenticates the result digest and
+actual allocation back to the caller. Neither MAC provides confidentiality.
+Use mesh mTLS in Kubernetes. Docker loopback is a trusted development
+transport shared by the API proxy workloads.</li>
+<li>The execution service trusts issuance. It cannot itself interpret a GOL,
+SpiceDB, Cedar, Registry or document grant. It cannot independently establish
+that a service supplied the right tenant for its business object. The
+compiler is trusted to render the approved project. Compromise of the
+issuer or controller is outside the guarantee. No credential may be shared
+across caller identities or deployment epochs.</li>
+</ol>
+<h3 id="admission-cancellation-and-restart"><a class="header" href="#admission-cancellation-and-restart">Admission, cancellation and restart</a></h3>
+<p>The authenticated request is an upper bound. The controller picks the largest
+available matching class in CPU, RAM, then scratch order. It never rounds a
+class up above the signed demand. CPU is millicores of rate, RAM and scratch
+are bytes. These figures include the slot supervisor. Charge separate capacity
+for the controller, infrastructure and upstream services. The controller
+limits concurrent reservations per service and tenant and counts all in-flight
+and unreconciled reservations against the global vector. Each service can
+queue up to two authenticated calls for at most one second, in arrival
+order, before consuming a grant. The controller admits up to eight owners
+including waiters and detached cleanup. A fresh authorization check and
+the exclusive ledger transition follow each wait. Concurrency caps limit
+monopolization but provide no weighted scheduling or starvation bound.
+Independent controller journals cannot share a quota.</p>
+<p>An exclusively locked directory holds an owner marker and an atomic,
+fsynced journal. A fresh directory is trusted provisioning input. An owner
+without its ledger, corrupt state or a conflicting active class prevents
+startup. Commit the operation before dispatch and commit Running only once.
+The lease retains the exact input digest, resource demand and expiration.
+Changes between admission and dispatch fail, and the slot checks the input
+digest again before creating a worker.
+Retiring is an internal release transition. Release requires the exact lease
+incarnation and positive evidence of reaping, no other cgroup members or
+descendant cgroups and no remaining scratch entries. A successful response,
+PID, deadline or closed socket alone is insufficient. A failure during
+cleanup ends the supervisor. Recovery requires a new idle supervisor with
+the same operator binding. The controller performs a fresh challenge before
+serving and reconciles every durable reservation before accepting traffic.</p>
+<p>Client disconnect, expiry or revocation drops the dispatch stream. An owned
+task keeps capacity while the serial supervisor stops and waits for the child.
+A failed five-second fence leaves the lease charged. Investigate the container
+and workspace before restarting the controller. An uncertain journal write
+disables further transitions. Never delete the journal to clear a reservation.
+A lost disk, rollback of the complete volume or malicious runtime invalidates
+the trust model. Fence all old workers and rotate the authority and caller
+keys before provisioning a fresh journal.</p>
+<p>Expiry is bounded to 120 seconds. The journal remembers up to 4096 unexpired
+operations and rejects new operations when full. Revocation input is a JSON
+array of 32-byte authorization digests, independently bounded to 1 MiB.
+Observed digests are retained across restart even if a later snapshot omits
+them. Exceeding 4096 distinct denials closes this authority epoch persistently.
+A missing or invalid revocation file denies current checks. Publish cumulative
+snapshots atomically. Checks occur before reservation and dispatch, every
+200 ms during work and before returning output. Effective revocation latency
+also includes propagation, file I/O and scheduling. ConfigMap propagation has
+no application-level latency bound. No automatic feed from every authorization
+system is installed by these manifests. Unobserved revocations, clock rollback
+outside the durable watermark and decisions racing a dispatch require upstream
+fencing and publication checks.</p>
+<h2 id="native-controls-and-regression-matrix"><a class="header" href="#native-controls-and-regression-matrix">Native controls and regression matrix</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Invariant</th><th>Upload inspector</th><th>Document compiler</th><th>Vision and Scribe launcher</th></tr>
+</thead>
+<tbody>
+<tr><td>Inherited descriptors</td><td>Fixed inherited writer retention. Require stdin pipe and pipe or null stdout.</td><td>Supervisor uses pipes. Reject regular-file stdin.</td><td>Keep exactly the sealed, close-on-exec descriptor until exec. Verify the resulting three descriptors.</td></tr>
+<tr><td>Signals and process attributes</td><td>Reject ignored TERM, XCPU and XFSZ, clear blocked mask, disable dumps and core files.</td><td>Same checks plus a dedicated slot UID and a clean worker environment.</td><td>Same setup before exec. Linux may reset dumpability on successful exec.</td></tr>
+<tr><td>Initialization race</td><td>Require a live expected parent and recheck after installing parent-death SIGKILL.</td><td>Same parent checks and canonical disjoint runtime and fresh work paths.</td><td>Same parent checks, verify bytes before sealing and transfer control only after confinement.</td></tr>
+<tr><td>Actual syscall boundary</td><td>Default kill, stdin-only reads, no output or file access.</td><td>Default kill, bounded fcntl and ioctl operations, self-only read-only limit queries, public read-only runtime and private writable workspace.</td><td>Default EPERM, stdin and stdout only, execveat on the sealed FD with the approved flags.</td></tr>
+<tr><td>Same UID</td><td>Gateway and the slot have separate PID and mount namespaces.</td><td>The slot has no API credentials or unrelated UID 1000 workloads.</td><td>Exec can change dumpability. Isolate other same-UID processes outside the PID namespace.</td></tr>
+<tr><td>Limits and termination</td><td>384 MiB address space, six CPU seconds, no files, three descriptors.</td><td>1 GiB address space, 40/45 CPU seconds, 32 MiB per file, 64 descriptors.</td><td>512 MiB address space, 30/35 CPU seconds, 64 descriptors, no file writes.</td></tr>
+<tr><td>Partial installation</td><td>Refuse valid text when a hard limit prevents setup.</td><td>Refuse before producing a PDF under the same fault.</td><td>Never reach the static entrypoint under the same fault.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <a href="https://app.buildbuddy.io/invocation/afff7018-ee7f-402f-ba83-e05be4bcde66">original group test</a>
+produced a PDF even with an unrelated supplementary group. The
+<a href="https://app.buildbuddy.io/invocation/65fa6162-7552-43f6-879f-91315f68df06">shared identity check</a>
+now rejects this job before rendering and passes the positive controls.</p>
+<p>Every profile requires a single setup thread, no effective, permitted,
+inheritable or ambient capabilities, no active tracer, non-root matching
+real, effective, saved and filesystem IDs for each of UID and GID, no
+supplementary group other than the primary GID, no-new-privileges and fully enforced Landlock ABI v3. mmap and mprotect
+protection arguments exclude executable mappings. Process creation and new
+network connections are denied. Absolute denial of all metadata observations,
+timing or microarchitectural channels is outside this contract. The supervisor
+and its one child share a container. Linux MAC, syscall filtering, rlimits
+and cgroups do not protect against a kernel compromise.</p>
+<p>Regression design draws on LTP <a href="https://github.com/linux-test-project/ltp/blob/master/testcases/kernel/syscalls/close_range/close_range01.c">descriptor lifetime</a>
+and <a href="https://github.com/linux-test-project/ltp/blob/master/testcases/kernel/syscalls/setrlimit/setrlimit01.c">resource limit</a>
+tests, Linux <a href="https://github.com/torvalds/linux/blob/master/tools/testing/selftests/landlock/fs_test.c">Landlock filesystem selftests</a>
+and <a href="https://github.com/torvalds/linux/blob/master/tools/testing/selftests/seccomp/seccomp_bpf.c">seccomp selftests</a>.
+The <a href="https://nvd.nist.gov/vuln/detail/CVE-2024-21626">historical runc descriptor issue</a>
+informs the explicit cwd and descriptor checks. Only bounded application
+regressions were exercised. Keep kernel-risk testing on disposable offline
+VMs without credentials or host mounts. See the kernel contracts for
+<a href="https://docs.kernel.org/userspace-api/landlock.html">Landlock</a>,
+<a href="https://docs.kernel.org/userspace-api/seccomp_filter.html">seccomp</a>
+and <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">cgroup v2</a>.</p>
+<h2 id="provisioning-a-private-pool"><a class="header" href="#provisioning-a-private-pool">Provisioning a private pool</a></h2>
+<p>The native hosts require <code>GALADRIL_EXECUTION_ENDPOINT</code> and the credentials
+for their role. Missing configuration, a failed connection or an invalid
+receipt cannot select a local backend. The old compiler supervisor is linked
+only by offline test fixtures. The scientific Local and Ray backends and
+Scribe’s Monty service have independent contracts.</p>
+<p>Use the actual approved SHA-256 of each Linux executable, independent of the
+OCI image digest. Set <code>REPOSITORY</code> to the absolute checkout path and enter
+a private staging directory.</p>
+<pre><code class="language-sh">uv run --no-project "$REPOSITORY/infrastructure/kubernetes/execution/configure.py" \
+    "$EXECUTION_HOME" "$INSPECTOR_SHA256" "$COMPILER_WORKER_SHA256" amd64
+</code></pre>
+<p>Choose a fresh output directory below the staging directory without symlinks
+or parent traversal. The generator writes only public bindings for the
+two deployment classes. The compiler profile uses the operator-installed
+<code>/worker-root</code>, a 64 MiB private tmpfs, one GiB of cgroup memory, 500m CPU,
+a 60-second wall limit and 16 MiB output. The verdict profile uses 512 MiB
+and 500m CPU with zero output. The example allows one job per service and
+tenant across two classes. Scale by adding separately provisioned slots and
+sizing the ledger capacity and per-tenant limits. Do not duplicate the
+controller with independent writable copies of state.</p>
+<p>For each service generate a distinct 32-byte random binary key in the
+deployment secret manager, plus an independent issuer key. No keys belong
+in the configuration directory’s public files, an image, a command line or
+the worker environment.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mount at <code>/run/credentials</code></th><th>Contents</th></tr>
+</thead>
+<tbody>
+<tr><td>Gateway</td><td><code>authority</code>, <code>caller-gateway</code></td></tr>
+<tr><td>Document Compiler</td><td><code>caller-document-compiler</code></td></tr>
+<tr><td>Control</td><td><code>authority</code>, <code>caller-gateway</code>, <code>caller-document-compiler</code></td></tr>
+<tr><td>Slot and worker</td><td>No mount</td></tr>
+</tbody>
+</table>
+</div>
+<p>For Docker, overlay <code>infrastructure/docker/execution.yaml</code> after
+<code>dashboard.yaml</code> and <code>document-compiler.yaml</code> with the document-compiler
+profile enabled. Pin the control, verdict and workspace images from
+<code>//services/execution:{control,verdict,workspace}</code> by digest. Provide the
+separate issuer, compiler and controller directories shown above from the
+secret manager. Provision <code>journal</code> as a durable private directory for UID
+10001 and <code>sockets/{verdict,workspace}</code> for UID 1000 with group 1000 access.
+Protect parent directories against other writers. The control process
+shares the existing API proxy network namespace and binds only loopback.
+Each slot has network mode none. Initialization of the compiler runtime
+uses the existing offline bundle verification. No Docker API is mounted.</p>
+<p>For Kubernetes, render <code>kubectl kustomize infrastructure/kubernetes-overlays/execution</code>.
+The production overlay includes this layer above the document-compiler base. The trusted
+initializers and read-only public worker volume move from the API to the
+execution pod. The slots have private PID namespaces and separate cgroups,
+with only the slot-specific socket shared with control. Pod networking and
+the node kernel remain shared. Enforce the restricted pod security standard,
+validate the existing waypoint, ambient strict mTLS and the
+<code>execution-rpc</code> and <code>execution-transport</code> policies before opening admission.
+The placeholders under <code>registry.invalid</code> prevent an unconfigured roll-out.
+Use a trusted Linux node pool with private cgroup v2 views and a CSI volume
+supporting ReadWriteOncePod, advisory locking, atomic rename and fsync.
+Apply binary digest pins for the same architecture as the node pool.</p>
+<ul>
+<li>Supply the immutable ConfigMaps in <code>bindings.json</code> in their named namespaces.
+Provision the mutable <code>execution-revocations</code> ConfigMap in
+<code>document-compilation</code> from the current authoritative <code>revoked.json</code>.
+Only a new epoch can begin with an empty list.</li>
+<li>Project <code>execution-issuer</code> into Gateway in <code>galadril</code>. Project
+<code>execution-compiler</code> and <code>execution-controller</code> into the corresponding
+trusted containers in <code>document-compilation</code>. Keep the existing compiler
+binding key separate from these credentials.</li>
+<li>Configure a finite pod PID limit on the nodes and verify the actual cgroup
+limits and tmpfs size. No worker container gets a service account token.
+A pod replacement can leave files in an emptyDir on a container restart.
+Investigate and retire the whole affected pod if startup reports dirty
+scratch. Preserve the journal PVC through recovery.</li>
+<li>Inspect the <code>execution.run</code> span and <code>execution.finished</code> events. They contain
+a success flag and elapsed time. The event excludes the tenant, artifact,
+input, authorization, output and credentials. Missing telemetry is never
+evidence of termination.</li>
+</ul>
+<h3 id="provisioning-a-published-sealed-workload"><a class="header" href="#provisioning-a-published-sealed-workload">Provisioning a published sealed workload</a></h3>
+<p>The two-class configuration generator cannot infer a Registry publication.
+Provision an additional dedicated slot for every reviewed service and artifact
+combination. Never use a caller-supplied path. Build
+<code>//services/execution:sealed</code> for the node architecture and record the
+SHA-256 of <code>/isolated_plugin</code> separately from the OCI manifest digest.</p>
+<ol>
+<li>
+<p>Mount the approved OCI layout read-only at <code>/artifacts</code> in the slot.
+The runtime has <code>program</code> set to <code>/isolated_plugin</code>, <code>launcher_sha256</code> set
+to its 32 digest octets and an empty <code>environment</code>. The argument vector
+starts with <code>["--layout","/artifacts","--artifact-sha256","@ARTIFACT@","--parent-pid","@PARENT@","--"]</code>.
+Append the reviewed fixed arguments for that executable. A placeholder
+in a later position cannot replace the launcher’s artifact or parent pin.
+Limit the execution to 120 seconds and 4,194,308 output bytes at most.</p>
+</li>
+<li>
+<p>Provision the private socket and cgroup exactly as for verdict. Set the
+same slot record in the controller policy and the worker’s runtime.
+Use a unique name, service <code>vision</code> or <code>scribe</code>, profile <code>sealed.v1</code>,
+manifest octets in <code>artifact</code>, no scratch, and CPU and RAM at or below
+the deployment demand. Budget aggregate capacity explicitly. Each
+additional caller needs its own key and mesh principal. The example
+Kubernetes policy allows only Gateway and Document Compiler until the
+operator authorizes those additional identities.</p>
+</li>
+<li>
+<p>On the offline issuer supply a reviewed JSON object with exactly
+<code>service</code>, <code>tenant</code>, <code>artifact</code>, <code>authorization</code>, <code>cpu_millis</code>,
+<code>memory_bytes</code> and <code>expires_at_ms</code>. Both digests are arrays of 32 octets.
+Use the approved publication SHA-256 for <code>authorization</code>. Expiry is
+absolute Unix time in milliseconds, at most one day ahead. Mount only
+the authority file. Write the permit to a protected staging directory.</p>
+<pre><code class="language-sh">/execution approve-sealed &lt; reviewed-scope.json &gt; permit.json
+</code></pre>
+</li>
+<li>
+<p>Mount the permit read-only and the service-specific <code>caller-vision</code> or
+<code>caller-scribe</code> key under <code>/run/credentials</code>. For Vision select
+<a href="vision_rust_worker.html">execution mode</a> and restart the host on permit
+renewal. For Scribe configure the resolver with the exact tenant,
+publication and artifact. Scribe requires the fixed permit mount
+<code>/run/credentials/permit.json</code>. Its fixed demand is 1000 millicores and
+256 MiB. The packaged <code>/execution-client</code> accepts a bounded transcript
+over stdin. It never interprets or executes the supplied program.</p>
+</li>
+<li>
+<p>The deployment permit is reusable within that scope. A fresh caller
+tag binds each operation ID, expiry and input digest. The host must
+enforce the current business decision on every invocation. Revoke a
+publication by durably adding its digest to the denial feed. A digest
+common to several tenants will deny all of them. A compromised host
+holding both its own valid permit and key can submit other inputs within
+that permit until revocation or expiry. Keep this trust boundary in the
+deployment review.</p>
+</li>
+</ol>
+<h2 id="qualification-record"><a class="header" href="#qualification-record">Qualification record</a></h2>
+<p>The comparison starts at <code>dfec76292</code>. Characterization <code>39b80a3ed</code> kept the
+original binaries. The <a href="https://app.buildbuddy.io/invocation/1217190d-5bb9-469e-8039-cb86578faa87">first run</a>
+detected the open writer in the inspector. The
+<a href="https://app.buildbuddy.io/invocation/45475293-551a-4bef-9b03-a72a19de9e7a">second negative run</a>
+exercised inherited process state. The <a href="https://app.buildbuddy.io/invocation/e1373a10-dc65-48f1-98aa-44296c6e824c">shared matrix</a>
+uses the same workloads on Linux x86-64 with one warm-up and 25 measured
+invocations per worker. Entries are before → after. CPU is mean child CPU.
+RSS records the test process’s child high-water mark across requests.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Native workload</th><th style="text-align: right">p50 ms</th><th style="text-align: right">p95 ms</th><th style="text-align: right">CPU ms</th><th style="text-align: right">Peak RSS KiB</th><th style="text-align: right">Runs/s</th></tr>
+</thead>
+<tbody>
+<tr><td>64 KiB inspection</td><td style="text-align: right">8.51 → 8.55</td><td style="text-align: right">12.99 → 12.51</td><td style="text-align: right">8.88 → 8.83</td><td style="text-align: right">25520 → 25280</td><td style="text-align: right">109.54 → 111.09</td></tr>
+<tr><td>Sealed launch and reap</td><td style="text-align: right">17.05 → 17.89</td><td style="text-align: right">20.87 → 26.88</td><td style="text-align: right">16.74 → 17.53</td><td style="text-align: right">27732 → 27448</td><td style="text-align: right">55.07 → 52.42</td></tr>
+<tr><td>Offline letter PDF</td><td style="text-align: right">1995.83 → 2007.68</td><td style="text-align: right">2030.65 → 2089.99</td><td style="text-align: right">1999.97 → 2017.02</td><td style="text-align: right">200652 → 199944</td><td style="text-align: right">0.499 → 0.495</td></tr>
+</tbody>
+</table>
+</div>
+<p>The sealed p95 increased about 29%. Separate Firecracker runs and a small
+sample cannot attribute that change to one control. The measurements exclude
+gRPC, fsync, mesh and queuing costs. They do not establish production sizing.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/ebb2e483-4e01-4363-a1d2-abe12db878fb">dispatch regression</a>
+first exposed an independent ledger check missing for changed budgets. The
+<a href="https://app.buildbuddy.io/invocation/f2ae7318-da4e-4ca4-b3ef-71b2b5647f90">corrected run</a>
+passed six targets including live withdrawal of a running authorization and
+denial after a revocation snapshot rollback and controller restart.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/a06d3633-6e6d-4beb-b83b-92a92dd92524">Docker integration run</a>
+used the real private gRPC service, separate containers, the offline PDF worker,
+the actual inspector and the sealed launcher with a static probe. The
+<a href="https://app.buildbuddy.io/invocation/d7e1114c-8e80-4f20-889d-a433b20413dd">interruption run</a>
+exercises an occupied sealed slot, competing tenant, killed caller, controller
+death and restart. k3s runs an isolated loopback qualification pod with
+ephemeral credentials. This validates the Linux boundaries for verdict.
+The complete Istio overlay, external identity issuers, CSI failover and
+production traffic remain outside this test. The regular <a href="https://app.buildbuddy.io/invocation/c862fd1f-0886-4bd4-aaab-44b2c10c02d3">caller suites</a>
+and controller integration tests exercise separate boundaries. The
+<a href="https://app.buildbuddy.io/invocation/2d892937-7f8e-42d4-b475-6677796a2a9d">upload test</a>
+checks a real authenticated transfer through Gateway, object storage, the
+remote inspector and ClamAV. It stops each mandatory control independently,
+checks refusal and repeats the successful transfer after recovery. The
+<a href="https://app.buildbuddy.io/invocation/a0c2dd59-1309-4307-978c-e6c9c68ca486">Vision integration test</a>
+runs the production Rust adapter in a dedicated container with an ephemeral
+permit, sends all four correlated operations to a sealed Signalprobe binary,
+checks the two-word proposal and confirms that the host reservation drains.
+The host has no issuer key or layout mount. The Scribe test runs the packaged
+RPC client with a real resolver binary and rejects a different tenant.
+The compiler callback and storage path, Registry-issued Vision publications
+and a live Scribe GOL transfer still require joint qualification with the
+deployment’s own authority and publications.</p>
+<h3 id="end-to-end-rpc-measurements"><a class="header" href="#end-to-end-rpc-measurements">End-to-end RPC measurements</a></h3>
+<p>The <a href="https://app.buildbuddy.io/invocation/693a6687-da78-46ce-961e-d827796bb6a0">authenticated benchmark</a>
+uses one warm-up and 25 individually approved calls, a reused gRPC channel,
+a fresh process per call, 500m CPU per slot and synchronous journal commits.
+It includes signing, admission, execution, termination and receipt validation.
+The two memory columns are Docker usage snapshots after the series. They do
+not represent peak worker memory. These fixtures use different payloads and
+CPU limits from the direct worker measurements.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>RPC</th><th style="text-align: right">Input bytes</th><th style="text-align: right">p50 ms</th><th style="text-align: right">p95 ms</th><th style="text-align: right">Calls/s</th><th style="text-align: right">Slot MiB</th><th style="text-align: right">Controller MiB</th></tr>
+</thead>
+<tbody>
+<tr><td>Verdict</td><td style="text-align: right">65536</td><td style="text-align: right">22.40</td><td style="text-align: right">23.82</td><td style="text-align: right">44.42</td><td style="text-align: right">1.55</td><td style="text-align: right">3.57</td></tr>
+<tr><td>Sealed PID probe</td><td style="text-align: right">4</td><td style="text-align: right">29.62</td><td style="text-align: right">61.60</td><td style="text-align: right">25.32</td><td style="text-align: right">1.45</td><td style="text-align: right">3.22</td></tr>
+<tr><td>Workspace PDF</td><td style="text-align: right">248</td><td style="text-align: right">4104.97</td><td style="text-align: right">4284.27</td><td style="text-align: right">0.243</td><td style="text-align: right">4.83</td><td style="text-align: right">4.48</td></tr>
+</tbody>
+</table>
+</div>
+<p>A <a href="https://app.buildbuddy.io/invocation/b2b0d18e-43b2-4a19-96d1-55b2ff09f9db">pair of concurrent verdict calls</a>
+reproduced a spurious rejection during mixed uploads. The
+<a href="https://app.buildbuddy.io/invocation/bb773850-2bf3-41c5-bd55-446483c6109c">bounded FIFO run</a>
+verifies both independent grants succeed with one slot, checks cancellation
+and overflow, and retains rejection of excess sustained demand.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/a7416557-bcc6-4373-8ece-e60950d9a736">pipe regression</a>
+reproduced a blocked input writer after output overflow. The
+<a href="https://app.buildbuddy.io/invocation/141ddb65-021d-4eb5-ac24-6a3fa7aa1a26">corrected run</a>
+rejects excess output immediately and waits for child termination.
+The <a href="https://app.buildbuddy.io/invocation/0e376e66-f28b-4fa7-a043-edfbe0b7815f">20 selected mutants</a>
+initially exposed five surviving mutations. Tests for expiry, saturation
+and service boundaries <a href="https://app.buildbuddy.io/invocation/b9b48712-77b5-429c-a96b-3ad7c82c0724">killed all 20</a>.
+This sample covers the selected reservation predicates only.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/ba267d30-f624-45fc-a281-9cc302f15c38">Linux verification run</a>
+covers 15 Bazel targets plus strict Rust and API documentation checks.
+The <a href="https://app.buildbuddy.io/invocation/6a48e3c8-95bd-4238-940d-bccb6dd1a86b">scenario regression run</a>
+publishes the live lab and methods pipelines. The Registry now accepts the
+already validated ingestion contract on the isolated text source while
+maintaining its single consumer and bounded effect set.</p>
+<h3 id="coverage-and-complexity"><a class="header" href="#coverage-and-complexity">Coverage and complexity</a></h3>
+<p>The <a href="https://app.buildbuddy.io/invocation/8e0e38d0-6662-459e-86d1-ad9a8efd5409">verified Bazel coverage run</a>
+passed all 458 targets in the repository coverage query, including cached
+results. It used the shared coverage receipt and the standard CRAP gate
+with warnings enabled. The production figures below count LCOV lines in
+<code>services/execution/src</code>, including <code>main.rs</code>, omitting separate
+<code>tests.rs</code> files and the inline test modules at the ends of files. The
+full repository report keeps all tests and existing warnings.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Production source</th><th style="text-align: right">Covered lines</th><th style="text-align: right">Instrumented lines</th><th style="text-align: right">Coverage</th></tr>
+</thead>
+<tbody>
+<tr><td>Domain</td><td style="text-align: right">373</td><td style="text-align: right">378</td><td style="text-align: right">98.68%</td></tr>
+<tr><td>Application</td><td style="text-align: right">95</td><td style="text-align: right">106</td><td style="text-align: right">89.62%</td></tr>
+<tr><td>Adapters</td><td style="text-align: right">423</td><td style="text-align: right">532</td><td style="text-align: right">79.51%</td></tr>
+<tr><td>Bootstrap and process entry</td><td style="text-align: right">62</td><td style="text-align: right">112</td><td style="text-align: right">55.36%</td></tr>
+<tr><td>Execution service</td><td style="text-align: right">953</td><td style="text-align: right">1128</td><td style="text-align: right">84.49%</td></tr>
+</tbody>
+</table>
+</div>
+<p>The same report measures functions in source files, including inline
+tests, excluding separate <code>tests.rs</code> files. No measured function in these
+three trees exceeded 30. The highest service scores include the entry
+point, controller startup and container accept loop. The coverage run
+cannot instrument the deployed containers or the post-confinement LLVM
+profile writer. Test these paths separately with the Docker and k3s runs.
+The Verus proof harness and standalone RPC client also have missing LCOV
+points. Do not treat those as covered code.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source tree</th><th style="text-align: right">Measured functions</th><th style="text-align: right">Mean CRAP</th><th style="text-align: right">Maximum CRAP</th></tr>
+</thead>
+<tbody>
+<tr><td>Execution service</td><td style="text-align: right">95</td><td style="text-align: right">6.01</td><td style="text-align: right">30</td></tr>
+<tr><td>Native crate</td><td style="text-align: right">32</td><td style="text-align: right">7.50</td><td style="text-align: right">30</td></tr>
+<tr><td>Protocol crate</td><td style="text-align: right">43</td><td style="text-align: right">2.77</td><td style="text-align: right">20</td></tr>
+</tbody>
+</table>
+</div>
+<p>Dryer at 0.8 reported four pairs in changed Rust and Python files.
+Two are generated gRPC methods, one is a wall-clock conversion repeated
+across the protocol and application boundary, and one is an existing pair
+of Registry name validators with different alphabets and bounds.</p>
+<h3 id="reproduction"><a class="header" href="#reproduction">Reproduction</a></h3>
+<p>Run every Bazel command inside a BuildBuddy Linux amd64 remote runner with
+the repository’s CI configuration and a clean, identified checkout. Set
+<code>--runner_exec_properties=EstimatedFreeDiskBytes=70GB</code> on the remote runner
+for full-workspace jobs. Keep credentials outside the checkout.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=ci-test --nocache_test_results \
+  //services/execution:execution_test //services/execution:containers_test \
+  //platform/execution/native:policy_test //platform/execution/protocol:authentication_test \
+  //infrastructure/kubernetes:execution_test //infrastructure/kubernetes:execution_config_test \
+  //machine-learning/scribe/tests:resource_process_test \
+  //services/document-compiler:transport_test //services/gateway:gateway_test \
+  //tests/architecture:execution_boundary_test //platform/vision/rust:worker_config_test
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  //tests/e2e:scenario_lab_test //tests/e2e:scenario_methods_test \
+  //tests/e2e:upload_browser_test //tests/e2e:execution_upload_test
+bazel test --config=ci --config=ci-test --nocache_test_results --test_output=all \
+  --test_env=GALADRIL_EXECUTION_BENCH=1 //services/execution:containers_test \
+  //services/gateway/inspection:sandbox_test \
+  //platform/vision/plugin_launcher:launcher_test //services/document-compiler:worker_engine_test \
+  //services/document-compiler:supervisor_test //services/document-compiler:sandbox_policy_test
+bash build/quality/collect-coverage.sh /tmp/galadril-coverage \
+  --config=ci --config=ci-test --nobuild_runfile_links
+bazel run --config=ci --config=ci-test //build/quality:check -- \
+  crap --warn-high-crap --warn-missing-coverage \
+  --artifact /tmp/galadril-coverage --output /tmp/galadril-coverage/crap.json
+</code></pre>
+<p>The bounded ELF mutation corpus covers truncation, program header kinds
+and malformed offsets without executing arbitrary mutated bytes. The domain
+tests use a wide integer oracle, every combination of exit flags, concurrent
+reservations on real disk and cold journal restart. Verus
+<code>0.2026.10.04.426d8b0</code> checks the same Rust predicates used in production.</p>
+<pre><code class="language-sh">verus services/execution/proofs/reservation.rs --no-cheating --compile -o /tmp/reservation-verified
+</code></pre>
+<p>The 25 verified obligations cover scalar limits, resource vectors including
+zero scratch, tenant and service admission counts, unchanged request terms,
+profile storage, wall time and output ceilings, scope and artifact equality, revocation, stale clocks,
+saturation and phase transitions. They assume correct external identity
+comparisons, serialization of state updates, distinct lease incarnations and
+truthful supervisor evidence. They do not prove the crypto library, gRPC,
+filesystem durability, ELF loader, BPF compilation, OS scheduling or the
+distributed system.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../architecture/chatgpt_plan.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../architecture/document_compiler.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../architecture/chatgpt_plan.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../architecture/document_compiler.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

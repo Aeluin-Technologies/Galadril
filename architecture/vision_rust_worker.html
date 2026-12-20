@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-665ba207.js";
+            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-df68e22a.js"></script>
+        <script src="../toc-a9c2f0a3.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -303,21 +303,20 @@ the runtime mode to the Ray bridge for Managed or Distributed operation.
 Mount the worker’s trusted profile bindings and connector settings separately
 from the controller’s database and Gateway credentials. See the scientific
 worker and private Ray overlay guides for launcher and cluster configuration.</p>
-<h3 id="isolated-local-plugin-workers"><a class="header" href="#isolated-local-plugin-workers">Isolated Local plugin workers</a></h3>
-<p>A dedicated CPU worker may bind a published algorithm to an operator-approved
-native plugin artifact. Registry pins the capability ID, version, OCI manifest
-SHA-256 and data projection. The worker configuration binds the same digest and
-includes the absolute OCI layout in <code>publications[].plugin_artifact.oci_layout</code>.
-It also supplies the normal <code>profile</code> and <code>resources</code> fields for that binding.</p>
-<p>Select <code>runtime.mode: "local"</code> and install the approved launcher at
-<code>/usr/local/bin/isolated-plugin</code>. Plugin worker configurations require empty
-<code>args</code> and <code>environment</code> settings. Vision builds launcher arguments from the
-operator’s profile and the exact Registry definition. Scientific profiles use a
-separate worker process. Approved OCI layout files and launcher installation are
-operator-controlled. The launcher must check the manifest and executable, apply
-kernel restrictions before plugin code, and replace its own process with the
-verified executable. The Local supervisor then tracks and reaps that process
-directly.</p>
+<h3 id="isolated-plugin-workers"><a class="header" href="#isolated-plugin-workers">Isolated plugin workers</a></h3>
+<p>A dedicated CPU worker binds a published algorithm to an approved native
+artifact. Registry pins the capability ID, version, OCI manifest SHA-256
+and data projection. Configure <code>publications[].plugin_artifact.artifact_sha256</code>
+and an absolute <code>publications[].plugin_artifact.permit</code> file. Keep the
+normal <code>profile</code> and <code>resources</code> fields for the binding.</p>
+<p>Select <code>runtime.mode: "execution"</code>, omit <code>program</code> and use empty <code>args</code> and
+<code>environment</code>. Provision the <a href="isolated_execution.html">sealed slot</a> with the
+corresponding publication digest and operator-approved launcher arguments.
+Vision verifies the publication and the projected operation before invoking
+the service. The four correlated messages use one authenticated request and
+one fresh generation. Vision holds its own reservation until it receives a
+verified completion. An interruption without evidence leaves that capacity
+unavailable. The local and Ray modes remain separate scientific backends.</p>
 <p>The worker receives the single projected application value, published parameters
 and capability identity. A successful proposal is stored under the published
 key in <code>algorithm_results</code> while the host preserves the original record and

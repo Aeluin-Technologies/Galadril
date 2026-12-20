@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-665ba207.js";
+            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-df68e22a.js"></script>
+        <script src="../toc-a9c2f0a3.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -207,9 +207,10 @@ deletion are separate markers. Tenant prefixes are derived from authority.</li>
 Diesel/libSQL persists only bounded queue state, leases and the original
 delegation; source projects and PDF bytes are in the private S3/RustFS bucket.</li>
 <li>Two Tokio worker tasks claim fenced leases. They recheck current use permission
-during execution and before storing output. Cancellation drops the direct
-supervisor future and kills and reaps the isolated process. Restart recovery
-claims expired leases, with at most three attempts; it does not bypass expired delegations.</li>
+during execution and before storing output. Cancellation closes the execution
+request. The slot supervisor kills and reaps its child. Restart recovery
+claims expired leases for at most three attempts and checks the current
+delegation again.</li>
 <li>Gateway fetches completed output after another permission check and publishes
 through its existing staged Pengolo upload and retention mechanisms. One result
 is a PDF. Multiple jobs are exported as one ZIP. Selected template source files
@@ -236,52 +237,41 @@ Plugin provenance comes from the installed package; native template writes canno
 impersonate it. Disabling the plugin removes the live SpiceDB use/view grant;
 removing its package also denies access. Existing tombstones are not resurrected.</p>
 <h2 id="isolation-and-quotas"><a class="header" href="#isolation-and-quotas">Isolation and quotas</a></h2>
-<p>The API and supervisor share one trusted Rust process and Tokio runtime. The
-application calls the supervisor directly through its <code>Sandbox</code> port; there is no
-API-to-supervisor socket, supervisor service or supervisor image. The API owns bucket
-credentials and the libSQL queue. A separate worker image is used only by a
-trusted init container to prepare the public runtime; it does not remain running.
-Each compilation starts a fresh engine process with no telemetry exporter,
-network client, service configuration or delegated credentials.</p>
-<p>On Linux, <code>nix::spawn::posix_spawn</code> starts a fresh instance of the Rust worker
-with constant arguments, a minimal environment and its own process group. No
-shell or external LaTeX compiler runs. Before decoding the untrusted project,
-the single-threaded worker closes inherited descriptors, disables dumps, installs
-hard resource limits, requires Landlock ABI v3 in fully enforced mode, and installs
-a default-kill seccompiler BPF filter. Missing kernel support prevents readiness;
-there is no permissive fallback.</p>
-<p>Landlock permits reading only the public runtime and the current job directory;
-only the latter is writable, and neither is executable after restrictions apply.
-The filter denies networking, process creation, exec, ptrace, mount, namespace
-changes and changes to the sandbox policy. The worker runs as UID 1000 with no
-capabilities and no-new-privileges. Process limits are 1 GiB virtual address space,
-32 MiB per file, 64 descriptors, no core files and 40/45 CPU seconds. Tokio kills
-and reaps the process group after 60 wall-clock seconds or cancellation of the
-compilation future.
-Parent death also sends SIGKILL. There are at most two children; the combined API
-container bounds their combined CPU, memory and temporary storage. Further
-process creation is forbidden after restrictions apply; Compose additionally
-sets a container PID limit.
-Admission is bounded to 256 active jobs and 32 per tenant. Projects are at most
-2 MiB; PDF/ZIP output is at most 16 MiB.</p>
-<p>This is deliberately not equivalent to libcontainer: workers inherit the
-API container’s namespaces and cgroup instead of having separate ones per
-job. Per-process rlimits do not provide individual cgroup CPU scheduling or
-per-job disk accounting. Landlock and seccomp provide the intra-container boundary;
-the restricted container and dedicated node pool bound its blast radius. A kernel
-vulnerability remains a residual risk. The supervisor now shares the API’s
-filesystem and aggregate CPU/memory budget; it is trusted code, not a sandbox
-boundary. Workers receive a fresh minimal environment and close inherited file
-descriptors before reading project input. Landlock excludes the queue, credentials,
-parent <code>/proc</code> files and other job directories. Unlike the previous two-container
-topology, there is no separate mount namespace or cgroup between the API and its
-workers. A successful kernel/sandbox escape could expose API secrets, and aggregate
-memory exhaustion can restart the whole service; durable leases recover afterward.
-Tenant isolation additionally relies on Gateway’s
-live authorization and server-derived storage prefixes; it is not delegated to
-LaTeX path validation alone. See the upstream
-<a href="https://docs.kernel.org/userspace-api/landlock.html#current-limitations">Landlock limitations</a>
-and <a href="https://docs.rs/seccompiler/0.5.0/seccompiler/">seccompiler documentation</a>.</p>
+<p>The application calls a single <code>Sandbox</code> port. The API owns the bucket
+credentials, object checks and libSQL queue. Each compilation starts a fresh
+engine with a minimal environment, protocol pipes and a private workspace.
+The engine receives only the rendered project. It has no delegated credentials,
+network client or telemetry exporter. Admission is bounded to 256 active jobs
+and 32 per tenant. Projects are at most 2 MiB and PDF/ZIP output is at most
+16 MiB.</p>
+<h3 id="dedicated-execution-deployment"><a class="header" href="#dedicated-execution-deployment">Dedicated execution deployment</a></h3>
+<p>The <a href="isolated_execution.html">isolated execution overlay</a> selects the private
+RPC and requires a separate worker cgroup and PID namespace. After rendering,
+the API binds a fresh Gateway decision to the exact encoded project’s digest.
+The controller verifies the caller, issuer, scope and resource ceilings. The
+operator’s immutable <code>workspace.v1</code> binding selects a verified worker from
+the read-only runtime. Failure of the Gateway callback, controller or receipt
+verification fails that attempt. Publication still needs current authorization.
+The API cannot run a local worker as recovery for a remote failure.</p>
+<p>The API has no path to a local engine. The former direct supervisor is a
+test-only fixture for native process regressions. For local development,
+provision the private execution pool with the Compose overlay. A controller
+failure prevents compilation until the private service can reconcile its
+journal and attest idle slots.</p>
+<h3 id="common-native-profile"><a class="header" href="#common-native-profile">Common native profile</a></h3>
+<p>Before decoding untrusted input, the single-threaded worker verifies its parent,
+arranges SIGKILL on parent death, closes inherited descriptors, disables core
+dumps and installs hard resource limits. The shared native crate requires
+<a href="https://docs.kernel.org/userspace-api/landlock.html">Landlock ABI v3</a>
+and a default-kill <a href="https://docs.rs/seccompiler/0.5.0/seccompiler/">seccompiler</a>
+filter. Installation failure ends the worker. Landlock permits file reads in
+the public runtime and the current job directory. Only the latter is writable.
+Neither is executable after restrictions apply. The filter denies networking,
+process creation, exec, ptrace, mount, namespace changes and policy changes.
+The worker runs as UID 1000 with no capabilities and no-new-privileges. Limits
+are 1 GiB of virtual address space, 32 MiB per file, 64 descriptors, no core
+files and 40/45 CPU seconds. Tenant isolation also depends on live Gateway
+authorization and server-derived storage prefixes.</p>
 <p>Tectonic 0.17 is linked directly, uses in-memory project assets and output, and
 has shell escape disabled. Packages requiring external Biber, shell commands or
 external converters are unsupported and fail within the kernel policy; no child
@@ -311,19 +301,16 @@ a process crash between writing S3 and admitting the queue row. Do not apply thi
 rule to template revisions. Gateway’s staging bucket keeps its existing short
 staging lifecycle. No download URL grants seven days of unauthenticated access.</p>
 <h2 id="deployment"><a class="header" href="#deployment">Deployment</a></h2>
-<p><code>infrastructure/docker/document-compiler.yaml</code> is a Linux-only opt-in Compose
-overlay. <code>infrastructure/kubernetes-overlays/document-compiler</code> is the Kubernetes
-entrypoint; it includes the normal Galadril base and a separate
-<code>document-compilation</code> namespace. Galadril’s restricted namespace is unchanged.
-Both namespaces enforce restricted PodSecurity. The combined compiler and
-trusted initializer run without capabilities. Deploy compilation only on dedicated
-labeled Linux nodes with Landlock ABI v3 (Linux 6.2 or later), seccomp and a
-container runtime policy that permits installing these restrictions. The
-in-process supervisor startup probe verifies the actual kernel policy.</p>
-<p>Before enabling either deployment:</p>
+<p>Compose the Linux <code>infrastructure/docker/document-compiler.yaml</code> and
+<code>infrastructure/docker/execution.yaml</code> overlays with the document-compiler
+profile. The Kubernetes production overlay includes
+<code>infrastructure/kubernetes-overlays/execution</code>. It moves trusted initializers
+and the public runtime volume into the execution pod. Use dedicated Linux
+nodes with Landlock ABI v3, seccomp and a compatible container runtime.
+Provision the <a href="isolated_execution.html">private pool</a> and its credentials first.</p>
 <ul>
-<li>Build and publish the combined API and worker initializer images with the
-normal Bazel OCI targets. Pin their deployed references to reviewed image digests.</li>
+<li>Build and publish the API, worker initializer and execution images with the
+normal Bazel OCI targets. Pin their deployed references to reviewed digests.</li>
 <li>Prepare an offline <strong>TTB v1</strong> TeX bundle as <code>bundle.ttb</code>, with its exact
 SHA-256 digest. The <a href="../../../infrastructure/dev/README.html">local CLI</a> downloads
 and verifies the pinned complete official archive automatically. Kubernetes
@@ -340,11 +327,10 @@ certificates through cert-manager. The bundle initializer publishes its digest
 beside the public bundle; no manually supplied digest ConfigMap is required.
 Use a dedicated private artifact bucket and scoped object/list/version-delete
 credentials. Configure the retention lifecycle above.</li>
-<li>Preserve the combined container resource limits (3 CPUs and 3 GiB) and the
-bounded temporary filesystem. No host cgroup mount, privileged container or unconfined security
-profile is required. The local Compose overlay uses a trusted, networkless
-initializer to prepare named-volume ownership; it never handles tenant data.
-Recreate its public runtime volume when upgrading the worker image or bundle.</li>
+<li>Preserve the API limits of 3 CPUs and 3 GiB. Keep the 64 MiB job tmpfs
+exclusively on the workspace slot. The networkless Compose initializer
+handles public assets only. Recreate its public runtime volume when
+upgrading the worker image or bundle.</li>
 <li>In Kubernetes, Ambient strict mTLS and compiler/Gateway waypoint policies bind
 RPC and callback paths to the corresponding workload service accounts. The API
 uses ambient mode explicitly. In standalone Envoy deployments, use
@@ -352,9 +338,10 @@ uses ambient mode explicitly. In standalone Envoy deployments, use
 and Gateway’s loopback compiler egress. Compose uses the existing trusted
 shared proxy namespace, as other local services do.</li>
 </ul>
-<p>The API becomes ready only after bucket, queue and fresh restricted-worker checks.
+<p>The API needs the bucket, queue and private execution connection at startup.
+The controller challenges each slot before accepting calls.
 SIGTERM stops admission and cancels active execution. OTLP spans, logs, job counts and
-duration come from the combined API using the repository telemetry crate. Raw
+duration come from the API using the repository telemetry crate. Raw
 LaTeX, template bytes, credentials and native error output are not logged.</p>
 <h2 id="native-build-compatibility"><a class="header" href="#native-build-compatibility">Native build compatibility</a></h2>
 <p>The remote executors do not provide Tectonic’s development libraries. Pinned
@@ -371,7 +358,7 @@ build integration, not the engine’s runtime security policy.</p>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../architecture/chatgpt_plan.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../architecture/isolated_execution.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -385,7 +372,7 @@ build integration, not the engine’s runtime security policy.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../architecture/chatgpt_plan.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../architecture/isolated_execution.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

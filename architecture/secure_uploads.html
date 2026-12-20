@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-665ba207.js";
+            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-df68e22a.js"></script>
+        <script src="../toc-a9c2f0a3.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -199,12 +199,14 @@ Use strong read-after-write and list consistency. Permit only Gateway to
 write promoted objects. Enable versioning where supported.</p>
 </li>
 <li>
-<p>Install the pinned Gateway image with both <code>/gateway</code> and
-<code>/upload-inspector</code>. Deploy the local ClamAV workload in the same trust
-boundary. Share only the Unix socket directory with Gateway. Keep scanner
-scratch storage ephemeral and prevent outbound document transmission.
-Verify the socket, a clean upload and the rejection of a test upload with
-the scanner stopped before allowing traffic.</p>
+<p>Install the pinned Gateway image and provision its dedicated
+<a href="isolated_execution.html">private verdict slot</a>. The slot contains
+<code>/upload-inspector</code>. Give Gateway the separate execution credentials
+and approved digest. Deploy the local ClamAV workload in the same trust
+boundary. Share only the scanner socket directory with Gateway. Keep
+scanner scratch ephemeral and prevent outbound document transmission.
+Before opening traffic, verify a clean upload and the refusal of an
+upload with each mandatory service stopped independently.</p>
 </li>
 <li>
 <p>Generate three distinct 32-byte binary secrets in the operator’s secret
@@ -329,7 +331,12 @@ bytes. Same-origin cookie-free transfers use an indeterminate indicator.</p>
 <p>The controls follow the <a href="https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html">OWASP file upload guidance</a>.
 They combine a server-selected path, suffix and media allowlists, signed
 length and digest, streaming identity verification and bounded parsing.
-Two concurrent inspections are permitted per Gateway process. Each Linux
+Two concurrent inspections are permitted per Gateway process. The
+<a href="isolated_execution.html">private execution deployment</a> can tighten this limit.
+Gateway binds the authenticated tenant, actor, object, MIME and exact bytes
+to a single <code>verdict.v1</code> operation. It requires a verified empty response
+before proceeding to ClamAV. An unavailable remote controller blocks the
+upload. Only the dedicated slot starts the inspector. Each Linux
 worker handles one file, with an empty environment, no filesystem or network
 syscalls after initialization, no output, 384 MiB of address space and six
 CPU seconds. Gateway limits parser wall time to ten seconds and the local

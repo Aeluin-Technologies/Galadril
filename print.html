@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-665ba207.js";
+            window.path_to_searchindex_js = "searchindex-d3f1573b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-df68e22a.js"></script>
+        <script src="toc-a9c2f0a3.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -4650,6 +4650,481 @@ URLs, account emails, prompts and raw upstream errors are excluded.</p>
 <p>This document defines the implementation contract; completion and validation are
 recorded in the associated pull request.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="isolated-execution"><a class="header" href="#isolated-execution">Isolated execution</a></h1>
+<h2 id="deployment-decision"><a class="header" href="#deployment-decision">Deployment decision</a></h2>
+<p>Treat all native input as hostile. Use the private execution deployment for new
+multi-tenant workloads. Keep admission in the service that understands the
+operation. The execution API accepts bounded bytes and signed claims. It exposes
+no shell, path, environment, syscall, image-pull or Kubernetes controls.</p>
+<p>Each participant has a separate role in enforcing isolation.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Component</th><th>Authority and obligations</th></tr>
+</thead>
+<tbody>
+<tr><td>Gateway and requesting workload</td><td>Check live business authorization, resolve approved artifacts, minimize data, authenticate the exact request and validate the output.</td></tr>
+<tr><td>Execution controller</td><td>Verify two independent MACs, own one journal, reserve a pre-provisioned class, check revocations and return a receipt only after a termination fence.</td></tr>
+<tr><td>Operator and container runtime</td><td>Pin all images and configurations, isolate PID, mount and cgroup namespaces, enforce CPU, memory, process and scratch limits, configure transport and remove infrastructure credentials.</td></tr>
+<tr><td>Per-container supervisor</td><td>Run as PID 1 with no capabilities. Hold the verified executable open, supervise exactly one direct child, discard scratch and attest idle before re-use.</td></tr>
+<tr><td>Child</td><td>Consume one bounded request or the existing sealed stdio protocol. No authority keys, queue, object-store credentials, telemetry exporter or orchestration clients. Output remains untrusted.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The service’s domain owns the ledger and transition predicates. Its application
+depends on persistence, revocation and provisioning ports. File storage, gRPC
+and the per-container Unix socket are adapters. Static provisioning avoids
+granting a pod create/delete rights, a Docker socket or cgroup write access.
+A future gVisor or Kata class must supply lifecycle evidence from its runtime.
+A future Monty adapter needs equivalent budgeting and isolation evidence for
+its interpreter. Ray remains a separate scheduler and its distributed ownership
+protocol still applies. No such backend is qualified by the native tests.</p>
+<h2 id="authority-and-data-flow"><a class="header" href="#authority-and-data-flow">Authority and data flow</a></h2>
+<ol>
+<li>Gateway admits the staging operation under the existing tenant, actor and
+object authorization. It verifies the complete immutable object before
+inspection. A Registry archive uses its package digest. ClamAV is still
+mandatory. The parser sees only MIME, NUL and bytes.</li>
+<li>Document Compiler reuses the bearer capability, current template policy,
+<code>Use</code> decision and dedicated binding credential on the existing Gateway
+callback. Gateway checks exactly one input digest and issues a short-lived
+execution delegation only after authorization succeeds. The compiler
+verifies equality of the returned grant. Its normal lease, authorization
+and publication checks continue. The engine receives the rendered project
+only. Any data deliberately rendered into the document is visible to the
+engine. Treat the rendered bytes as confidential.</li>
+<li>Vision and Scribe retain their correlated Start, Load, Execute and Destroy
+operations. Each native call encodes the four frames into one authenticated
+transcript for a fresh <code>sealed.v1</code> generation. Registry selection, GOL
+checks, projection, correlation and result validation stay in the host.
+The controller sees opaque bytes. The isolated launcher alone loads the
+approved OCI layout. Vision reserves before dispatch. It quarantines the
+local reservation when an interruption prevents confirmation. Scribe
+supervises a trusted Rust RPC client and confirms a remote GOL effect only
+after a verified receipt and successful client exit. Its semaphore accounts
+for local clients. Remote capacity stays with the controller.</li>
+<li><code>galadril.execution.v1.Execution/Run</code> authenticates a length-framed protobuf
+claim with purpose-separated HMAC-SHA256 tags using ring. The claim covers
+the service, tenant, random operation ID, authorization-record digest,
+profile, artifact and exact input SHA-256, three ceilings and expiry.
+Each workload receives only its own caller key. The controller and Gateway
+share the issuer key. The controller authenticates the result digest and
+actual allocation back to the caller. Neither MAC provides confidentiality.
+Use mesh mTLS in Kubernetes. Docker loopback is a trusted development
+transport shared by the API proxy workloads.</li>
+<li>The execution service trusts issuance. It cannot itself interpret a GOL,
+SpiceDB, Cedar, Registry or document grant. It cannot independently establish
+that a service supplied the right tenant for its business object. The
+compiler is trusted to render the approved project. Compromise of the
+issuer or controller is outside the guarantee. No credential may be shared
+across caller identities or deployment epochs.</li>
+</ol>
+<h3 id="admission-cancellation-and-restart"><a class="header" href="#admission-cancellation-and-restart">Admission, cancellation and restart</a></h3>
+<p>The authenticated request is an upper bound. The controller picks the largest
+available matching class in CPU, RAM, then scratch order. It never rounds a
+class up above the signed demand. CPU is millicores of rate, RAM and scratch
+are bytes. These figures include the slot supervisor. Charge separate capacity
+for the controller, infrastructure and upstream services. The controller
+limits concurrent reservations per service and tenant and counts all in-flight
+and unreconciled reservations against the global vector. Each service can
+queue up to two authenticated calls for at most one second, in arrival
+order, before consuming a grant. The controller admits up to eight owners
+including waiters and detached cleanup. A fresh authorization check and
+the exclusive ledger transition follow each wait. Concurrency caps limit
+monopolization but provide no weighted scheduling or starvation bound.
+Independent controller journals cannot share a quota.</p>
+<p>An exclusively locked directory holds an owner marker and an atomic,
+fsynced journal. A fresh directory is trusted provisioning input. An owner
+without its ledger, corrupt state or a conflicting active class prevents
+startup. Commit the operation before dispatch and commit Running only once.
+The lease retains the exact input digest, resource demand and expiration.
+Changes between admission and dispatch fail, and the slot checks the input
+digest again before creating a worker.
+Retiring is an internal release transition. Release requires the exact lease
+incarnation and positive evidence of reaping, no other cgroup members or
+descendant cgroups and no remaining scratch entries. A successful response,
+PID, deadline or closed socket alone is insufficient. A failure during
+cleanup ends the supervisor. Recovery requires a new idle supervisor with
+the same operator binding. The controller performs a fresh challenge before
+serving and reconciles every durable reservation before accepting traffic.</p>
+<p>Client disconnect, expiry or revocation drops the dispatch stream. An owned
+task keeps capacity while the serial supervisor stops and waits for the child.
+A failed five-second fence leaves the lease charged. Investigate the container
+and workspace before restarting the controller. An uncertain journal write
+disables further transitions. Never delete the journal to clear a reservation.
+A lost disk, rollback of the complete volume or malicious runtime invalidates
+the trust model. Fence all old workers and rotate the authority and caller
+keys before provisioning a fresh journal.</p>
+<p>Expiry is bounded to 120 seconds. The journal remembers up to 4096 unexpired
+operations and rejects new operations when full. Revocation input is a JSON
+array of 32-byte authorization digests, independently bounded to 1 MiB.
+Observed digests are retained across restart even if a later snapshot omits
+them. Exceeding 4096 distinct denials closes this authority epoch persistently.
+A missing or invalid revocation file denies current checks. Publish cumulative
+snapshots atomically. Checks occur before reservation and dispatch, every
+200 ms during work and before returning output. Effective revocation latency
+also includes propagation, file I/O and scheduling. ConfigMap propagation has
+no application-level latency bound. No automatic feed from every authorization
+system is installed by these manifests. Unobserved revocations, clock rollback
+outside the durable watermark and decisions racing a dispatch require upstream
+fencing and publication checks.</p>
+<h2 id="native-controls-and-regression-matrix"><a class="header" href="#native-controls-and-regression-matrix">Native controls and regression matrix</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Invariant</th><th>Upload inspector</th><th>Document compiler</th><th>Vision and Scribe launcher</th></tr>
+</thead>
+<tbody>
+<tr><td>Inherited descriptors</td><td>Fixed inherited writer retention. Require stdin pipe and pipe or null stdout.</td><td>Supervisor uses pipes. Reject regular-file stdin.</td><td>Keep exactly the sealed, close-on-exec descriptor until exec. Verify the resulting three descriptors.</td></tr>
+<tr><td>Signals and process attributes</td><td>Reject ignored TERM, XCPU and XFSZ, clear blocked mask, disable dumps and core files.</td><td>Same checks plus a dedicated slot UID and a clean worker environment.</td><td>Same setup before exec. Linux may reset dumpability on successful exec.</td></tr>
+<tr><td>Initialization race</td><td>Require a live expected parent and recheck after installing parent-death SIGKILL.</td><td>Same parent checks and canonical disjoint runtime and fresh work paths.</td><td>Same parent checks, verify bytes before sealing and transfer control only after confinement.</td></tr>
+<tr><td>Actual syscall boundary</td><td>Default kill, stdin-only reads, no output or file access.</td><td>Default kill, bounded fcntl and ioctl operations, self-only read-only limit queries, public read-only runtime and private writable workspace.</td><td>Default EPERM, stdin and stdout only, execveat on the sealed FD with the approved flags.</td></tr>
+<tr><td>Same UID</td><td>Gateway and the slot have separate PID and mount namespaces.</td><td>The slot has no API credentials or unrelated UID 1000 workloads.</td><td>Exec can change dumpability. Isolate other same-UID processes outside the PID namespace.</td></tr>
+<tr><td>Limits and termination</td><td>384 MiB address space, six CPU seconds, no files, three descriptors.</td><td>1 GiB address space, 40/45 CPU seconds, 32 MiB per file, 64 descriptors.</td><td>512 MiB address space, 30/35 CPU seconds, 64 descriptors, no file writes.</td></tr>
+<tr><td>Partial installation</td><td>Refuse valid text when a hard limit prevents setup.</td><td>Refuse before producing a PDF under the same fault.</td><td>Never reach the static entrypoint under the same fault.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <a href="https://app.buildbuddy.io/invocation/afff7018-ee7f-402f-ba83-e05be4bcde66">original group test</a>
+produced a PDF even with an unrelated supplementary group. The
+<a href="https://app.buildbuddy.io/invocation/65fa6162-7552-43f6-879f-91315f68df06">shared identity check</a>
+now rejects this job before rendering and passes the positive controls.</p>
+<p>Every profile requires a single setup thread, no effective, permitted,
+inheritable or ambient capabilities, no active tracer, non-root matching
+real, effective, saved and filesystem IDs for each of UID and GID, no
+supplementary group other than the primary GID, no-new-privileges and fully enforced Landlock ABI v3. mmap and mprotect
+protection arguments exclude executable mappings. Process creation and new
+network connections are denied. Absolute denial of all metadata observations,
+timing or microarchitectural channels is outside this contract. The supervisor
+and its one child share a container. Linux MAC, syscall filtering, rlimits
+and cgroups do not protect against a kernel compromise.</p>
+<p>Regression design draws on LTP <a href="https://github.com/linux-test-project/ltp/blob/master/testcases/kernel/syscalls/close_range/close_range01.c">descriptor lifetime</a>
+and <a href="https://github.com/linux-test-project/ltp/blob/master/testcases/kernel/syscalls/setrlimit/setrlimit01.c">resource limit</a>
+tests, Linux <a href="https://github.com/torvalds/linux/blob/master/tools/testing/selftests/landlock/fs_test.c">Landlock filesystem selftests</a>
+and <a href="https://github.com/torvalds/linux/blob/master/tools/testing/selftests/seccomp/seccomp_bpf.c">seccomp selftests</a>.
+The <a href="https://nvd.nist.gov/vuln/detail/CVE-2024-21626">historical runc descriptor issue</a>
+informs the explicit cwd and descriptor checks. Only bounded application
+regressions were exercised. Keep kernel-risk testing on disposable offline
+VMs without credentials or host mounts. See the kernel contracts for
+<a href="https://docs.kernel.org/userspace-api/landlock.html">Landlock</a>,
+<a href="https://docs.kernel.org/userspace-api/seccomp_filter.html">seccomp</a>
+and <a href="https://docs.kernel.org/admin-guide/cgroup-v2.html">cgroup v2</a>.</p>
+<h2 id="provisioning-a-private-pool"><a class="header" href="#provisioning-a-private-pool">Provisioning a private pool</a></h2>
+<p>The native hosts require <code>GALADRIL_EXECUTION_ENDPOINT</code> and the credentials
+for their role. Missing configuration, a failed connection or an invalid
+receipt cannot select a local backend. The old compiler supervisor is linked
+only by offline test fixtures. The scientific Local and Ray backends and
+Scribe’s Monty service have independent contracts.</p>
+<p>Use the actual approved SHA-256 of each Linux executable, independent of the
+OCI image digest. Set <code>REPOSITORY</code> to the absolute checkout path and enter
+a private staging directory.</p>
+<pre><code class="language-sh">uv run --no-project "$REPOSITORY/infrastructure/kubernetes/execution/configure.py" \
+    "$EXECUTION_HOME" "$INSPECTOR_SHA256" "$COMPILER_WORKER_SHA256" amd64
+</code></pre>
+<p>Choose a fresh output directory below the staging directory without symlinks
+or parent traversal. The generator writes only public bindings for the
+two deployment classes. The compiler profile uses the operator-installed
+<code>/worker-root</code>, a 64 MiB private tmpfs, one GiB of cgroup memory, 500m CPU,
+a 60-second wall limit and 16 MiB output. The verdict profile uses 512 MiB
+and 500m CPU with zero output. The example allows one job per service and
+tenant across two classes. Scale by adding separately provisioned slots and
+sizing the ledger capacity and per-tenant limits. Do not duplicate the
+controller with independent writable copies of state.</p>
+<p>For each service generate a distinct 32-byte random binary key in the
+deployment secret manager, plus an independent issuer key. No keys belong
+in the configuration directory’s public files, an image, a command line or
+the worker environment.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mount at <code>/run/credentials</code></th><th>Contents</th></tr>
+</thead>
+<tbody>
+<tr><td>Gateway</td><td><code>authority</code>, <code>caller-gateway</code></td></tr>
+<tr><td>Document Compiler</td><td><code>caller-document-compiler</code></td></tr>
+<tr><td>Control</td><td><code>authority</code>, <code>caller-gateway</code>, <code>caller-document-compiler</code></td></tr>
+<tr><td>Slot and worker</td><td>No mount</td></tr>
+</tbody>
+</table>
+</div>
+<p>For Docker, overlay <code>infrastructure/docker/execution.yaml</code> after
+<code>dashboard.yaml</code> and <code>document-compiler.yaml</code> with the document-compiler
+profile enabled. Pin the control, verdict and workspace images from
+<code>//services/execution:{control,verdict,workspace}</code> by digest. Provide the
+separate issuer, compiler and controller directories shown above from the
+secret manager. Provision <code>journal</code> as a durable private directory for UID
+10001 and <code>sockets/{verdict,workspace}</code> for UID 1000 with group 1000 access.
+Protect parent directories against other writers. The control process
+shares the existing API proxy network namespace and binds only loopback.
+Each slot has network mode none. Initialization of the compiler runtime
+uses the existing offline bundle verification. No Docker API is mounted.</p>
+<p>For Kubernetes, render <code>kubectl kustomize infrastructure/kubernetes-overlays/execution</code>.
+The production overlay includes this layer above the document-compiler base. The trusted
+initializers and read-only public worker volume move from the API to the
+execution pod. The slots have private PID namespaces and separate cgroups,
+with only the slot-specific socket shared with control. Pod networking and
+the node kernel remain shared. Enforce the restricted pod security standard,
+validate the existing waypoint, ambient strict mTLS and the
+<code>execution-rpc</code> and <code>execution-transport</code> policies before opening admission.
+The placeholders under <code>registry.invalid</code> prevent an unconfigured roll-out.
+Use a trusted Linux node pool with private cgroup v2 views and a CSI volume
+supporting ReadWriteOncePod, advisory locking, atomic rename and fsync.
+Apply binary digest pins for the same architecture as the node pool.</p>
+<ul>
+<li>Supply the immutable ConfigMaps in <code>bindings.json</code> in their named namespaces.
+Provision the mutable <code>execution-revocations</code> ConfigMap in
+<code>document-compilation</code> from the current authoritative <code>revoked.json</code>.
+Only a new epoch can begin with an empty list.</li>
+<li>Project <code>execution-issuer</code> into Gateway in <code>galadril</code>. Project
+<code>execution-compiler</code> and <code>execution-controller</code> into the corresponding
+trusted containers in <code>document-compilation</code>. Keep the existing compiler
+binding key separate from these credentials.</li>
+<li>Configure a finite pod PID limit on the nodes and verify the actual cgroup
+limits and tmpfs size. No worker container gets a service account token.
+A pod replacement can leave files in an emptyDir on a container restart.
+Investigate and retire the whole affected pod if startup reports dirty
+scratch. Preserve the journal PVC through recovery.</li>
+<li>Inspect the <code>execution.run</code> span and <code>execution.finished</code> events. They contain
+a success flag and elapsed time. The event excludes the tenant, artifact,
+input, authorization, output and credentials. Missing telemetry is never
+evidence of termination.</li>
+</ul>
+<h3 id="provisioning-a-published-sealed-workload"><a class="header" href="#provisioning-a-published-sealed-workload">Provisioning a published sealed workload</a></h3>
+<p>The two-class configuration generator cannot infer a Registry publication.
+Provision an additional dedicated slot for every reviewed service and artifact
+combination. Never use a caller-supplied path. Build
+<code>//services/execution:sealed</code> for the node architecture and record the
+SHA-256 of <code>/isolated_plugin</code> separately from the OCI manifest digest.</p>
+<ol>
+<li>
+<p>Mount the approved OCI layout read-only at <code>/artifacts</code> in the slot.
+The runtime has <code>program</code> set to <code>/isolated_plugin</code>, <code>launcher_sha256</code> set
+to its 32 digest octets and an empty <code>environment</code>. The argument vector
+starts with <code>["--layout","/artifacts","--artifact-sha256","@ARTIFACT@","--parent-pid","@PARENT@","--"]</code>.
+Append the reviewed fixed arguments for that executable. A placeholder
+in a later position cannot replace the launcher’s artifact or parent pin.
+Limit the execution to 120 seconds and 4,194,308 output bytes at most.</p>
+</li>
+<li>
+<p>Provision the private socket and cgroup exactly as for verdict. Set the
+same slot record in the controller policy and the worker’s runtime.
+Use a unique name, service <code>vision</code> or <code>scribe</code>, profile <code>sealed.v1</code>,
+manifest octets in <code>artifact</code>, no scratch, and CPU and RAM at or below
+the deployment demand. Budget aggregate capacity explicitly. Each
+additional caller needs its own key and mesh principal. The example
+Kubernetes policy allows only Gateway and Document Compiler until the
+operator authorizes those additional identities.</p>
+</li>
+<li>
+<p>On the offline issuer supply a reviewed JSON object with exactly
+<code>service</code>, <code>tenant</code>, <code>artifact</code>, <code>authorization</code>, <code>cpu_millis</code>,
+<code>memory_bytes</code> and <code>expires_at_ms</code>. Both digests are arrays of 32 octets.
+Use the approved publication SHA-256 for <code>authorization</code>. Expiry is
+absolute Unix time in milliseconds, at most one day ahead. Mount only
+the authority file. Write the permit to a protected staging directory.</p>
+<pre><code class="language-sh">/execution approve-sealed &lt; reviewed-scope.json &gt; permit.json
+</code></pre>
+</li>
+<li>
+<p>Mount the permit read-only and the service-specific <code>caller-vision</code> or
+<code>caller-scribe</code> key under <code>/run/credentials</code>. For Vision select
+<a href="#vision-rust-service">execution mode</a> and restart the host on permit
+renewal. For Scribe configure the resolver with the exact tenant,
+publication and artifact. Scribe requires the fixed permit mount
+<code>/run/credentials/permit.json</code>. Its fixed demand is 1000 millicores and
+256 MiB. The packaged <code>/execution-client</code> accepts a bounded transcript
+over stdin. It never interprets or executes the supplied program.</p>
+</li>
+<li>
+<p>The deployment permit is reusable within that scope. A fresh caller
+tag binds each operation ID, expiry and input digest. The host must
+enforce the current business decision on every invocation. Revoke a
+publication by durably adding its digest to the denial feed. A digest
+common to several tenants will deny all of them. A compromised host
+holding both its own valid permit and key can submit other inputs within
+that permit until revocation or expiry. Keep this trust boundary in the
+deployment review.</p>
+</li>
+</ol>
+<h2 id="qualification-record"><a class="header" href="#qualification-record">Qualification record</a></h2>
+<p>The comparison starts at <code>dfec76292</code>. Characterization <code>39b80a3ed</code> kept the
+original binaries. The <a href="https://app.buildbuddy.io/invocation/1217190d-5bb9-469e-8039-cb86578faa87">first run</a>
+detected the open writer in the inspector. The
+<a href="https://app.buildbuddy.io/invocation/45475293-551a-4bef-9b03-a72a19de9e7a">second negative run</a>
+exercised inherited process state. The <a href="https://app.buildbuddy.io/invocation/e1373a10-dc65-48f1-98aa-44296c6e824c">shared matrix</a>
+uses the same workloads on Linux x86-64 with one warm-up and 25 measured
+invocations per worker. Entries are before → after. CPU is mean child CPU.
+RSS records the test process’s child high-water mark across requests.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Native workload</th><th style="text-align: right">p50 ms</th><th style="text-align: right">p95 ms</th><th style="text-align: right">CPU ms</th><th style="text-align: right">Peak RSS KiB</th><th style="text-align: right">Runs/s</th></tr>
+</thead>
+<tbody>
+<tr><td>64 KiB inspection</td><td style="text-align: right">8.51 → 8.55</td><td style="text-align: right">12.99 → 12.51</td><td style="text-align: right">8.88 → 8.83</td><td style="text-align: right">25520 → 25280</td><td style="text-align: right">109.54 → 111.09</td></tr>
+<tr><td>Sealed launch and reap</td><td style="text-align: right">17.05 → 17.89</td><td style="text-align: right">20.87 → 26.88</td><td style="text-align: right">16.74 → 17.53</td><td style="text-align: right">27732 → 27448</td><td style="text-align: right">55.07 → 52.42</td></tr>
+<tr><td>Offline letter PDF</td><td style="text-align: right">1995.83 → 2007.68</td><td style="text-align: right">2030.65 → 2089.99</td><td style="text-align: right">1999.97 → 2017.02</td><td style="text-align: right">200652 → 199944</td><td style="text-align: right">0.499 → 0.495</td></tr>
+</tbody>
+</table>
+</div>
+<p>The sealed p95 increased about 29%. Separate Firecracker runs and a small
+sample cannot attribute that change to one control. The measurements exclude
+gRPC, fsync, mesh and queuing costs. They do not establish production sizing.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/ebb2e483-4e01-4363-a1d2-abe12db878fb">dispatch regression</a>
+first exposed an independent ledger check missing for changed budgets. The
+<a href="https://app.buildbuddy.io/invocation/f2ae7318-da4e-4ca4-b3ef-71b2b5647f90">corrected run</a>
+passed six targets including live withdrawal of a running authorization and
+denial after a revocation snapshot rollback and controller restart.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/a06d3633-6e6d-4beb-b83b-92a92dd92524">Docker integration run</a>
+used the real private gRPC service, separate containers, the offline PDF worker,
+the actual inspector and the sealed launcher with a static probe. The
+<a href="https://app.buildbuddy.io/invocation/d7e1114c-8e80-4f20-889d-a433b20413dd">interruption run</a>
+exercises an occupied sealed slot, competing tenant, killed caller, controller
+death and restart. k3s runs an isolated loopback qualification pod with
+ephemeral credentials. This validates the Linux boundaries for verdict.
+The complete Istio overlay, external identity issuers, CSI failover and
+production traffic remain outside this test. The regular <a href="https://app.buildbuddy.io/invocation/c862fd1f-0886-4bd4-aaab-44b2c10c02d3">caller suites</a>
+and controller integration tests exercise separate boundaries. The
+<a href="https://app.buildbuddy.io/invocation/2d892937-7f8e-42d4-b475-6677796a2a9d">upload test</a>
+checks a real authenticated transfer through Gateway, object storage, the
+remote inspector and ClamAV. It stops each mandatory control independently,
+checks refusal and repeats the successful transfer after recovery. The
+<a href="https://app.buildbuddy.io/invocation/a0c2dd59-1309-4307-978c-e6c9c68ca486">Vision integration test</a>
+runs the production Rust adapter in a dedicated container with an ephemeral
+permit, sends all four correlated operations to a sealed Signalprobe binary,
+checks the two-word proposal and confirms that the host reservation drains.
+The host has no issuer key or layout mount. The Scribe test runs the packaged
+RPC client with a real resolver binary and rejects a different tenant.
+The compiler callback and storage path, Registry-issued Vision publications
+and a live Scribe GOL transfer still require joint qualification with the
+deployment’s own authority and publications.</p>
+<h3 id="end-to-end-rpc-measurements"><a class="header" href="#end-to-end-rpc-measurements">End-to-end RPC measurements</a></h3>
+<p>The <a href="https://app.buildbuddy.io/invocation/693a6687-da78-46ce-961e-d827796bb6a0">authenticated benchmark</a>
+uses one warm-up and 25 individually approved calls, a reused gRPC channel,
+a fresh process per call, 500m CPU per slot and synchronous journal commits.
+It includes signing, admission, execution, termination and receipt validation.
+The two memory columns are Docker usage snapshots after the series. They do
+not represent peak worker memory. These fixtures use different payloads and
+CPU limits from the direct worker measurements.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>RPC</th><th style="text-align: right">Input bytes</th><th style="text-align: right">p50 ms</th><th style="text-align: right">p95 ms</th><th style="text-align: right">Calls/s</th><th style="text-align: right">Slot MiB</th><th style="text-align: right">Controller MiB</th></tr>
+</thead>
+<tbody>
+<tr><td>Verdict</td><td style="text-align: right">65536</td><td style="text-align: right">22.40</td><td style="text-align: right">23.82</td><td style="text-align: right">44.42</td><td style="text-align: right">1.55</td><td style="text-align: right">3.57</td></tr>
+<tr><td>Sealed PID probe</td><td style="text-align: right">4</td><td style="text-align: right">29.62</td><td style="text-align: right">61.60</td><td style="text-align: right">25.32</td><td style="text-align: right">1.45</td><td style="text-align: right">3.22</td></tr>
+<tr><td>Workspace PDF</td><td style="text-align: right">248</td><td style="text-align: right">4104.97</td><td style="text-align: right">4284.27</td><td style="text-align: right">0.243</td><td style="text-align: right">4.83</td><td style="text-align: right">4.48</td></tr>
+</tbody>
+</table>
+</div>
+<p>A <a href="https://app.buildbuddy.io/invocation/b2b0d18e-43b2-4a19-96d1-55b2ff09f9db">pair of concurrent verdict calls</a>
+reproduced a spurious rejection during mixed uploads. The
+<a href="https://app.buildbuddy.io/invocation/bb773850-2bf3-41c5-bd55-446483c6109c">bounded FIFO run</a>
+verifies both independent grants succeed with one slot, checks cancellation
+and overflow, and retains rejection of excess sustained demand.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/a7416557-bcc6-4373-8ece-e60950d9a736">pipe regression</a>
+reproduced a blocked input writer after output overflow. The
+<a href="https://app.buildbuddy.io/invocation/141ddb65-021d-4eb5-ac24-6a3fa7aa1a26">corrected run</a>
+rejects excess output immediately and waits for child termination.
+The <a href="https://app.buildbuddy.io/invocation/0e376e66-f28b-4fa7-a043-edfbe0b7815f">20 selected mutants</a>
+initially exposed five surviving mutations. Tests for expiry, saturation
+and service boundaries <a href="https://app.buildbuddy.io/invocation/b9b48712-77b5-429c-a96b-3ad7c82c0724">killed all 20</a>.
+This sample covers the selected reservation predicates only.</p>
+<p>The <a href="https://app.buildbuddy.io/invocation/ba267d30-f624-45fc-a281-9cc302f15c38">Linux verification run</a>
+covers 15 Bazel targets plus strict Rust and API documentation checks.
+The <a href="https://app.buildbuddy.io/invocation/6a48e3c8-95bd-4238-940d-bccb6dd1a86b">scenario regression run</a>
+publishes the live lab and methods pipelines. The Registry now accepts the
+already validated ingestion contract on the isolated text source while
+maintaining its single consumer and bounded effect set.</p>
+<h3 id="coverage-and-complexity"><a class="header" href="#coverage-and-complexity">Coverage and complexity</a></h3>
+<p>The <a href="https://app.buildbuddy.io/invocation/8e0e38d0-6662-459e-86d1-ad9a8efd5409">verified Bazel coverage run</a>
+passed all 458 targets in the repository coverage query, including cached
+results. It used the shared coverage receipt and the standard CRAP gate
+with warnings enabled. The production figures below count LCOV lines in
+<code>services/execution/src</code>, including <code>main.rs</code>, omitting separate
+<code>tests.rs</code> files and the inline test modules at the ends of files. The
+full repository report keeps all tests and existing warnings.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Production source</th><th style="text-align: right">Covered lines</th><th style="text-align: right">Instrumented lines</th><th style="text-align: right">Coverage</th></tr>
+</thead>
+<tbody>
+<tr><td>Domain</td><td style="text-align: right">373</td><td style="text-align: right">378</td><td style="text-align: right">98.68%</td></tr>
+<tr><td>Application</td><td style="text-align: right">95</td><td style="text-align: right">106</td><td style="text-align: right">89.62%</td></tr>
+<tr><td>Adapters</td><td style="text-align: right">423</td><td style="text-align: right">532</td><td style="text-align: right">79.51%</td></tr>
+<tr><td>Bootstrap and process entry</td><td style="text-align: right">62</td><td style="text-align: right">112</td><td style="text-align: right">55.36%</td></tr>
+<tr><td>Execution service</td><td style="text-align: right">953</td><td style="text-align: right">1128</td><td style="text-align: right">84.49%</td></tr>
+</tbody>
+</table>
+</div>
+<p>The same report measures functions in source files, including inline
+tests, excluding separate <code>tests.rs</code> files. No measured function in these
+three trees exceeded 30. The highest service scores include the entry
+point, controller startup and container accept loop. The coverage run
+cannot instrument the deployed containers or the post-confinement LLVM
+profile writer. Test these paths separately with the Docker and k3s runs.
+The Verus proof harness and standalone RPC client also have missing LCOV
+points. Do not treat those as covered code.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source tree</th><th style="text-align: right">Measured functions</th><th style="text-align: right">Mean CRAP</th><th style="text-align: right">Maximum CRAP</th></tr>
+</thead>
+<tbody>
+<tr><td>Execution service</td><td style="text-align: right">95</td><td style="text-align: right">6.01</td><td style="text-align: right">30</td></tr>
+<tr><td>Native crate</td><td style="text-align: right">32</td><td style="text-align: right">7.50</td><td style="text-align: right">30</td></tr>
+<tr><td>Protocol crate</td><td style="text-align: right">43</td><td style="text-align: right">2.77</td><td style="text-align: right">20</td></tr>
+</tbody>
+</table>
+</div>
+<p>Dryer at 0.8 reported four pairs in changed Rust and Python files.
+Two are generated gRPC methods, one is a wall-clock conversion repeated
+across the protocol and application boundary, and one is an existing pair
+of Registry name validators with different alphabets and bounds.</p>
+<h3 id="reproduction"><a class="header" href="#reproduction">Reproduction</a></h3>
+<p>Run every Bazel command inside a BuildBuddy Linux amd64 remote runner with
+the repository’s CI configuration and a clean, identified checkout. Set
+<code>--runner_exec_properties=EstimatedFreeDiskBytes=70GB</code> on the remote runner
+for full-workspace jobs. Keep credentials outside the checkout.</p>
+<pre><code class="language-sh">bazel test --config=ci --config=ci-test --nocache_test_results \
+  //services/execution:execution_test //services/execution:containers_test \
+  //platform/execution/native:policy_test //platform/execution/protocol:authentication_test \
+  //infrastructure/kubernetes:execution_test //infrastructure/kubernetes:execution_config_test \
+  //machine-learning/scribe/tests:resource_process_test \
+  //services/document-compiler:transport_test //services/gateway:gateway_test \
+  //tests/architecture:execution_boundary_test //platform/vision/rust:worker_config_test
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  //tests/e2e:scenario_lab_test //tests/e2e:scenario_methods_test \
+  //tests/e2e:upload_browser_test //tests/e2e:execution_upload_test
+bazel test --config=ci --config=ci-test --nocache_test_results --test_output=all \
+  --test_env=GALADRIL_EXECUTION_BENCH=1 //services/execution:containers_test \
+  //services/gateway/inspection:sandbox_test \
+  //platform/vision/plugin_launcher:launcher_test //services/document-compiler:worker_engine_test \
+  //services/document-compiler:supervisor_test //services/document-compiler:sandbox_policy_test
+bash build/quality/collect-coverage.sh /tmp/galadril-coverage \
+  --config=ci --config=ci-test --nobuild_runfile_links
+bazel run --config=ci --config=ci-test //build/quality:check -- \
+  crap --warn-high-crap --warn-missing-coverage \
+  --artifact /tmp/galadril-coverage --output /tmp/galadril-coverage/crap.json
+</code></pre>
+<p>The bounded ELF mutation corpus covers truncation, program header kinds
+and malformed offsets without executing arbitrary mutated bytes. The domain
+tests use a wide integer oracle, every combination of exit flags, concurrent
+reservations on real disk and cold journal restart. Verus
+<code>0.2026.10.04.426d8b0</code> checks the same Rust predicates used in production.</p>
+<pre><code class="language-sh">verus services/execution/proofs/reservation.rs --no-cheating --compile -o /tmp/reservation-verified
+</code></pre>
+<p>The 25 verified obligations cover scalar limits, resource vectors including
+zero scratch, tenant and service admission counts, unchanged request terms,
+profile storage, wall time and output ceilings, scope and artifact equality, revocation, stale clocks,
+saturation and phase transitions. They assume correct external identity
+comparisons, serialization of state updates, distinct lease incarnations and
+truthful supervisor evidence. They do not prove the crypto library, gRPC,
+filesystem durability, ELF loader, BPF compilation, OS scheduling or the
+distributed system.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="document-compiler"><a class="header" href="#document-compiler">Document compiler</a></h1>
 <p>The compiler is an optional native service. Gateway remains the authority for
 identities, SpiceDB/Cedar decisions, live Pengolo generation capabilities,
@@ -4677,9 +5152,10 @@ deletion are separate markers. Tenant prefixes are derived from authority.</li>
 Diesel/libSQL persists only bounded queue state, leases and the original
 delegation; source projects and PDF bytes are in the private S3/RustFS bucket.</li>
 <li>Two Tokio worker tasks claim fenced leases. They recheck current use permission
-during execution and before storing output. Cancellation drops the direct
-supervisor future and kills and reaps the isolated process. Restart recovery
-claims expired leases, with at most three attempts; it does not bypass expired delegations.</li>
+during execution and before storing output. Cancellation closes the execution
+request. The slot supervisor kills and reaps its child. Restart recovery
+claims expired leases for at most three attempts and checks the current
+delegation again.</li>
 <li>Gateway fetches completed output after another permission check and publishes
 through its existing staged Pengolo upload and retention mechanisms. One result
 is a PDF. Multiple jobs are exported as one ZIP. Selected template source files
@@ -4706,52 +5182,41 @@ Plugin provenance comes from the installed package; native template writes canno
 impersonate it. Disabling the plugin removes the live SpiceDB use/view grant;
 removing its package also denies access. Existing tombstones are not resurrected.</p>
 <h2 id="isolation-and-quotas"><a class="header" href="#isolation-and-quotas">Isolation and quotas</a></h2>
-<p>The API and supervisor share one trusted Rust process and Tokio runtime. The
-application calls the supervisor directly through its <code>Sandbox</code> port; there is no
-API-to-supervisor socket, supervisor service or supervisor image. The API owns bucket
-credentials and the libSQL queue. A separate worker image is used only by a
-trusted init container to prepare the public runtime; it does not remain running.
-Each compilation starts a fresh engine process with no telemetry exporter,
-network client, service configuration or delegated credentials.</p>
-<p>On Linux, <code>nix::spawn::posix_spawn</code> starts a fresh instance of the Rust worker
-with constant arguments, a minimal environment and its own process group. No
-shell or external LaTeX compiler runs. Before decoding the untrusted project,
-the single-threaded worker closes inherited descriptors, disables dumps, installs
-hard resource limits, requires Landlock ABI v3 in fully enforced mode, and installs
-a default-kill seccompiler BPF filter. Missing kernel support prevents readiness;
-there is no permissive fallback.</p>
-<p>Landlock permits reading only the public runtime and the current job directory;
-only the latter is writable, and neither is executable after restrictions apply.
-The filter denies networking, process creation, exec, ptrace, mount, namespace
-changes and changes to the sandbox policy. The worker runs as UID 1000 with no
-capabilities and no-new-privileges. Process limits are 1 GiB virtual address space,
-32 MiB per file, 64 descriptors, no core files and 40/45 CPU seconds. Tokio kills
-and reaps the process group after 60 wall-clock seconds or cancellation of the
-compilation future.
-Parent death also sends SIGKILL. There are at most two children; the combined API
-container bounds their combined CPU, memory and temporary storage. Further
-process creation is forbidden after restrictions apply; Compose additionally
-sets a container PID limit.
-Admission is bounded to 256 active jobs and 32 per tenant. Projects are at most
-2 MiB; PDF/ZIP output is at most 16 MiB.</p>
-<p>This is deliberately not equivalent to libcontainer: workers inherit the
-API container’s namespaces and cgroup instead of having separate ones per
-job. Per-process rlimits do not provide individual cgroup CPU scheduling or
-per-job disk accounting. Landlock and seccomp provide the intra-container boundary;
-the restricted container and dedicated node pool bound its blast radius. A kernel
-vulnerability remains a residual risk. The supervisor now shares the API’s
-filesystem and aggregate CPU/memory budget; it is trusted code, not a sandbox
-boundary. Workers receive a fresh minimal environment and close inherited file
-descriptors before reading project input. Landlock excludes the queue, credentials,
-parent <code>/proc</code> files and other job directories. Unlike the previous two-container
-topology, there is no separate mount namespace or cgroup between the API and its
-workers. A successful kernel/sandbox escape could expose API secrets, and aggregate
-memory exhaustion can restart the whole service; durable leases recover afterward.
-Tenant isolation additionally relies on Gateway’s
-live authorization and server-derived storage prefixes; it is not delegated to
-LaTeX path validation alone. See the upstream
-<a href="https://docs.kernel.org/userspace-api/landlock.html#current-limitations">Landlock limitations</a>
-and <a href="https://docs.rs/seccompiler/0.5.0/seccompiler/">seccompiler documentation</a>.</p>
+<p>The application calls a single <code>Sandbox</code> port. The API owns the bucket
+credentials, object checks and libSQL queue. Each compilation starts a fresh
+engine with a minimal environment, protocol pipes and a private workspace.
+The engine receives only the rendered project. It has no delegated credentials,
+network client or telemetry exporter. Admission is bounded to 256 active jobs
+and 32 per tenant. Projects are at most 2 MiB and PDF/ZIP output is at most
+16 MiB.</p>
+<h3 id="dedicated-execution-deployment"><a class="header" href="#dedicated-execution-deployment">Dedicated execution deployment</a></h3>
+<p>The <a href="#isolated-execution">isolated execution overlay</a> selects the private
+RPC and requires a separate worker cgroup and PID namespace. After rendering,
+the API binds a fresh Gateway decision to the exact encoded project’s digest.
+The controller verifies the caller, issuer, scope and resource ceilings. The
+operator’s immutable <code>workspace.v1</code> binding selects a verified worker from
+the read-only runtime. Failure of the Gateway callback, controller or receipt
+verification fails that attempt. Publication still needs current authorization.
+The API cannot run a local worker as recovery for a remote failure.</p>
+<p>The API has no path to a local engine. The former direct supervisor is a
+test-only fixture for native process regressions. For local development,
+provision the private execution pool with the Compose overlay. A controller
+failure prevents compilation until the private service can reconcile its
+journal and attest idle slots.</p>
+<h3 id="common-native-profile"><a class="header" href="#common-native-profile">Common native profile</a></h3>
+<p>Before decoding untrusted input, the single-threaded worker verifies its parent,
+arranges SIGKILL on parent death, closes inherited descriptors, disables core
+dumps and installs hard resource limits. The shared native crate requires
+<a href="https://docs.kernel.org/userspace-api/landlock.html">Landlock ABI v3</a>
+and a default-kill <a href="https://docs.rs/seccompiler/0.5.0/seccompiler/">seccompiler</a>
+filter. Installation failure ends the worker. Landlock permits file reads in
+the public runtime and the current job directory. Only the latter is writable.
+Neither is executable after restrictions apply. The filter denies networking,
+process creation, exec, ptrace, mount, namespace changes and policy changes.
+The worker runs as UID 1000 with no capabilities and no-new-privileges. Limits
+are 1 GiB of virtual address space, 32 MiB per file, 64 descriptors, no core
+files and 40/45 CPU seconds. Tenant isolation also depends on live Gateway
+authorization and server-derived storage prefixes.</p>
 <p>Tectonic 0.17 is linked directly, uses in-memory project assets and output, and
 has shell escape disabled. Packages requiring external Biber, shell commands or
 external converters are unsupported and fail within the kernel policy; no child
@@ -4781,19 +5246,16 @@ a process crash between writing S3 and admitting the queue row. Do not apply thi
 rule to template revisions. Gateway’s staging bucket keeps its existing short
 staging lifecycle. No download URL grants seven days of unauthenticated access.</p>
 <h2 id="deployment-1"><a class="header" href="#deployment-1">Deployment</a></h2>
-<p><code>infrastructure/docker/document-compiler.yaml</code> is a Linux-only opt-in Compose
-overlay. <code>infrastructure/kubernetes-overlays/document-compiler</code> is the Kubernetes
-entrypoint; it includes the normal Galadril base and a separate
-<code>document-compilation</code> namespace. Galadril’s restricted namespace is unchanged.
-Both namespaces enforce restricted PodSecurity. The combined compiler and
-trusted initializer run without capabilities. Deploy compilation only on dedicated
-labeled Linux nodes with Landlock ABI v3 (Linux 6.2 or later), seccomp and a
-container runtime policy that permits installing these restrictions. The
-in-process supervisor startup probe verifies the actual kernel policy.</p>
-<p>Before enabling either deployment:</p>
+<p>Compose the Linux <code>infrastructure/docker/document-compiler.yaml</code> and
+<code>infrastructure/docker/execution.yaml</code> overlays with the document-compiler
+profile. The Kubernetes production overlay includes
+<code>infrastructure/kubernetes-overlays/execution</code>. It moves trusted initializers
+and the public runtime volume into the execution pod. Use dedicated Linux
+nodes with Landlock ABI v3, seccomp and a compatible container runtime.
+Provision the <a href="#isolated-execution">private pool</a> and its credentials first.</p>
 <ul>
-<li>Build and publish the combined API and worker initializer images with the
-normal Bazel OCI targets. Pin their deployed references to reviewed image digests.</li>
+<li>Build and publish the API, worker initializer and execution images with the
+normal Bazel OCI targets. Pin their deployed references to reviewed digests.</li>
 <li>Prepare an offline <strong>TTB v1</strong> TeX bundle as <code>bundle.ttb</code>, with its exact
 SHA-256 digest. The <a href="../../infrastructure/dev/README.html">local CLI</a> downloads
 and verifies the pinned complete official archive automatically. Kubernetes
@@ -4810,11 +5272,10 @@ certificates through cert-manager. The bundle initializer publishes its digest
 beside the public bundle; no manually supplied digest ConfigMap is required.
 Use a dedicated private artifact bucket and scoped object/list/version-delete
 credentials. Configure the retention lifecycle above.</li>
-<li>Preserve the combined container resource limits (3 CPUs and 3 GiB) and the
-bounded temporary filesystem. No host cgroup mount, privileged container or unconfined security
-profile is required. The local Compose overlay uses a trusted, networkless
-initializer to prepare named-volume ownership; it never handles tenant data.
-Recreate its public runtime volume when upgrading the worker image or bundle.</li>
+<li>Preserve the API limits of 3 CPUs and 3 GiB. Keep the 64 MiB job tmpfs
+exclusively on the workspace slot. The networkless Compose initializer
+handles public assets only. Recreate its public runtime volume when
+upgrading the worker image or bundle.</li>
 <li>In Kubernetes, Ambient strict mTLS and compiler/Gateway waypoint policies bind
 RPC and callback paths to the corresponding workload service accounts. The API
 uses ambient mode explicitly. In standalone Envoy deployments, use
@@ -4822,9 +5283,10 @@ uses ambient mode explicitly. In standalone Envoy deployments, use
 and Gateway’s loopback compiler egress. Compose uses the existing trusted
 shared proxy namespace, as other local services do.</li>
 </ul>
-<p>The API becomes ready only after bucket, queue and fresh restricted-worker checks.
+<p>The API needs the bucket, queue and private execution connection at startup.
+The controller challenges each slot before accepting calls.
 SIGTERM stops admission and cancels active execution. OTLP spans, logs, job counts and
-duration come from the combined API using the repository telemetry crate. Raw
+duration come from the API using the repository telemetry crate. Raw
 LaTeX, template bytes, credentials and native error output are not logged.</p>
 <h2 id="native-build-compatibility"><a class="header" href="#native-build-compatibility">Native build compatibility</a></h2>
 <p>The remote executors do not provide Tectonic’s development libraries. Pinned
@@ -8338,7 +8800,7 @@ and merges exactly adjacent authenticated ranges. The batch width is at
 most eight. The reader waits to fetch any projected symbol until current
 permissions have passed. Phase-five disclosure rules for links, discovery
 and projections apply equally to the remote reader.</p>
-<h2 id="reproduction"><a class="header" href="#reproduction">Reproduction</a></h2>
+<h2 id="reproduction-1"><a class="header" href="#reproduction-1">Reproduction</a></h2>
 <pre><code class="language-sh">cargo test --locked -p galadril-ontology --features remote --test remote -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_rustfs_spicedb -- --ignored
 cargo test --locked -p galadril-ontology --features remote --test archive_spicedb docker_instance_archive -- --ignored
@@ -9750,12 +10212,14 @@ Use strong read-after-write and list consistency. Permit only Gateway to
 write promoted objects. Enable versioning where supported.</p>
 </li>
 <li>
-<p>Install the pinned Gateway image with both <code>/gateway</code> and
-<code>/upload-inspector</code>. Deploy the local ClamAV workload in the same trust
-boundary. Share only the Unix socket directory with Gateway. Keep scanner
-scratch storage ephemeral and prevent outbound document transmission.
-Verify the socket, a clean upload and the rejection of a test upload with
-the scanner stopped before allowing traffic.</p>
+<p>Install the pinned Gateway image and provision its dedicated
+<a href="#isolated-execution">private verdict slot</a>. The slot contains
+<code>/upload-inspector</code>. Give Gateway the separate execution credentials
+and approved digest. Deploy the local ClamAV workload in the same trust
+boundary. Share only the scanner socket directory with Gateway. Keep
+scanner scratch ephemeral and prevent outbound document transmission.
+Before opening traffic, verify a clean upload and the refusal of an
+upload with each mandatory service stopped independently.</p>
 </li>
 <li>
 <p>Generate three distinct 32-byte binary secrets in the operator’s secret
@@ -9880,7 +10344,12 @@ bytes. Same-origin cookie-free transfers use an indeterminate indicator.</p>
 <p>The controls follow the <a href="https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html">OWASP file upload guidance</a>.
 They combine a server-selected path, suffix and media allowlists, signed
 length and digest, streaming identity verification and bounded parsing.
-Two concurrent inspections are permitted per Gateway process. Each Linux
+Two concurrent inspections are permitted per Gateway process. The
+<a href="#isolated-execution">private execution deployment</a> can tighten this limit.
+Gateway binds the authenticated tenant, actor, object, MIME and exact bytes
+to a single <code>verdict.v1</code> operation. It requires a verified empty response
+before proceeding to ClamAV. An unavailable remote controller blocks the
+upload. Only the dedicated slot starts the inspector. Each Linux
 worker handles one file, with an empty environment, no filesystem or network
 syscalls after initialization, no output, 384 MiB of address space and six
 CPU seconds. Gateway limits parser wall time to ten seconds and the local
@@ -10212,21 +10681,20 @@ the runtime mode to the Ray bridge for Managed or Distributed operation.
 Mount the worker’s trusted profile bindings and connector settings separately
 from the controller’s database and Gateway credentials. See the scientific
 worker and private Ray overlay guides for launcher and cluster configuration.</p>
-<h3 id="isolated-local-plugin-workers"><a class="header" href="#isolated-local-plugin-workers">Isolated Local plugin workers</a></h3>
-<p>A dedicated CPU worker may bind a published algorithm to an operator-approved
-native plugin artifact. Registry pins the capability ID, version, OCI manifest
-SHA-256 and data projection. The worker configuration binds the same digest and
-includes the absolute OCI layout in <code>publications[].plugin_artifact.oci_layout</code>.
-It also supplies the normal <code>profile</code> and <code>resources</code> fields for that binding.</p>
-<p>Select <code>runtime.mode: "local"</code> and install the approved launcher at
-<code>/usr/local/bin/isolated-plugin</code>. Plugin worker configurations require empty
-<code>args</code> and <code>environment</code> settings. Vision builds launcher arguments from the
-operator’s profile and the exact Registry definition. Scientific profiles use a
-separate worker process. Approved OCI layout files and launcher installation are
-operator-controlled. The launcher must check the manifest and executable, apply
-kernel restrictions before plugin code, and replace its own process with the
-verified executable. The Local supervisor then tracks and reaps that process
-directly.</p>
+<h3 id="isolated-plugin-workers"><a class="header" href="#isolated-plugin-workers">Isolated plugin workers</a></h3>
+<p>A dedicated CPU worker binds a published algorithm to an approved native
+artifact. Registry pins the capability ID, version, OCI manifest SHA-256
+and data projection. Configure <code>publications[].plugin_artifact.artifact_sha256</code>
+and an absolute <code>publications[].plugin_artifact.permit</code> file. Keep the
+normal <code>profile</code> and <code>resources</code> fields for the binding.</p>
+<p>Select <code>runtime.mode: "execution"</code>, omit <code>program</code> and use empty <code>args</code> and
+<code>environment</code>. Provision the <a href="#isolated-execution">sealed slot</a> with the
+corresponding publication digest and operator-approved launcher arguments.
+Vision verifies the publication and the projected operation before invoking
+the service. The four correlated messages use one authenticated request and
+one fresh generation. Vision holds its own reservation until it receives a
+verified completion. An interruption without evidence leaves that capacity
+unavailable. The local and Ray modes remain separate scientific backends.</p>
 <p>The worker receives the single projected application value, published parameters
 and capability identity. A successful proposal is stored under the published
 key in <code>algorithm_results</code> while the host preserves the original record and
