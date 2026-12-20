@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "platform/telemetry",
+    "platform/ingestion/structured",
+    "platform/ingestion/delivery",
     "platform/ontology/rust",
     "platform/registry",
     "platform/vision/orchestration",
@@ -9,6 +11,7 @@ members = [
     "platform/document-compiler",
     "services/intake",
     "services/gateway",
+    "services/gateway/inspection",
     "services/registry",
     "services/document-compiler",
     "plugins/utils/tracker",

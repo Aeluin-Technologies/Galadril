@@ -1,0 +1,30 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "upload-inspector",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/main.rs",
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//services/gateway:__pkg__"],
+    deps = all_crate_deps(normal = True) + ["//platform/ingestion/structured"],
+)
+
+rust_test(
+    name = "formats_test",
+    crate = ":upload-inspector",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+py_test(
+    name = "sandbox_test",
+    srcs = ["tests/test_inspector.py"],
+    main = "tests/test_inspector.py",
+    data = [":upload-inspector"],
+    exec_properties = {
+        "test.network": "off",
+        "test.workload-isolation-type": "firecracker",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+)

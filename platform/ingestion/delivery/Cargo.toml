@@ -1,0 +1,16 @@
+[package]
+name = "galadril-ingestion-delivery"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+ring = "0.17"
+secrecy = "0.10"
+subtle = "2"
+
+[lints]
+workspace = true

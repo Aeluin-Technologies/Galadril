@@ -1,0 +1,17 @@
+[package]
+name = "galadril-structured-ingestion"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+csv = "1.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true
