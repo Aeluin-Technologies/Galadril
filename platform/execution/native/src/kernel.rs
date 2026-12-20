@@ -154,7 +154,12 @@ fn inherited() -> Result<Vec<RawFd>> {
 
 /// Close all non-protocol descriptors except the held executable.
 fn close_inherited(keep: Option<RawFd>) -> Result<()> {
-    for fd in inherited()?
+    discard(inherited()?, keep)
+}
+
+/// Consume a complete snapshot while tolerating the enumeration FD's closure.
+fn discard(descriptors: Vec<RawFd>, keep: Option<RawFd>) -> Result<()> {
+    for fd in descriptors
         .into_iter()
         .filter(|fd| *fd > 2 && Some(*fd) != keep)
     {
@@ -292,6 +297,41 @@ mod tests {
         Path, Result, check_authority, check_identity, filesystem_rules,
         inherited, same_identity, separated,
     };
+
+    /// Closing a leaked writer delivers EOF while preserving the held FD.
+    #[test]
+    fn discarded_writer_observes_eof_without_closing_the_held_file()
+    -> Result<()> {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        let (reader, writer) =
+            nix::unistd::pipe2(nix::fcntl::OFlag::O_NONBLOCK)?;
+        let mut reader = std::fs::File::from(reader);
+        let held = reader.as_raw_fd();
+        super::discard(vec![0, 1, 2, held, writer.into_raw_fd()], Some(held))?;
+        assert_eq!(reader.read(&mut [0])?, 0);
+        Ok(())
+    }
+
+    /// Missing filters must fail before changing the test process or any
+    /// standard stream. The container tests cover the irreversible phase.
+    #[test]
+    fn missing_policy_never_changes_process_state() {
+        let limits = super::Limits {
+            memory: 4096,
+            cpu: (1, 1),
+            file: 0,
+            descriptors: 3,
+        };
+        let rejected = super::install(
+            &serde_json::json!({}),
+            "absent",
+            limits,
+            None,
+            None,
+        );
+        assert!(rejected.is_err());
+    }
 
     /// Parse all four identities and allow only the same primary group.
     #[test]
