@@ -519,6 +519,8 @@ class PipelineConfig(BaseModel):
             consumer = consumers.get(source.ingestion_block or "")
             if consumer is None or source.id not in consumer.input_from:
                 raise ValueError("Ingestion requires a direct consumer")
+            if consumer.params.trigger is not TriggerType.MANUAL:
+                raise ValueError("Ingestion requires a streaming consumer")
             extras = _SOURCE_PARAMETERS.validate_python(
                 consumer.params.model_extra or {}, strict=True
             )

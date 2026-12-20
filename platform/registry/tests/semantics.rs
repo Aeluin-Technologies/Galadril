@@ -854,6 +854,19 @@ fn shared_ingestion_contracts_intersect_storage_media_and_published_filters()
     };
     let entries = compile(&definition)?;
     let route = entries.first().context("missing route")?;
+    for schedule in [
+        json!({"trigger":"on_demand"}),
+        json!({"trigger":"cron","cron":"0 0 * * *"}),
+    ] {
+        let mut scheduled = definition.clone();
+        scheduled
+            .pointer_mut("/pipeline/0/params")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("params")?
+            .extend(schedule.as_object().context("schedule")?.clone());
+        assert!(compile(&scheduled).is_err());
+        assert!(validate_pipeline(&scheduled, &[]).is_err());
+    }
     assert_eq!(
         route.source_capability_id.as_deref(),
         Some("demo.source.files")
@@ -946,6 +959,24 @@ fn shared_ingestion_contracts_intersect_storage_media_and_published_filters()
     legacy.remove("ingestion_block");
     assert!(compile(&fan_out)?.is_empty());
     assert!(validate_pipeline(&fan_out, &[]).is_ok());
+    for params in [
+        json!({"trigger":"on_demand"}),
+        json!({"trigger":"cron","cron":"0 0 * * *"}),
+    ] {
+        let mut mixed = fan_out.clone();
+        *mixed.pointer_mut("/pipeline/0/params").context("params")? = params;
+        mixed
+            .pointer_mut("/pipeline/1/params")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("params")?
+            .insert("trigger".into(), json!("manual"));
+        let streaming = compile(&mixed)?;
+        assert_eq!(streaming.len(), 1);
+        assert_eq!(
+            streaming.first().context("manual route")?.block_id,
+            "decode"
+        );
+    }
     let mut attachment = definition.clone();
     attachment.pointer_mut("/sources/0").and_then(serde_json::Value::as_object_mut).context("source")?.insert("secondary_ingestion".into(),json!({
         "match_pattern":"^a/raw/upload/aaa/attachment-[0-9]+$",

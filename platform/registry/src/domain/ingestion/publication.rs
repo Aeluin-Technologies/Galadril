@@ -131,7 +131,10 @@ fn selected_step<'a>(source: &Value, steps: &'a [Value]) -> Option<&'a Value> {
     let id = text(source, "id")?;
     let block = text(source, "ingestion_block");
     let mut consumers = steps.iter().filter(|step| {
-        block.is_none_or(|target| text(step, "step") == Some(target)) &&
+        // Only manual steps subscribe to upstream events in Vision.
+        step.pointer("/params/trigger")
+            .is_none_or(|trigger| trigger == "manual") &&
+            block.is_none_or(|target| text(step, "step") == Some(target)) &&
             step.get("input_from")
                 .and_then(Value::as_array)
                 .is_some_and(|inputs| inputs.iter().any(|v| v == id))

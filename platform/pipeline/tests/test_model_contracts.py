@@ -134,6 +134,19 @@ def test_published_uploads_reject_undeclared_coordinates() -> None:
     other: dict[str, object] = {**entry, "step": "other", "params": {}}
     graph: dict[str, object] = {"name": "receipts", "sources": [source]}
     PipelineConfig.model_validate(graph | {"pipeline": [other, entry]})
+    for schedule in (
+        {"trigger": "on_demand"},
+        {"trigger": "cron", "cron": "0 0 * * *"},
+    ):
+        params = {"gol_transfer_symbol_key": "books::Receipt", **schedule}
+        scheduled = entry | {"params": params}
+        with pytest.raises(ValidationError, match="streaming"):
+            PipelineConfig.model_validate(
+                graph | {"pipeline": [other, scheduled]}
+            )
+        PipelineConfig.model_validate(
+            graph | {"pipeline": [other | {"params": params}, entry]}
+        )
     invalid_bindings: tuple[dict[str, object], ...] = (
         {"params": {}},
         {"params": {"gol_transfer_symbol_key": None}},
