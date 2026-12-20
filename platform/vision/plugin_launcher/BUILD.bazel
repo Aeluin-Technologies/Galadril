@@ -89,5 +89,8 @@ py_test(
         "test.workload-isolation-type": "firecracker",
     },
     target_compatible_with = ["@platforms//os:linux"],
-    deps = ["//tests/e2e/fixtures:unprivileged_supervisor"],
+    deps = [
+        "//tests/e2e/fixtures:unprivileged_supervisor",
+        "//tests/execution:native_measurement",
+    ],
 )

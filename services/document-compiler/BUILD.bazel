@@ -298,7 +298,7 @@ rust_binary(
 
 py_test(
     name = "worker_engine_test",
-    deps = [":worker_fixture"],
+    deps = [":worker_fixture", "//tests/execution:native_measurement"],
     size = "large",
     srcs = ["tests/test_worker.py"],
     main = "tests/test_worker.py",

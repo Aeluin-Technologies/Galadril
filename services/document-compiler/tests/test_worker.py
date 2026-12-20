@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from typing import TypedDict
 
+from native_measurement import measure
 from worker_fixture import offline_bundle
 
 MANIFEST = Path(sys.argv.pop(1)).resolve()
@@ -133,6 +134,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(os.getuid(), CONTROLLER_UID)
 
     def test_real_latex_class_and_macro_produce_pdf(self) -> None:
+        measure("compiler", self.compile_letter)
+
+    def compile_letter(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:
             project = {
                 "entrypoint": list(

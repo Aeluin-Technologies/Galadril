@@ -12,6 +12,7 @@ import unittest
 from io import BufferedReader
 from pathlib import Path
 
+from native_measurement import measure
 from unprivileged_supervisor import drop_supervisor_privileges
 
 
@@ -86,6 +87,9 @@ class LauncherTest(unittest.TestCase):
         self.assertTrue(result.stdout.strip().isdigit())
 
     def test_exact_child_is_executed_without_extra_fds_and_reaped(self) -> None:
+        measure("sealed", self.check_descriptor_lifetime)
+
+    def check_descriptor_lifetime(self) -> None:
         extra_read, extra_write = os.pipe()
         try:
             with subprocess.Popen(

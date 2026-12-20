@@ -22,6 +22,10 @@ py_test(
     srcs = ["tests/test_inspector.py"],
     main = "tests/test_inspector.py",
     data = [":upload-inspector"],
+    deps = [
+        "//tests/e2e/fixtures:unprivileged_supervisor",
+        "//tests/execution:native_measurement",
+    ],
     exec_properties = {
         "test.network": "off",
         "test.workload-isolation-type": "firecracker",
