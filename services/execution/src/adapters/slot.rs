@@ -100,39 +100,89 @@ fn check_limits(runtime: &Runtime) -> Result<()> {
     idle(runtime)
 }
 
+/// Pin the actual launcher arguments before its opaque payload separator.
+/// A placeholder elsewhere in the command does not bind the executable.
+fn sealed_command(args: &[String]) -> bool {
+    const PREFIX: [&str; 7] = [
+        "--layout",
+        "/artifacts",
+        "--artifact-sha256",
+        "@ARTIFACT@",
+        "--parent-pid",
+        "@PARENT@",
+        "--",
+    ];
+    args.len() <= PREFIX.len() + 32 &&
+        args.iter()
+            .take(PREFIX.len())
+            .map(String::as_str)
+            .eq(PREFIX)
+}
+
+/// Confine the dynamic loader to the same immutable tree as the binary.
+/// Approved application variables remain outside the controller protocol.
+fn workspace_environment(runtime: &Runtime) -> bool {
+    let Some(root) = runtime.program.parent().and_then(Path::to_str) else {
+        return false;
+    };
+    let triple = if cfg!(target_arch = "aarch64") {
+        "aarch64-linux-gnu"
+    } else {
+        "x86_64-linux-gnu"
+    };
+    let libraries = format!("{root}/usr/lib/{triple}:{root}/lib/{triple}");
+    runtime
+        .environment
+        .iter()
+        .all(|(key, value)| match key.as_str() {
+            "LD_LIBRARY_PATH" => value == &libraries,
+            "PATH" => value == "/",
+            "HOME" | "TMPDIR" => value == "@WORK@",
+            "LANG" => value == "C.UTF-8",
+            "SOURCE_DATE_EPOCH" => value == "0",
+            _ if key.ends_with("_WORKER_ROOTFS") => value == root,
+            _ if key.ends_with("_PARENT_PID") => value == "@PARENT@",
+            _ if key.ends_with("_WORKSPACE") => value == "@WORK@",
+            _ if key.ends_with("_UNTRUSTED_MODE") => value == "1",
+            _ => false,
+        })
+}
+
 /// Derive the executable pin from the operator's immutable runtime class.
 /// Only a sealed launch may distinguish a launcher pin from its artifact.
 fn expected_program(runtime: &Runtime) -> Result<[u8; 32]> {
     runtime.slot.validate()?;
     ensure!(
         runtime.program.is_absolute() &&
-            (1..=120).contains(&runtime.wall_seconds) &&
-            runtime.output_limit <= MAX_RPC,
+            crate::domain::bounded_runtime(
+                runtime.slot.profile,
+                runtime.wall_seconds,
+                runtime.output_limit
+            ),
         "Unsupported runtime"
     );
-    match (runtime.slot.profile, runtime.launcher_sha256) {
-        (Profile::Sealed, Some(pin)) => {
-            ensure!(
-                pin != [0; 32] &&
-                    runtime.args.iter().any(|arg| arg == "@ARTIFACT@") &&
-                    runtime.environment.is_empty(),
-                "Invalid sealed binding"
-            );
-            Ok(pin)
+    let pin = match (runtime.slot.profile, runtime.launcher_sha256) {
+        (Profile::Sealed, Some(pin))
+            if pin != [0; 32] &&
+                sealed_command(&runtime.args) &&
+                runtime.environment.is_empty() =>
+        {
+            pin
         },
-        (Profile::Verdict, None) => {
-            ensure!(
-                runtime.output_limit == 0 && runtime.environment.is_empty(),
-                "Invalid verdict binding"
-            );
-            Ok(runtime.slot.artifact)
+        (Profile::Verdict, None)
+            if runtime.environment.is_empty() &&
+                runtime.args == ["@PARENT@"] =>
+        {
+            runtime.slot.artifact
         },
-        (Profile::Workspace, None) => {
-            ensure!(runtime.output_limit > 0, "Invalid workspace binding");
-            Ok(runtime.slot.artifact)
+        (Profile::Workspace, None)
+            if runtime.args.is_empty() && workspace_environment(runtime) =>
+        {
+            runtime.slot.artifact
         },
         _ => anyhow::bail!("Invalid runtime binding"),
-    }
+    };
+    Ok(pin)
 }
 
 /// Hash the held file, which remains open through every child launch.

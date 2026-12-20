@@ -187,4 +187,27 @@ fn shared_service_and_tenant_limits(
     }
 }
 
+/// No wall or output value can turn a silent verdict into a data channel.
+#[verus_verify]
+fn output_bound_is_profile_specific(wall: u64, output: usize) {
+    let verdict = invariants::bounded_runtime(
+        invariants::Profile::Verdict,
+        wall,
+        output,
+    );
+    let sealed =
+        invariants::bounded_runtime(invariants::Profile::Sealed, wall, output);
+    let workspace = invariants::bounded_runtime(
+        invariants::Profile::Workspace,
+        wall,
+        output,
+    );
+    proof! {
+        assert(verdict ==> output==0 && !sealed && !workspace);
+        assert(sealed ==> 0<output && output<=4194308);
+        assert(workspace ==> output<=16777216 && wall<=60);
+        assert(verdict || sealed || workspace ==> 0<wall && wall<=120);
+    }
+}
+
 fn main() {}

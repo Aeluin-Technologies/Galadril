@@ -3,6 +3,7 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Grant only positive, representable capacity for one dimension.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result.is_some() == (requested > 0 && ceiling > 0 && used <= capacity &&
@@ -31,6 +32,7 @@ pub(super) fn allocate(
     }
 }
 
+/// Require all exit evidence for exactly one supervisor generation.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == (matching_incarnation && reaped && empty && disposed),
@@ -117,6 +119,7 @@ pub(crate) enum Phase {
     Released,
 }
 
+/// Consume the reservation once and only under live authorization.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == ((*old(phase)) is Reserved && authorized && !revoked),
@@ -136,6 +139,7 @@ pub(super) fn start(
     }
 }
 
+/// Close admission permanently for the retiring incarnation.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(ensures
     (*old(phase)) is Released ==> (*final(phase)) is Released,
@@ -147,6 +151,7 @@ pub(super) fn retire(phase: &mut Phase) {
     }
 }
 
+/// Record a single refund after a complete termination challenge.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == ((*old(phase)) is Retiring && incarnation == observed && reaped && empty && disposed),
@@ -208,6 +213,7 @@ pub(crate) enum Profile {
     Workspace,
 }
 
+/// Permit writable scratch only for a workspace binding.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result == ((profile is Workspace) == (scratch > 0)),
@@ -275,4 +281,27 @@ pub(super) fn unchanged(
         reserved.0 == demand.0 &&
         reserved.1 == demand.1 &&
         reserved.2 == demand.2
+}
+
+/// Versioned wall and output ceilings cannot be raised by deployment data.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (wall > 0 && (
+        ((profile is Verdict) && wall <= 10 && output == 0) ||
+        ((profile is Workspace) && wall <= 60 && 0 < output && output <= 16777216) ||
+        ((profile is Sealed) && wall <= 120 && 0 < output && output <= 4194308))),
+))]
+pub(crate) fn bounded_runtime(
+    profile: Profile,
+    wall: u64,
+    output: usize,
+) -> bool {
+    if wall == 0 {
+        return false;
+    }
+    match profile {
+        Profile::Verdict => wall <= 10 && output == 0,
+        Profile::Workspace => wall <= 60 && output > 0 && output <= 16777216,
+        Profile::Sealed => wall <= 120 && output > 0 && output <= 4194308,
+    }
 }

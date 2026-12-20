@@ -258,3 +258,25 @@ fn count_slots_are_independent_even_at_machine_limits() {
         }
     }
 }
+
+/// The operator may tighten these limits within each immutable version.
+#[test]
+fn runtime_limits_are_closed_at_the_profile_boundary() {
+    use super::{Profile, bounded_runtime};
+    for (profile, wall, output) in [
+        (Profile::Verdict, 10, 0),
+        (Profile::Workspace, 60, 16 << 20),
+        (Profile::Sealed, 120, 4 * ((1 << 20) + 1)),
+    ] {
+        assert!(bounded_runtime(profile, wall, output));
+        assert!(bounded_runtime(profile, 1, output));
+        assert!(!bounded_runtime(profile, 0, output));
+        assert!(!bounded_runtime(profile, wall + 1, output));
+        assert!(!bounded_runtime(profile, wall, output + 1));
+        assert!(!bounded_runtime(profile, u64::MAX, usize::MAX));
+        assert_eq!(
+            bounded_runtime(profile, wall, 0),
+            profile == Profile::Verdict
+        );
+    }
+}

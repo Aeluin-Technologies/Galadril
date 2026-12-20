@@ -65,9 +65,11 @@ fn kernel_accounting_requires_exact_rates_and_exclusive_membership()
 fn operator_cannot_mix_runtime_classes_or_pin_a_different_file() -> Result<()>
 {
     let mut binding = runtime();
+    binding.args = vec!["@PARENT@".into()];
     assert_eq!(expected_program(&binding)?, [1; 32]);
     binding.output_limit = 1;
     assert!(expected_program(&binding).is_err());
+    binding.args.clear();
     binding.slot.profile = Profile::Workspace;
     assert!(expected_program(&binding).is_err());
     binding.slot.budget.scratch_bytes = 4096;
@@ -77,7 +79,19 @@ fn operator_cannot_mix_runtime_classes_or_pin_a_different_file() -> Result<()>
     binding.slot.profile = Profile::Sealed;
     binding.slot.budget.scratch_bytes = 0;
     assert!(expected_program(&binding).is_err());
-    binding.args.push("@ARTIFACT@".into());
+    binding.args = vec![
+        "--layout",
+        "/artifacts",
+        "--artifact-sha256",
+        "@ARTIFACT@",
+        "--parent-pid",
+        "@PARENT@",
+        "--",
+        "run",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     assert_eq!(expected_program(&binding)?, [4; 32]);
     binding
         .environment
@@ -174,4 +188,61 @@ async fn real_pipes_are_bounded_and_every_child_is_reaped() -> Result<()> {
         tokio::try_join!(report, read)?;
     }
     Ok(())
+}
+
+/// Reject a mismatched seal even when a later argument contains a valid pin.
+#[test]
+fn the_profile_pins_the_actual_executable_argument_and_parent() {
+    let mut binding = runtime();
+    binding.slot.profile = Profile::Sealed;
+    binding.launcher_sha256 = Some([3; 32]);
+    binding.output_limit = 1024;
+    for (artifact, parent, path) in [
+        ("other", "@PARENT@", "/artifacts"),
+        ("@ARTIFACT@", "1", "/artifacts"),
+        ("@ARTIFACT@", "@PARENT@", "relative"),
+    ] {
+        binding.args = vec![
+            "--layout",
+            path,
+            "--artifact-sha256",
+            artifact,
+            "--parent-pid",
+            parent,
+            "--",
+            "@ARTIFACT@",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(expected_program(&binding).is_err());
+    }
+}
+
+/// A runtime binding cannot enable loader injection before worker setup.
+#[test]
+fn runtime_rejects_loader_overrides_and_oversized_limits() {
+    let mut binding = runtime();
+    binding.slot.profile = Profile::Workspace;
+    binding.slot.budget.scratch_bytes = 4096;
+    binding.output_limit = 1;
+    for key in [
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "GLIBC_TUNABLES",
+        "GCONV_PATH",
+        "LD_LIBRARY_PATH",
+    ] {
+        binding.environment = std::collections::BTreeMap::from([(
+            key.to_owned(),
+            "/scratch".to_owned(),
+        )]);
+        assert!(expected_program(&binding).is_err(), "{key}");
+    }
+    binding.environment.clear();
+    binding.wall_seconds = 61;
+    assert!(expected_program(&binding).is_err());
+    binding.wall_seconds = 1;
+    binding.output_limit = (16 << 20) + 1;
+    assert!(expected_program(&binding).is_err());
 }
