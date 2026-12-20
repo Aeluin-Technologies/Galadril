@@ -192,23 +192,18 @@ impl Transfer {
     fn install(&mut self) -> Result<()> {
         let mut owner = self.root.clone();
         for part in self.scope.split('/') {
-            owner.push(part);
+            owner = snapshot_child(&owner, part)?;
             fs::create_dir_all(&owner)?;
             ensure!(
                 owner.symlink_metadata()?.is_dir(),
                 "Invalid snapshot directory"
             );
         }
-        // Verify existing snapshots through entries from the trusted owner
-        // directory. Never follow a caller-selected path into the inventory.
-        for entry in fs::read_dir(&owner)? {
-            let entry = entry?;
-            if entry.file_name() == self.artifact.weights.as_str() {
-                ensure!(entry.file_type()?.is_dir(), "Invalid snapshot root");
-                return self.check_existing(&entry.path());
-            }
+        let target = snapshot_child(&owner, &self.artifact.weights)?;
+        ensure!(!target.is_symlink(), "Invalid snapshot link");
+        if target.try_exists()? {
+            return self.check_existing(&target);
         }
-        let target = owner.join(&self.artifact.weights);
         let occupied = usage(&owner, 0)?;
         ensure!(occupied < MAX_OWNER, "Model storage quota exceeded");
         let draft = owner.join(format!(".import-{}", uuid::Uuid::new_v4()));
@@ -251,15 +246,26 @@ impl Transfer {
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("Invalid snapshot name"))?;
             let kind = entry.file_type()?;
-            if kind.is_dir() && prefix.is_empty() && name == "onnx" {
-                self.measure(&entry.path(), "onnx/", manifest)?;
+            if kind.is_dir() &&
+                prefix.is_empty() &&
+                name == "onnx" &&
+                self.runtime == "bge"
+            {
+                self.measure(&root.join("onnx"), "onnx/", manifest)?;
                 continue;
             }
+            let relative = format!("{prefix}{name}");
             ensure!(
-                kind.is_file() && manifest.len() < 256,
+                kind.is_file() &&
+                    manifest.len() < 256 &&
+                    manifest::allowed(
+                        &relative,
+                        &self.runtime,
+                        self.scope == "platform"
+                    ),
                 "Invalid model asset"
             );
-            let mut file = File::open(entry.path())?;
+            let mut file = File::open(snapshot_child(root, &name)?)?;
             let mut sha = Sha256::new();
             loop {
                 let read = file.read(&mut buffer)?;
@@ -269,10 +275,7 @@ impl Transfer {
                 self.charge(read, MAX_SNAPSHOT)?;
                 sha.update(buffer.get(..read).context("Invalid asset read")?);
             }
-            manifest.insert(
-                format!("{prefix}{name}"),
-                format!("{:x}", sha.finalize()),
-            );
+            manifest.insert(relative, format!("{:x}", sha.finalize()));
         }
         Ok(())
     }
@@ -364,6 +367,18 @@ impl Transfer {
         }
         Ok(())
     }
+}
+
+fn snapshot_child(parent: &Path, name: &str) -> Result<PathBuf> {
+    if name.contains("..") ||
+        name.is_empty() ||
+        name == "." ||
+        name.contains(['/', '\\']) ||
+        name.contains('\0')
+    {
+        anyhow::bail!("Invalid snapshot component");
+    }
+    Ok(parent.join(name))
 }
 
 fn usage(path: &Path, depth: u8) -> Result<u64> {

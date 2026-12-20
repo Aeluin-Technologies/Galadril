@@ -456,6 +456,15 @@ async fn model_snapshots_are_verified_before_atomic_installation() -> Result<()>
         .await?;
     assert_eq!(std::fs::read(target.join(name))?, bytes);
     put(name, b"replacement".to_vec()).await?;
+    let redirected = target.join("onnx");
+    std::os::unix::fs::symlink(&root, &redirected)?;
+    assert!(
+        registry
+            .put_tenant_models("a", &revision, profile.clone(), "admin")
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(redirected)?;
     let updated = registry
         .put_tenant_models("a", &revision, profile, "admin")
         .await?;

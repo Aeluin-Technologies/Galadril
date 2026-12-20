@@ -98,7 +98,7 @@ impl SnapshotManifest {
     }
 }
 
-fn allowed(name: &str, runtime: &str, platform: bool) -> bool {
+pub(super) fn allowed(name: &str, runtime: &str, platform: bool) -> bool {
     match runtime {
         "gliner" if platform => PRIVATE_FILES.contains(&name),
         "llama-gguf" => name == GENERATION,
