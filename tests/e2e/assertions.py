@@ -283,19 +283,47 @@ def require_tempo_native_spans(
     matched = 0
     for command in expected_commands:
         deliveries = _children(consumes, parents)
-        parents = {
+        handled = {
             span_id
-            for span_id in _children(handles, deliveries) & confirmed_effects
+            for span_id in _children(handles, deliveries)
             if commands.get(span_id) == command
         }
+        parents = handled & confirmed_effects
         if not parents:
-            break
+            rpc = _children(_span_links(vision, "vision.gol.rpc"), handled)
+            proxied = _children(proxy_links, rpc)
+            targets = {
+                key for key, value in commands.items() if value == command
+            }
+            target_parents = {handles[key] for key in targets}
+            upstream = {
+                consumes[key] for key in target_parents if key in consumes
+            }
+            all_links = _span_links(vision)
+            command_positions = sorted(
+                expected_commands.index(commands[key])
+                for key in upstream
+                if key in commands and commands[key] in expected_commands
+            )
+            all_rpc = _span_links(vision, "vision.gol.rpc")
+            raise AssertionError(
+                f"Tempo matched {matched} of {len(expected_commands)} commands "
+                "to the native Kafka and Gateway span chain. "
+                f"Next hop counts: deliveries={len(deliveries)}, "
+                f"handlers={len(handled)}, rpc={len(rpc)}, "
+                f"proxy={len(proxied)}, effects={len(proxied & effect_request_parents)}, "
+                f"all deliveries={len(consumes)}, all handles={len(handles)}, "
+                f"target handles={len(targets)}, upstream={len(upstream)}, "
+                f"known parents={len(upstream & all_links.keys())}, "
+                f"upstream steps={command_positions}, "
+                f"authorized targets={len(targets & confirmed_effects)}, "
+                f"total spans={len(tempo_spans(trace))}, "
+                f"gateway={len(gateway)}, vision={len(vision)}, "
+                f"total rpc={len(all_rpc)}, "
+                f"orphan rpc parents={len(set(all_rpc.values()) - all_links.keys())}, "
+                f"rpc to gateway={len(confirmed_rpc_spans)}"
+            )
         matched += 1
-    if matched != len(expected_commands):
-        raise AssertionError(
-            f"Tempo matched {matched} of {len(expected_commands)} commands "
-            "to the native Kafka and Gateway span chain."
-        )
 
 
 def _successful_http_response(span: Mapping[str, object]) -> bool:

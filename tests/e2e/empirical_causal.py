@@ -20,7 +20,7 @@ from clients import (
     SpiceDBProbe,
     canonical_spicedb_object_id,
     read_trial_states,
-    upload_presigned,
+    stage_upload,
 )
 from empirical_data import load_trial_rows, trial_estimate
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
@@ -35,18 +35,6 @@ async def exercise_empirical_causal(
     print("E2E stage: uploading randomized-trial observations", flush=True)
     started = monotonic()
     token = await login_user(ADMIN)
-    staged = require_mapping(
-        (
-            await gateway.execute(
-                token,
-                'mutation { requestStagingUpload(groupId: "trial") { uploadUrl stagingKey } }',
-            )
-        ).get("requestStagingUpload"),
-        "trial staging",
-    )
-    upload_url = staged.get("uploadUrl")
-    staging_key = staged.get("stagingKey")
-    assert isinstance(upload_url, str) and isinstance(staging_key, str)
     rows = load_trial_rows()
     if not full:
         rows = (
@@ -54,7 +42,14 @@ async def exercise_empirical_causal(
             + tuple(row for row in rows if row.condition == 6)[:12]
         )
     target = f"trial-{len(rows)}.csv"
-    await upload_presigned(upload_url, encode_trial_rows(rows))
+    staging_key = await stage_upload(
+        gateway,
+        token,
+        encode_trial_rows(rows),
+        target,
+        group="trial",
+        mime="text/csv",
+    )
     promoted = await gateway.execute(
         token,
         """

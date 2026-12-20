@@ -164,6 +164,7 @@ def vision_streaming_ingress_configuration(tenant: str) -> dict[str, JsonValue]:
     return {
         **_gateway_endpoints(),
         "role": "ingress",
+        "attest_native_inputs": True,
         "consumer_group": VISION_CPU_GROUPS[0],
         "tenants": [tenant],
         "schema_registry": "http://redpanda:8081",

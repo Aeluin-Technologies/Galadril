@@ -3,26 +3,36 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import hashlib
+import time
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from importlib import import_module
 from io import BytesIO
 from typing import Protocol, runtime_checkable
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
-import httpx
 from assertions import require_mapping, require_sequence
-from clients import PIPELINE_ID, TENANT_ID, UPLOADER_ID, read_s3_object
-from confluent_kafka import KafkaError, KafkaException, Producer
+from clients import (
+    PIPELINE_ID,
+    TENANT_ID,
+    UPLOADER_ID,
+    read_s3_object,
+    stage_upload,
+)
+from confluent_kafka import (
+    Consumer,
+    KafkaError,
+    KafkaException,
+    Producer,
+    TopicPartition,
+)
 from confluent_kafka import Message as KafkaMessage
 from empirical_data import RetailRow
 from environment import runfile
 from gateway_scenario import GatewayScenario
 from pipeline_definition import pipeline_fixture
-from pipeline_ingestion import upload_fixture_text
 from pydantic import JsonValue, TypeAdapter
 
 MODEL_NAME = "e2e_siglip2"
@@ -30,8 +40,6 @@ SCIENTIFIC_MODEL_NAME = "siglip2"
 MODEL_VERSION = "2.1.0"
 MODEL_DIMENSIONS = 768
 _RAW_TOPIC = "e2e.raw"
-_SCHEMA_SUBJECT = "com.galadril.raw.Text"
-_SCHEMA_REGISTRY = "http://127.0.0.1:18081"
 _BROKERS = "127.0.0.1:19092"
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -100,22 +108,6 @@ def text_schema() -> dict[str, JsonValue]:
     if dependencies:
         raise ValueError("Text Avro dependencies changed")
     return text
-
-
-async def _register_schema(schema: dict[str, JsonValue]) -> bytes:
-    async with httpx.AsyncClient(
-        base_url=_SCHEMA_REGISTRY, timeout=10.0
-    ) as client:
-        response = await client.post(
-            f"/subjects/{_SCHEMA_SUBJECT}/versions",
-            json={"schema": json.dumps(schema, separators=(",", ":"))},
-        )
-        response.raise_for_status()
-    document = _OBJECT.validate_json(response.content)
-    registry_id = document.get("id")
-    if type(registry_id) is not int or not 0 < registry_id < 2**32:
-        raise ValueError("Schema Registry returned an invalid Text identifier")
-    return b"\x00" + registry_id.to_bytes(4, "big")
 
 
 def source_authorization(
@@ -219,14 +211,14 @@ def text_record(
                 "uri": path,
                 "media_type": "text/plain",
                 "size_bytes": len(text.encode()),
-                "content_hash": fingerprint,
-                "hash_algorithm": "S3_ETAG",
+                "content_hash": hashlib.sha256(text.encode()).hexdigest(),
+                "hash_algorithm": "SHA256",
                 "encoding": "utf-8",
             },
             "quality": {
                 "attributes": {
                     "event_time_source": "ingestion_fallback",
-                    "content_hash_semantics": "storage_fingerprint",
+                    "content_hash_semantics": "verified_content",
                 }
             },
             "lineage": {
@@ -277,51 +269,105 @@ def encode_text_frame(
 
 @dataclass(frozen=True, slots=True)
 class PreparedKafkaInput:
-    """One exact broker frame carrying a private Gateway-issued admission."""
+    """Private staging receipt and expected immutable object identity."""
 
     source_key: str
-    frame: bytes = field(repr=False)
+    staging_key: str = field(repr=False)
+    sha256: str
+
+
+def _captured_delivery(revision: str) -> tuple[bytes, bytes, bytes]:
+    """Capture a genuine Intake record in an isolated, single-row scenario."""
+    consumer = Consumer(
+        {
+            "bootstrap.servers": _BROKERS,
+            "group.id": f"galadril-e2e-ingestion-replay-{uuid4()}",
+            "enable.auto.commit": False,
+        }
+    )
+    try:
+        consumer.assign([TopicPartition(_RAW_TOPIC, 0, 0)])
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            message = consumer.poll(0.5)
+            if message is None or message.error() is not None:
+                continue
+            key, frame = message.key(), message.value()
+            headers = dict(message.headers() or [])
+            tag = headers.get("galadril-ingestion-mac")
+            if (
+                not isinstance(key, bytes)
+                or not isinstance(frame, bytes)
+                or not isinstance(tag, bytes)
+                or len(tag) != 32
+                or headers.get("galadril-tenant-id") != TENANT_ID.encode()
+                or headers.get("galadril-pipeline-id") != PIPELINE_ID.encode()
+                or headers.get("galadril-pipeline-revision")
+                != revision.encode()
+            ):
+                raise ValueError("Unexpected Intake frame or scope")
+            return key, frame, bytes([tag[0] ^ 1]) + tag[1:]
+    finally:
+        consumer.close()
+    raise AssertionError("No signed Intake delivery")
 
 
 @dataclass(frozen=True, slots=True)
 class KafkaInputFixture:
-    """Produce evidence on the isolated broker under one published revision."""
+    """Stage asynchronously and trigger publication exclusively through Gateway."""
 
     scenario: GatewayScenario
-    schema: dict[str, JsonValue]
-    frame_header: bytes
     revision: str
     producer: Producer
 
     async def prepare(self, ordinal: int, row: RetailRow) -> PreparedKafkaInput:
-        """Promote real source bytes and encode the resulting Gateway grant."""
+        """Keep data in staging until its observer reserves the final identity."""
         if ordinal < 0:
             raise ValueError("Retail input ordinal must be nonnegative")
-        text = _retail_text(row)
-        source_key = await upload_fixture_text(
-            self.scenario, text.encode(), f"e2e-retail-{ordinal}.txt"
+        content = _retail_text(row).encode()
+        name = f"e2e-retail-{ordinal}.txt"
+        staging = await stage_upload(
+            self.scenario.gateway, self.scenario.uploader_token, content, name
         )
-        evidence = await read_s3_object(source_key)
-        if (
-            evidence is None
-            or evidence.etag is None
-            or evidence.tags != {"tenant": TENANT_ID, "owner": UPLOADER_ID}
-        ):
-            raise ValueError("Gateway did not promote the authenticated source")
-        record = text_record(
-            source_key,
-            text=text,
-            etag=evidence.etag,
-            timestamp=int(datetime.now(UTC).timestamp() * 1000),
-            authz=source_authorization(source_key, evidence.metadata),
-        )
+        nonce = staging.rsplit("/", 1)[-1]
         return PreparedKafkaInput(
-            source_key,
-            encode_text_frame(self.frame_header, self.schema, record),
+            f"{TENANT_ID}/raw/default/{nonce}/{name}",
+            staging,
+            hashlib.sha256(content).hexdigest(),
         )
 
     async def send(self, prepared: PreparedKafkaInput) -> str:
-        """Wait for the broker acknowledgement without flushing peer messages."""
+        """Promote via Gateway and let Intake authorize and sign its own record."""
+        data = await self.scenario.gateway.execute(
+            self.scenario.uploader_token,
+            """
+            mutation CompleteUpload($stagingKey: String!, $targetName: String!) {
+              completeUpload(stagingKey: $stagingKey, targetName: $targetName)
+            }
+            """,
+            {
+                "stagingKey": prepared.staging_key,
+                "targetName": prepared.source_key.rsplit("/", 1)[-1],
+            },
+        )
+        if data.get("completeUpload") != prepared.source_key:
+            raise ValueError("Gateway returned a different destination")
+        evidence = await read_s3_object(prepared.source_key)
+        if (
+            evidence is None
+            or evidence.etag is None
+            or evidence.metadata.get("ingestion-sha256") != prepared.sha256
+            or evidence.tags != {"tenant": TENANT_ID, "owner": UPLOADER_ID}
+        ):
+            raise ValueError("Gateway did not promote the authenticated source")
+        source_authorization(prepared.source_key, evidence.metadata)
+        return prepared.source_key
+
+    async def replay_with_invalid_mac(self) -> None:
+        """Replay the same authenticated input with a single flipped MAC bit."""
+        key, frame, invalid_tag = await asyncio.to_thread(
+            _captured_delivery, self.revision
+        )
         loop = asyncio.get_running_loop()
         delivered: asyncio.Future[None] = loop.create_future()
 
@@ -338,26 +384,24 @@ class KafkaInputFixture:
 
         self.producer.produce(
             _RAW_TOPIC,
-            value=prepared.frame,
-            key=prepared.source_key.encode(),
+            value=frame,
+            key=key,
             headers={
                 "galadril-tenant-id": TENANT_ID,
                 "galadril-pipeline-id": PIPELINE_ID,
                 "galadril-pipeline-revision": self.revision,
+                "galadril-ingestion-mac": invalid_tag,
             },
             on_delivery=on_delivery,
         )
         await delivered
-        return prepared.source_key
 
 
 @asynccontextmanager
 async def prepare_kafka_input(
     scenario: GatewayScenario, revision: str
 ) -> AsyncGenerator[KafkaInputFixture]:
-    """Keep the registered Avro producer and its acknowledgement loop alive."""
-    schema = text_schema()
-    header = await _register_schema(schema)
+    """Keep the negative replay producer and acknowledgement loop alive."""
     producer = Producer(
         {
             "bootstrap.servers": _BROKERS,
@@ -375,8 +419,6 @@ async def prepare_kafka_input(
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(poll_delivery())
         try:
-            yield KafkaInputFixture(
-                scenario, schema, header, revision, producer
-            )
+            yield KafkaInputFixture(scenario, revision, producer)
         finally:
             stopped.set()

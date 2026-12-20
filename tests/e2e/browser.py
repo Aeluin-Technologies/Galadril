@@ -24,6 +24,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
         "process-live.spec.ts",
         "scenario-live.spec.ts",
         "live.spec.ts",
+        "upload-live.spec.ts",
         "gol-live.spec.ts",
         "business.spec.ts",
     }:
@@ -39,6 +40,7 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
             "process-live.spec.ts",
             "scenario-live.spec.ts",
             "live.spec.ts",
+            "upload-live.spec.ts",
             "business.spec.ts",
         }
         else ()
@@ -52,18 +54,8 @@ async def run_browser_suite(spec: str, fixture: Mapping[str, object]) -> None:
     files["playwright.config.ts"] = (
         'import {defineConfig} from "@playwright/test"; export default defineConfig({testMatch:'
         + json.dumps(spec)
-        + ',workers:1,retries:0,timeout:240000,use:{baseURL:"https://127.0.0.1:18080",viewport:{width:1440,height:1000},screenshot:"only-on-failure",trace:"retain-on-failure"},outputDir:"/tmp/results/browser"});'
+        + ',workers:1,retries:0,timeout:240000,use:{baseURL:"https://127.0.0.1:18080",viewport:{width:1440,height:1000},screenshot:"only-on-failure",trace:"off"},outputDir:"/tmp/results/browser"});'
     ).encode()
-    if spec in {
-        "business.spec.ts",
-        "causal-live.spec.ts",
-        "analytics-live.spec.ts",
-        "process-live.spec.ts",
-        "scenario-live.spec.ts",
-    }:
-        files["playwright.config.ts"] = files["playwright.config.ts"].replace(
-            b"retain-on-failure", b"off"
-        )
     with tarfile.open(fileobj=bundle, mode="w") as archive:
         for filename, content in files.items():
             metadata = tarfile.TarInfo("suite/" + filename)

@@ -18,6 +18,7 @@ from assertions import (
 from authentication import expired_token
 from clients import (
     PIPELINE_ID,
+    RESERVE_UPLOAD,
     TENANT_ID,
     UPLOADER_ID,
     GatewayClient,
@@ -25,6 +26,7 @@ from clients import (
     RelationshipSpec,
     SpiceDBProbe,
     authenticated_token,
+    upload_declaration,
 )
 from gateway_scenario import (
     GatewayScenario,
@@ -84,12 +86,15 @@ _QUERY_FIELDS = frozenset(
         "scribeModels",
         "structuredSearch",
         "structuredSearchPage",
+        "uploadDestinations",
+        "uploadStatus",
     }
 )
 _MUTATION_FIELDS = frozenset(
     {
         "administration",
         "completeUpload",
+        "cancelUpload",
         "commitPluginInstance",
         "reservePluginInstance",
         "migratePluginInstances",
@@ -754,11 +759,11 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
     await _exercise_iam_and_conversation_api(gateway, uploader_token)
     refused = await gateway.request(
         scenario.outsider_token,
-        """
-        mutation RequestUpload {
-          requestStagingUpload { uploadUrl stagingKey }
-        }
-        """,
+        RESERVE_UPLOAD,
+        {
+            "group": "default",
+            "file": upload_declaration(b"probe", "e2e-record.txt"),
+        },
     )
     require_staging_denial(refused.status_code, refused.content)
 
@@ -786,7 +791,7 @@ async def exercise_gateway_authorization(scenario: GatewayScenario) -> None:
         scenario.outsider_token,
         """
         mutation StageReplay($control: String!) {
-          stageScenarioReplay(groupId: "default", control: $control)
+          stageScenarioReplay(groupId: "default", control: $control, targetName: "e2e-record.txt")
         }
         """,
         {"control": json.dumps(control)},

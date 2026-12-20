@@ -433,6 +433,12 @@ services:
         condition: service_started
     restart: on-failure
 
+  upload-antivirus:
+    extends:
+      file: ../../../infrastructure/docker/dashboard.yaml
+      service: upload-antivirus
+    restart: "no"
+
   gateway:
     extends:
       file: ../../../infrastructure/docker/dashboard.yaml
@@ -442,6 +448,9 @@ services:
     pull_policy: never
     network_mode: service:api-proxy
     environment:
+      # Retain Gateway diagnostics without dependency debug spans crowding
+      # the Kafka command chain out of Tempo's per-trace byte budget.
+      RUST_LOG: info,galadril_gateway=debug,gateway=debug
       GALADRIL_MODEL_PLATFORM_OWNER: debug_tenant:e2e_uploader
       GOL_WORKER_KEY_PATH: /run/gol-worker-secrets/worker-key
       EXTENSION_SERVICES_FILE: !reset null
@@ -461,6 +470,15 @@ services:
       OTEL_TRACES_SAMPLER: always_on
       DEPLOYMENT_ENVIRONMENT: test
     volumes: !override
+      - inspection-socket:/run/inspection:ro
+      - type: volume
+        source: e2e-ingestion-secrets
+        target: /run/ingestion-secrets
+        read_only: true
+      - type: volume
+        source: e2e-gol-handoff-secrets
+        target: /run/gol-handoff-secrets
+        read_only: true
       - type: volume
         source: e2e-worker-secrets
         target: /run/gol-worker-secrets
@@ -478,6 +496,7 @@ services:
         target: /e2e
         read_only: true
     depends_on: !override
+      upload-antivirus: {condition: service_healthy}
       api-proxy:
         condition: service_started
       rustfs:
@@ -518,6 +537,14 @@ services:
       DEPLOYMENT_ENVIRONMENT: test
     volumes: !override
       - type: volume
+        source: e2e-ingestion-secrets
+        target: /run/ingestion-secrets
+        read_only: true
+      - type: volume
+        source: e2e-ingestion-delivery
+        target: /run/ingestion-delivery
+        read_only: true
+      - type: volume
         source: e2e-application
         target: /e2e
         read_only: true
@@ -540,6 +567,21 @@ services:
     <<: *vision-runtime
     image: local/galadril-vision-native-ingress:e2e
     command: ["/e2e/vision-cpu-ingress.json"]
+    volumes:
+      - type: volume
+        source: e2e-ingestion-delivery
+        target: /run/ingestion-delivery
+        read_only: true
+      - type: volume
+        source: e2e-gol-handoff-secrets
+        target: /run/gol-handoff-secrets
+        read_only: true
+      - type: volume
+        source: e2e-worker-secrets
+        target: /run/gol-worker-secrets
+        read_only: true
+      - e2e-application:/e2e:ro
+      - e2e-application:/schemas:ro
 
   vision-cpu-worker:
     <<: *vision-runtime
@@ -601,6 +643,16 @@ services:
       - 127.0.0.1:15052:50052
 
 volumes:
+  inspection-socket:
+  e2e-ingestion-secrets:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-ingestion-secrets
+  e2e-gol-handoff-secrets:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-gol-handoff-secrets
+  e2e-ingestion-delivery:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-ingestion-delivery
   e2e-scribe-plugins:
     external: true
     name: ${E2E_CONFIG_VOLUME}-scribe-plugins

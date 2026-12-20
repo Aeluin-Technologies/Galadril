@@ -18,6 +18,7 @@ from assertions import (
 )
 from clients import (
     GATEWAY_URL,
+    PIPELINE_ID,
     POSTGRES_DSN,
     TENANT_ID,
     UPLOADER_ID,
@@ -53,7 +54,9 @@ from pengolo_library import (
     execute_pengolo_object_mutation,
     upload_pengolo_file,
 )
+from pipeline_definition import attachment_source, pipeline_fixture
 from pipeline_ingestion import upload_fixture_text
+from pipeline_publication import publish_fixture_pipeline
 from plugin_application import (
     PluginApplication,
     grant_project,
@@ -96,7 +99,20 @@ async def _reservation(
     with pytest.raises(GraphQLOperationError) as missing_source:
         await app.reserve(scenario, installation, workspace, "Sample")
     missing_source.value.require_forbidden(("reservePluginInstance",))
+    # A logical authoring source is installation-specific. Neither the real
+    # uploaded observation nor a sibling installation's grant authorizes it.
+    await grant_source(scenario, uuid4().hex)
+    with pytest.raises(GraphQLOperationError) as sibling:
+        await app.reserve(scenario, installation, workspace, "Sample")
+    sibling.value.require_forbidden(("reservePluginInstance",))
     await grant_source(scenario, installation)
+    source = f"{TENANT_ID}/gol-authoring/{installation}"
+    assert await scenario.spicedb.allowed(
+        resource_type="raw",
+        resource_id=source,
+        permission="view",
+        user_id=UPLOADER_ID,
+    )
     instance_id = await app.reserve(scenario, installation, workspace, "Sample")
     command = InstanceCommit(
         request_id=str(uuid4()),
@@ -111,6 +127,19 @@ async def _reservation(
     with pytest.raises(InstanceRejected):
         await store.model_context(instance_id)
 
+    # Remove the tenant link, since raw.view also includes parent->manage.
+    parent = RelationshipSpec("raw", source, "parent", "tenant", TENANT_ID)
+    await scenario.spicedb.delete(parent)
+    assert not await scenario.spicedb.allowed(
+        resource_type="raw",
+        resource_id=source,
+        permission="view",
+        user_id=UPLOADER_ID,
+    )
+    with pytest.raises(GraphQLOperationError) as revoked:
+        await app.reserve(scenario, installation, workspace, "Sample")
+    revoked.value.require_forbidden(("reservePluginInstance",))
+    await scenario.spicedb.touch(parent)
     await _project_reservation(scenario, app, installation, http, command)
 
 
@@ -783,6 +812,13 @@ async def test_plugin_instance_lifecycle() -> None:
         )
         app = PluginApplication(CAPABILITY, VERSION, business_context())
         installation, release = await app.activate(scenario, "ACTIVE")
+        # Publish evidence before pinning the tenant revision for the
+        # plugin's later compare-and-swap migration.
+        graph = pipeline_fixture(scenario.tenant_id, PIPELINE_ID)
+        graph["sources"] = [attachment_source(scenario.tenant_id, "E2EEntity")]
+        infer, *_ = require_sequence(graph["pipeline"], "steps")
+        graph["pipeline"] = [infer]
+        await publish_fixture_pipeline(scenario, graph)
         publication = await publish_gol_source(
             scenario.gateway,
             scenario.uploader_token,

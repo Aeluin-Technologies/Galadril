@@ -165,10 +165,10 @@ async def advance(
     }
     staged = await host.gateway.execute(
         host.uploader_token,
-        """mutation Stage($control:String!){
-          stageScenarioReplay(groupId:"default",control:$control)
+        """mutation Stage($control:String!, $name:String!){
+          stageScenarioReplay(groupId:"default",control:$control,targetName:$name)
         }""",
-        {"control": json.dumps(control)},
+        {"control": json.dumps(control), "name": f"e2e-record-{count:03}.txt"},
     )
     key = require_nonempty_string_field(staged, "stageScenarioReplay")
     await host.gateway.execute(

@@ -82,6 +82,9 @@ _CONFIG_CATEGORIES = (
     "hydra",
     "gol-secrets",
     "registry-secrets",
+    "ingestion-secrets",
+    "ingestion-delivery",
+    "gol-handoff-secrets",
     "scribe-plugins",
     "worker-secrets",
 )
@@ -531,6 +534,15 @@ def configuration_archive(
         worker_metadata.size = len(worker_key)
         worker_metadata.mode = 0o444
         archive.addfile(worker_metadata, io.BytesIO(worker_key))
+        for path in (
+            "ingestion-secrets/intake-key",
+            "ingestion-delivery/kafka-key",
+            "gol-handoff-secrets/issuer-key",
+        ):
+            metadata = tarfile.TarInfo(path)
+            metadata.size = 32
+            metadata.mode = 0o444
+            archive.addfile(metadata, io.BytesIO(secrets.token_bytes(32)))
         gateway_key = secrets.token_bytes(32)
         gateway_metadata = tarfile.TarInfo("registry-secrets/gateway-key")
         gateway_metadata.size = len(gateway_key)
@@ -1153,7 +1165,7 @@ class ComposeEnvironment:
                 "sh",
                 "-ec",
                 "tar -xf - -C /bundle; "
-                "for category in application observability database proxy hydra gol-secrets registry-secrets scribe-plugins worker-secrets; do "
+                "for category in application observability database proxy hydra gol-secrets registry-secrets ingestion-secrets ingestion-delivery gol-handoff-secrets scribe-plugins worker-secrets; do "
                 'cp -a "/bundle/$category/." "/config/$category/"; done',
             ),
             input_bytes=configuration_archive(
@@ -1556,6 +1568,50 @@ sys.stdout.buffer.write(response.read(100_000))
                 return True
         return None
 
+    @asynccontextmanager
+    async def scanner_outage(self) -> AsyncGenerator[None, None]:
+        """Stop the isolated scanner until the fail-closed assertion completes."""
+        await _run(
+            (*self._command, "stop", "upload-antivirus"),
+            environment=self._environment,
+        )
+        try:
+            yield
+        finally:
+            await _run(
+                (
+                    *self._command,
+                    "up",
+                    "--detach",
+                    "--no-deps",
+                    "--wait",
+                    "upload-antivirus",
+                ),
+                environment=self._environment,
+            )
+
+    @asynccontextmanager
+    async def pause_ingress(self) -> AsyncGenerator[None, None]:
+        """Hold the consumer while testing recovery of acknowledged deliveries."""
+        await _run(
+            (*self._command, "pause", "vision-cpu-ingress"),
+            environment=self._environment,
+        )
+        try:
+            yield
+        finally:
+            await _run(
+                (*self._command, "unpause", "vision-cpu-ingress"),
+                environment=self._environment,
+            )
+
+    async def restart_upload_gateway(self) -> None:
+        """Drop all in-memory worker handles after publication."""
+        await _run(
+            (*self._command, "restart", "--no-deps", "gateway"),
+            environment=self._environment,
+        )
+
     async def prepare_vision_database(self) -> None:
         """Apply the same technical PostgreSQL initialization used by Rust roles."""
         if "vision_postgres_admin" not in self._images:
@@ -1610,6 +1666,21 @@ sys.stdout.buffer.write(response.read(100_000))
                     for line in logs:
                         for record in _collector_log_records(line):
                             if _is_vision_ingress_ready(record):
+                                return True
+        return None
+
+    async def delivery_rejected(self) -> bool | None:
+        """Observe only confirmed MAC rejection by the running ingress process."""
+        await self._assert_cpu_services_stable(("vision-cpu-ingress",), None)
+        with TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "otlp.jsonl"
+            if await self._copy_collector_log(log_path):
+                with log_path.open(encoding="utf-8") as logs:
+                    for line in logs:
+                        for record in _collector_log_records(line):
+                            if record.get("body") == {
+                                "stringValue": "Invalid Intake delivery signature"
+                            }:
                                 return True
         return None
 

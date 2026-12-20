@@ -137,6 +137,7 @@ def vision_kafka_smoke_tests():
         pipeline_e2e_test(
             name = ("vision_kafka_load_" if workload else "vision_kafka_smoke_") + mode.replace("-", "_"),
             src = "test_vision_kafka_smoke.py",
+            intake = True,
             vision_database = True,
             extra_images = extras,
             data = ["//tests/e2e/fixtures:vision_kafka_siglip2.py"] + (

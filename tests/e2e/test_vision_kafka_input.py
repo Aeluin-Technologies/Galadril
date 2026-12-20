@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from importlib import import_module
 from io import BytesIO
@@ -85,7 +86,10 @@ def test_text_uses_published_avro_and_stable_observation() -> None:
     observation = require_mapping(decoded["observation"], "observation")
     payload = require_mapping(observation["payload"], "payload")
     assert payload["size_bytes"] == 5
-    assert payload["content_hash"] == "abc"
+    assert payload["hash_algorithm"] == "SHA256"
+    assert (
+        payload["content_hash"] == hashlib.sha256("Café".encode()).hexdigest()
+    )
     lineage = require_mapping(observation["lineage"], "lineage")
     assert lineage["idempotency_key"] == decoded["id"]
 

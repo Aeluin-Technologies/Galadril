@@ -12,13 +12,13 @@ from clients import (
     require_pipeline_execution_not_failed,
 )
 from gol_authoring import gol_access
-from pipeline_definition import pipeline_fixture
+from pipeline_definition import attachment_source, pipeline_fixture
 
 
 def definition(model: str, plan: dict[str, object]) -> dict[str, object]:
     """Bind the chosen estimator to an event-only sink."""
     graph = pipeline_fixture(TENANT_ID, PIPELINE_ID)
-    source, *_ = require_sequence(graph["sources"], "sources")
+    source = attachment_source(TENANT_ID, "E2EObservation")
     first, _, third, *_ = require_sequence(graph["pipeline"], "steps")
     infer = require_mapping(first, "infer")
     infer.pop("artifact_path")
