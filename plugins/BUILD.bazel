@@ -293,6 +293,15 @@ native_py_binary(
 )
 
 native_py_binary(
+    name = "utils_ingestion",
+    srcs = ["utils/deploy/ingestion.py"],
+    data = ["utils/src/galadril_plugins/utils/plugin.json"],
+    main = "utils/deploy/ingestion.py",
+    visibility = ["//visibility:public"],
+    deps = ["//platform/pipeline/src/galadril_pipeline/config", "//platform/plugin_sdk"],
+)
+
+native_py_binary(
     name = "utils_approval",
     srcs = ["utils/deploy/approval.py"],
     data = ["utils/src/galadril_plugins/utils/plugin.json", ":utils_schema", "//schemas:avro_schema"],

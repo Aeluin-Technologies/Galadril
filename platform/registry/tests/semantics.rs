@@ -831,3 +831,248 @@ fn rejects_direct_retrieval_models_before_publication() {
         assert!(validate_pipeline(&graph, &[]).is_err());
     }
 }
+
+#[test]
+fn shared_ingestion_contracts_intersect_storage_media_and_published_filters()
+-> Result<()> {
+    use anyhow::Context;
+    use galadril_registry::domain::ingestion::PublishedIngestion;
+    let mut definition = json!({
+        "sources":[{"id":"files","topic":"raw","parser":"text","group_id":"upload",
+            "capability_id":"demo.source.files","capability_version":"1.0.3",
+            "content_types":["text/plain"],"match_pattern":"^a/raw/upload/","schema_path":"text.avsc",
+            "ingestion_block":"decode","ingestion":{
+                "destination":"files", "ontology_id":"demo.upload","symbol_key":"demo.upload::File",
+                "max_bytes":2048, "effects":["store","read"],
+                "formats":[{"extensions":["txt"],"media_type":"text/plain"}]}}],
+        "pipeline":[{"step":"decode","type":"algorithm","input_from":["files"],
+            "capability_id":"demo.upload.decode","capability_version":"2.1.0",
+            "params":{"gol_transfer_symbol_key":"demo.upload::File"}}]
+    });
+    let compile = |value: &serde_json::Value| {
+        PublishedIngestion::from_pipeline("ingest", &"a".repeat(40), value)
+    };
+    let entries = compile(&definition)?;
+    let route = entries.first().context("missing route")?;
+    assert_eq!(
+        route.source_capability_id.as_deref(),
+        Some("demo.source.files")
+    );
+    assert_eq!(route.source_capability_version.as_deref(), Some("1.0.3"));
+    assert_eq!(route.capability_id.as_deref(), Some("demo.upload.decode"));
+    assert_eq!(route.capability_version.as_deref(), Some("2.1.0"));
+    let key = "a/raw/upload/aaa/hello.TXT";
+    for size in [0, 1, 2, 2047, 2048, 2049, u64::MAX] {
+        assert_eq!(
+            route.accepts(key, "text/plain", size),
+            (1..=2048).contains(&size)
+        );
+    }
+    for bad in [
+        "a/raw/other/aaa/hello.txt",
+        "a/raw/upload/aaa/hello.txt.pdf",
+        "b/raw/upload/aaa/hello.txt",
+        "a/raw/upload/../hello.txt",
+    ] {
+        assert!(!route.accepts(bad, "text/plain", 5));
+    }
+    assert!(!route.accepts(key, "application/pdf", 5));
+    for (field, invalid) in [
+        ("/sources/0/ingestion/ontology_id", json!("wrong")),
+        ("/sources/0/ingestion/max_bytes", json!(0)),
+        ("/sources/0/ingestion_block", json!("unknown")),
+        (
+            "/sources/0/ingestion/formats/0/extensions",
+            json!(["txt", "txt"]),
+        ),
+        ("/sources/0/ingestion/formats/0/extensions", json!([".txt"])),
+        (
+            "/sources/0/ingestion/formats/0/media_type",
+            json!("application/pdf"),
+        ),
+        ("/sources/0/ingestion/effects", json!(["https://host"])),
+        ("/sources/0/ingestion/effects", json!(["attach"])),
+        ("/sources/0/ingestion/effects", json!(["store"])),
+        (
+            "/sources/0/ingestion/effects",
+            json!(["store", "read", "unbound"]),
+        ),
+        ("/sources/0/match_pattern", json!("[")),
+        ("/sources/0/group_id", json!("../other")),
+    ] {
+        let mut candidate = definition.clone();
+        *candidate.pointer_mut(field).context("field")? = invalid;
+        assert!(compile(&candidate).is_err(), "{field}");
+    }
+    for params in [json!({}), json!({"gol_transfer_symbol_key":null})] {
+        let mut candidate = definition.clone();
+        *candidate
+            .pointer_mut("/pipeline/0/params")
+            .context("parameters")? = params;
+        assert!(compile(&candidate).is_err());
+        assert!(validate_pipeline(&candidate, &[]).is_err());
+    }
+    let mut fan_out = definition.clone();
+    fan_out
+        .get_mut("pipeline")
+        .and_then(serde_json::Value::as_array_mut)
+        .context("steps")?
+        .insert(
+            0,
+            json!({
+                "step":"other","type":"resolve","input_from":["files"],
+                "params":{"gol_transfer_symbol_key":"demo.upload::Other"}
+            }),
+        );
+    let selected = compile(&fan_out)?;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(
+        selected.first().context("missing route")?.block_id,
+        "decode"
+    );
+    let mut duplicate = fan_out.clone();
+    *duplicate
+        .pointer_mut("/pipeline/0/step")
+        .context("step name")? = json!("decode");
+    *duplicate
+        .pointer_mut("/pipeline/0/params/gol_transfer_symbol_key")
+        .context("symbol")? = json!("demo.upload::File");
+    assert!(compile(&duplicate).is_err());
+    let legacy = fan_out
+        .pointer_mut("/sources/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("source")?;
+    legacy.remove("ingestion");
+    legacy.remove("ingestion_block");
+    assert!(compile(&fan_out)?.is_empty());
+    assert!(validate_pipeline(&fan_out, &[]).is_ok());
+    let mut attachment = definition.clone();
+    attachment.pointer_mut("/sources/0").and_then(serde_json::Value::as_object_mut).context("source")?.insert("secondary_ingestion".into(),json!({
+        "match_pattern":"^a/raw/upload/aaa/attachment-[0-9]+$",
+        "contract":{"destination":"files-attachments","ontology_id":"demo.upload","symbol_key":"demo.upload::Attachment",
+            "max_bytes":2048,"effects":["attach"],"formats":[{"extensions":["pdf"],"media_type":"application/pdf"}]}
+    }));
+    let projections = compile(&attachment)?;
+    let secondary = projections
+        .iter()
+        .find(|projection| projection.is_secondary())
+        .context("attachment")?;
+    assert!(secondary.accepts(
+        "a/raw/upload/aaa/attachment-1",
+        "application/pdf",
+        3
+    ));
+    assert!(!secondary.accepts(
+        "a/raw/upload/aaa/attachment-1",
+        "text/plain",
+        3
+    ));
+    for (field, invalid) in [
+        ("metadata", json!(["tenant"])),
+        ("metadata", json!(["policy"])),
+        ("effects", json!(["attach", "read"])),
+        ("effects", json!([])),
+        (
+            "model_requirements",
+            json!([{"slot":"document.ocr","capability":"ocr"}]),
+        ),
+    ] {
+        let mut candidate = attachment.clone();
+        candidate
+            .pointer_mut("/sources/0/secondary_ingestion/contract")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("contract")?
+            .insert(field.into(), invalid);
+        assert!(compile(&candidate).is_err(), "{field}");
+    }
+    let source = definition
+        .pointer_mut("/sources/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("source")?;
+    source.remove("ingestion");
+    source.remove("ingestion_block");
+    source.remove("group_id");
+    source.remove("content_types");
+    let entries = compile(&definition)?;
+    let route = entries.first().context("legacy route")?;
+    assert_eq!(route.block_id, "decode");
+    assert_eq!(route.contract.max_bytes, 768 * 1024);
+    assert!(!route.accepts(key, "text/plain", 768 * 1024 + 1));
+    assert_eq!(route.contract.symbol_key, "demo.upload::File");
+    assert!(route.accepts(key, "text/plain", 5));
+    assert!(!route.accepts(key, "application/pdf", 5));
+    Ok(())
+}
+
+#[test]
+fn approved_document_sources_expose_only_declared_formats() -> Result<()> {
+    use galadril_registry::domain::ingestion::{
+        DOCUMENT_ONTOLOGY, IngestionContract,
+    };
+    let documents = IngestionContract::documents()?;
+    assert_eq!(documents.len(), 3);
+    for contract in documents {
+        assert_eq!(contract.ontology_id, DOCUMENT_ONTOLOGY);
+        assert!(contract.accepts("scan.jpeg", "image/jpeg", 25 * 1024 * 1024));
+        assert!(!contract.accepts(
+            "scan.jpeg",
+            "image/jpeg",
+            25 * 1024 * 1024 + 1
+        ));
+        assert!(!contract.accepts("scan.js", "text/javascript", 123));
+        assert!(!contract.accepts("photo.pdf", "image/jpeg", 124));
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_ingestion_cannot_hide_or_override_the_consuming_model()
+-> Result<()> {
+    use anyhow::Context;
+    use galadril_registry::domain::ingestion::PublishedIngestion;
+    let definition = json!({
+        "sources":[{"id":"files","topic":"raw","parser":"text","group_id":"upload",
+            "content_types":["text/plain"],"match_pattern":"^a/raw/upload/","schema_path":"text.avsc",
+            "ingestion_block":"describe","ingestion":{
+                "destination":"files", "ontology_id":"demo.upload","symbol_key":"demo.upload::File",
+                "max_bytes":2048, "effects":["store","read"],
+                "formats":[{"extensions":["txt"],"media_type":"text/plain"}]}}],
+        "pipeline":[{"step":"describe","type":"inference","input_from":["files"],
+            "model_requirement":{"slot":"documents.describe","capability":"generation"},
+            "params":{"gol_transfer_symbol_key":"demo.upload::File"}}]
+    });
+    let compile = |value: &serde_json::Value| {
+        PublishedIngestion::from_pipeline("ingest", &"a".repeat(40), value)
+    };
+    let routes = compile(&definition)?;
+    let route = routes.first().context("missing model route")?;
+    let request = route
+        .contract
+        .model_requirements
+        .first()
+        .context("missing model request")?;
+    assert_eq!(request.slot, "documents.describe");
+    for (field, invalid) in [
+        ("/sources/0/parser", json!("csv")),
+        ("/sources/0/parser", json!("unknown")),
+        (
+            "/pipeline/0/params/gol_transfer_symbol_key",
+            json!("demo.upload::Other"),
+        ),
+    ] {
+        let mut candidate = definition.clone();
+        *candidate.pointer_mut(field).context("field")? = invalid;
+        assert!(compile(&candidate).is_err(), "{field}");
+    }
+    let mut conflicting = definition;
+    conflicting
+        .pointer_mut("/sources/0/ingestion")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("contract")?
+        .insert(
+            "model_requirements".to_owned(),
+            json!([{"slot":"documents.describe","capability":"embedding"}]),
+        );
+    assert!(compile(&conflicting).is_err());
+    Ok(())
+}

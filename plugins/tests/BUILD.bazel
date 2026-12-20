@@ -86,6 +86,7 @@ py_test(
 
 py_test(
     name = "utils_pipeline_test",
+    data = [":utils_ingestion_fixture"],
     srcs = ["test_utils_pipeline.py"],
     main = "test_utils_pipeline.py",
     legacy_create_init = False,
@@ -423,6 +424,21 @@ genrule(
     """,
     tools = ["//plugins:administrative_approval"],
     visibility = ["//platform/registry:__pkg__", "//tests/e2e:__pkg__"],
+)
+
+genrule(
+    name = "utils_ingestion_fixture",
+    testonly = True,
+    outs = ["utils-ingestion.json"],
+    cmd = """
+        tool=$(location //plugins:utils_ingestion)
+        "$$tool" --mailbox aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --consumer message > "$@"
+        if "$$tool" --mailbox '.*' --consumer message; then
+            exit 1
+        fi
+    """,
+    tools = ["//plugins:utils_ingestion"],
+    visibility = ["//platform/registry:__pkg__"],
 )
 
 genrule(

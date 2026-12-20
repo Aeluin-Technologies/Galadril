@@ -1,0 +1,48 @@
+// Registry projection SHA-256 dd6df7eb7b008212c10624a323618d6266d1b39a8a47b0c7d53e6c792990585a
+ontology galadril.ingestion version "1.0.0" {
+    entity LibraryDocument {
+        field filename: String;
+        field media_type: String;
+        field size: u64;
+        field sha256: String;
+    }
+    invariant BoundedLibraryDocument on LibraryDocument { size > 0 && size <= 26214400 }
+    access LibraryDocument {
+        resource: "gol_resource";
+        permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    entity ProjectDocument {
+        field filename: String;
+        field media_type: String;
+        field size: u64;
+        field sha256: String;
+    }
+    invariant BoundedProjectDocument on ProjectDocument { size > 0 && size <= 26214400 }
+    access ProjectDocument {
+        resource: "gol_resource";
+        permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+    entity TemporaryDocument {
+        field filename: String;
+        field media_type: String;
+        field size: u64;
+        field sha256: String;
+    }
+    invariant BoundedTemporaryDocument on TemporaryDocument { size > 0 && size <= 26214400 }
+    access TemporaryDocument {
+        resource: "gol_resource";
+        permission read_access { relation: "read"; cedar: "Gol::Action::\"read\""; }
+        permission write_access { relation: "write"; cedar: "Gol::Action::\"write\""; }
+        permission describe { relation: "describe"; cedar: "Gol::Action::\"describe\""; }
+        permission transfer { relation: "transfer"; cedar: "Gol::Action::\"transfer\""; }
+        permission execute { relation: "execute"; cedar: "Gol::Action::\"execute\""; }
+    }
+}

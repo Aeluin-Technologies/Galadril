@@ -61,6 +61,7 @@ fn validate_pipeline_internal(
         .get("pipeline")
         .and_then(Value::as_array)
         .context("pipeline_steps_missing")?;
+    crate::domain::ingestion::validate_declarations(definition)?;
     let mut nodes = BTreeSet::new();
     let mut source_ids = BTreeSet::new();
     let mut issues = Vec::new();

@@ -488,6 +488,18 @@ class ReplyTemplates(unittest.TestCase):
 
 
 class AuthoredLayout(unittest.TestCase):
+    def test_operator_source_matches_the_installed_capability(self) -> None:
+        source = Source.model_validate_json(
+            Path(__file__).with_name("utils-ingestion.json").read_bytes()
+        )
+        self.assertEqual(source.capability_id, "utils.input.email")
+        PluginRegistry.discover().validate_input("utils.input.email", source)
+        self.assertIsNotNone(source.ingestion)
+        secondary = source.secondary_ingestion
+        assert secondary is not None
+        self.assertEqual(secondary.contract.effects, ("attach",))
+        self.assertEqual(secondary.contract.model_requirements, ())
+
     def test_external_resource_binding_requires_an_exact_capability_version(
         self,
     ) -> None:

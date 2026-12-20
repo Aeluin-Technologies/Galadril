@@ -28,6 +28,8 @@ struct Manifest {
     requires: BTreeMap<String, String>,
     #[serde(default)]
     model_requirements: Vec<crate::domain::models::ModelRequirement>,
+    #[serde(default)]
+    ingestion_requirements: Vec<IngestionRequirement>,
     capabilities: Vec<Capability>,
     bindings: BTreeMap<String, Binding>,
     #[serde(default)]
@@ -40,6 +42,14 @@ struct Manifest {
     services: BTreeMap<String, String>,
     #[serde(default)]
     frontend: BTreeMap<String, FrontendDescriptor>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IngestionRequirement {
+    slot: String,
+    pipeline_id: String,
+    source_id: String,
 }
 
 const fn manifest_v1() -> u8 {
@@ -232,6 +242,17 @@ impl Manifest {
                     .iter()
                     .all(|item| slots.insert(item.slot.as_str())),
             "Invalid model requirement"
+        );
+        let mut routes = BTreeSet::new();
+        ensure!(
+            self.ingestion_requirements.len() <= 32 &&
+                self.ingestion_requirements.iter().all(|route| {
+                    [&route.slot, &route.pipeline_id, &route.source_id]
+                        .into_iter()
+                        .all(|field| crate::domain::models::name(field)) &&
+                        routes.insert(&route.slot)
+                }),
+            "Invalid ingestion requirement"
         );
         let prefix = format!("{}.", self.id);
         let mut capabilities = BTreeSet::new();

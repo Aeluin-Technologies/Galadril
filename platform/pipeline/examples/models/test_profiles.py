@@ -1,5 +1,6 @@
 """Contract checks shared by the SDK example and the native runtime demonstration."""
 
+import re
 import unittest
 from pathlib import Path
 
@@ -56,6 +57,25 @@ class ExampleTest(unittest.TestCase):
         )
         need = config.pipeline[0].model_requirement
         assert need is not None
+        (source,) = config.sources
+        self.assertIsNotNone(
+            re.fullmatch(
+                source.match_pattern, f"tenant/raw/default/{'a' * 32}/note.txt"
+            )
+        )
+        self.assertIsNone(
+            re.fullmatch(
+                source.match_pattern, "tenant/raw/default/articles/note.txt"
+            )
+        )
+        contract = source.ingestion
+        assert contract is not None
+        self.assertEqual(contract.model_requirements, (need,))
+        self.assertEqual(source.ingestion_block, config.pipeline[0].step)
+        self.assertEqual(
+            config.pipeline[0].params.model_dump()["gol_transfer_symbol_key"],
+            contract.symbol_key,
+        )
         self.assertEqual(need.capability, "embedding")
         connection, tenant = remote_profile(
             private_endpoint="https://models.example.org/v1"

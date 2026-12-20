@@ -211,3 +211,63 @@ async fn metadata_must_succeed_before_the_staged_generation_activates()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn document_ingestion_requires_the_exact_approved_source_and_authority()
+-> Result<()> {
+    use galadril_registry::domain::ingestion::{
+        DOCUMENT_ONTOLOGY, DOCUMENT_PATH, DOCUMENT_SOURCE,
+    };
+    let fixture = PublicationFixture::default();
+    let authority = serde_json::from_str(include_str!(
+        "../../../infrastructure/gol/authorities.json"
+    ))?;
+    let registry = Registry::new(memory::MemoryStore::default()).with_gol(
+        GolPublicationConfig::from_ports(
+            Arc::new(fixture.clone()),
+            authority,
+            registered_external_types()?,
+            Arc::new(fixture),
+        ),
+    );
+    let save = |source: String| {
+        registry.save_gol_ontology(SaveGolOntology {
+            tenant_id: TENANT,
+            ontology_id: DOCUMENT_ONTOLOGY,
+            display_name: "File admission",
+            files: vec![GolFile {
+                path: DOCUMENT_PATH.into(),
+                text: source,
+            }],
+            author: "alice",
+            expected_revision: None,
+            origin: None,
+        })
+    };
+    assert!(
+        save(DOCUMENT_SOURCE.replace("26214400", "99999999"))
+            .await
+            .is_err()
+    );
+    let root = save(DOCUMENT_SOURCE.to_owned()).await?;
+    let revision = &root.summary.source_revision;
+    let plan = registry
+        .preview_gol_dependencies(TENANT, DOCUMENT_ONTOLOGY, revision, &[])
+        .await?;
+    let approval = GolCompileApproval {
+        plan_pin: plan
+            .plan_pin
+            .ok_or_else(|| anyhow::anyhow!("missing plan"))?,
+        approved_owners: vec![],
+    };
+    let validation = registry
+        .validate_gol_ontology(TENANT, DOCUMENT_ONTOLOGY, revision, &approval)
+        .await?;
+    assert!(
+        validation.diagnostics.is_empty(),
+        "{:?}",
+        validation.diagnostics
+    );
+    assert_eq!(validation.status, "valid");
+    Ok(())
+}

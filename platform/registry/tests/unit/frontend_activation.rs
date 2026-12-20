@@ -559,8 +559,16 @@ fn inert_archive_retains_exact_external_context_for_review() -> Result<()> {
     };
     let files = BTreeMap::new();
     assert!(validate_manifest(&manifest(json!({})), &files).is_err());
-    let receipt =
-        validate_manifest(&manifest(json!({"producer":"1.0.0"})), &files)?;
+    let mut declared: serde_json::Value =
+        serde_json::from_str(&manifest(json!({"producer":"1.0.0"})))?;
+    let item = json!({"slot":"documents","pipeline_id":"pipeline","source_id":"input"});
+    let entries = declared.as_object_mut().context("manifest")?;
+    entries.insert("ingestion_requirements".to_owned(), json!([item, item]));
+    assert!(validate_manifest(&declared.to_string(), &files).is_err());
+    *declared
+        .get_mut("ingestion_requirements")
+        .context("requirements")? = json!([item]);
+    let receipt = validate_manifest(&declared.to_string(), &files)?;
     let external = receipt
         .external_contexts
         .get(id)

@@ -161,3 +161,37 @@ revocation, remove the space and drain replicas holding the old approval.
 Remove tenant approvals before reusing a deleted tenant ID. A change to a
 revision, artifact, instruction, parameter, dimension or metric changes the
 space. Never relabel historical vectors or reuse a cache for a different space.
+
+## Published ingestion destinations
+
+A pipeline declares its upload policy on a source. The root deployment pins
+the policy, parser, content types, group and key matcher. Source field
+`ingestion_block` selects a direct consumer and `ingestion` declares its
+destination, qualified GOL symbol, formats, byte limit, required metadata,
+effects and logical model requirements. Only the selected consumer handles
+an upload, even when other steps reference the same source. Its
+`params.gol_transfer_symbol_key` must equal the declared `symbol_key`.
+The consumer supplies the capability
+identifier and version. Plugin manifests may reference a source through
+`ingestion_requirements` but acquire no authority by doing so.
+
+A secondary resource uses `secondary_ingestion` with its own `match_pattern`
+and `contract`. It must have a distinct destination in the same ontology,
+only the `attach` effect and no model requirements. Secondary files may have
+opaque names. Content inspection and authorization remain mandatory. Intake
+must never start a second pipeline for such a file.
+
+Legacy sources with exactly one direct consumer can project known formats
+from a parser and content types. A source with multiple direct consumers
+requires an explicit ingestion declaration to appear in upload discovery.
+They still need an active GOL binding, a unique live publication and an
+authorized destination. Never interpret an empty group or symbol as a grant.
+
+The reserved operator package `galadril.ingestion` supplies document
+destinations outside a pipeline. Install the exact bytes of
+`infrastructure/gol/ingestion.gol` as `ingestion.gol` for each tenant through
+the ordinary save, validate and publish workflow. Its first line binds the
+SHA-256 of the companion `ingestion.json` projection. Update both files as
+one reviewed release, rebuild the Registry and Gateway, then publish the
+new package. A modified, plugin-owned or outdated publication is unavailable
+for document admissions. Re-resolve the live GOL authority before each effect.
