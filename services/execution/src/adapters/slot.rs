@@ -219,25 +219,36 @@ async fn execute(
     input: Vec<u8>,
 ) -> Result<Result<Vec<u8>>> {
     check_limits(runtime)?;
-    let workspace = if runtime.slot.budget.scratch_bytes == 0 {
-        None
-    } else {
-        Some(
-            tempfile::Builder::new()
-                .prefix("run-")
-                .tempdir_in(SCRATCH)?,
-        )
-    };
+    let workspace = prepare_workspace(runtime, Path::new(SCRATCH))?;
     let cwd = workspace
         .as_ref()
         .map_or(Path::new("/"), tempfile::TempDir::path);
     let child = spawn(binary, runtime, cwd)?;
     let result = supervise(child, runtime, stream, input).await?;
+    dispose(workspace)?;
+    idle(runtime)?;
+    Ok(result)
+}
+
+/// Allocate one fresh directory only after the cgroup and mount checks.
+fn prepare_workspace(
+    runtime: &Runtime,
+    base: &Path,
+) -> Result<Option<tempfile::TempDir>> {
+    if runtime.slot.budget.scratch_bytes == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        tempfile::Builder::new().prefix("run-").tempdir_in(base)?,
+    ))
+}
+
+/// Propagate deletion errors so the slot cannot advertise a clean exit.
+fn dispose(workspace: Option<tempfile::TempDir>) -> Result<()> {
     if let Some(directory) = workspace {
         directory.close()?;
     }
-    idle(runtime)?;
-    Ok(result)
+    Ok(())
 }
 
 /// Expand only operator-controlled placeholders into a clean process image.
@@ -354,6 +365,33 @@ async fn reply(
     Ok(())
 }
 
+/// A malformed request must not claim a child or trigger a cleanup refund.
+async fn authenticate(
+    stream: &mut UnixStream,
+    runtime: &Runtime,
+) -> Result<(Dispatch, Option<Vec<u8>>)> {
+    ensure!(
+        stream.peer_cred()?.uid() == 10001,
+        "Wrong controller identity"
+    );
+    let request =
+        timeout(Duration::from_secs(3), read_dispatch(stream, runtime))
+            .await??;
+    idle(runtime)?;
+    Ok(request)
+}
+
+/// A fence can only follow the prior reaped child in this serial accept loop.
+async fn confirm(stream: &mut UnixStream, id: uuid::Uuid) -> Result<()> {
+    let evidence = Termination {
+        id,
+        reaped: true,
+        empty: true,
+        disposed: true,
+    };
+    send(stream, &serde_json::to_vec(&evidence)?).await
+}
+
 /// Process a single authenticated connection in the serial accept loop.
 async fn serve_one(
     binary: &File,
@@ -361,52 +399,55 @@ async fn serve_one(
     mut stream: UnixStream,
     busy: &mut bool,
 ) -> Result<()> {
-    ensure!(
-        stream.peer_cred()?.uid() == 10001,
-        "Wrong controller identity"
-    );
-    let (command, input) =
-        timeout(Duration::from_secs(3), read_dispatch(&mut stream, runtime))
-            .await??;
-    idle(runtime)?;
+    let (command, input) = authenticate(&mut stream, runtime).await?;
     if let Some(input) = input {
         *busy = true;
         let result = execute(binary, runtime, &mut stream, input).await?;
         *busy = false;
         timeout(Duration::from_secs(3), reply(&mut stream, result)).await??;
     } else {
-        // This serial accept loop only reaches a fence after the preceding
-        // worker was joined, or after a fresh PID namespace attested idle.
-        let evidence = Termination {
-            id: command.operation,
-            reaped: !*busy,
-            empty: true,
-            disposed: true,
-        };
-        send(&mut stream, &serde_json::to_vec(&evidence)?).await?;
+        ensure!(!*busy, "Unconfirmed exit");
+        confirm(&mut stream, command.operation).await?;
     }
     Ok(())
+}
+
+/// Remove only stale socket nodes. Never replace unexpected storage.
+fn bind_socket(socket: &Path) -> Result<UnixListener> {
+    use std::os::unix::fs::FileTypeExt;
+    match socket.symlink_metadata() {
+        Ok(info) if info.file_type().is_socket() => {
+            std::fs::remove_file(socket)?
+        },
+        Ok(_) => anyhow::bail!("Unexpected socket node"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error.into()),
+    }
+    let listener = UnixListener::bind(socket)?;
+    std::fs::set_permissions(socket, Permissions::from_mode(0o660))?;
+    Ok(listener)
 }
 
 /// Keep the process fail-closed after any uncertain child or cleanup error.
 pub(crate) async fn serve() -> Result<()> {
     let runtime: Runtime = read(Path::new("/etc/execution/runtime.json"))?;
     let binary = attest(&runtime)?;
-    let socket = Path::new(SOCKET);
-    if socket.try_exists()? {
-        std::fs::remove_file(socket)?;
-    }
-    let listener = UnixListener::bind(socket)?;
-    std::fs::set_permissions(socket, Permissions::from_mode(0o660))?;
+    let listener = bind_socket(Path::new(SOCKET))?;
+    accept(&listener, &binary, &runtime).await
+}
+
+/// Any loss of child ownership ends the supervisor and its PID namespace.
+async fn accept(
+    listener: &UnixListener,
+    binary: &File,
+    runtime: &Runtime,
+) -> Result<()> {
     let mut busy = false;
     loop {
         let (stream, _) = listener.accept().await?;
-        if serve_one(&binary, &runtime, stream, &mut busy)
-            .await
-            .is_err()
-        {
+        if serve_one(binary, runtime, stream, &mut busy).await.is_err() {
             ensure!(!busy, "Unable to confirm cleanup");
-            idle(&runtime)?;
+            idle(runtime)?;
         }
     }
 }

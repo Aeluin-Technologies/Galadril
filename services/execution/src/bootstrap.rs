@@ -47,24 +47,25 @@ fn listener(address: &str, mesh: Option<&str>) -> Result<SocketAddr> {
     Ok(bind)
 }
 
-/// Acquire the exclusive journal, then recover before admitting new calls.
-pub(crate) async fn serve() -> Result<()> {
-    let bind = listener(
-        &std::env::var("EXECUTION_BIND")?,
-        std::env::var("EXECUTION_MESH").ok().as_deref(),
-    )?;
-    let policy: Policy = read(Path::new("/etc/execution/policy.json"))?;
+/// Paths from the operator must be validated before any socket or key lookup.
+fn read_policy(path: &Path) -> Result<Policy> {
+    let policy: Policy = read(path)?;
     policy.validate()?;
-    let (authority, callers) =
-        identities(Path::new("/run/credentials"), &policy)?;
-    let provisioner = Local("/run/slots".into());
-    provisioner.ready(&policy.slots).await?;
-    let (store, pending) =
-        Journal::open(Path::new("/var/lib/execution"), policy)?;
+    Ok(policy)
+}
+
+/// Open exactly one writer and retire all outstanding work before serving.
+pub(crate) async fn recover(
+    directory: &Path,
+    denials: &Path,
+    policy: Policy,
+    provisioner: Local,
+) -> Result<Arc<Control>> {
+    let (store, pending) = Journal::open(directory, policy)?;
     let store = Arc::new(store);
     let control = Arc::new(Control {
         revocation: Arc::new(Denials(
-            "/etc/execution/revoked.json".into(),
+            denials.to_path_buf(),
             Arc::clone(&store),
         )),
         store,
@@ -73,12 +74,56 @@ pub(crate) async fn serve() -> Result<()> {
     for lease in pending {
         control.reconcile(&lease).await?;
     }
+    Ok(control)
+}
+
+/// Do not expose a deployment until its credentials and runtime agree.
+async fn controller(bind: SocketAddr) -> Result<()> {
+    let policy = read_policy(Path::new("/etc/execution/policy.json"))?;
+    let (authority, callers) =
+        identities(Path::new("/run/credentials"), &policy)?;
+    let provisioner = Local("/run/slots".into());
+    provisioner.ready(&policy.slots).await?;
+    let control = recover(
+        Path::new("/var/lib/execution"),
+        Path::new("/etc/execution/revoked.json"),
+        policy,
+        provisioner,
+    )
+    .await?;
     grpc::serve(bind, control, authority, callers).await
+}
+
+/// Acquire the exclusive journal, then recover before admitting new calls.
+pub(crate) async fn serve() -> Result<()> {
+    let bind = listener(
+        &std::env::var("EXECUTION_BIND")?,
+        std::env::var("EXECUTION_MESH").ok().as_deref(),
+    )?;
+    controller(bind).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::listener;
+
+    /// A malformed policy cannot open an empty or unbounded pool.
+    #[test]
+    fn policy_paths_are_checked_before_setup() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("policy.json");
+        assert!(super::read_policy(&path).is_err());
+        let budget = serde_json::json!({"cpu_millis":500,"memory_bytes":4096,"scratch_bytes":0});
+        for count in [0, 1] {
+            let policy = serde_json::json!({
+                "per_tenant":count,"per_service":1,"capacity":budget,
+                "slots":[{"name":"one","service":"host","profile":"verdict.v1","artifact":vec![1;32],"budget":budget}]
+            });
+            std::fs::write(&path, serde_json::to_vec(&policy)?)?;
+            assert_eq!(super::read_policy(&path).is_ok(), count == 1);
+        }
+        Ok(())
+    }
 
     /// A bind error must never silently select an unrestricted listener.
     #[test]

@@ -92,17 +92,21 @@ impl Local {
     pub(crate) async fn ready(&self, slots: &[Slot]) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(60), async {
             for slot in slots {
-                let path = self.0.join(&slot.name).join("worker.sock");
-                let stream = wait_for_slot(&path).await?;
-                let operation = Uuid::new_v4();
-                let proof =
-                    evidence(dispatch(stream, slot, operation, None).await?)
-                        .await?;
-                proof.confirm(operation)?;
+                self.challenge(slot).await?;
             }
             Ok::<_, anyhow::Error>(())
         })
         .await?
+    }
+
+    /// Exercise the private control socket with a fresh, input-free operation.
+    async fn challenge(&self, slot: &Slot) -> Result<()> {
+        let path = self.0.join(&slot.name).join("worker.sock");
+        let stream = wait_for_slot(&path).await?;
+        let operation = Uuid::new_v4();
+        let proof =
+            evidence(dispatch(stream, slot, operation, None).await?).await?;
+        proof.confirm(operation)
     }
 
     /// Data and cleanup connections are serialized by the same slot.
@@ -130,5 +134,60 @@ impl Provisioner for Local {
 
     async fn fence(&self, lease: &Lease) -> Result<Termination> {
         evidence(self.connect(lease, true).await?).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Local, Result, Slot, UnixStream, evidence, send};
+    use crate::domain::{Budget, Profile};
+
+    /// A disconnected kernel socket must never pass the startup challenge.
+    #[tokio::test]
+    async fn closed_peer_and_misdirected_socket_cannot_prove_readiness()
+    -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let socket = directory.path().join("one");
+        std::fs::create_dir(&socket)?;
+        let slot = Slot {
+            name: "one".into(),
+            service: "host".into(),
+            profile: Profile::Verdict,
+            artifact: [1; 32],
+            budget: Budget {
+                cpu_millis: 500,
+                memory_bytes: 4096,
+                scratch_bytes: 0,
+            },
+        };
+        let address = socket.join("worker.sock");
+        let listener = tokio::net::UnixListener::bind(&address)?;
+        let provisioner = Local(directory.path().to_path_buf());
+        let closed = async {
+            let (peer, _) = listener.accept().await?;
+            drop(peer);
+            Ok::<_, anyhow::Error>(())
+        };
+        let slots = [slot];
+        let (result, disconnected) =
+            tokio::join!(provisioner.ready(&slots), closed);
+        disconnected?;
+        assert!(result.is_err());
+        let path = directory.path().join("file");
+        std::fs::write(&path, b"invalid")?;
+        assert!(Local(path).ready(&slots).await.is_err());
+        Ok(())
+    }
+
+    /// Missing and oversized evidence cannot be interpreted as a refund.
+    #[tokio::test]
+    async fn proof_transport_rejects_empty_or_oversized_records() -> Result<()>
+    {
+        for packet in [vec![], vec![0; 513]] {
+            let (mut slot, control) = UnixStream::pair()?;
+            send(&mut slot, &packet).await?;
+            assert!(evidence(control).await.is_err());
+        }
+        Ok(())
     }
 }

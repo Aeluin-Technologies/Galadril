@@ -246,3 +246,99 @@ fn runtime_rejects_loader_overrides_and_oversized_limits() {
     binding.output_limit = (16 << 20) + 1;
     assert!(expected_program(&binding).is_err());
 }
+
+/// A failed preparation must leave the parent empty and preserve unrelated
+/// files.
+#[tokio::test]
+async fn stale_socket_cleanup_and_fresh_workspace_are_independent()
+-> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::tempdir()?;
+    let socket = base.path().join("worker.sock");
+    std::fs::write(&socket, b"occupied")?;
+    assert!(super::bind_socket(&socket).is_err());
+    assert_eq!(std::fs::read(&socket)?, b"occupied");
+    std::fs::remove_file(&socket)?;
+    drop(super::bind_socket(&socket)?);
+    let listener = super::bind_socket(&socket)?;
+    assert_eq!(socket.metadata()?.permissions().mode() & 0o777, 0o660);
+    let (connect, accept) =
+        tokio::join!(UnixStream::connect(&socket), listener.accept());
+    let mut host = connect?;
+    let (mut slot, _) = accept?;
+    let id = Uuid::new_v4();
+    super::confirm(&mut slot, id).await?;
+    let proof: crate::domain::Termination =
+        serde_json::from_slice(&receive(&mut host, 512).await?)?;
+    assert!(proof.confirm(Uuid::new_v4()).is_err());
+    proof.confirm(id)?;
+    let mut binding = runtime();
+    assert!(super::prepare_workspace(&binding, base.path())?.is_none());
+    binding.slot.budget.scratch_bytes = 4096;
+    let workspace = super::prepare_workspace(&binding, base.path())?
+        .context("missing workspace")?;
+    let path = workspace.path().to_path_buf();
+    std::fs::write(path.join("job"), b"input")?;
+    super::dispose(Some(workspace))?;
+    assert!(!path.try_exists()?);
+    assert!(socket.try_exists()?);
+    Ok(())
+}
+
+/// Reject a non-container process before spawning an otherwise valid worker.
+#[tokio::test]
+async fn ordinary_process_cannot_act_as_a_slot() -> Result<()> {
+    let mut binding = runtime();
+    binding.args.push("@PARENT@".into());
+    let file = File::open(&binding.program)?;
+    assert!(super::attest(&binding).is_err());
+    let (host, mut slot) = UnixStream::pair()?;
+    drop(host);
+    assert!(
+        super::execute(&file, &binding, &mut slot, vec![42])
+            .await
+            .is_err()
+    );
+    let mut busy = false;
+    assert!(
+        super::serve_one(&file, &binding, slot, &mut busy)
+            .await
+            .is_err()
+    );
+    assert!(!busy);
+    Ok(())
+}
+
+/// Only operator templates defining immutable paths can reach the loader.
+#[test]
+fn workspace_paths_cannot_cross_the_read_only_tree() {
+    let mut binding = runtime();
+    binding.slot.profile = Profile::Workspace;
+    binding.slot.budget.scratch_bytes = 4096;
+    binding.output_limit = 256;
+    let triple = if cfg!(target_arch = "aarch64") {
+        "aarch64-linux-gnu"
+    } else {
+        "x86_64-linux-gnu"
+    };
+    let libraries = format!("/bin/usr/lib/{triple}:/bin/lib/{triple}");
+    for (name, value) in [
+        ("LD_LIBRARY_PATH", libraries.as_str()),
+        ("PATH", "/"),
+        ("LANG", "C.UTF-8"),
+        ("SOURCE_DATE_EPOCH", "0"),
+        ("HOME", "@WORK@"),
+        ("TMPDIR", "@WORK@"),
+        ("JOB_WORKSPACE", "@WORK@"),
+        ("JOB_PARENT_PID", "@PARENT@"),
+        ("JOB_WORKER_ROOTFS", "/bin"),
+        ("JOB_UNTRUSTED_MODE", "1"),
+    ] {
+        binding.environment.insert(name.to_owned(), "wrong".into());
+        assert!(expected_program(&binding).is_err());
+        binding
+            .environment
+            .insert(name.to_owned(), value.to_owned());
+        assert!(expected_program(&binding).is_ok());
+    }
+}

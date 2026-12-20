@@ -105,6 +105,19 @@ pub(crate) async fn serve(
         authority,
         callers,
     };
+    router(endpoint).serve(bind).await?;
+    Ok(())
+}
+
+type RequestLimits = tower::layer::util::Stack<
+    tower::limit::GlobalConcurrencyLimitLayer,
+    tower::layer::util::Identity,
+>;
+
+/// Use the same message and concurrency ceilings for every listener.
+fn router(
+    endpoint: Endpoint,
+) -> tonic::transport::server::Router<RequestLimits> {
     tonic::transport::Server::builder()
         .concurrency_limit_per_connection(4)
         .max_concurrent_streams(4)
@@ -115,9 +128,6 @@ pub(crate) async fn serve(
                 .max_decoding_message_size(MAX_RPC)
                 .max_encoding_message_size(MAX_RPC),
         )
-        .serve(bind)
-        .await?;
-    Ok(())
 }
 
 #[cfg(test)]

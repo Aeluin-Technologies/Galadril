@@ -2,21 +2,19 @@
 //! socket. A failed dispatch must retain its reservation across a cold start.
 use std::fs::write;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use galadril_execution_protocol::client::{Approval, Client};
 use galadril_execution_protocol::digest;
 use galadril_execution_protocol::proto::RunRequest;
 use galadril_execution_protocol::proto::execution_client::ExecutionClient;
-use galadril_execution_protocol::proto::execution_server::ExecutionServer;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::Code;
 use uuid::Uuid;
 
-use super::{Control, Endpoint};
-use crate::adapters::journal::{Denials, Journal, read};
+use super::Endpoint;
+use crate::adapters::journal::{Journal, read};
 use crate::adapters::local::Local;
 use crate::bootstrap::identities;
 use crate::domain::{Budget, Policy, Profile, Slot};
@@ -101,13 +99,13 @@ async fn unauthenticated_requests_never_charge_and_uncertain_dispatch_stays_char
     let grant = issue()?;
     let foreign = issue()?;
     let altered = issue()?;
-    let (journal, _) = Journal::open(path, policy())?;
-    let store = Arc::new(journal);
-    let control = Arc::new(Control {
-        revocation: Arc::new(Denials(denials, Arc::clone(&store))),
-        store,
-        provisioner: Arc::new(Local(path.to_path_buf())),
-    });
+    let control = crate::bootstrap::recover(
+        path,
+        &denials,
+        policy(),
+        Local(path.to_path_buf()),
+    )
+    .await?;
     let endpoint = Endpoint {
         control,
         authority,
@@ -116,16 +114,13 @@ async fn unauthenticated_requests_never_charge_and_uncertain_dispatch_stays_char
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
-    let service = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(ExecutionServer::new(endpoint))
-            .serve_with_incoming_shutdown(
-                TcpListenerStream::new(listener),
-                async move {
-                    drop(stopped.await);
-                },
-            ),
-    );
+    let service =
+        tokio::spawn(super::router(endpoint).serve_with_incoming_shutdown(
+            TcpListenerStream::new(listener),
+            async move {
+                drop(stopped.await);
+            },
+        ));
     let mut anonymous = ExecutionClient::connect(address.clone()).await?;
     let status = anonymous
         .run(RunRequest::default())
@@ -150,5 +145,17 @@ async fn unauthenticated_requests_never_charge_and_uncertain_dispatch_stays_char
     let lease = pending.first().context("lost reservation")?;
     assert!(lease.is_running());
     assert_eq!(lease.tenant, "tenant");
+    assert!(
+        crate::bootstrap::recover(
+            path,
+            &denials,
+            policy(),
+            Local(path.to_path_buf())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(disk()?.active.len(), 1);
+
     Ok(())
 }
