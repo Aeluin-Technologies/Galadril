@@ -28,6 +28,7 @@ pub(crate) struct Limits {
     pub(crate) file: u64,
 }
 
+/// Verify authority and signal state after installing parent protection.
 fn check_attributes() -> Result<()> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     let field = |key: &str| -> Result<u64> {
@@ -56,6 +57,7 @@ fn check_attributes() -> Result<()> {
     Ok(())
 }
 
+/// Reject inherited regular files and keep diagnostics out of worker I/O.
 fn standard_streams(verdict: bool) -> Result<()> {
     ensure!(
         std::fs::metadata("/proc/self/fd/0")?.file_type().is_fifo(),
@@ -77,6 +79,7 @@ fn standard_streams(verdict: bool) -> Result<()> {
     Ok(())
 }
 
+/// Pin the expected parent on both sides of the death-signal installation.
 pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
     ensure!(
         !getuid().is_root() && getuid() == geteuid() && parent.as_raw() > 0,
@@ -97,6 +100,7 @@ pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
     check_attributes()
 }
 
+/// Close all non-protocol descriptors except the held executable.
 fn close_inherited(keep: Option<RawFd>) -> Result<()> {
     // Drop the iterator before closing any FDs. Its own entry may have
     // disappeared by the time the list is traversed.
@@ -121,6 +125,7 @@ fn close_inherited(keep: Option<RawFd>) -> Result<()> {
     Ok(())
 }
 
+/// Grant separate read and scratch rights before making the rules permanent.
 fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
     let all = AccessFs::from_all(ABI::V3);
     let mut rules = Ruleset::default()
@@ -156,23 +161,21 @@ fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn install(
+/// Compile the named filter before irreversibly changing process state.
+pub(super) fn compile(
     policy: &Value,
     name: &str,
-    limits: Limits,
-    executable: Option<RawFd>,
-    directories: Option<(&Path, &Path)>,
-) -> Result<()> {
+) -> Result<seccompiler::BpfProgram> {
     let encoded = serde_json::to_vec(policy)?;
-    let filters = seccompiler::compile_from_json(
+    let mut filters = seccompiler::compile_from_json(
         encoded.as_slice(),
         std::env::consts::ARCH.try_into()?,
     )?;
-    let filter = filters.get(name).context("Missing syscall filter")?;
-    standard_streams(name == "inspect")?;
-    close_inherited(executable)?;
-    // Landlock needs a ruleset descriptor even for the three-FD profile.
-    restrict_filesystem(directories)?;
+    filters.remove(name).context("Missing syscall filter")
+}
+
+/// Set both soft and hard limits. Any partial application is fatal.
+fn restrict_resources(limits: Limits) -> Result<()> {
     for (resource, bound) in [
         (Resource::RLIMIT_NPROC, 0),
         (Resource::RLIMIT_AS, limits.memory),
@@ -182,7 +185,24 @@ pub(crate) fn install(
         setrlimit(resource, bound, bound)?;
     }
     setrlimit(Resource::RLIMIT_CPU, limits.cpu.0, limits.cpu.1)?;
-    seccompiler::apply_filter(filter)?;
+    Ok(())
+}
+
+/// Complete every guard before the first byte of untrusted data is decoded.
+pub(crate) fn install(
+    policy: &Value,
+    name: &str,
+    limits: Limits,
+    executable: Option<RawFd>,
+    directories: Option<(&Path, &Path)>,
+) -> Result<()> {
+    let filter = compile(policy, name)?;
+    standard_streams(name == "inspect")?;
+    close_inherited(executable)?;
+    // Landlock needs a ruleset descriptor even for the three-FD profile.
+    restrict_filesystem(directories)?;
+    restrict_resources(limits)?;
+    seccompiler::apply_filter(&filter)?;
     Ok(())
 }
 
