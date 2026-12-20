@@ -10,22 +10,54 @@ use crate::application::ports::upload_store::{
 };
 
 impl S3Uploader {
-    /// Generates a temporary presigned PUT URL targeting the staging bucket.
-    pub async fn generate_presigned_upload_url(
+    pub(super) async fn proven_copy(
         &self,
-        key: &str,
-        expires_in: Duration,
-    ) -> Result<String> {
-        Ok(self
+        s: &crate::domain::upload::Session,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let response = self
             .client
-            .put_object()
-            .bucket(&self.staging_bucket)
-            .key(key)
-            .presigned(PresigningConfig::expires_in(expires_in)?)
-            .await
-            .context("Failed to generate presigned PUT URL")?
-            .uri()
-            .to_string())
+            .head_object()
+            .bucket(&self.destination_bucket)
+            .key(&s.object)
+            .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+            .send()
+            .await;
+        let head=match response {
+            Ok(value)=>value,
+            Err(error) if error.as_service_error().is_some_and(aws_sdk_s3::operation::head_object::HeadObjectError::is_not_found)=>return Ok(None),
+            Err(error)=>return Err(error).context("Promoted content unavailable")
+        };
+        let metadata =
+            head.metadata().context("Missing promotion evidence")?;
+        anyhow::ensure!(
+            metadata.get("purpose").map(String::as_str) != Some("pengolo") &&
+                head.checksum_sha256() == Some(s.file.checksum.as_str()) &&
+                head.content_length() == Some(s.file.size) &&
+                head.content_type() == Some(s.file.mime.as_str()) &&
+                metadata.get("ingestion-sha256") ==
+                    Some(&s.file.digest_hex()?) &&
+                metadata.get("tenant") == Some(&s.tenant) &&
+                metadata.get("owner") == Some(&s.owner) &&
+                metadata.get("authz-delegation-id") == Some(&s.delegation) &&
+                metadata.get("authz-issuer") == Some(&s.issuer) &&
+                metadata.get("authz-origin").map(String::as_str) ==
+                    Some("gateway") &&
+                metadata.get("authz-permission").map(String::as_str) ==
+                    Some("ingest") &&
+                metadata.get("authz-resource") ==
+                    Some(&format!("raw:{}", s.object)) &&
+                metadata
+                    .get("authz-gol-admission")
+                    .is_some_and(|token| s.matches_admission(token)),
+            "Conflicting promotion"
+        );
+        Ok(Some((
+            head.e_tag()
+                .filter(|v| !v.is_empty())
+                .context("Missing promoted revision")?
+                .to_owned(),
+            head.version_id().map(str::to_owned),
+        )))
     }
 
     /// Validates the staging capability against its exact destination scope.
@@ -110,12 +142,16 @@ impl S3Uploader {
             staged.e_tag() == Some(etag),
             "Staged upload revision changed"
         );
-        let source = format!(
+        let mut source = format!(
             "{}/{}",
             self.staging_bucket,
             urlencoding::encode(request.staging_key)
         );
 
+        if let Some(version) = staged.version_id() {
+            source.push_str("?versionId=");
+            source.push_str(&urlencoding::encode(version));
+        }
         let mut copy = self
             .client
             .copy_object()
@@ -125,9 +161,11 @@ impl S3Uploader {
             // REPLACE resets Content-Type as well as user metadata. Bind the
             // preserved MIME type to the exact source version read above.
             .copy_source_if_match(etag)
+            .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Sha256)
             .if_none_match("*")
             .set_content_type(staged.content_type().map(str::to_owned))
             .metadata_directive(MetadataDirective::Replace)
+            .metadata("ingestion-sha256", request.digest_hex)
             .metadata("tenant", request.tenant_id)
             .metadata("owner", request.user_id)
             .metadata("authz-origin", "gateway")
@@ -216,16 +254,37 @@ impl S3Uploader {
 #[async_trait::async_trait]
 impl UploadStore for S3Uploader {
     async fn stage_control(&self, key: &str, control: String) -> Result<()> {
-        self.client
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let checksum = base64::engine::general_purpose::STANDARD
+            .encode(sha2::Sha256::digest(control.as_bytes()));
+        let staged = self
+            .client
             .put_object()
             .bucket(&self.staging_bucket)
             .key(key)
             .if_none_match("*")
             .content_type("text/plain")
+            .checksum_sha256(&checksum)
             .body(control.into_bytes().into())
             .send()
-            .await
-            .context("Failed to stage partition control")?;
+            .await;
+        if staged.is_err() {
+            let existing = self
+                .client
+                .head_object()
+                .bucket(&self.staging_bucket)
+                .key(key)
+                .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+                .send()
+                .await
+                .context("Failed to stage partition control")?;
+            anyhow::ensure!(
+                existing.checksum_sha256() == Some(checksum.as_str()) &&
+                    existing.content_type() == Some("text/plain"),
+                "Scenario staging conflict"
+            );
+        }
         Ok(())
     }
 
@@ -245,13 +304,113 @@ impl UploadStore for S3Uploader {
             .context("Staged upload revision is unavailable")
     }
 
-    /// Generates a temporary presigned PUT URL targeting the staging bucket.
     async fn presign_upload(
         &self,
         key: &str,
         expires_in: Duration,
-    ) -> Result<String> {
-        self.generate_presigned_upload_url(key, expires_in).await
+        file: &crate::domain::upload::Declaration,
+        audience: crate::application::ports::upload_store::UploadAudience,
+    ) -> Result<(String, std::collections::BTreeMap<String, String>)> {
+        file.validate()?;
+        use crate::application::ports::upload_store::UploadAudience;
+        let client = match audience {
+            UploadAudience::Interactive => &self.upload_client,
+            UploadAudience::Extension => &self.client,
+        };
+        let request = client
+            .put_object()
+            .bucket(&self.staging_bucket)
+            .key(key)
+            .if_none_match("*")
+            .content_type(&file.mime)
+            .content_length(file.size)
+            .checksum_sha256(&file.checksum)
+            .presigned(PresigningConfig::expires_in(expires_in)?)
+            .await
+            .context("File upload unavailable")?;
+        let headers = request
+            .headers()
+            .filter(|(k, _)| {
+                k.starts_with("x-amz-") ||
+                    matches!(*k, "content-type" | "if-none-match")
+            })
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        Ok((request.uri().to_owned(), headers))
+    }
+
+    async fn inspect(&self, s: &crate::domain::upload::Session) -> Result<()> {
+        let response = self
+            .client
+            .get_object()
+            .bucket(&self.staging_bucket)
+            .key(&s.staging)
+            .if_match(&s.staging_etag)
+            .send()
+            .await
+            .context("Staged content unavailable")?;
+        anyhow::ensure!(
+            response.content_length() == Some(s.file.size) &&
+                response.content_type() == Some(s.file.mime.as_str()),
+            "Upload metadata mismatch"
+        );
+        crate::adapters::outbound::inspection::inspect(
+            self.controls.as_ref(),
+            &s.file.name,
+            &s.file.mime,
+            s.file.size,
+            &s.file.checksum,
+            response.body,
+        )
+        .await
+    }
+
+    async fn promoted(
+        &self,
+        s: &crate::domain::upload::Session,
+    ) -> Result<Option<String>> {
+        Ok(self.proven_copy(s).await?.map(|(etag, _)| etag))
+    }
+
+    async fn purge_unadmitted(
+        &self,
+        s: &crate::domain::upload::Session,
+    ) -> Result<()> {
+        Self::validate_staging_key(&s.staging, &s.tenant, &s.owner, &s.group)?;
+        let (_, nonce) = s
+            .staging
+            .rsplit_once('/')
+            .context("Missing staging nonce")?;
+        anyhow::ensure!(
+            s.pending_cleanup() &&
+                s.object ==
+                    format!(
+                        "{}/raw/{}/{nonce}/{}",
+                        s.tenant, s.group, s.file.name
+                    ),
+            "Invalid cleanup target"
+        );
+        let Some((etag, version)) = self.proven_copy(s).await? else {
+            return Ok(());
+        };
+        anyhow::ensure!(
+            s.object_etag.is_empty() || s.object_etag == etag,
+            "Promotion revision changed"
+        );
+        self.client
+            .delete_object()
+            .bucket(&self.destination_bucket)
+            .key(&s.object)
+            .set_version_id(version)
+            .if_match(etag)
+            .send()
+            .await
+            .context("Promotion deletion deferred")?;
+        Ok(())
+    }
+
+    async fn discard(&self, key: &str) -> Result<()> {
+        self.delete_staging_object(key).await
     }
 
     /// Promotes one authenticated object into the tenant destination prefix.

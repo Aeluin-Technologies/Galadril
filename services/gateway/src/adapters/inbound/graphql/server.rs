@@ -79,6 +79,7 @@ static HTTP_METRICS: OnceLock<HttpMetrics> = OnceLock::new();
 
 /// Immutable service graph shared by every GraphQL request.
 pub struct GatewayServices {
+    pub(crate) ingestion_key: Option<ring::hmac::Key>,
     pub(crate) vault: Arc<crate::application::usecases::vault::Vault>,
     pub gol: Arc<crate::application::usecases::gol::GolService>,
     pub authorization:
@@ -198,6 +199,7 @@ pub fn create_router(
         )
         .route("/pengolo/files/{id}", get(pengolo_file))
         .route(super::models::CREDENTIALS, post(super::models::owner))
+        .route(super::permit::PATH, post(super::permit::issue))
         .route(super::models::EXECUTE, post(super::models::inference))
         .route(super::models::RESOLVE, post(super::models::inference))
         .route(super::plugin_vault::PATH, post(super::plugin_vault::owner))
@@ -222,6 +224,7 @@ fn request_body_limit(
         return limits.max_body_bytes;
     }
     match request.uri().path() {
+        super::permit::PATH => 16 * 1024,
         super::models::EXECUTE => super::models::MAX_BYTES,
         super::models::CREDENTIALS | super::plugin_vault::PATH => {
             super::plugin_vault::MAX_BYTES

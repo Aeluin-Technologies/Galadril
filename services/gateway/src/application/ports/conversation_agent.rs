@@ -16,6 +16,10 @@ use crate::application::usecases::authorization::QueryContext;
 pub struct AgentAttachment {
     pub kind: AttachmentKind,
     pub url: String,
+    /// The admitted media type and whole-object digest checked before
+    /// inference.
+    pub media_type: String,
+    pub sha256: String,
 }
 
 /// Persisted message converted to model-safe runtime attachment URLs.

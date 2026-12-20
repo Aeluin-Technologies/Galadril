@@ -2234,6 +2234,11 @@ mod tests {
                 .map(|attachment| AgentAttachment {
                     kind: attachment.kind,
                     url: format!("https://s3/{}", attachment.object_key),
+                    sha256: "a".repeat(64),
+                    media_type: attachment
+                        .content_type
+                        .clone()
+                        .unwrap_or_default(),
                 })
                 .collect())
         }

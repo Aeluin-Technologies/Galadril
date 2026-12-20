@@ -14,6 +14,9 @@ rust_test(
         "tests/gol_upload_test.rs",
         "tests/support/gol_upload.rs",
         "src/application/ports/upload_store.rs",
+        "src/application/ports/upload_policy.rs",
+        "src/application/ports/upload_journal.rs",
+        "src/domain/upload.rs",
         "src/application/ports/audit_store.rs",
         "src/application/ports/user_directory.rs",
         "src/application/usecases/audit.rs",
@@ -25,7 +28,7 @@ rust_test(
     ],
     crate_root = "tests/gol_upload_test.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(["anyhow", "sanitize-filename", "serde", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
+    deps = crate_deps(["anyhow", "base64", "sha2", "sanitize-filename", "serde", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
 )
 
 rust_test(
@@ -276,7 +279,7 @@ rust_test(
 
 pkg_tar(
     name = "layer",
-    srcs = [":gateway"],
+    srcs = [":gateway", "//services/gateway/inspection:upload-inspector"],
 )
 
 oci_image(

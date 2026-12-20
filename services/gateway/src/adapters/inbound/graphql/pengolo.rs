@@ -805,6 +805,7 @@ pub struct PreferencesInput {
 #[serde(rename_all = "camelCase")]
 #[graphql(name = "PengoloUploadInput")]
 pub struct UploadInput {
+    pub idempotency_key: Option<String>,
     pub name: String,
     pub mime: String,
     pub size: Long,

@@ -22,6 +22,7 @@ pub mod redaction;
 pub mod sso;
 mod storage;
 mod tenant;
+pub mod upload;
 
 pub use storage::*;
 pub use tenant::validate_tenant_id;

@@ -85,7 +85,10 @@ impl PengoloService {
             matches!(mime, "application/pdf" | "text/plain"),
             "Unsupported redaction document"
         );
-        let mut chunks = self.objects.read(string(&file.data, "key")?).await?;
+        let mut chunks = self
+            .objects
+            .read(string(&file.data, "key")?, string(&file.data, "checksum")?)
+            .await?;
         let mut bytes = Vec::new();
         while let Some(chunk) = chunks.next().await {
             let chunk = chunk?;

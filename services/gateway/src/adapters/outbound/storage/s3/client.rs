@@ -5,6 +5,9 @@ use aws_sdk_s3::config::Credentials;
 
 /// Shared internal and presigning clients bound to the configured buckets.
 pub struct S3Uploader {
+    pub(super) controls: Box<
+        dyn crate::application::ports::upload_inspection::UploadInspection,
+    >,
     pub(super) client: Client,
     pub(super) upload_client: Client,
     pub(super) staging_bucket: String,
@@ -22,6 +25,10 @@ impl S3Uploader {
         access_key: &str,
         secret_key: &str,
     ) -> Result<Self> {
+        anyhow::ensure!(
+            staging_bucket != destination_bucket,
+            "Staging requires a dedicated bucket"
+        );
         let config = aws_config::from_env()
             .endpoint_url(endpoint)
             .region(Region::new(region.to_owned()))
@@ -51,6 +58,9 @@ impl S3Uploader {
         Self::verify_bucket(&client, destination_bucket).await?;
 
         Ok(Self {
+            controls: Box::new(
+                crate::adapters::outbound::inspection::LocalControls,
+            ),
             client,
             upload_client,
             staging_bucket: staging_bucket.to_owned(),

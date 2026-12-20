@@ -32,8 +32,8 @@ impl PgDocumentIndex {
     }
 }
 
-const SCOPE: &str = "FROM retrieval_units u JOIN pengolo_records r ON r.tenant_id=u.tenant_id AND r.kind='file' AND r.id=u.source_id WHERE u.tenant_id=$1 AND $9::text IS NOT NULL AND r.data->>'status'='ready' AND r.expires_at>$8 AND u.source_checksum=r.data->>'checksum' AND u.revision=r.data#>>'{retrieval,revision}' AND (($3::text IS NULL AND r.project_id IS NULL AND r.owner_id=$2) OR ($3::text IS NOT NULL AND r.project_id=$3)) AND (cardinality($4::text[])=0 OR r.id=ANY($4)) AND (cardinality($5::text[])=0 OR r.data->>'mime'=ANY($5)) AND ($6::bigint IS NULL OR r.updated_at >= $6) AND ($7::bigint IS NULL OR r.updated_at <= $7)";
-const HIT: &str = "'file',jsonb_build_object('id',r.id,'ownerId',r.owner_id,'projectId',r.project_id,'expiresAt',r.expires_at,'revision',r.revision,'updatedAt',r.updated_at,'data',r.data-'key'-'stagingKey'),'sourceId',u.source_id,'sourceChecksum',u.source_checksum,'unitId',u.id,'filename',r.data->>'name','mime',r.data->>'mime','text',u.text,'page',(u.location->>'page')::integer,'start',(u.location->>'start')::bigint,'end',(u.location->>'end')::bigint,'relevance',NULL,'graphScore',NULL,'facts',u.facts";
+const SCOPE: &str = "FROM retrieval_units u JOIN pengolo_records r ON r.tenant_id=u.tenant_id AND r.kind='file' AND r.id=u.source_id WHERE u.tenant_id=$1 AND $9::text IS NOT NULL AND r.data->>'uploadPolicy'=$10 AND r.data->>'status'='ready' AND r.expires_at>$8 AND u.source_checksum=r.data->>'checksum' AND u.revision=r.data#>>'{retrieval,revision}' AND (($3::text IS NULL AND r.project_id IS NULL AND r.owner_id=$2) OR ($3::text IS NOT NULL AND r.project_id=$3)) AND (cardinality($4::text[])=0 OR r.id=ANY($4)) AND (cardinality($5::text[])=0 OR r.data->>'mime'=ANY($5)) AND ($6::bigint IS NULL OR r.updated_at >= $6) AND ($7::bigint IS NULL OR r.updated_at <= $7)";
+const HIT: &str = "'file',jsonb_build_object('id',r.id,'ownerId',r.owner_id,'projectId',r.project_id,'expiresAt',r.expires_at,'revision',r.revision,'updatedAt',r.updated_at,'data',r.data-'key'-'stagingKey'-'uploadPolicy'),'sourceId',u.source_id,'sourceChecksum',u.source_checksum,'unitId',u.id,'filename',r.data->>'name','mime',r.data->>'mime','text',u.text,'page',(u.location->>'page')::integer,'start',(u.location->>'start')::bigint,'end',(u.location->>'end')::bigint,'relevance',NULL,'graphScore',NULL,'facts',u.facts";
 
 fn scoped<'a>(
     sql: &'a str,
@@ -50,6 +50,7 @@ fn scoped<'a>(
         .bind(parameters.updated_before)
         .bind(now())
         .bind(&parameters.query)
+        .bind(scope.upload_pin)
 }
 
 /// Keep the queue claim and the source principal, project and privacy stamp
@@ -66,11 +67,13 @@ async fn lock_source(
            AND r.data->>'checksum'=$3 AND r.data->>'status'='ready' AND r.expires_at>$4
            AND j.lease=$5 AND j.lease_expires>$4 AND r.owner_id=$6
            AND r.project_id IS NOT DISTINCT FROM $7
+           AND r.data->>'uploadPolicy' IS NOT DISTINCT FROM $9
            AND ($8 IS TRUE OR COALESCE(r.data->>'privateContext','false')='false')
          FOR UPDATE OF r,j"#)
       .bind(tenant).bind(&job.source_id).bind(&job.checksum).bind(now()).bind(&job.lease)
       .bind(&job.file.owner_id).bind(&job.file.project_id)
       .bind(job.file.data.get("privateContext").and_then(Value::as_bool))
+      .bind(job.file.data.get("uploadPolicy").and_then(Value::as_str))
       .fetch_optional(&mut **tx).await?;
     ensure!(live.is_some(), "Stale document indexing result");
     Ok(())
@@ -128,7 +131,7 @@ impl DocumentIndex for PgDocumentIndex {
         let mut tx = self.database.tenant(scope.tenant).await?;
         let scope_sql = SCOPE.replacen("FROM retrieval_units u", "FROM retrieval_units u JOIN eskg_events e ON e.tenant_id=u.tenant_id AND e.properties->'document_evidence' @> jsonb_build_array(jsonb_build_object('source_id',u.source_id,'checksum',encode(decode(u.source_checksum,'base64'),'hex'))) JOIN entity_states s ON s.tenant_id=e.tenant_id AND s.event_id=e.event_id AND s.event_time=e.event_time",1);
         let sql = format!(
-            "SELECT DISTINCT jsonb_build_object({HIT},'similarity',NULL,'rankScore',0.) {scope_sql} AND EXISTS(SELECT 1 FROM jsonb_to_recordset($10) seed(entity_id text,event_id text) WHERE seed.entity_id=s.entity_id OR seed.event_id=s.event_id) ORDER BY 1 LIMIT 257"
+            "SELECT DISTINCT jsonb_build_object({HIT},'similarity',NULL,'rankScore',0.) {scope_sql} AND EXISTS(SELECT 1 FROM jsonb_to_recordset($11) seed(entity_id text,event_id text) WHERE seed.entity_id=s.entity_id OR seed.event_id=s.event_id) ORDER BY 1 LIMIT 257"
         );
         let rows = scoped(&sql, scope)
             .bind(serde_json::to_value(seeds)?)
@@ -154,7 +157,7 @@ impl DocumentIndex for PgDocumentIndex {
         let mut tx = self.database.tenant(scope.tenant).await?;
         let scope_sql = SCOPE.replacen("FROM retrieval_units u", "FROM retrieval_units u JOIN eskg_events e ON e.tenant_id=u.tenant_id AND e.properties->'document_evidence' @> jsonb_build_array(jsonb_build_object('source_id',u.source_id,'checksum',encode(decode(u.source_checksum,'base64'),'hex'))) JOIN entity_states s ON s.tenant_id=e.tenant_id AND s.event_id=e.event_id AND s.event_time=e.event_time",1);
         let sql = format!(
-            "SELECT DISTINCT jsonb_build_object('passage_id',u.id,'entity_id',s.entity_id,'event_id',s.event_id,'state_type',s.state_type) {scope_sql} AND u.id=ANY($10::text[]) ORDER BY 1 LIMIT 1025"
+            "SELECT DISTINCT jsonb_build_object('passage_id',u.id,'entity_id',s.entity_id,'event_id',s.event_id,'state_type',s.state_type) {scope_sql} AND u.id=ANY($11::text[]) ORDER BY 1 LIMIT 1025"
         );
         let rows = scoped(&sql, scope).bind(units).fetch_all(&mut *tx).await?;
         ensure!(rows.len() <= 1024, "Graph link budget exceeded");
@@ -222,6 +225,8 @@ impl DocumentIndex for PgDocumentIndex {
                  AND r.data->>'checksum'=j.source_checksum AND r.expires_at>$4
                  AND r.data->>'status'='ready' AND r.owner_id=$5
                  AND r.project_id IS NOT DISTINCT FROM $6
+                 AND r.data->>'uploadPolicy' IS NOT DISTINCT FROM $8
+                 AND j.source_checksum=$9
                  AND ($7 IS TRUE OR COALESCE(r.data->>'privateContext','false')='false')"#,
         )
         .bind(tenant)
@@ -231,6 +236,8 @@ impl DocumentIndex for PgDocumentIndex {
         .bind(&job.file.owner_id)
         .bind(&job.file.project_id)
         .bind(job.file.data.get("privateContext").and_then(Value::as_bool))
+        .bind(job.file.data.get("uploadPolicy").and_then(Value::as_str))
+        .bind(&job.checksum)
         .execute(&mut *tx)
         .await?;
         ensure!(renewed.rows_affected() == 1, "Document indexing lease lost");
@@ -569,9 +576,9 @@ impl DocumentIndex for PgDocumentIndex {
                 break;
             }
             let keys: Vec<&str> = weights.keys().map(String::as_str).collect();
-            let score = "(SELECT sum(weight.value::float8)/sqrt(greatest(cardinality(u.phrases),1)) FROM jsonb_each_text($11::jsonb) weight WHERE weight.key=ANY(u.phrases))";
+            let score = "(SELECT sum(weight.value::float8)/sqrt(greatest(cardinality(u.phrases),1)) FROM jsonb_each_text($12::jsonb) weight WHERE weight.key=ANY(u.phrases))";
             let sql = format!(
-                "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',COALESCE({score},0.)) {SCOPE} AND (u.phrases && $10::text[] OR u.id=ANY($12::text[])) AND NOT (u.id=ANY($13::text[])) ORDER BY (u.id=ANY($12::text[])) DESC,COALESCE({score},0.) DESC,u.id,u.revision LIMIT $14"
+                "SELECT jsonb_build_object({HIT},'similarity',NULL,'rankScore',COALESCE({score},0.)) {SCOPE} AND (u.phrases && $11::text[] OR u.id=ANY($13::text[])) AND NOT (u.id=ANY($14::text[])) ORDER BY (u.id=ANY($13::text[])) DESC,COALESCE({score},0.) DESC,u.id,u.revision LIMIT $15"
             );
             let rows = scoped(&sql, scope)
                 .bind(&keys)
@@ -663,15 +670,15 @@ impl DocumentIndex for PgDocumentIndex {
                 diskann && [1024, 2048, 2560, 4096].contains(&vector.len());
             let distance = if use_pgvector {
                 format!(
-                    "f.ann_{0} <=> ($11::real[]::vector({0}))",
+                    "f.ann_{0} <=> ($12::real[]::vector({0}))",
                     vector.len()
                 )
             } else {
-                "1-retrieval_cosine(f.embedding,$11::real[])".into()
+                "1-retrieval_cosine(f.embedding,$12::real[])".into()
             };
             let similarity = format!("1-({distance})");
             let condition = format!(
-                " AND f.profile_id=$10 AND f.index_execution_id=$12 AND f.dimensions=cardinality($11::real[]){}",
+                " AND f.profile_id=$11 AND f.index_execution_id=$13 AND f.dimensions=cardinality($12::real[]){}",
                 if use_pgvector {
                     format!(" AND f.dimensions={}", vector.len())
                 } else {

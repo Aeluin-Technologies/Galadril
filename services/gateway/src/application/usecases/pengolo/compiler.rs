@@ -625,6 +625,26 @@ impl PengoloService {
                 urlencoding::encode(actor.user)
             )
         };
+        let policy = self
+            .uploads
+            .as_ref()
+            .context("Document admission unavailable")?
+            .policy
+            .document(
+                actor.tenant,
+                actor.user,
+                actor.context,
+                crate::application::ports::upload_policy::DocumentClaim {
+                    scope: super::document_scope(
+                        project_id.is_some(),
+                        temporary,
+                    ),
+                    name,
+                    mime,
+                    size: i64::try_from(pdf.len())?,
+                },
+            )
+            .await?;
         let record = Record {
             id,
             owner_id: actor.user.into(),
@@ -632,7 +652,7 @@ impl PengoloService {
             expires_at: Some(now() + STAGING_TTL_MS),
             revision: 1,
             updated_at: now(),
-            data: json!({"name":name,"originalName":name,"mime":mime,"size":pdf.len(),"key":key,"stagingKey":format!("{}/{}/pengolo/{}",actor.tenant,urlencoding::encode(actor.user),digest.get(..32).context("Invalid generated ID")?),"stagingExpiresAt":now()+STAGING_TTL_MS,"checksum":checksum,"status":"uploading","temporarySession":session,"compilerConfidential":private,"compilationJob":job,"artifactTtlMs":7_i64*24*60*60*1000}),
+            data: json!({"name":name,"originalName":name,"mime":mime,"size":pdf.len(),"key":key,"stagingKey":format!("{}/{}/pengolo/{}",actor.tenant,urlencoding::encode(actor.user),digest.get(..32).context("Invalid generated ID")?),"stagingExpiresAt":now()+STAGING_TTL_MS,"checksum":checksum,"status":"uploading","temporarySession":session,"compilerConfidential":private,"privateContext":private,"uploadPolicy":policy,"uploadContext":document_context(actor.context)?,"compilationJob":job,"artifactTtlMs":7_i64*24*60*60*1000}),
         };
         let file = self
             .store
@@ -662,10 +682,16 @@ impl PengoloService {
                     temporary,
                     &staged,
                     self.objects.as_ref(),
+                    Some(&super::DocumentGuard {
+                        service: self,
+                        actor,
+                        file: &file,
+                    }),
                 )
                 .await?
         };
         self.authorize_record(actor, &file).await?;
+        self.authorize_document(actor, &file, false).await?;
         if scope.is_chat_generation {
             self.store
                 .record_generated_file(

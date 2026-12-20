@@ -3,6 +3,7 @@
 mod business;
 mod checkpoint;
 mod decision;
+mod delivery;
 pub(super) mod document_delivery;
 mod embedding;
 mod native_authorization;
@@ -20,7 +21,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use chrono::Timelike as _;
 use galadril_ontology::archive::InvariantContractError;
 use galadril_ontology::archive::remote::{
     RemoteArchive, RemoteDescriptionError, RemoteError,
@@ -57,6 +57,7 @@ use super::{GolService, owner, resolve, snapshot, symbol};
 use crate::application::ports::gol_native_settlements::{
     NATIVE_PENDING_SECONDS, NativeSettlement,
 };
+use crate::application::ports::upload_journal::UploadJournal;
 use crate::application::usecases::authorization::{Permission, QueryContext};
 
 /// Shares an immutable generation pin and its reader with in-flight requests.
@@ -130,6 +131,7 @@ enum EffectHistory {
 }
 
 struct Worker {
+    ingress_route: Option<(String, String, String, String)>,
     admission: Arc<Admission>,
     // An effect permit owns the gate after the request returns.
     gate: Arc<AsyncMutex<()>>,
@@ -279,6 +281,7 @@ where
 }
 
 pub(super) struct Workers {
+    journal: Option<Arc<dyn UploadJournal>>,
     entries: Mutex<BTreeMap<String, Arc<Worker>>>,
     permits: Permits,
 }
@@ -286,6 +289,7 @@ pub(super) struct Workers {
 impl Workers {
     pub fn new() -> Result<Self> {
         Ok(Self {
+            journal: None,
             entries: Mutex::new(BTreeMap::new()),
             permits: Permits::new(1024, Duration::from_secs(30))?,
         })
@@ -333,19 +337,155 @@ fn verify_resume_command(
     receipt.verify_command(block, command_id)
 }
 
+/// Use the same deterministic identity for pre-dispatch and worker checks.
+fn source_instance_id(
+    digest: &sha2::digest::Output<Sha256>,
+    symbol: &str,
+    destination: &str,
+    purpose: &str,
+) -> Result<Box<str>> {
+    let local = serde_json::to_vec(&(symbol, destination, purpose))?;
+    Ok(format!("gol:{digest:x}:{:x}", Sha256::digest(local)).into_boxed_str())
+}
+
 impl GolService {
+    /// Reauthorize the exact source transfer for every Intake delivery.
+    /// Provision source-scoped relationships only after durable admission.
+    pub(crate) async fn authorize_dispatch(
+        &self,
+        session: &crate::domain::upload::Session,
+        facts: &QueryContext,
+    ) -> Result<bool> {
+        self.dispatch_access(session, facts, true).await
+    }
+
+    async fn dispatch_access(
+        &self,
+        session: &crate::domain::upload::Session,
+        facts: &QueryContext,
+        provision: bool,
+    ) -> Result<bool> {
+        use crate::domain::upload::State;
+        let route = &session.route;
+        ensure!(
+            (matches!(session.state, State::Admitted | State::Publishing) ||
+                (!provision && session.state == State::Published)) &&
+                !route.attach_only &&
+                !session.object_etag.is_empty() &&
+                !facts.mfa_verified,
+            "Inactive ingestion"
+        );
+        if !self
+            .auth
+            .is_authorized(
+                &session.owner,
+                &session.tenant,
+                Permission::View,
+                "raw",
+                &session.object,
+                Some(facts),
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+        let backend = self.backend()?;
+        let actor = self.actor(&session.tenant, &session.owner).await?;
+        let floor = ingress_floor(
+            &backend.profile.ingress_floors,
+            &session.tenant,
+            &session.group,
+        )
+        .context("Unapproved channel")?;
+        let state = Arc::new(ExecutionContext::from_inputs(
+            &actor.principal(),
+            actor.clearance.clone(),
+            floor.join(&backend.profile.context_floor),
+        )?);
+        let archive = backend
+            .open(&session.tenant, &route.ontology_id, None)
+            .await?;
+        if archive.generation().to_string() != route.generation ||
+            archive
+                .provenance()
+                .context("Missing GOL provenance")?
+                .source_revision
+                .as_ref() !=
+                route.source_revision
+        {
+            return Ok(false);
+        }
+        let target = resolve(&archive, &route.symbol_key)?;
+        let source = format!("raw:{}", session.object);
+        let destination = "kafka";
+        let purpose = "pipeline_dispatch";
+        let access = Access {
+            instance: Instance {
+                tenant: actor.tenant.clone(),
+                owner: owner(&target)?.clone(),
+                id: source_instance_id(
+                    &Sha256::digest(source.as_bytes()),
+                    &route.symbol_key,
+                    destination,
+                    purpose,
+                )?,
+            },
+            route: Route::new(target, Operation::Transfer),
+            destination: destination.parse()?,
+            purpose: purpose.parse()?,
+        };
+        let request = snapshot::SnapshotRequest {
+            archive: &archive,
+            access: &access,
+            actor: &actor,
+            state,
+            facts,
+            authority: &backend.authority,
+            context_flow: &backend.profile.context_floor,
+        };
+        let evidence =
+            snapshot::DataSnapshotEvidence::new(&session.object_etag, None)?;
+        let prepared =
+            snapshot::Snapshot::prepare_data(request, evidence).await?;
+        if provision {
+            backend
+                .provider
+                .ensure_source_instance(
+                    &access.instance,
+                    &source,
+                    &actor.subject_id,
+                    &route.ontology_id,
+                )
+                .await?;
+        }
+        match archive
+            .authorize_checked(&access, &prepared, &backend.provider)
+            .await?
+        {
+            Decision::Allow => Ok(true),
+            Decision::Deny(
+                Denial::Relationship |
+                Denial::Conditional |
+                Denial::Cedar |
+                Denial::Flow,
+            ) => Ok(false),
+            _ => anyhow::bail!("GOL dispatch unavailable"),
+        }
+    }
+
     /// Only the authenticated dispatcher can mint an independent input domain.
     /// Deployment floors classify the channel; user clearance is merely a
     /// ceiling.
     pub async fn issue_ingress(
         &self,
-        tenant: &str,
-        user: &str,
-        source_object_id: &str,
-        revision: &str,
-        group: &str,
+        session: &crate::domain::upload::Session,
         facts: &QueryContext,
     ) -> Result<String> {
+        use crate::domain::upload::State;
+        let tenant = session.tenant.as_str();
+        let user = session.owner.as_str();
+        let group = session.group.as_str();
+        let source_object_id = session.object.as_str();
         let backend = self.backend()?;
         let actor = self.actor(tenant, user).await?;
         let floor =
@@ -355,8 +495,89 @@ impl GolService {
             source_object_id.starts_with(&format!("{tenant}/")),
             "GOL ingress scope unavailable"
         );
+        // The metadata marker is opaque evidence, never a live execution
+        // capability.
+        if matches!(session.state, State::Verifying | State::Promoting) {
+            ensure!(
+                !session.staging_etag.is_empty(),
+                "Missing staged revision"
+            );
+            ExecutionContext::from_inputs(
+                &actor.principal(),
+                actor.clearance,
+                floor.join(&backend.profile.context_floor),
+            )?;
+            return Ok(uuid::Uuid::new_v4().simple().to_string());
+        }
+        ensure!(
+            matches!(session.state, State::Admitted | State::Publishing) &&
+                !session.route.attach_only &&
+                !session.object_etag.is_empty(),
+            "Inactive ingestion"
+        );
+        ensure!(
+            !facts.mfa_verified && !session.delegation.is_empty(),
+            "Invalid delivery"
+        );
+        backend
+            .signer
+            .as_ref()
+            .context("Missing GOL delivery signer")?
+            .ingress_locator(tenant, source_object_id, &session.delegation)
+    }
+
+    async fn admit_delivery(
+        &self,
+        session: &crate::domain::upload::Session,
+        facts: &QueryContext,
+    ) -> Result<String> {
+        let tenant = session.tenant.as_str();
+        let source_object_id = session.object.as_str();
+        let backend = self.backend()?;
+        let actor = self.actor(tenant, &session.owner).await?;
+        let floor = ingress_floor(
+            &backend.profile.ingress_floors,
+            tenant,
+            &session.group,
+        )
+        .context("GOL ingress channel unavailable")?;
+        let revision = session.object_etag.as_str();
+        let source_marker: [u8; 32] = session
+            .admission_hash
+            .as_slice()
+            .try_into()
+            .context("Missing upload marker")?;
         let source_object_id = format!("raw:{source_object_id}");
         let now = Instant::now();
+        let mut entries = self
+            .workers
+            .entries
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
+        entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
+        for (token, worker) in entries.iter() {
+            if worker.ingress_route.is_some() &&
+                worker.source_marker == source_marker &&
+                worker.admission.input.source_object_id.as_ref() ==
+                    source_object_id &&
+                worker.admission.input.revision.as_ref() == revision
+            {
+                ensure!(
+                    !worker.invalid.load(Ordering::Acquire) &&
+                        worker.expires > now &&
+                        self.admissions
+                            .resolve(token, tenant, &source_object_id, now)?
+                            .is_some(),
+                    "Unsettled delivery"
+                );
+                if worker.admission.actor.clearance == actor.clearance &&
+                    &worker.facts == facts
+                {
+                    return Ok(token.clone());
+                }
+            }
+        }
+        ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         let token = self.admissions.admit(
             actor,
             VerifiedInput {
@@ -373,13 +594,6 @@ impl GolService {
         let mut facts = facts.clone();
         // Interactive MFA is not a renewable background credential.
         facts.mfa_verified = false;
-        let mut entries = self
-            .workers
-            .entries
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GOL runtime unavailable"))?;
-        entries.retain(|_, value| checkpoint::worker_is_retained(value, now));
-        ensure!(entries.len() < 1024, "GOL runtime capacity reached");
         entries.insert(
             token.clone(),
             Arc::new(Worker {
@@ -397,7 +611,13 @@ impl GolService {
                     operation: Operation::Read,
                 }])),
                 pins: Mutex::new(BTreeMap::new()),
-                source_marker: Sha256::digest(token.as_bytes()).into(),
+                source_marker,
+                ingress_route: Some((
+                    session.route.pipeline_id.clone(),
+                    session.route.revision_id.clone(),
+                    session.route.block_id.clone(),
+                    session.route.symbol_key.clone(),
+                )),
                 resume: None,
                 sealed: Mutex::new(None),
                 expires: now
@@ -435,8 +655,8 @@ impl GolService {
 
     pub(crate) async fn runtime_open(
         &self,
-        request: RuntimeRequest,
-    ) -> Result<RuntimeLease, RuntimeError> {
+        mut request: RuntimeRequest,
+    ) -> Result<super::runtime::OpenOutcome, RuntimeError> {
         if request.tenant_id.len() > 128 ||
             request.pipeline_id.len() > 128 ||
             request.pipeline_revision_id.len() > 128 ||
@@ -449,9 +669,26 @@ impl GolService {
         {
             return Err(RuntimeError::Invalid);
         }
+        use super::runtime::OpenOutcome;
+        let delivery_admission = match self.restore_delivery(&request).await? {
+            delivery::Resolution::Ordinary => None,
+            delivery::Resolution::Retired => {
+                return Ok(OpenOutcome::Retired {
+                    delivery_retired: true,
+                });
+            },
+            delivery::Resolution::Restored(local) => {
+                request.admission.clone_from(&local);
+                Some(local)
+            },
+        };
         let mut phase = "admission";
         self.open_worker(request, &mut phase)
             .await
+            .map(|lease| OpenOutcome::Granted {
+                lease: Box::new(lease),
+                delivery_admission,
+            })
             .map_err(|error| {
                 let failure = worker_runtime_failure(&error);
                 tracing::warn!(event.name = "gol.worker.open.denied", phase, reason = ?failure, archive_error = ?error.downcast_ref::<RemoteError>(), export_error = ?error.downcast_ref::<ExportError>());
@@ -559,17 +796,15 @@ impl GolService {
             revision: origin.source_revision.as_str().into(),
             flow: flow.join(&self.backend()?.profile.context_floor),
         };
-        let facts = QueryContext {
-            hour_utc: i64::from(chrono::Utc::now().hour()),
-            ..Default::default()
-        };
-        self.verify_worker_source(
-            &actor,
-            &input,
-            &origin.source_marker,
-            &facts,
-        )
-        .await?;
+        let (session, facts) = self
+            .verify_worker_source(&actor, &input, &origin.source_marker)
+            .await?;
+        ensure!(
+            session.route.pipeline_id == origin.pipeline_id &&
+                session.route.revision_id == origin.pipeline_revision_id &&
+                self.current_delivery(&session, &facts).await?,
+            RuntimeError::Denied
+        );
         self.verify_actor_execute(&actor, &facts, &origin.pipeline_id)
             .await?;
 
@@ -615,6 +850,7 @@ impl GolService {
         entries.insert(
             token.clone(),
             Arc::new(Worker {
+                ingress_route: None,
                 admission,
                 gate: Arc::new(AsyncMutex::new(())),
                 invalid: Arc::new(AtomicBool::new(false)),
@@ -644,6 +880,17 @@ impl GolService {
             &request.tenant_id,
             &request.source_object_id,
         )?;
+        if let Some((pipeline, revision, block, target)) =
+            &worker.ingress_route
+        {
+            ensure!(
+                pipeline == &request.pipeline_id &&
+                    revision == &request.pipeline_revision_id &&
+                    block == &request.block_id &&
+                    request.metadata_target.as_ref() == Some(target),
+                "Upload deployment changed"
+            );
+        }
         if let Some(scope) = &worker.resume {
             ensure!(
                 scope.pipeline == request.pipeline_id &&
@@ -1095,13 +1342,19 @@ impl GolService {
                 Instant::now() < worker.expires,
             "GOL admission unavailable"
         );
-        self.verify_worker_source(
-            &worker.admission.actor,
-            &worker.admission.input,
-            &worker.source_marker,
-            &worker.facts,
-        )
-        .await?;
+        let (session, facts) = self
+            .verify_worker_source(
+                &worker.admission.actor,
+                &worker.admission.input,
+                &worker.source_marker,
+            )
+            .await?;
+        ensure!(
+            facts == worker.facts &&
+                session.route.pipeline_id == pipeline &&
+                !session.route.attach_only,
+            RuntimeError::Denied
+        );
         self.verify_pipeline_execute(worker, pipeline).await
     }
 
@@ -1110,8 +1363,7 @@ impl GolService {
         actor: &Actor,
         input: &VerifiedInput,
         source_marker: &[u8; 32],
-        facts: &QueryContext,
-    ) -> Result<()> {
+    ) -> Result<(crate::domain::upload::Session, QueryContext)> {
         let tenant = actor.tenant.as_ref();
         let user = actor.subject_id.as_ref();
         self.identity.verify_user(tenant, user).await?;
@@ -1125,12 +1377,20 @@ impl GolService {
             .head_object()
             .bucket(&backend.raw_bucket)
             .key(source)
+            .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("GOL input unavailable"))?;
         let metadata = head.metadata().context("GOL input unavailable")?;
+        let (session, facts) = self
+            .verify_journal_source(tenant, source, &input.revision, metadata)
+            .await?;
         ensure!(
             head.e_tag() == Some(input.revision.as_ref()) &&
+                metadata.get("ingestion-sha256") ==
+                    Some(&crate::domain::upload::checksum_hex(
+                        head.checksum_sha256().context("Missing SHA-256")?
+                    )?) &&
                 metadata.get("tenant").map(String::as_str) == Some(tenant) &&
                 metadata.get("owner").map(String::as_str) == Some(user) &&
                 metadata.get("authz-origin").map(String::as_str) ==
@@ -1150,12 +1410,12 @@ impl GolService {
                     Permission::View,
                     "raw",
                     source,
-                    Some(facts)
+                    Some(&facts)
                 )
                 .await?,
             "GOL input unavailable"
         );
-        Ok(())
+        Ok((session, facts))
     }
 
     async fn verify_pipeline_execute(
@@ -1405,11 +1665,26 @@ impl GolService {
                 .head_object()
                 .bucket(&backend.raw_bucket)
                 .key(key)
+                .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
                 .send()
                 .await
-                .map_err(|_| {
-                    anyhow::anyhow!("GOL source provenance unavailable")
-                })?;
+                .map_err(|_| RuntimeError::Unavailable)?;
+            let metadata = head.metadata().context(RuntimeError::Denied)?;
+            self.verify_journal_source(
+                &actor.tenant,
+                key,
+                &dependency.revision,
+                metadata,
+            )
+            .await?;
+            ensure!(
+                metadata.get("ingestion-sha256") ==
+                    Some(&crate::domain::upload::checksum_hex(
+                        head.checksum_sha256()
+                            .context(RuntimeError::Denied)?
+                    )?),
+                RuntimeError::Denied
+            );
             if head.e_tag() != Some(dependency.revision.as_str()) ||
                 !self
                     .auth
@@ -2067,21 +2342,15 @@ impl GolService {
             let instance_id = match subject {
                 EffectSubject::Concrete(id) => id.into(),
                 EffectSubject::SourceTransfer => {
-                    let local = serde_json::to_vec(&(
+                    let digest = source_digest.get_or_insert_with(|| {
+                        Sha256::digest(transfer_source.as_bytes())
+                    });
+                    source_instance_id(
+                        digest,
                         &effect.target,
                         &effect.destination,
                         &effect.purpose,
-                    ))?;
-                    let source_digest =
-                        source_digest.get_or_insert_with(|| {
-                            Sha256::digest(transfer_source.as_bytes())
-                        });
-                    format!(
-                        "gol:{:x}:{:x}",
-                        source_digest,
-                        Sha256::digest(&local)
-                    )
-                    .into_boxed_str()
+                    )?
                 },
             };
 
@@ -2883,6 +3152,7 @@ mod tests {
             now,
         )?;
         let worker = Arc::new(Worker {
+            ingress_route: None,
             admission: service
                 .admissions
                 .resolve(&token, TENANT, SOURCE, now)?
@@ -2929,6 +3199,157 @@ mod tests {
             admission: token.into(),
             metadata_target: None,
         }
+    }
+
+    #[test]
+    fn published_delivery_locator_survives_restart_but_never_changes_scope()
+    -> Result<()> {
+        use crate::domain::upload::{Session, State};
+        let signer = ReceiptSigner::new(&[21; 32])?;
+        let locator = signer.ingress_locator(TENANT, SOURCE, "delegation")?;
+        assert_eq!(locator.len(), 32);
+        assert_eq!(
+            locator,
+            ReceiptSigner::new(&[21; 32])?.ingress_locator(
+                TENANT,
+                SOURCE,
+                "delegation"
+            )?
+        );
+        assert_ne!(
+            locator,
+            signer.ingress_locator(TENANT, SOURCE, "another")?
+        );
+        let mut session = Session::fixture();
+        session.tenant = TENANT.into();
+        session.object = "tenant_a/input".into();
+        session.object_etag = "revision".into();
+        session.route.pipeline_id = PIPELINE.into();
+        session.route.revision_id = REVISION.into();
+        session.route.symbol_key = "input".into();
+        session.route.block_id = BLOCK.into();
+        session.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
+        let mut request = runtime_request(&locator);
+        request.metadata_target = Some("input".into());
+        for state in [State::Publishing, State::Published] {
+            session.state = state;
+            assert!(delivery::matches(&session, &request));
+        }
+        session.state = State::Cancelled;
+        assert!(!delivery::matches(&session, &request));
+        session.state = State::Published;
+        request.pipeline_revision_id = "foreign".into();
+        assert!(!delivery::matches(&session, &request));
+        request.pipeline_revision_id = REVISION.into();
+        request.admission = Uuid::new_v4().simple().to_string();
+        assert!(!delivery::matches(&session, &request));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn journal_requires_live_identity_and_rejects_unadmitted_or_substituted_raw()
+    -> Result<()> {
+        use crate::application::ports::upload_journal::fixture::Journal;
+        use crate::domain::upload::{Session, State};
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, _, _) = runtime_fixture(Arc::clone(&directory))?;
+        let journal: Arc<dyn UploadJournal> = Arc::new(Journal::default());
+        let service = service.with_ingress_journal(Arc::clone(&journal));
+        let locator = Uuid::new_v4().simple().to_string();
+        let mut session = Session::fixture();
+        session.tenant = TENANT.into();
+        session.owner = "reader".into();
+        session.object = "tenant_a/input".into();
+        session.object_etag = "version".into();
+        session.route.pipeline_id = PIPELINE.into();
+        session.route.revision_id = REVISION.into();
+        session.route.block_id = BLOCK.into();
+        session.route.symbol_key = "input".into();
+        session.state = State::Promoting;
+        session.admission_hash = Sha256::digest(b"marker").to_vec();
+        session.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
+        let facts = QueryContext {
+            role: Some("reviewer".into()),
+            region: Some("west".into()),
+            mfa_verified: true,
+            hour_utc: -1,
+            ..Default::default()
+        };
+        session.context_hash =
+            crate::application::ports::upload_policy::context_hash(&facts)?;
+        journal.reserve(&session, &facts).await?;
+        let mut metadata = std::collections::HashMap::from([
+            ("owner".into(), session.owner.clone()),
+            ("authz-gol-admission".into(), "marker".into()),
+            ("ingestion-sha256".into(), session.file.digest_hex()?),
+        ]);
+        assert!(
+            service
+                .verify_journal_source(
+                    TENANT,
+                    &session.object,
+                    "version",
+                    &metadata
+                )
+                .await
+                .is_err()
+        );
+        session.state = State::Published;
+        journal.save(&mut session).await?;
+        let (_, restored) = service
+            .verify_journal_source(
+                TENANT,
+                &session.object,
+                "version",
+                &metadata,
+            )
+            .await?;
+        assert_eq!(restored.role, facts.role);
+        assert_eq!(restored.region, facts.region);
+        assert!(!restored.mfa_verified);
+        assert!((0..24).contains(&restored.hour_utc));
+        let original = std::mem::take(&mut session.context_hash);
+        journal.save(&mut session).await?;
+        assert!(
+            service
+                .verify_journal_source(
+                    TENANT,
+                    &session.object,
+                    "version",
+                    &metadata
+                )
+                .await
+                .is_err()
+        );
+        let mut tampered = runtime_request(&locator);
+        tampered.metadata_target = Some("input".into());
+        assert!(matches!(
+            service.runtime_open(tampered).await,
+            Err(RuntimeError::Denied)
+        ));
+        session.context_hash = original;
+        journal.save(&mut session).await?;
+        metadata.insert("ingestion-sha256".into(), "0".repeat(64));
+        assert!(
+            service
+                .verify_journal_source(
+                    TENANT,
+                    &session.object,
+                    "version",
+                    &metadata
+                )
+                .await
+                .is_err()
+        );
+        let mut request = runtime_request(&locator);
+        request.metadata_target = Some("input".into());
+        let reply = service.runtime_open(request).await?;
+        assert_eq!(
+            serde_json::to_value(reply)?,
+            serde_json::json!({"deliveryRetired":true})
+        );
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 
     fn prepared_checkpoint(
@@ -3328,6 +3749,22 @@ mod tests {
             checkpoint::current_admission(&mut entries, &restore, now)?,
             Some(token.clone())
         );
+
+        let (_, other_token, other_worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut stale =
+            prepared_checkpoint(&other_worker, "signed-exact-checkpoint")?;
+        *other_worker.sealed.lock().map_err(|_| {
+            anyhow::anyhow!("fixture checkpoint unavailable")
+        })? = prepared_checkpoint(&other_worker, "signed-exact-checkpoint")?
+            .sealed;
+        stale.authority.facts.region = Some("other".into());
+        let mut isolated = BTreeMap::from([(other_token, other_worker)]);
+        assert_eq!(
+            checkpoint::current_admission(&mut isolated, &stale, now)?,
+            None
+        );
+        assert!(isolated.is_empty());
 
         let active = worker.gate.lock().await;
         assert!(

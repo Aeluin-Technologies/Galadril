@@ -4,6 +4,7 @@ mod attachments;
 mod client;
 mod instance_archives;
 mod library;
+mod quarantine;
 mod uploads;
 
 pub use client::S3Uploader;

@@ -435,11 +435,28 @@ impl Evidence for Admitted<'_> {
             object.content_length(),
             limit,
         )?;
+        let (source, _) = self
+            .service
+            .verify_journal_source(&actor.tenant, key, &revision, meta)
+            .await?;
+        ensure!(
+            source.route.pipeline_id == self.lease.pipeline &&
+                source.route.revision_id == self.lease.revision,
+            RuntimeError::Denied
+        );
+        let admitted_digest = meta
+            .get("ingestion-sha256")
+            .cloned()
+            .context("Missing admitted digest")?;
         let data = object.body.collect().await?.into_bytes();
         ensure!(data.len() <= limit, "Input exceeds quota");
+        ensure!(
+            format!("{:x}", Sha256::digest(&data)) == admitted_digest,
+            "Source digest mismatch"
+        );
         if let Some(expected) = expected_digest {
             ensure!(
-                format!("{:x}", Sha256::digest(&data)) == expected,
+                admitted_digest == expected,
                 "Observation digest mismatch"
             );
         }

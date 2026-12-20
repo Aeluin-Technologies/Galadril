@@ -1,13 +1,16 @@
 //! Storage boundary for authenticated direct-upload promotion.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::Result;
 
 use crate::application::usecases::authorization::QueryContext;
+use crate::domain::upload::{Declaration, Session};
 
 /// Trusted metadata used to replace untrusted staging-object metadata.
 pub struct UploadFinalization<'a> {
+    pub digest_hex: &'a str,
     pub staging_key: &'a str,
     /// Binds the copy to the exact source bytes admitted by the host.
     pub staging_revision: &'a str,
@@ -20,6 +23,13 @@ pub struct UploadFinalization<'a> {
     pub authn_issuer: &'a str,
     pub delegation_id: &'a str,
     pub tagging_query: Option<&'a str>,
+}
+
+/// The server selects the storage network from the authenticated caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UploadAudience {
+    Interactive,
+    Extension,
 }
 
 /// S3-compatible operations used by the upload application service.
@@ -35,7 +45,20 @@ pub trait UploadStore: Send + Sync {
         &self,
         key: &str,
         expires_in: Duration,
-    ) -> Result<String>;
+        file: &Declaration,
+        audience: UploadAudience,
+    ) -> Result<(String, BTreeMap<String, String>)>;
+    /// Inspect exactly the revision that the conditional copy will consume.
+    async fn inspect(&self, session: &Session) -> Result<()>;
+    /// Recover a prior successful copy by exact metadata and object revision.
+    async fn promoted(&self, session: &Session) -> Result<Option<String>>;
+    /// Delete only an exact, fenced copy after a lost promotion.
+    async fn purge_unadmitted(&self, _session: &Session) -> Result<()> {
+        anyhow::bail!("Upload reconciliation unavailable")
+    }
+
+    /// Delete only an abandoned quarantine object.
+    async fn discard(&self, key: &str) -> Result<()>;
 
     /// Promotes one staged object under trusted tenant ownership metadata.
     async fn finalize_upload(
@@ -56,14 +79,18 @@ pub trait UploadAdmission: Send + Sync {
     /// and attempts to combine scenario changes with partition overrides.
     fn validate_scenario_replay(&self, control: &str) -> Result<()>;
 
+    /// Checks the transfer against the admitted source without minting
+    /// another worker capability for every outgoing broker batch.
+    async fn authorize_dispatch(
+        &self,
+        session: &Session,
+        context: &QueryContext,
+    ) -> Result<bool>;
+
     /// Admits only an approved group, actor, input revision, and live context.
     async fn issue_ingress(
         &self,
-        tenant: &str,
-        user: &str,
-        source_object_id: &str,
-        revision: &str,
-        group: &str,
+        session: &crate::domain::upload::Session,
         context: &QueryContext,
     ) -> Result<String>;
 }

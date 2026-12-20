@@ -72,6 +72,7 @@ async fn promotion_requires_a_reported_final_revision_before_purging_staging()
         .build();
     let client = Client::from_conf(config);
     let uploader = S3Uploader {
+        controls: Box::new(super::library::FixtureControls),
         client: client.clone(),
         upload_client: client,
         staging_bucket: "staging".into(),
@@ -79,6 +80,7 @@ async fn promotion_requires_a_reported_final_revision_before_purging_staging()
     };
     let complete = |destination_key| {
         uploader.finalize_upload(UploadFinalization {
+            digest_hex:"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
             staging_key: "tenant/owner/email/11111111111111111111111111111111",
             staging_revision: "\"admitted-stage\"",
             gol_admission: "fixture-admission",

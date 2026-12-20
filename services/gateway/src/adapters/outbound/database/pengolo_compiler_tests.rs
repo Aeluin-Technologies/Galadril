@@ -111,11 +111,11 @@ impl PengoloObjects for PublicationObjects {
         anyhow::bail!("unexpected staging deletion")
     }
 
-    async fn read(&self, _: &str) -> Result<FileChunks> {
+    async fn read(&self, _: &str, _: &str) -> Result<FileChunks> {
         anyhow::bail!("unexpected storage read")
     }
 
-    async fn download_url(&self, _: &str, _: u64) -> Result<String> {
+    async fn download_url(&self, _: &str, _: &str, _: u64) -> Result<String> {
         anyhow::bail!("unexpected storage download URL")
     }
 
@@ -188,6 +188,12 @@ impl Workspace {
             Arc::clone(&auth) as _,
             Arc::new(PgIamStore::new(database)),
             Arc::clone(&relationships) as _,
+        )
+        .with_uploads(
+            Arc::new(
+                crate::application::ports::upload_journal::fixture::Policy,
+            ),
+            crate::application::test_support::audit().0,
         );
         Ok(Self {
             service,

@@ -27,5 +27,8 @@ pub(crate) mod plugin_vault;
 pub mod relations_store;
 pub mod search_store;
 pub mod sso;
+pub mod upload_inspection;
+pub mod upload_journal;
+pub mod upload_policy;
 pub mod upload_store;
 pub mod user_directory;

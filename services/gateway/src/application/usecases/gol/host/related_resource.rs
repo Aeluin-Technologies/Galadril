@@ -21,6 +21,7 @@ use super::{
     MAX_DEPENDENCIES, Operation, Permission, RuntimeError, Worker,
     ingress_floor, verify_channel_key, worker_runtime_failure,
 };
+use crate::domain::upload::Session;
 
 const MAX_TRIGGER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
@@ -31,6 +32,7 @@ pub(super) struct AttachmentSource {
     pub dependency: Dependency,
     pub mime: String,
     issuer: String,
+    publication: Session,
 }
 
 #[derive(Deserialize)]
@@ -203,6 +205,14 @@ impl GolService {
                 trigger_key,
                 issuer,
             )?;
+            let (primary, _) = self
+                .verify_journal_source(
+                    tenant,
+                    trigger_key,
+                    &worker.admission.input.revision,
+                    trigger.metadata().context(RuntimeError::Denied)?,
+                )
+                .await?;
             let marker = trigger
                 .metadata()
                 .and_then(|fields| fields.get("authz-gol-admission"))
@@ -218,6 +228,11 @@ impl GolService {
                 RuntimeError::Denied
             );
 
+            let expected = trigger
+                .metadata()
+                .and_then(|values| values.get("ingestion-sha256"))
+                .cloned()
+                .context(RuntimeError::Denied)?;
             let mut reader = trigger.body;
             let mut content = Vec::new();
             while let Some(chunk) = reader.next().await {
@@ -229,6 +244,10 @@ impl GolService {
                 );
                 content.extend_from_slice(&chunk);
             }
+            ensure!(
+                format!("{:x}", Sha256::digest(&content)) == expected,
+                RuntimeError::Denied
+            );
             let selected =
                 attachment(&content, tenant, trigger_key, requested)?;
             ensure!(
@@ -260,7 +279,12 @@ impl GolService {
                 issuer,
             )?;
             ensure!(
-                object.content_type() == Some(selected.media_type.as_str()),
+                object
+                    .metadata()
+                    .and_then(|values| values.get("ingestion-sha256")) ==
+                    Some(&requested.sha256) &&
+                    object.content_type() ==
+                        Some(selected.media_type.as_str()),
                 RuntimeError::Denied
             );
             let revision = object
@@ -269,12 +293,27 @@ impl GolService {
                 .context(RuntimeError::Denied)?
                 .to_owned();
 
-            Ok::<_, anyhow::Error>((revision, selected.media_type))
+            let (secondary, _) = self
+                .verify_journal_source(
+                    tenant,
+                    &requested.source_key,
+                    &revision,
+                    object.metadata().context(RuntimeError::Denied)?,
+                )
+                .await?;
+            ensure!(
+                primary.accepts_attachment(&secondary) &&
+                    primary.route.pipeline_id == batch.lease.pipeline &&
+                    primary.route.revision_id == batch.lease.revision &&
+                    primary.issuer == *issuer,
+                RuntimeError::Denied
+            );
+            Ok::<_, anyhow::Error>((revision, selected.media_type, primary))
         })
         .await
         .map_err(|_| RuntimeError::Unavailable)??;
 
-        let (revision, mime) = source;
+        let (revision, mime, publication) = source;
         let dependency = Dependency {
             ontology: String::new(),
             target: String::new(),
@@ -316,6 +355,7 @@ impl GolService {
             dependency,
             mime,
             issuer: issuer.clone(),
+            publication,
         })
     }
 
@@ -347,7 +387,23 @@ impl GolService {
             )?;
             ensure!(
                 object.e_tag() == Some(source.dependency.revision.as_str()) &&
+                    object
+                        .metadata()
+                        .and_then(|values| values.get("ingestion-sha256")) ==
+                        Some(&requested.sha256) &&
                     object.content_type() == Some(source.mime.as_str()),
+                RuntimeError::Denied
+            );
+            let (secondary, _) = self
+                .verify_journal_source(
+                    &actor.tenant,
+                    &requested.source_key,
+                    &source.dependency.revision,
+                    object.metadata().context(RuntimeError::Denied)?,
+                )
+                .await?;
+            ensure!(
+                source.publication.accepts_attachment(&secondary),
                 RuntimeError::Denied
             );
             let mut reader = object.body;

@@ -28,11 +28,18 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         }]
     }}))?;
 
+    let journal = Arc::new(
+        crate::application::ports::upload_journal::fixture::Journal::default(),
+    );
     for (key, media_type, document) in [
         (attachment.as_str(), "text/plain", bytes.to_vec()),
         (original.as_str(), "application/json", envelope),
     ] {
-        storage
+        let checksum = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            Sha256::digest(&document),
+        );
+        let written = storage
             .client
             .put_object()
             .bucket(BUCKET)
@@ -44,10 +51,23 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
             .metadata("authz-permission", "ingest")
             .metadata("authz-issuer", "service:utils")
             .metadata("authz-gol-admission", marker)
+            .metadata(
+                "ingestion-sha256",
+                format!("{:x}", Sha256::digest(&document)),
+            )
+            .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Sha256)
             .content_type(media_type)
             .body(aws_sdk_s3::primitives::ByteStream::from(document))
             .send()
             .await?;
+        journal_raw(
+            journal.as_ref(),
+            key,
+            written.e_tag().context("missing etag")?,
+            marker,
+            checksum,
+        )
+        .await?;
     }
     let head = storage
         .client
@@ -127,7 +147,8 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
             signer: Some(ReceiptSigner::new(&KEY)?),
             stores: RwLock::new(BTreeMap::new()),
         }),
-    };
+    }
+    .with_ingress_journal(journal);
     let backend = service.backend()?;
     let current = backend.open(TENANT, MAIL_PACKAGE, None).await?;
     let target = MAIL_ATTACHMENT_TARGET.to_owned();
@@ -168,6 +189,7 @@ async fn related_resource_requires_the_current_raw_owner_and_releases_only_exact
         now,
     )?;
     let worker = Worker {
+        ingress_route: None,
         admission: service
             .admissions
             .resolve(&admission, TENANT, &original_source, now)?

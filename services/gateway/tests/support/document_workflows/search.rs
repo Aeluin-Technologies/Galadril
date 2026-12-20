@@ -24,6 +24,7 @@ async fn search_with_threshold(
         std::sync::Arc::clone(&journal) as _,
         TestAuthorization::new(AuthorizationDecision::Allow),
         std::sync::Arc::clone(&journal) as _,
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
     );
     let input = SearchInput::parse(json!({
         "query": SEARCH_QUERY,

@@ -1,28 +1,104 @@
 //! Authorized and durably audited tenant upload orchestration.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::application::ports::upload_journal::UploadJournal;
+use crate::application::ports::upload_policy::{
+    DestinationUnavailable, UploadPolicy, context_hash,
+};
 use crate::application::ports::upload_store::{
-    UploadAdmission, UploadFinalization, UploadStore,
+    UploadAdmission, UploadAudience, UploadFinalization, UploadStore,
 };
 use crate::application::usecases::audit::{
-    AuditAction, AuditService, AuditTarget,
+    AuditAction, AuditOperation, AuditService, AuditTarget,
 };
 use crate::application::usecases::authorization::{
     Authorization, Permission, QueryContext,
 };
-use crate::application::usecases::identity::IdentityService;
+use crate::application::usecases::identity::{
+    IdentityService, IdentityUnavailable,
+};
 use crate::domain::key::{sanitize_upload_group, sanitize_upload_request};
+use crate::domain::upload::{Declaration, Session, State};
 
+fn now_ms() -> Result<i64> {
+    Ok(i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?)
+}
+
+async fn audit_result<T>(
+    operation: AuditOperation,
+    result: Result<T>,
+    reason: &str,
+) -> Result<T> {
+    match result {
+        Ok(value) => {
+            operation.succeeded().await?;
+            Ok(value)
+        },
+        Err(error) => {
+            operation.failed(reason).await?;
+            Err(error)
+        },
+    }
+}
 const UPLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Server-derived transport identity, never supplied in an upload payload.
+#[derive(Clone, Copy)]
+pub struct Origin<'a> {
+    pub issuer: &'a str,
+    pub capability: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Origin<'a> {
+    pub fn direct(issuer: &'a str) -> Self {
+        Self {
+            issuer,
+            capability: None,
+        }
+    }
+
+    fn permits(self, route: &crate::domain::upload::Route) -> bool {
+        !self.issuer.trim().is_empty() &&
+            self.capability.is_none_or(|(id, version)| {
+                route.capability_id.as_deref() == Some(id) &&
+                    route.capability_version.as_deref() == Some(version)
+            })
+    }
+}
+
+/// A group and its authenticated interactive or extension source.
+#[derive(Clone, Copy)]
+pub struct StageScope<'a> {
+    pub group: Option<&'a str>,
+    pub origin: Origin<'a>,
+}
+impl<'a> StageScope<'a> {
+    pub fn direct(group: Option<&'a str>, issuer: &'a str) -> Self {
+        Self {
+            group,
+            origin: Origin::direct(issuer),
+        }
+    }
+}
 
 /// Stable direct-upload coordinates returned to a GraphQL client.
 pub struct StagingUpload {
+    pub stage_status: &'static str,
     pub upload_url: String,
+    pub headers: BTreeMap<String, String>,
     pub staging_key: String,
 }
 
@@ -40,6 +116,8 @@ pub struct UploadService {
     auth: Arc<dyn Authorization>,
     audit: Arc<AuditService>,
     admission: Arc<dyn UploadAdmission>,
+    journal: Arc<dyn UploadJournal>,
+    policy: Arc<dyn UploadPolicy>,
 }
 
 impl UploadService {
@@ -50,6 +128,8 @@ impl UploadService {
         auth: Arc<dyn Authorization>,
         audit: Arc<AuditService>,
         admission: Arc<dyn UploadAdmission>,
+        journal: Arc<dyn UploadJournal>,
+        policy: Arc<dyn UploadPolicy>,
     ) -> Self {
         Self {
             store,
@@ -57,6 +137,8 @@ impl UploadService {
             auth,
             audit,
             admission,
+            journal,
+            policy,
         }
     }
 
@@ -85,6 +167,28 @@ impl UploadService {
             operation.denied("identity_denied").await?;
             return Err(error);
         }
+        let decision =
+            self.allowed(tenant_id, user_id, group_id, context).await;
+        match decision {
+            Ok(true) => Ok(operation),
+            Ok(false) => {
+                operation.denied("authorization_denied").await?;
+                bail!("Authorization denied");
+            },
+            Err(error) => {
+                operation.failed("authorization_dependency_failed").await?;
+                Err(error)
+            },
+        }
+    }
+
+    async fn allowed(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        group_id: &str,
+        context: &QueryContext,
+    ) -> Result<bool> {
         let tenant_decision = self
             .auth
             .is_authorized(
@@ -96,7 +200,7 @@ impl UploadService {
                 Some(context),
             )
             .await;
-        let decision = match tenant_decision {
+        match tenant_decision {
             Ok(true) => Ok(true),
             Ok(false) => {
                 self.auth
@@ -111,264 +215,536 @@ impl UploadService {
                     .await
             },
             Err(error) => Err(error),
-        };
-        match decision {
-            Ok(true) => Ok(operation),
-            Ok(false) => {
-                operation.denied("authorization_denied").await?;
-                bail!("Authorization denied");
-            },
-            Err(error) => {
-                operation.failed("authorization_dependency_failed").await?;
-                Err(error)
-            },
         }
     }
 
-    /// Reserves a fresh owner-scoped key for either staging transport.
-    async fn begin_staging(
+    async fn reserve(
         &self,
-        tenant_id: &str,
-        user_id: &str,
+        tenant: &str,
+        user: &str,
         context: &QueryContext,
-        group_id: Option<&str>,
-    ) -> Result<(String, crate::application::usecases::audit::AuditOperation)>
-    {
-        let group_id = sanitize_upload_group(group_id)?;
-        let staging_key = format!(
-            "{tenant_id}/{}/{group_id}/{}",
-            urlencoding::encode(user_id),
-            Uuid::new_v4().simple()
-        );
-        let operation = self
-            .begin_authorized(
-                tenant_id,
-                user_id,
-                context,
-                AuditAction::RequestStagingUpload,
-                &staging_key,
-                group_id,
-            )
+        group: &str,
+        origin: Origin<'_>,
+        file: Declaration,
+    ) -> Result<Session> {
+        file.validate()?;
+        let name = sanitize_upload_request(tenant, Some(group), &file.name)?;
+        ensure!(name.object_name() == file.name, "Invalid file name");
+        let opaque = Sha256::digest(serde_json::to_vec(&(
+            tenant,
+            user,
+            &file.idempotency_key,
+        ))?);
+        let nonce = Uuid::from_slice(
+            opaque.get(..16).context("Invalid upload reference")?,
+        )?
+        .simple();
+        let staging =
+            format!("{tenant}/{}/{group}/{nonce}", urlencoding::encode(user));
+        let object = format!("{tenant}/raw/{group}/{nonce}/{}", file.name);
+        let route = self
+            .policy
+            .resolve(tenant, user, context, group, &file, &object)
             .await?;
-        Ok((staging_key, operation))
+        ensure!(origin.permits(&route), "Upload source unavailable");
+        let proposed = Session {
+            tenant: tenant.into(),
+            owner: user.into(),
+            group: group.into(),
+            context_hash: context_hash(context)?,
+            staging,
+            object,
+            file,
+            route,
+            generation: 0,
+            state: State::Reserved,
+            lease_until: 0,
+            attempt: String::new(),
+            expires: now_ms()?.saturating_add(3_600_000),
+            delegation: Uuid::new_v4().simple().to_string(),
+            staging_etag: String::new(),
+            object_etag: String::new(),
+            admission_hash: Vec::new(),
+            delivery_hash: Vec::new(),
+            issuer: origin.issuer.into(),
+            extension: origin.capability.is_some(),
+            reason: None,
+        };
+        let mut background = context.clone();
+        background.mfa_verified = false;
+        let session = self.journal.reserve(&proposed, &background).await?;
+        ensure!(
+            session.same_request(&proposed) &&
+                (matches!(
+                    session.state,
+                    State::Admitted | State::Publishing | State::Published
+                ) || (session.expires > now_ms()? &&
+                    !matches!(
+                        session.state,
+                        State::Rejected | State::Cancelled
+                    ))),
+            "Upload no longer transferable"
+        );
+        Ok(session)
     }
 
-    /// Stages one bounded, reference-only scenario command. The caller must
-    /// still complete the upload through the normal revision-bound admission.
+    /// Stages a validated inline control under the same reservation rules.
     ///
     /// # Errors
     ///
-    /// Rejects invalid commands, unauthorized ingestion and storage or audit
-    /// failures.
+    /// Rejects invalid control coordinates, stale routes and unavailable
+    /// storage.
     pub async fn stage_scenario_replay(
         &self,
-        tenant_id: &str,
-        user_id: &str,
+        tenant: &str,
+        user: &str,
         context: &QueryContext,
-        group_id: Option<&str>,
+        scope: StageScope<'_>,
+        name: &str,
         control: String,
     ) -> Result<String> {
         self.admission
             .validate_scenario_replay(&control)
             .map_err(|_| anyhow::anyhow!("Invalid scenario replay"))?;
-        let (key, operation) = self
-            .begin_staging(tenant_id, user_id, context, group_id)
+        let group = sanitize_upload_group(scope.group)?;
+        let operation = self
+            .begin_authorized(
+                tenant,
+                user,
+                context,
+                AuditAction::RequestStagingUpload,
+                group,
+                group,
+            )
             .await?;
-        if let Err(error) = self.store.stage_control(&key, control).await {
-            operation.failed("storage_staging_failed").await?;
-            return Err(error);
+        let result = async {
+            let command: serde_json::Value = serde_json::from_str(&control)?;
+            let partition = command
+                .get("galadril_partition")
+                .context("Missing partition")?;
+            let coordinate = |key: &str| {
+                partition
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .context("Missing partition coordinate")
+            };
+            let file = Declaration {
+                name: name.into(),
+                mime: "text/plain".into(),
+                size: i64::try_from(control.len())?,
+                checksum: STANDARD.encode(Sha256::digest(control.as_bytes())),
+                idempotency_key: coordinate("request_id")?.into(),
+                pipeline_id: None,
+                revision_id: None,
+                source_id: None,
+                metadata: BTreeMap::new(),
+            };
+            let session = self
+                .reserve(tenant, user, context, group, scope.origin, file)
+                .await?;
+            ensure!(
+                coordinate("pipeline")? == session.route.pipeline_id &&
+                    coordinate("revision")? == session.route.revision_id,
+                "Scenario route mismatch"
+            );
+            if session.state == State::Reserved {
+                self.store.stage_control(&session.staging, control).await?;
+            }
+            Ok(session.staging)
         }
-        operation.succeeded().await?;
-        Ok(key)
+        .await;
+        audit_result(operation, result, "scenario_staging_failed").await
     }
 
-    /// Creates a short-lived staging URL scoped to one tenant and principal.
-    /// Uses the selected group and a 15-minute presigning lifetime.
+    /// Signs an immutable, quota-reserved declaration.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid group, denied or unavailable identity
-    /// or ingest authorization, failed URL signing, or an audit append error.
+    /// Rejects unauthorized actors, ambiguous destinations and conflicting
+    /// retries.
     pub async fn request_staging_upload(
         &self,
-        tenant_id: &str,
-        user_id: &str,
+        tenant: &str,
+        user: &str,
         context: &QueryContext,
-        group_id: Option<&str>,
+        scope: StageScope<'_>,
+        file: Declaration,
     ) -> Result<StagingUpload> {
-        let (staging_key, operation) = self
-            .begin_staging(tenant_id, user_id, context, group_id)
+        file.validate()?;
+        let group = sanitize_upload_group(scope.group)?;
+        let operation = self
+            .begin_authorized(
+                tenant,
+                user,
+                context,
+                AuditAction::RequestStagingUpload,
+                &file.idempotency_key,
+                group,
+            )
             .await?;
-        let upload_url = match self
-            .store
-            .presign_upload(&staging_key, UPLOAD_URL_TTL)
-            .await
-        {
-            Ok(url) => url,
-            Err(error) => {
-                operation.failed("storage_presign_failed").await?;
-                return Err(error);
-            },
-        };
-        operation.succeeded().await?;
-        Ok(StagingUpload {
-            upload_url,
-            staging_key,
-        })
+        let result = async {
+            let s = self
+                .reserve(tenant, user, context, group, scope.origin, file)
+                .await?;
+            if s.state != State::Reserved {
+                let stage_status = match s.state {
+                    State::Admitted | State::Publishing | State::Published => {
+                        "admitted"
+                    },
+                    State::Promoting => "promoting",
+                    State::Verifying => "verifying",
+                    _ => anyhow::bail!("Upload no longer transferable"),
+                };
+                return Ok(StagingUpload {
+                    stage_status,
+                    upload_url: String::new(),
+                    headers: BTreeMap::new(),
+                    staging_key: s.staging,
+                });
+            }
+            let remaining = Duration::from_millis(u64::try_from(
+                s.expires.saturating_sub(now_ms()?),
+            )?);
+            let (upload_url, headers) = self
+                .store
+                .presign_upload(
+                    &s.staging,
+                    UPLOAD_URL_TTL.min(remaining),
+                    &s.file,
+                    if s.extension {
+                        UploadAudience::Extension
+                    } else {
+                        UploadAudience::Interactive
+                    },
+                )
+                .await?;
+            Ok(StagingUpload {
+                stage_status: "reserved",
+                upload_url,
+                headers,
+                staging_key: s.staging,
+            })
+        }
+        .await;
+        audit_result(operation, result, "upload_reservation_failed").await
     }
 
-    /// Promotes an upload and establishes raw-resource ownership.
-    /// Checks the staging key against the tenant, principal, and destination
-    /// group and binds ingress admission to the exact staged object revision.
+    async fn owned(
+        &self,
+        tenant: &str,
+        user: &str,
+        origin: Origin<'_>,
+        key: &str,
+    ) -> Result<Session> {
+        let ticket = self
+            .journal
+            .find(tenant, key)
+            .await?
+            .context("Upload unavailable")?;
+        ensure!(
+            ticket.owner == user &&
+                ticket.tenant == tenant &&
+                ticket.staging == key &&
+                ticket.issuer == origin.issuer &&
+                ticket.extension == origin.capability.is_some() &&
+                origin.permits(&ticket.route),
+            "Upload unavailable"
+        );
+        Ok(ticket)
+    }
+
+    async fn revalidate(
+        &self,
+        s: &Session,
+        context: &QueryContext,
+    ) -> Result<()> {
+        ensure!(
+            context_hash(context)? == s.context_hash,
+            "Upload context changed"
+        );
+        self.identity.verify_user(&s.tenant, &s.owner).await?;
+        ensure!(
+            self.allowed(&s.tenant, &s.owner, &s.group, context).await?,
+            "Authorization denied"
+        );
+        let live = self
+            .policy
+            .resolve(
+                &s.tenant, &s.owner, context, &s.group, &s.file, &s.object,
+            )
+            .await?;
+        ensure!(live == s.route, "Upload contract changed");
+        Ok(())
+    }
+
+    /// Only the owner may inspect a still-authorized ticket.
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid destination or staging scope, missing
-    /// authentication provenance, denied or unavailable authorization or GOL
-    /// admission, an unavailable staging revision, or storage, SpiceDB, or
-    /// audit failure. A relationship or terminal audit failure can occur
-    /// after the object has been promoted.
+    /// Rejects unknown or no longer accessible uploads.
+    pub async fn status(
+        &self,
+        tenant: &str,
+        user: &str,
+        origin: Origin<'_>,
+        context: &QueryContext,
+        key: &str,
+    ) -> Result<(Session, bool)> {
+        let mut s = self.owned(tenant, user, origin, key).await?;
+        self.revalidate(&s, context).await?;
+        if matches!(
+            s.state,
+            State::Reserved | State::Verifying | State::Promoting
+        ) && s.expires <= now_ms()?
+        {
+            s.state = State::Rejected;
+            s.reason = Some("expired".into());
+        }
+        let transferred = s.state == State::Reserved &&
+            self.store.staging_revision(key).await.is_ok();
+        Ok((s, transferred))
+    }
+
+    /// Cancellation wins only before the irreversible promotion claim.
+    ///
+    /// # Errors
+    ///
+    /// Rejects another owner's key and tickets that have crossed the claim.
+    pub async fn cancel(
+        &self,
+        tenant: &str,
+        user: &str,
+        origin: Origin<'_>,
+        context: &QueryContext,
+        key: &str,
+    ) -> Result<()> {
+        let mut s = self.owned(tenant, user, origin, key).await?;
+        let operation = self
+            .begin_authorized(
+                tenant,
+                user,
+                context,
+                AuditAction::CancelUpload,
+                &s.staging,
+                &s.group,
+            )
+            .await?;
+        let result = async {
+            ensure!(
+                context_hash(context)? == s.context_hash,
+                "Upload context changed"
+            );
+            ensure!(s.cancellable(), "Promotion already claimed");
+            if s.state != State::Cancelled {
+                s.state = State::Cancelled;
+                self.journal.save(&mut s).await?;
+            }
+            self.store.discard(key).await
+        }
+        .await;
+        audit_result(operation, result, "upload_cancellation_failed").await
+    }
+
+    /// Inspects, conditionally promotes, grants ownership and persists audit
+    /// before making the ticket visible to Intake. Replays return the same
+    /// key.
+    ///
+    /// # Errors
+    ///
+    /// Unavailable dependencies, stale claims and denied effects fail closed.
     pub async fn complete_upload(
         &self,
-        tenant_id: &str,
-        user_id: &str,
-        authn_issuer: &str,
+        tenant: &str,
+        user: &str,
+        origin: Origin<'_>,
         context: &QueryContext,
         destination: UploadDestination<'_>,
     ) -> Result<String> {
-        let upload = sanitize_upload_request(
-            tenant_id,
+        let name = sanitize_upload_request(
+            tenant,
             destination.group_id,
             destination.target_name,
         )
         .context("Invalid upload parameters")?;
         let operation = self
             .begin_authorized(
-                tenant_id,
-                user_id,
+                tenant,
+                user,
                 context,
                 AuditAction::CompleteUpload,
-                upload.s3_key(),
-                upload.group_id(),
+                name.s3_key(),
+                name.group_id(),
             )
             .await?;
-        let mut staging_parts = destination.staging_key.split('/');
-        let nonce = match (
-            staging_parts.next(),
-            staging_parts.next(),
-            staging_parts.next(),
-            staging_parts.next(),
-            staging_parts.next(),
-        ) {
-            (Some(tenant), Some(owner), Some(group), Some(nonce), None)
-                if tenant == tenant_id &&
-                    owner == urlencoding::encode(user_id) &&
-                    group == upload.group_id() &&
-                    nonce.len() == 32 &&
-                    nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-            {
-                nonce
-            },
-            _ => {
-                operation.denied("staging_scope_mismatch").await?;
-                bail!("Staging upload scope does not match destination");
-            },
-        };
-        let authn_issuer = authn_issuer.trim();
-        if authn_issuer.is_empty() {
-            operation
-                .failed("authentication_provenance_missing")
+        let result = async {
+            ensure!(
+                !origin.issuer.trim().is_empty(),
+                "Authentication provenance is missing"
+            );
+            let mut s = self
+                .owned(tenant, user, origin, destination.staging_key)
                 .await?;
-            bail!("Authentication provenance is missing");
+            ensure!(
+                s.group == name.group_id() &&
+                    s.file.name == destination.target_name,
+                "Staging upload scope does not match destination"
+            );
+            self.revalidate(&s, context).await?;
+            if !matches!(
+                s.state,
+                State::Admitted | State::Publishing | State::Published
+            ) {
+                self.promote(&mut s, context).await?;
+            }
+            Ok(s)
         }
-        let raw_key = format!(
-            "{tenant_id}/raw/{}/{nonce}/{}",
-            upload.group_id(),
-            upload.object_name()
+        .await;
+        let mut s =
+            audit_result(operation, result, "upload_promotion_failed").await?;
+        if s.state == State::Promoting {
+            self.revalidate(&s, context).await?;
+            ensure!(s.expires > now_ms()?, "Upload expired");
+            s.state = State::Admitted;
+            self.journal.save(&mut s).await?;
+        }
+        Ok(s.object)
+    }
+
+    async fn promote(
+        &self,
+        s: &mut Session,
+        context: &QueryContext,
+    ) -> Result<()> {
+        let now = now_ms()?;
+        ensure!(
+            now < s.expires &&
+                matches!(
+                    s.state,
+                    State::Reserved | State::Verifying | State::Promoting
+                ) &&
+                now >= s.lease_until,
+            "Upload unavailable"
         );
-        let staging_revision =
-            match self.store.staging_revision(destination.staging_key).await {
-                Ok(revision) if !revision.trim().is_empty() => revision,
-                Ok(_) | Err(_) => {
-                    operation.failed("staging_revision_unavailable").await?;
-                    bail!("Staged upload is unavailable");
-                },
-            };
-        let gol_admission = match self
-            .admission
-            .issue_ingress(
-                tenant_id,
-                user_id,
-                &raw_key,
-                &staging_revision,
-                upload.group_id(),
-                context,
-            )
-            .await
-        {
-            Ok(receipt) if !receipt.trim().is_empty() => receipt,
-            Ok(_) | Err(_) => {
-                operation.denied("gol_ingress_denied").await?;
-                bail!("Upload admission unavailable");
-            },
+        let recovering = s.state == State::Promoting;
+        if !recovering {
+            s.state = State::Verifying;
+        }
+        s.lease_until = now.saturating_add(120_000);
+
+        self.journal.save(s).await?;
+        let result = self.promote_claim(s, context, recovering).await;
+        if result.is_err() {
+            s.lease_until = 0;
+            self.journal.save(s).await?;
+        }
+        result
+    }
+
+    async fn promote_claim(
+        &self,
+        s: &mut Session,
+        context: &QueryContext,
+        recovering: bool,
+    ) -> Result<()> {
+        let existing = if recovering {
+            self.store.promoted(s).await?
+        } else {
+            None
         };
-        let delegation_id = Uuid::new_v4().simple().to_string();
-        let tagging_query = Self::tagging_query(tenant_id, user_id);
-        let destination_key = match self
-            .store
-            .finalize_upload(UploadFinalization {
-                staging_key: destination.staging_key,
-                staging_revision: &staging_revision,
-                gol_admission: &gol_admission,
-                destination_key: &raw_key,
-                tenant_id,
-                user_id,
-                authn_issuer,
-                delegation_id: &delegation_id,
-                tagging_query: Some(&tagging_query),
-            })
-            .await
-        {
-            Ok(key) => key,
-            Err(error) => {
-                operation.failed("storage_promotion_failed").await?;
-                return Err(error);
-            },
-        };
-        let domain_id = format!("{tenant_id}/{}", upload.group_id());
+        if let Some(etag) = existing {
+            s.object_etag = etag;
+        } else {
+            s.staging_etag = self.store.staging_revision(&s.staging).await?;
+            ensure!(
+                !s.staging_etag.trim().is_empty(),
+                "Staged upload is unavailable"
+            );
+            if self.store.inspect(s).await.is_err() {
+                s.reason = Some("inspection_failed".into());
+                s.state = State::Rejected;
+                bail!("Upload inspection failed")
+            }
+            self.revalidate(s, context).await?;
+            let token = self.admission.issue_ingress(s, context).await?;
+            ensure!(!token.trim().is_empty(), "Upload admission unavailable");
+            s.admission_hash = Sha256::digest(token.as_bytes()).to_vec();
+            s.state = State::Promoting;
+            ensure!(s.expires > now_ms()?, "Upload expired");
+            self.journal.save(s).await?;
+            let destination = self
+                .store
+                .finalize_upload(UploadFinalization {
+                    digest_hex: &s.file.digest_hex()?,
+                    staging_key: &s.staging,
+                    staging_revision: &s.staging_etag,
+                    gol_admission: &token,
+                    destination_key: &s.object,
+                    tenant_id: &s.tenant,
+                    user_id: &s.owner,
+                    authn_issuer: &s.issuer,
+                    delegation_id: &s.delegation,
+                    tagging_query: Some(&Self::tagging_query(
+                        &s.tenant, &s.owner,
+                    )),
+                })
+                .await?;
+            ensure!(destination == s.object, "Destination mismatch");
+            s.object_etag = self
+                .store
+                .promoted(s)
+                .await?
+                .context("Missing promoted revision")?;
+        }
+        self.revalidate(s, context).await?;
+        ensure!(s.expires > now_ms()?, "Upload expired");
+        self.journal.save(s).await?;
+        let domain = format!("{}/{}", s.tenant, s.group);
         for (relation, subject_type, subject_id) in [
-            ("parent", "tenant", tenant_id),
-            ("domain", "group", domain_id.as_str()),
-            ("owner", "user", user_id),
+            ("parent", "tenant", s.tenant.as_str()),
+            ("domain", "group", domain.as_str()),
+            ("owner", "user", s.owner.as_str()),
         ] {
-            if let Err(error) = self
-                .auth
+            self.auth
                 .upsert_relationship(
                     "raw",
-                    &destination_key,
+                    &s.object,
                     relation,
                     subject_type,
                     subject_id,
                 )
-                .await
-            {
-                operation.failed("authorization_replication_failed").await?;
-                return Err(error);
-            }
+                .await?;
         }
-        operation.succeeded().await?;
-        tracing::info!(
-            event.name = "security.context.issued",
-            tenant_id,
-            actor_id = user_id,
-            delegation_id,
-            permission = "ingest",
-            resource_type = "raw",
-            resource_id = destination_key,
-            service = "gateway",
-            "issued scoped ingestion delegation"
-        );
-        Ok(destination_key)
+        Ok(())
+    }
+
+    /// Reclaim one expired copy. A committed rejection fences finalizers
+    /// before contacting S3 or SpiceDB. Any error leaves a durable retry.
+    pub(crate) async fn reconcile_one(&self) -> Result<bool> {
+        let Some(mut s) = self.journal.claim_expired(now_ms()?).await? else {
+            return Ok(false);
+        };
+        ensure!(s.pending_cleanup(), "Invalid cleanup claim");
+        self.store.purge_unadmitted(&s).await?;
+        let domain = format!("{}/{}", s.tenant, s.group);
+        for (relation, subject_type, subject_id) in [
+            ("owner", "user", s.owner.as_str()),
+            ("domain", "group", domain.as_str()),
+            ("parent", "tenant", s.tenant.as_str()),
+        ] {
+            self.auth
+                .delete_relationship(
+                    "raw",
+                    &s.object,
+                    relation,
+                    subject_type,
+                    subject_id,
+                )
+                .await?;
+        }
+        self.store.discard(&s.staging).await?;
+        s.reason = Some("expired".into());
+        self.journal.save(&mut s).await?;
+        Ok(true)
     }
 
     /// Builds URL-encoded immutable ownership tags for an ingested object.
@@ -378,6 +754,201 @@ impl UploadService {
             urlencoding::encode(tenant_id.trim()),
             urlencoding::encode(owner_id.trim())
         )
+    }
+}
+
+/// Only the authenticated Intake workload may present storage evidence.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Evidence {
+    tenant: String,
+    object_key: String,
+    etag: String,
+    size: i64,
+    media_type: String,
+    owner: String,
+    issuer: String,
+    viewers: Vec<String>,
+    delegation_id: String,
+    gol_admission: String,
+    sha256: String,
+    phase: Phase,
+    attempt_id: String,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Read,
+    Publish,
+    Published,
+    Rejected,
+}
+
+pub(crate) enum Decision {
+    Refused,
+    Retry,
+    Granted {
+        route: Box<crate::domain::upload::Route>,
+        token: String,
+    },
+}
+
+impl UploadService {
+    /// Revalidates exact storage evidence and current publication authority.
+    /// No consumer may publish from a copy observed before terminal audit.
+    ///
+    /// # Errors
+    ///
+    /// A failed transaction or a temporarily unavailable authority requires
+    /// retry.
+    pub(crate) async fn permit(
+        &self,
+        evidence: &Evidence,
+    ) -> Result<Decision> {
+        let Some((mut s, mut facts)) = self
+            .journal
+            .by_object(&evidence.tenant, &evidence.object_key)
+            .await?
+        else {
+            return Ok(Decision::Refused);
+        };
+        if s.route.attach_only ||
+            evidence.owner != s.owner ||
+            evidence.issuer != s.issuer ||
+            !evidence.viewers.is_empty() ||
+            evidence.delegation_id != s.delegation ||
+            !s.matches_admission(&evidence.gol_admission) ||
+            evidence.size != s.file.size ||
+            evidence.media_type != s.file.mime ||
+            evidence.sha256 != s.file.digest_hex()? ||
+            Uuid::parse_str(&evidence.attempt_id).is_err()
+        {
+            return Ok(Decision::Refused);
+        }
+        let now = now_ms()?;
+        facts.mfa_verified = false;
+        facts.hour_utc = now.div_euclid(3_600_000).rem_euclid(24);
+        if s.state == State::Promoting && s.expires > now {
+            // Recover only an already-created, exact object after process
+            // loss.
+            if s.lease_until <= now &&
+                self.store.promoted(&s).await?.as_deref() ==
+                    Some(evidence.etag.as_str())
+            {
+                self.complete_upload(
+                    &s.tenant,
+                    &s.owner,
+                    Origin {
+                        issuer: &s.issuer,
+                        capability: if s.extension {
+                            s.route
+                                .capability_id
+                                .as_deref()
+                                .zip(s.route.capability_version.as_deref())
+                        } else {
+                            None
+                        },
+                    },
+                    &facts,
+                    UploadDestination {
+                        staging_key: &s.staging,
+                        target_name: &s.file.name,
+                        group_id: Some(&s.group),
+                    },
+                )
+                .await?;
+            }
+            return Ok(Decision::Retry);
+        }
+        if evidence.etag != s.object_etag ||
+            !matches!(s.state, State::Admitted | State::Publishing)
+        {
+            return Ok(Decision::Refused);
+        }
+        let attempt = evidence.attempt_id.as_str();
+        if !s.permits(attempt, now) {
+            return Ok(Decision::Retry);
+        }
+        if let Err(error) =
+            self.identity.verify_user(&s.tenant, &s.owner).await
+        {
+            if error.is::<IdentityUnavailable>() {
+                return Ok(Decision::Refused);
+            }
+            return Err(error);
+        }
+        if context_hash(&facts)? != s.context_hash ||
+            !self.allowed(&s.tenant, &s.owner, &s.group, &facts).await?
+        {
+            return Ok(Decision::Refused);
+        }
+        let resolved = self
+            .policy
+            .resolve(&s.tenant, &s.owner, &facts, &s.group, &s.file, &s.object)
+            .await;
+        match resolved {
+            Ok(route) if route == s.route => {},
+            Ok(_) => return Ok(Decision::Refused),
+            Err(error) if error.is::<DestinationUnavailable>() => {
+                return Ok(Decision::Refused);
+            },
+            Err(error) => return Err(error),
+        }
+        if !matches!(evidence.phase, Phase::Read) {
+            if s.attempt.is_empty() {
+                return Ok(Decision::Refused);
+            }
+            if s.attempt != attempt || s.lease_until <= now {
+                return Ok(Decision::Retry);
+            }
+        }
+        if !self.admission.authorize_dispatch(&s, &facts).await? {
+            return Ok(Decision::Refused);
+        }
+        let token = match evidence.phase {
+            Phase::Read => {
+                s.reserve_reader(attempt, now)?;
+                let token = self.admission.issue_ingress(&s, &facts).await?;
+                ensure!(!token.is_empty(), "Missing renewed admission");
+                s.delivery_hash = Sha256::digest(token.as_bytes()).to_vec();
+                self.journal.save(&mut s).await?;
+                token
+            },
+            Phase::Rejected => {
+                s.reject_records(attempt, now)?;
+                self.audit
+                    .begin(
+                        &s.tenant,
+                        &s.owner,
+                        AuditTarget::new(
+                            AuditAction::ValidateUploadRecords,
+                            "raw",
+                            &s.object,
+                        ),
+                        &facts,
+                    )
+                    .await?
+                    .denied("invalid_records")
+                    .await?;
+                self.journal.save(&mut s).await?;
+                String::new()
+            },
+            Phase::Publish => {
+                s.claim(attempt, now)?;
+                self.journal.save(&mut s).await?;
+                String::new()
+            },
+            Phase::Published => {
+                s.finish(attempt, now)?;
+                self.journal.save(&mut s).await?;
+                String::new()
+            },
+        };
+        Ok(Decision::Granted {
+            route: Box::new(s.route),
+            token,
+        })
     }
 }
 
@@ -461,17 +1032,21 @@ mod tests {
     #[async_trait::async_trait]
     impl UploadAdmission for PermittedAdmission {
         fn validate_scenario_replay(&self, control: &str) -> Result<()> {
-            ensure!(control == "admitted-control");
+            ensure!(control.contains("galadril_partition"));
             Ok(())
+        }
+
+        async fn authorize_dispatch(
+            &self,
+            _: &crate::domain::upload::Session,
+            _: &QueryContext,
+        ) -> Result<bool> {
+            bail!("Unexpected dispatch")
         }
 
         async fn issue_ingress(
             &self,
-            _tenant: &str,
-            _user: &str,
-            _source: &str,
-            _revision: &str,
-            _group: &str,
+            _session: &crate::domain::upload::Session,
             _context: &QueryContext,
         ) -> Result<String> {
             Ok("unit-test-admission".into())
@@ -500,14 +1075,38 @@ mod tests {
             &self,
             key: &str,
             _expires_in: Duration,
-        ) -> Result<String> {
+            _: &crate::domain::upload::Declaration,
+            _: crate::application::ports::upload_store::UploadAudience,
+        ) -> Result<(String, std::collections::BTreeMap<String, String>)>
+        {
             self.presigned_keys
                 .lock()
                 .map_err(|error| {
                     anyhow!("upload test lock poisoned: {error}")
                 })?
                 .push(key.to_owned());
-            Ok(format!("https://s3/{key}"))
+            Ok((
+                format!("https://s3/{key}"),
+                std::collections::BTreeMap::new(),
+            ))
+        }
+
+        async fn promoted(
+            &self,
+            _: &crate::domain::upload::Session,
+        ) -> Result<Option<String>> {
+            Ok(Some("final".into()))
+        }
+
+        async fn inspect(
+            &self,
+            _: &crate::domain::upload::Session,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn discard(&self, _: &str) -> Result<()> {
+            Ok(())
         }
 
         async fn finalize_upload(
@@ -545,13 +1144,21 @@ mod tests {
             Arc::clone(&authorization) as _,
             audit,
             Arc::new(PermittedAdmission),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
         );
         let context = QueryContext {
             request_id: "request-upload".to_owned(),
             ..QueryContext::default()
         };
         let staging = service
-            .request_staging_upload("tenant_a", "user_a", &context, None)
+            .request_staging_upload(
+                "tenant_a",
+                "user_a",
+                &context,
+                StageScope::direct(None, "https://issuer.example"),
+                Declaration::fixture("image.png"),
+            )
             .await?;
         ensure!(staging.staging_key.starts_with("tenant_a/user_a/"));
         ensure!(staging.upload_url.ends_with(&staging.staging_key));
@@ -560,7 +1167,7 @@ mod tests {
                 .complete_upload(
                     "tenant_a",
                     "user_a",
-                    "https://issuer.example",
+                    Origin::direct("https://issuer.example"),
                     &context,
                     UploadDestination {
                         staging_key: &staging.staging_key,
@@ -584,7 +1191,7 @@ mod tests {
             .complete_upload(
                 "tenant_a",
                 "user_a",
-                "https://issuer.example",
+                Origin::direct("https://issuer.example"),
                 &context,
                 UploadDestination {
                     staging_key: &staging.staging_key,
@@ -656,6 +1263,8 @@ mod tests {
             TestAuthorization::new(AuthorizationDecision::Deny),
             audit,
             Arc::new(PermittedAdmission),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
         );
         ensure!(
             service
@@ -663,7 +1272,8 @@ mod tests {
                     "tenant_a",
                     "user_a",
                     &QueryContext::default(),
-                    None,
+                    StageScope::direct(None, "https://issuer.example"),
+                    Declaration::fixture("record.csv"),
                 )
                 .await
                 .is_err()
@@ -696,15 +1306,18 @@ mod tests {
             Arc::new(ScopedAuthorization),
             audit,
             Arc::new(PermittedAdmission),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
         );
         let context = QueryContext::default();
-        let control = "admitted-control".to_owned();
+        let control = serde_json::json!({"galadril_partition":{"pipeline":"pipeline","revision":"revision","request_id":Uuid::new_v4().to_string()}}).to_string();
         let stage = |group, value| {
             service.stage_scenario_replay(
                 "tenant_a",
                 "steward",
                 &context,
-                Some(group),
+                StageScope::direct(Some(group), "https://issuer.example"),
+                "control.txt",
                 value,
             )
         };
@@ -729,6 +1342,8 @@ mod tests {
             Arc::new(ScopedAuthorization),
             audit,
             Arc::new(PermittedAdmission),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
         );
         let context = QueryContext::default();
         ensure!(
@@ -737,7 +1352,11 @@ mod tests {
                     "tenant_a",
                     "steward",
                     &context,
-                    Some("returns"),
+                    StageScope::direct(
+                        Some("returns"),
+                        "https://issuer.example"
+                    ),
+                    Declaration::fixture("record.csv"),
                 )
                 .await
                 .is_err()
@@ -747,7 +1366,8 @@ mod tests {
                 "tenant_a",
                 "steward",
                 &context,
-                Some("sales"),
+                StageScope::direct(Some("sales"), "https://issuer.example"),
+                Declaration::fixture("record.csv"),
             )
             .await?;
         ensure!(staging.staging_key.starts_with("tenant_a/steward/sales/"));
@@ -756,7 +1376,7 @@ mod tests {
                 .complete_upload(
                     "tenant_a",
                     "steward",
-                    "https://issuer.example",
+                    Origin::direct("https://issuer.example"),
                     &context,
                     UploadDestination {
                         staging_key: &staging.staging_key,
@@ -780,7 +1400,7 @@ mod tests {
             .complete_upload(
                 "tenant_a",
                 "steward",
-                "https://issuer.example",
+                Origin::direct("https://issuer.example"),
                 &context,
                 UploadDestination {
                     staging_key: &staging.staging_key,

@@ -128,6 +128,22 @@ impl LibraryNotifications {
 }
 
 impl Database {
+    /// Exposes only a tenant identifier to the promotion reconciler.
+    pub(super) async fn ingestion_tenant(
+        &self,
+        now: i64,
+    ) -> Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT set_config('app.ingestion_maintenance','on',true)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let tenant=sqlx::query_scalar("SELECT tenant_id FROM ingestion_reconciliation WHERE due_ms <= $1 ORDER BY due_ms,tenant_id LIMIT 1").bind(now).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(tenant)
+    }
+
     /// Enumerates only tenants with due private archive jobs. The inventory
     /// policy cannot disclose scope, revision contents or publication pins.
     pub(super) async fn archive_tenants(&self) -> Result<Vec<String>> {
