@@ -177,10 +177,66 @@ async fn authorization_provider_failure_prevents_promotion() -> Result<()> {
     };
     assert_eq!(attempt.outcome, AuditOutcome::Attempted);
     assert_eq!(failure.outcome, AuditOutcome::Failed);
+    assert_eq!(attempt.resource_id, failure.resource_id);
+    assert!(!attempt.resource_id.contains("file.txt"));
+    assert!(!attempt.resource_id.contains("user_a"));
     assert_eq!(
         failure.failure_kind.as_deref(),
         Some("authorization_dependency_failed")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn homonymous_tickets_keep_separate_opaque_audit_trails() -> Result<()> {
+    let (audit, events) = audit();
+    let service = UploadService::new(
+        Arc::new(Storage::default()),
+        identity(true),
+        TestAuthorization::new(AuthorizationDecision::Allow),
+        audit,
+        Arc::new(Admission { allow: true, calls: AtomicUsize::new(0) }),
+        Arc::new(crate::application::ports::upload_journal::fixture::Journal::default()),
+        Arc::new(crate::application::ports::upload_journal::fixture::Policy),
+    );
+    let context = subject_context();
+    for _ in 0..2 {
+        let ticket = service
+            .request_staging_upload(
+                "tenant_a",
+                "user_a",
+                &context,
+                StageScope::direct(None, "issuer"),
+                Declaration::fixture("private.txt"),
+            )
+            .await?;
+        service
+            .cancel(
+                "tenant_a",
+                "user_a",
+                Origin::direct("issuer"),
+                &context,
+                &ticket.staging_key,
+            )
+            .await?;
+    }
+    let events = events
+        .events
+        .lock()
+        .map_err(|_| anyhow::anyhow!("test lock"))?;
+    let [first, _, _, _, second, _, _, _] = events.as_slice() else {
+        anyhow::bail!("Expected two audited reservations and cancellations");
+    };
+    assert_ne!(first.resource_id, second.resource_id);
+    for ticket in events.chunks_exact(4) {
+        let reference =
+            &ticket.first().context("missing audit attempt")?.resource_id;
+        assert!(
+            reference.bytes().all(|b| b.is_ascii_hexdigit()) &&
+                reference.len() == 64
+        );
+        assert!(ticket.iter().all(|event| &event.resource_id == reference));
+    }
     Ok(())
 }
 

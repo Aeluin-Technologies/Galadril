@@ -109,6 +109,52 @@ pub struct UploadDestination<'a> {
     pub group_id: Option<&'a str>,
 }
 
+/// Coordinates for a single immutable transfer, derived before its first
+/// audit.
+struct Reservation<'a> {
+    group: &'a str,
+    staging: String,
+    object: String,
+    file: Declaration,
+}
+
+impl<'a> Reservation<'a> {
+    fn new(
+        tenant: &str,
+        user: &str,
+        group: &'a str,
+        file: Declaration,
+    ) -> Result<Self> {
+        file.validate()?;
+        let name = sanitize_upload_request(tenant, Some(group), &file.name)?;
+        ensure!(name.object_name() == file.name, "Invalid file name");
+        let opaque = Sha256::digest(serde_json::to_vec(&(
+            tenant,
+            user,
+            &file.idempotency_key,
+        ))?);
+        let nonce = Uuid::from_slice(
+            opaque.get(..16).context("Invalid upload reference")?,
+        )?
+        .simple();
+        let staging =
+            format!("{tenant}/{}/{group}/{nonce}", urlencoding::encode(user));
+        let object = format!("{tenant}/raw/{group}/{nonce}/{}", file.name);
+        Ok(Self {
+            group,
+            staging,
+            object,
+            file,
+        })
+    }
+}
+
+/// Correlate retries and denials without exporting a filename, caller-supplied
+/// request ID or usable storage coordinate to audit and telemetry.
+fn audit_reference(staging: &str) -> String {
+    format!("{:x}", Sha256::digest(staging.as_bytes()))
+}
+
 /// Coordinates upload authorization, storage promotion, SpiceDB, and audit.
 pub struct UploadService {
     store: Arc<dyn UploadStore>,
@@ -150,7 +196,7 @@ impl UploadService {
         user_id: &str,
         context: &QueryContext,
         action: AuditAction,
-        resource_id: &str,
+        staging: &str,
         group_id: &str,
     ) -> Result<crate::application::usecases::audit::AuditOperation> {
         let operation = self
@@ -158,7 +204,7 @@ impl UploadService {
             .begin(
                 tenant_id,
                 user_id,
-                AuditTarget::new(action, "raw", resource_id),
+                AuditTarget::new(action, "raw", audit_reference(staging)),
                 context,
             )
             .await?;
@@ -223,25 +269,15 @@ impl UploadService {
         tenant: &str,
         user: &str,
         context: &QueryContext,
-        group: &str,
         origin: Origin<'_>,
-        file: Declaration,
+        reservation: Reservation<'_>,
     ) -> Result<Session> {
-        file.validate()?;
-        let name = sanitize_upload_request(tenant, Some(group), &file.name)?;
-        ensure!(name.object_name() == file.name, "Invalid file name");
-        let opaque = Sha256::digest(serde_json::to_vec(&(
-            tenant,
-            user,
-            &file.idempotency_key,
-        ))?);
-        let nonce = Uuid::from_slice(
-            opaque.get(..16).context("Invalid upload reference")?,
-        )?
-        .simple();
-        let staging =
-            format!("{tenant}/{}/{group}/{nonce}", urlencoding::encode(user));
-        let object = format!("{tenant}/raw/{group}/{nonce}/{}", file.name);
+        let Reservation {
+            group,
+            staging,
+            object,
+            file,
+        } = reservation;
         let route = self
             .policy
             .resolve(tenant, user, context, group, &file, &object)
@@ -307,40 +343,41 @@ impl UploadService {
             .validate_scenario_replay(&control)
             .map_err(|_| anyhow::anyhow!("Invalid scenario replay"))?;
         let group = sanitize_upload_group(scope.group)?;
+        let command: serde_json::Value = serde_json::from_str(&control)?;
+        let partition = command
+            .get("galadril_partition")
+            .context("Missing partition")?;
+        let coordinate = |key: &str| {
+            partition
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .context("Missing partition coordinate")
+        };
+        let file = Declaration {
+            name: name.into(),
+            mime: "text/plain".into(),
+            size: i64::try_from(control.len())?,
+            checksum: STANDARD.encode(Sha256::digest(control.as_bytes())),
+            idempotency_key: coordinate("request_id")?.into(),
+            pipeline_id: None,
+            revision_id: None,
+            source_id: None,
+            metadata: BTreeMap::new(),
+        };
+        let reservation = Reservation::new(tenant, user, group, file)?;
         let operation = self
             .begin_authorized(
                 tenant,
                 user,
                 context,
                 AuditAction::RequestStagingUpload,
-                group,
+                &reservation.staging,
                 group,
             )
             .await?;
         let result = async {
-            let command: serde_json::Value = serde_json::from_str(&control)?;
-            let partition = command
-                .get("galadril_partition")
-                .context("Missing partition")?;
-            let coordinate = |key: &str| {
-                partition
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .context("Missing partition coordinate")
-            };
-            let file = Declaration {
-                name: name.into(),
-                mime: "text/plain".into(),
-                size: i64::try_from(control.len())?,
-                checksum: STANDARD.encode(Sha256::digest(control.as_bytes())),
-                idempotency_key: coordinate("request_id")?.into(),
-                pipeline_id: None,
-                revision_id: None,
-                source_id: None,
-                metadata: BTreeMap::new(),
-            };
             let session = self
-                .reserve(tenant, user, context, group, scope.origin, file)
+                .reserve(tenant, user, context, scope.origin, reservation)
                 .await?;
             ensure!(
                 coordinate("pipeline")? == session.route.pipeline_id &&
@@ -370,21 +407,21 @@ impl UploadService {
         scope: StageScope<'_>,
         file: Declaration,
     ) -> Result<StagingUpload> {
-        file.validate()?;
         let group = sanitize_upload_group(scope.group)?;
+        let reservation = Reservation::new(tenant, user, group, file)?;
         let operation = self
             .begin_authorized(
                 tenant,
                 user,
                 context,
                 AuditAction::RequestStagingUpload,
-                &file.idempotency_key,
+                &reservation.staging,
                 group,
             )
             .await?;
         let result = async {
             let s = self
-                .reserve(tenant, user, context, group, scope.origin, file)
+                .reserve(tenant, user, context, scope.origin, reservation)
                 .await?;
             if s.state != State::Reserved {
                 let stage_status = match s.state {
@@ -572,7 +609,7 @@ impl UploadService {
                 user,
                 context,
                 AuditAction::CompleteUpload,
-                name.s3_key(),
+                destination.staging_key,
                 name.group_id(),
             )
             .await?;
@@ -924,7 +961,7 @@ impl UploadService {
                         AuditTarget::new(
                             AuditAction::ValidateUploadRecords,
                             "raw",
-                            &s.object,
+                            audit_reference(&s.staging),
                         ),
                         &facts,
                     )
@@ -1245,6 +1282,8 @@ mod tests {
             .lock()
             .map_err(|error| anyhow!("audit test lock poisoned: {error}"))?;
         ensure!(events.len() == 6);
+        let reference = audit_reference(&staging.staging_key);
+        ensure!(events.iter().all(|event| event.resource_id == reference));
         ensure!(
             events
                 .iter()
