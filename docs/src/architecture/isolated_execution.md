@@ -168,14 +168,16 @@ only by offline test fixtures. The scientific Local and Ray backends and
 Scribe's Monty service have independent contracts.
 
 Use the actual approved SHA-256 of each Linux executable, independent of the
-OCI image digest. Run from the repository root in an isolated staging area.
+OCI image digest. Set `REPOSITORY` to the absolute checkout path and enter
+a private staging directory.
 
 ```sh
-uv run --no-project infrastructure/kubernetes/execution/configure.py \
+uv run --no-project "$REPOSITORY/infrastructure/kubernetes/execution/configure.py" \
     "$EXECUTION_HOME" "$INSPECTOR_SHA256" "$COMPILER_WORKER_SHA256" amd64
 ```
 
-The output directory must be new. It contains only public bindings for the
+Choose a fresh output directory below the staging directory without symlinks
+or parent traversal. The generator writes only public bindings for the
 two deployment classes. The compiler profile uses the operator-installed
 `/worker-root`, a 64 MiB private tmpfs, one GiB of cgroup memory, 500m CPU,
 a 60-second wall limit and 16 MiB output. The verdict profile uses 512 MiB
@@ -277,7 +279,8 @@ SHA-256 of `/isolated_plugin` separately from the OCI manifest digest.
    `caller-scribe` key under `/run/credentials`. For Vision select
    [execution mode](vision_rust_worker.md) and restart the host on permit
    renewal. For Scribe configure the resolver with the exact tenant,
-   publication and artifact. Its fixed demand is 1000 millicores and
+   publication and artifact. Scribe requires the fixed permit mount
+   `/run/credentials/permit.json`. Its fixed demand is 1000 millicores and
    256 MiB. The packaged `/execution-client` accepts a bounded transcript
    over stdin. It never interprets or executes the supplied program.
 5. The deployment permit is reusable within that scope. A fresh caller
