@@ -272,9 +272,18 @@ mod tests {
 
     /// Build the same correlation and capability identity as a published step.
     fn binding() -> RunResult<(WorkerInvocation, PluginLaunch)> {
+        bound_invocation(&"a".repeat(64), "/approved")
+    }
+
+    /// Keep publication and invocation identities synchronized for both
+    /// fixtures.
+    fn bound_invocation(
+        pin: &str,
+        permit: &str,
+    ) -> RunResult<(WorkerInvocation, PluginLaunch)> {
         let launch = PluginLaunch {
             artifact: serde_json::from_value(
-                json!({"artifact_sha256":"a".repeat(64),"permit":"/approved"}),
+                json!({"artifact_sha256":pin,"permit":permit}),
             )?,
             step: RuntimeName::try_from("count_words")?,
             capability_id: "signalprobe.algorithm.count".into(),
@@ -298,6 +307,51 @@ mod tests {
             },"data":"one two","parameters":{}}))?,
         };
         Ok((call, launch))
+    }
+
+    /// The ordinary test has no permit. Docker repeats this exact test with
+    /// a published Signalprobe binary, independent credentials and a real
+    /// slot.
+    #[tokio::test]
+    async fn sealed_invocation_requires_a_deployment_and_a_receipt()
+    -> RunResult {
+        let limits = json!({"cpu_millis":500,"memory_bytes":268435456_u64,"gpu_millis":0,"vram_bytes":0});
+        let settings = serde_json::from_value(json!({
+            "mode":"execution", "args":[], "environment":{},
+            "capacity":limits, "tenant_capacity":limits, "worker_limit":1,
+            "queue_capacity":1,"idle_seconds":10,"lifecycle_seconds":30,"execution_seconds":15
+        }))?;
+        let connected = std::env::var("SIGNALPROBE_QUALIFICATION")
+            .is_ok_and(|flag| flag == "1");
+        let (call, launch) = if connected {
+            let pin = std::fs::read_to_string("/run/credentials/artifact")?;
+            bound_invocation(&pin, "/run/credentials/permit.json")?
+        } else {
+            binding()?
+        };
+        let deployments = std::collections::HashMap::from([(
+            RuntimeName::try_from("signalprobe")?,
+            &launch,
+        )]);
+        let connection =
+            super::RemotePlugin::connect(settings, deployments).await;
+        if !connected {
+            assert!(connection.is_err());
+            return Ok(());
+        }
+        let plugin = connection?;
+        let response = plugin
+            .run(call, &launch.artifact.artifact_sha256)
+            .await
+            .map_err(|_| super::ConfigurationError::Document)?;
+        let result = response.into_object();
+        assert_eq!(
+            result.get("output"),
+            Some(&json!({"proposal":{"words":2}}))
+        );
+        plugin.shutdown()?;
+        println!("Signalprobe reservation retired");
+        Ok(())
     }
 
     /// The publication and requested entrypoint must both match the lease.

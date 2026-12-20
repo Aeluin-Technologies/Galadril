@@ -26,7 +26,7 @@ rust_binary(
         "-Ctarget-feature=+crt-static",
     ],
     target_compatible_with = ["@platforms//os:linux"],
-    visibility = ["//visibility:private"],
+    visibility = ["//services/execution:__pkg__"],
     deps = [
         "@crates//:serde",
         "@crates//:serde_json",

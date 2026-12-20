@@ -116,6 +116,31 @@ oci_load(
     repo_tags = ["local/execution:qualification"],
 )
 
+# Only the disposable initializer and the host test need the Vision binary.
+pkg_tar(
+    name = "vision_test_layer",
+    testonly = True,
+    srcs = [
+        "//platform/vision/rust:worker_config_test",
+        "//tests/e2e/fixtures/signalprobe:signalprobe",
+    ],
+)
+
+oci_image(
+    name = "vision_qualification",
+    testonly = True,
+    base = ":qualification",
+    entrypoint = ["/worker_config_test"],
+    tars = [":vision_test_layer"],
+)
+
+oci_load(
+    name = "load_vision_qualification",
+    testonly = True,
+    image = ":vision_qualification",
+    repo_tags = ["local/execution:vision-qualification"],
+)
+
 py_test(
     name = "containers_test",
     size = "large",
@@ -123,11 +148,13 @@ py_test(
     main = "tests/test_containers.py",
     args = [
         "$(rootpath :load_qualification)",
+        "$(rootpath :load_vision_qualification)",
         "$(rootpath //services/document-compiler:load_worker)",
         "$(rootpath @document_latex_fixture//:manifest.json)",
     ],
     data = [
         ":load_qualification",
+        ":load_vision_qualification",
         "//services/document-compiler:load_worker",
         "@document_latex_fixture//:files",
         "@document_latex_fixture//:manifest.json",

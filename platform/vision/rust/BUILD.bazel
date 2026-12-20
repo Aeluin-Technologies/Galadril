@@ -55,6 +55,7 @@ rust_binary(
 
 rust_test(
     name = "worker_config_test",
+    visibility = ["//services/execution:__pkg__"],
     crate = ":worker",
     deps = all_crate_deps(normal_dev = True),
 )

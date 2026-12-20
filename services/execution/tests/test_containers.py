@@ -12,6 +12,8 @@ from uuid import uuid4
 from worker_fixture import offline_bundle
 
 LOADER = sys.argv.pop(1)
+VISION_LOADER = sys.argv.pop(1)
+VISION_IMAGE = "local/execution:vision-qualification"
 WORKER = sys.argv.pop(1)
 MANIFEST = Path(sys.argv.pop(1))
 IMAGE = "local/execution:qualification"
@@ -36,6 +38,9 @@ class RuntimeTest(unittest.TestCase):
 
     def test_sealed_scribe_client(self) -> None:
         self.exercise("scribe")
+
+    def test_vision_algorithm(self) -> None:
+        self.exercise("vision")
 
     def test_compiler(self) -> None:
         self.exercise("workspace")
@@ -86,6 +91,13 @@ class RuntimeTest(unittest.TestCase):
         subprocess.run(
             ["bash", LOADER], check=True, timeout=180, capture_output=True
         )
+        if mode == "vision":
+            subprocess.run(
+                ["bash", VISION_LOADER],
+                check=True,
+                timeout=180,
+                capture_output=True,
+            )
         suffix = uuid4().hex
         volumes = (
             "state",
@@ -117,7 +129,7 @@ class RuntimeTest(unittest.TestCase):
             "-e",
             f"TEST_PROFILE={mode}",
             "--entrypoint=/live",
-            IMAGE,
+            VISION_IMAGE if mode == "vision" else IMAGE,
             "prepare",
         )
         safe = (
@@ -125,9 +137,11 @@ class RuntimeTest(unittest.TestCase):
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--pids-limit=32",
-            {"workspace": "--memory=1g", "scribe": "--memory=256m"}.get(
-                mode, "--memory=512m"
-            ),
+            {
+                "workspace": "--memory=1g",
+                "scribe": "--memory=256m",
+                "vision": "--memory=256m",
+            }.get(mode, "--memory=512m"),
             "--cpus=0.5",
         )
         slot = docker(
@@ -189,7 +203,9 @@ class RuntimeTest(unittest.TestCase):
         )
         try:
             docker("run", "--rm", *client)
-            if mode == "scribe":
+            if mode == "vision":
+                self.check_vision(safe, controller, suffix)
+            elif mode == "scribe":
                 self.check_scribe(safe, controller, suffix)
             elif os.getenv("GALADRIL_EXECUTION_BENCH") == "1":
                 print(docker("run", "--rm", *client, "bench", timeout=360))
@@ -232,6 +248,29 @@ class RuntimeTest(unittest.TestCase):
                 print(output.stderr.decode(errors="replace")[-500:])
                 print(output.stdout.decode(errors="replace")[-500:])
             self.fail(str(error))
+
+    def check_vision(
+        self, safe: tuple[str, ...], controller: str, suffix: str
+    ) -> None:
+        """Run the actual Vision host with no authority key or layout mounted."""
+        result = docker(
+            "run",
+            "--rm",
+            *safe,
+            "--user=10001:1000",
+            f"--network=container:{controller}",
+            "-v",
+            f"caller{suffix}:/run/credentials:ro",
+            "-e",
+            "GALADRIL_EXECUTION_ENDPOINT=http://127.0.0.1:50071",
+            "-e",
+            "SIGNALPROBE_QUALIFICATION=1",
+            VISION_IMAGE,
+            "--exact",
+            "remote_plugin::tests::sealed_invocation_requires_a_deployment_and_a_receipt",
+            "--nocapture",
+        )
+        self.assertIn("Signalprobe reservation retired", result)
 
     def check_scribe(
         self, safe: tuple[str, ...], controller: str, suffix: str
