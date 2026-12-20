@@ -113,7 +113,17 @@ impl Key {
             &result_frame(claim, grant, &result.output),
             &result.receipt,
         )
-        .map_err(|_| anyhow::anyhow!("Invalid receipt"))
+        .map_err(|_| anyhow::anyhow!("Invalid receipt"))?;
+        let ceiling = claim.demand.as_ref().context("Missing demand")?;
+        ensure!(
+            grant.cpu_millis > 0 &&
+                grant.cpu_millis <= ceiling.cpu_millis &&
+                grant.memory_bytes > 0 &&
+                grant.memory_bytes <= ceiling.memory_bytes &&
+                grant.scratch_bytes <= ceiling.scratch_bytes,
+            "Allocation outside delegated budget"
+        );
+        Ok(())
     }
 }
 

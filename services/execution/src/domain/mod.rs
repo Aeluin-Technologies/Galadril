@@ -4,6 +4,7 @@ mod pool;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use invariants::Profile;
 pub(crate) use pool::{
     Budget, Lease, Ledger, Policy, Slot, Termination, Ticket,
 };

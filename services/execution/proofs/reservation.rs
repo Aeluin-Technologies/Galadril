@@ -127,4 +127,19 @@ fn overflow_and_snapshot_rollback(
     }
 }
 
+#[verus_verify]
+fn sealed_and_verdict_never_grant_writable_storage(scratch: u64) {
+    let sealed =
+        invariants::valid_layout(invariants::Profile::Sealed, scratch);
+    let verdict =
+        invariants::valid_layout(invariants::Profile::Verdict, scratch);
+    let workspace =
+        invariants::valid_layout(invariants::Profile::Workspace, scratch);
+    proof! {
+        assert((sealed || verdict) ==> scratch==0 && !workspace);
+        assert(workspace ==> scratch>0 && !sealed && !verdict);
+        assert(sealed==verdict);
+    }
+}
+
 fn main() {}

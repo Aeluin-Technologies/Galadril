@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Denials, Journal};
 use crate::application::{Persistence, Revocation};
-use crate::domain::{Budget, Policy, Slot, Termination, Ticket};
+use crate::domain::{Budget, Policy, Profile, Slot, Termination, Ticket};
 
 fn capacity() -> Budget {
     Budget {
@@ -27,7 +27,7 @@ fn policy() -> Policy {
             .map(|id| Slot {
                 name: format!("slot-{id}"),
                 service: "gateway".into(),
-                profile: "verdict.v1".into(),
+                profile: Profile::Verdict,
                 artifact: [1; 32],
                 budget: capacity(),
             })
@@ -40,7 +40,7 @@ fn action() -> Ticket {
         id: Uuid::new_v4(),
         service: "gateway".into(),
         tenant: "tenant".into(),
-        profile: "verdict.v1".into(),
+        profile: Profile::Verdict,
         artifact: [1; 32],
         authorization: [3; 32],
         demand: capacity(),

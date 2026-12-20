@@ -21,7 +21,7 @@ use tokio::time::timeout;
 
 use super::journal::read;
 use super::local::{Dispatch, receive, send};
-use crate::domain::{Slot, Termination};
+use crate::domain::{Profile, Slot, Termination};
 
 const SCRATCH: &str = "/scratch";
 const SOCKET: &str = "/run/slot/worker.sock";
@@ -93,29 +93,28 @@ fn attest(runtime: &Runtime) -> Result<File> {
             fstatvfs(&binary)?.flags().contains(FsFlags::ST_RDONLY),
         "Worker requires read-only storage"
     );
-    let expected =
-        match (runtime.slot.profile.as_str(), runtime.launcher_sha256) {
-            ("sealed.v1", Some(pin))
-                if runtime.args.iter().any(|arg| arg == "@ARTIFACT@") &&
-                    runtime.environment.is_empty() =>
-            {
-                pin
-            },
-            ("verdict.v1", None)
-                if runtime.output_limit == 0 &&
-                    runtime.environment.is_empty() &&
-                    runtime.slot.budget.scratch_bytes == 0 =>
-            {
-                runtime.slot.artifact
-            },
-            ("workspace.v1", None)
-                if runtime.slot.budget.scratch_bytes > 0 &&
-                    runtime.output_limit > 0 =>
-            {
-                runtime.slot.artifact
-            },
-            _ => anyhow::bail!("Invalid runtime binding"),
-        };
+    let expected = match (runtime.slot.profile, runtime.launcher_sha256) {
+        (Profile::Sealed, Some(pin))
+            if runtime.args.iter().any(|arg| arg == "@ARTIFACT@") &&
+                runtime.environment.is_empty() =>
+        {
+            pin
+        },
+        (Profile::Verdict, None)
+            if runtime.output_limit == 0 &&
+                runtime.environment.is_empty() &&
+                runtime.slot.budget.scratch_bytes == 0 =>
+        {
+            runtime.slot.artifact
+        },
+        (Profile::Workspace, None)
+            if runtime.slot.budget.scratch_bytes > 0 &&
+                runtime.output_limit > 0 =>
+        {
+            runtime.slot.artifact
+        },
+        _ => anyhow::bail!("Invalid runtime binding"),
+    };
     let mut hash = Sha256::new();
     std::io::copy(&mut binary, &mut hash)?;
     ensure!(

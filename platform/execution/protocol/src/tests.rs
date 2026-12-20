@@ -67,6 +67,36 @@ fn neither_service_nor_stale_delegation_can_substitute_an_input() -> Result<()>
         b"ok".to_vec(),
     );
     assert!(caller.verify_receipt(&claim, &receipt).is_ok());
+    for allocation in [
+        Demand {
+            cpu_millis: 501,
+            memory_bytes: 1000,
+            scratch_bytes: 0,
+        },
+        Demand {
+            cpu_millis: 500,
+            memory_bytes: 1001,
+            scratch_bytes: 0,
+        },
+        Demand {
+            cpu_millis: 500,
+            memory_bytes: 1000,
+            scratch_bytes: 1,
+        },
+        Demand {
+            cpu_millis: 0,
+            memory_bytes: 1000,
+            scratch_bytes: 0,
+        },
+        Demand {
+            cpu_millis: 500,
+            memory_bytes: 0,
+            scratch_bytes: 0,
+        },
+    ] {
+        let over = caller.receipt(&claim, allocation, b"ok".to_vec());
+        assert!(caller.verify_receipt(&claim, &over).is_err());
+    }
     receipt.output.clear();
     assert!(caller.verify_receipt(&claim, &receipt).is_err());
     Ok(())

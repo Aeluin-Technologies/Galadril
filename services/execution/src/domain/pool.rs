@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::invariants::{self, Phase};
+use super::invariants::{self, Phase, Profile};
 
 const MAX_RECENT: usize = 4096;
 
@@ -51,13 +51,26 @@ impl Budget {
     }
 }
 
+impl TryFrom<&str> for Profile {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &str) -> Result<Self> {
+        match value {
+            "verdict.v1" => Ok(Self::Verdict),
+            "sealed.v1" => Ok(Self::Sealed),
+            "workspace.v1" => Ok(Self::Workspace),
+            _ => anyhow::bail!("Unapproved profile"),
+        }
+    }
+}
+
 /// One pre-provisioned runtime class in its own bounded cgroup.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Slot {
     pub name: String,
     pub service: String,
-    pub profile: String,
+    pub profile: Profile,
     pub artifact: [u8; 32],
     pub budget: Budget,
 }
@@ -75,10 +88,9 @@ impl Slot {
         ensure!(
             identifier(&self.name) &&
                 identifier(&self.service) &&
-                identifier(&self.profile) &&
-                matches!(
-                    self.profile.as_str(),
-                    "sealed.v1" | "workspace.v1" | "verdict.v1"
+                invariants::valid_layout(
+                    self.profile,
+                    self.budget.scratch_bytes
                 ) &&
                 self.artifact != [0; 32] &&
                 self.budget.cpu_millis > 0 &&
@@ -135,7 +147,7 @@ pub(crate) struct Ticket {
     pub id: Uuid,
     pub service: String,
     pub tenant: String,
-    pub profile: String,
+    pub profile: Profile,
     pub artifact: [u8; 32],
     pub authorization: [u8; 32],
     pub demand: Budget,
@@ -148,7 +160,6 @@ impl Ticket {
             !self.id.is_nil() &&
                 identifier(&self.tenant) &&
                 identifier(&self.service) &&
-                identifier(&self.profile) &&
                 self.authorization != [0; 32] &&
                 invariants::live(false, 0, now, self.expires),
             "Invalid or expired authority"

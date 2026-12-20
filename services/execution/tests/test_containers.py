@@ -3,6 +3,7 @@
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from uuid import uuid4
@@ -159,25 +160,26 @@ class RuntimeTest(unittest.TestCase):
             "control",
         )
         self.addCleanup(docker, "rm", "-f", controller)
+        client = (
+            *safe,
+            "--user=10001:1000",
+            f"--network=container:{controller}",
+            "-e",
+            f"TEST_PROFILE={mode}",
+            "-v",
+            f"keys{suffix}:/keys:ro",
+            "-v",
+            f"policy{suffix}:/policy:ro",
+            "--entrypoint=/live",
+            IMAGE,
+        )
         try:
-            for attempt in range(2):
-                if attempt:
-                    docker("restart", controller)
-                docker(
-                    "run",
-                    "--rm",
-                    *safe,
-                    "--user=10001:1000",
-                    f"--network=container:{controller}",
-                    "-e",
-                    f"TEST_PROFILE={mode}",
-                    "-v",
-                    f"keys{suffix}:/keys:ro",
-                    "-v",
-                    f"policy{suffix}:/policy:ro",
-                    "--entrypoint=/live",
-                    IMAGE,
-                )
+            docker("run", "--rm", *client)
+            if mode == "sealed":
+                self.interrupt(controller, slot, client)
+            else:
+                docker("restart", controller)
+            docker("run", "--rm", *client)
         except RuntimeError as error:
             for container in (slot, controller):
                 print(
@@ -196,6 +198,35 @@ class RuntimeTest(unittest.TestCase):
                 print(output.stderr.decode(errors="replace")[-500:])
                 print(output.stdout.decode(errors="replace")[-500:])
             self.fail(str(error))
+
+    def expect_members(self, slot: str, expected: int) -> None:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if (
+                len(docker("top", slot, "-eo", "pid").splitlines())
+                == expected + 1
+            ):
+                return
+            time.sleep(0.05)
+        self.fail(f"Expected {expected} slot processes")
+
+    def interrupt(
+        self, controller: str, slot: str, client: tuple[str, ...]
+    ) -> None:
+        """Hold an actual sealed process across cancellation and controller death."""
+        for victim in ("caller", "controller"):
+            pending = docker("run", "-d", *client, "delay")
+            self.addCleanup(docker, "rm", "-f", pending)
+            self.expect_members(slot, 2)
+            docker("run", "--rm", *client, "saturation")
+            self.expect_members(slot, 2)
+            docker("kill", pending if victim == "caller" else controller)
+            self.expect_members(slot, 1)
+            self.assertNotEqual(docker("wait", pending), "0")
+            if victim == "caller":
+                docker("run", "--rm", *client)
+            else:
+                docker("start", controller)
 
 
 if __name__ == "__main__":

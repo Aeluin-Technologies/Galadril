@@ -184,3 +184,37 @@ pub(super) fn close_epoch(
 ) -> bool {
     was_closed || observed > capacity
 }
+
+/// The wire protocol admits exactly these three immutable profile versions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize
+    )
+)]
+pub(crate) enum Profile {
+    #[cfg_attr(not(verus_keep_ghost), serde(rename = "sealed.v1"))]
+    Sealed,
+    #[cfg_attr(not(verus_keep_ghost), serde(rename = "verdict.v1"))]
+    Verdict,
+    #[cfg_attr(not(verus_keep_ghost), serde(rename = "workspace.v1"))]
+    Workspace,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == ((profile is Workspace) == (scratch > 0)),
+))]
+pub(super) fn valid_layout(profile: Profile, scratch: u64) -> bool {
+    match profile {
+        Profile::Workspace => scratch > 0,
+        Profile::Sealed | Profile::Verdict => scratch == 0,
+    }
+}

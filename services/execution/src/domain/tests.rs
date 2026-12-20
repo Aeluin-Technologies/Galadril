@@ -41,6 +41,7 @@ fn incomplete_or_foreign_exit_evidence_never_returns_capacity() {
 use uuid::Uuid;
 
 use super::{Budget, Ledger, Policy, Slot, Termination, Ticket};
+use crate::domain::Profile;
 
 fn budget(cpu: u64) -> Budget {
     Budget {
@@ -55,7 +56,7 @@ fn ticket(tenant: &str) -> Ticket {
         id: Uuid::new_v4(),
         service: "service".into(),
         tenant: tenant.into(),
-        profile: "sealed.v1".into(),
+        profile: Profile::Sealed,
         artifact: [1; 32],
         authorization: [2; 32],
         demand: budget(700),
@@ -77,7 +78,7 @@ fn reservations_survive_restart_and_only_confirmed_exit_releases_the_slot()
             .map(|id| Slot {
                 name: format!("worker-{id}"),
                 service: "service".into(),
-                profile: "sealed.v1".into(),
+                profile: Profile::Sealed,
                 artifact: [1; 32],
                 budget: budget(500),
             })
@@ -93,7 +94,7 @@ fn reservations_survive_restart_and_only_confirmed_exit_releases_the_slot()
     changed.artifact.fill(4);
     assert!(ledger.begin(&lease, &changed, 100).is_err());
     changed = a.clone();
-    changed.profile = "workspace.v1".into();
+    changed.profile = Profile::Workspace;
     assert!(ledger.begin(&lease, &changed, 100).is_err());
     ledger.begin(&lease, &a, 100)?;
     assert!(ledger.begin(&lease, &a, 100).is_err());
@@ -161,5 +162,23 @@ fn reservations_survive_restart_and_only_confirmed_exit_releases_the_slot()
     let restarted: Ledger =
         serde_json::from_slice(&serde_json::to_vec(&recovered)?)?;
     assert!(restarted.check_authority(&ticket("b"), 100).is_err());
+    Ok(())
+}
+
+#[test]
+fn profiles_have_non_interchangeable_scratch_policies() -> anyhow::Result<()> {
+    for profile in ["sealed.v1", "workspace.v1", "verdict.v1"] {
+        for scratch_bytes in [0, 4096] {
+            let encoded = serde_json::json!({
+                "name":"worker","service":"service","profile":profile,
+                "artifact":vec![1;32], "budget":Budget{scratch_bytes,..budget(500)},
+            });
+            let slot: Slot = serde_json::from_value(encoded)?;
+            assert_eq!(
+                slot.validate().is_ok(),
+                (profile == "workspace.v1") == (scratch_bytes > 0)
+            );
+        }
+    }
     Ok(())
 }

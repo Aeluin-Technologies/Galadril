@@ -37,7 +37,7 @@ impl TryFrom<&Claim> for Ticket {
             id: Uuid::from_slice(&claim.operation_id)?,
             service: claim.service.clone(),
             tenant: claim.tenant.clone(),
-            profile: claim.profile.clone(),
+            profile: claim.profile.as_str().try_into()?,
             artifact: claim.artifact_sha256.as_slice().try_into()?,
             authorization: claim.authorization_sha256.as_slice().try_into()?,
             demand: Budget {

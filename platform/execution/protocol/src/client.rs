@@ -109,6 +109,16 @@ pub struct Client {
     connection: ExecutionClient<Channel>,
 }
 
+fn unexpired(claim: &Claim) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let remaining = u128::from(claim.expires_at_ms).checked_sub(now);
+    ensure!(
+        remaining.is_some_and(|ms| (1..=120_000).contains(&ms)),
+        "Stale execution grant"
+    );
+    Ok(())
+}
+
 impl Client {
     /// Pin a single private endpoint. The workload mesh owns mTLS.
     ///
@@ -152,6 +162,7 @@ impl Client {
             "Invalid authority"
         );
         let claim = Claim::decode(grant.claim.as_slice())?;
+        unexpired(&claim)?;
         ensure!(
             claim.tenant == tenant &&
                 claim.service == self.service &&
@@ -164,6 +175,7 @@ impl Client {
         let response =
             self.connection.clone().run(request).await?.into_inner();
         self.caller.verify_receipt(&claim, &response)?;
+        unexpired(&claim)?;
         Ok(response.output)
     }
 }

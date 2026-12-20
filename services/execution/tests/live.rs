@@ -151,12 +151,29 @@ async fn main() -> Result<()> {
     let approval =
         Approval::load(Path::new("/policy/approval.json"), service, profile)?;
     let authority = Key::load(Path::new("/keys/authority"))?;
+    let exercise = std::env::args().nth(1).unwrap_or_default();
+    if mode == "sealed" && exercise == "saturation" {
+        let input = b"concurrent".to_vec();
+        let other = approval.issue(
+            &authority,
+            "tenant-b",
+            b"admitted",
+            digest(&input),
+        )?;
+        ensure!(
+            client.run("tenant-b", other, input).await.is_err(),
+            "Capacity exceeded"
+        );
+        return Ok(());
+    }
     if mode == "workspace" || mode == "sealed" {
         let input = if mode == "workspace" {
             serde_json::to_vec(&json!({
                 "entrypoint":br"\documentclass{article}\begin{document}Hello\end{document}".as_slice(),
                 "assets":[]
             }))?
+        } else if exercise == "delay" {
+            b"!delay".to_vec()
         } else {
             b"held".to_vec()
         };
