@@ -242,7 +242,9 @@ The protected document path requires an explicit platform binding for
 `scientific/document.privacy`. In Studio, choose the scientific capability in
 the platform profile and the isolated Scribe runtime. Register the verified
 snapshot and bind its deployment. Follow the [Registry manifest contract](../../platform/registry/README.md).
-Mount the snapshot volume read-only at `GALADRIL_MODEL_ARTIFACT_ROOT`.
+Mount the snapshot volume read-only at `/var/lib/galadril/model-snapshots`.
+Set `GALADRIL_MODEL_ARTIFACT_ROOT` to that exact path. Scribe rejects other
+mounts and redirected directory components.
 The historical directory setting has no authority in the service.
 
 Only the isolated CPU child reads the original sources and invokes the

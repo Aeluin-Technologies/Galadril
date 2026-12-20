@@ -29,6 +29,9 @@ from galadril_scribe.redaction_contracts import (
 )
 
 
+_SNAPSHOT_ROOT = "/var/lib/galadril/model-snapshots"
+
+
 class _VerifiedProjection(BaseModel):
     """No original text, inference result or digest of a document leaves Scribe."""
 
@@ -40,7 +43,9 @@ def _snapshot(target: PrivateTarget) -> str:
     digest = target.artifact.weights
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("Invalid preprocessing identity")
-    root = private_mount(os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT", ""))
+    if os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT") != _SNAPSHOT_ROOT:
+        raise ValueError("Invalid preprocessing mount")
+    root = private_mount(_SNAPSHOT_ROOT)
     platform = private_mount(str(root / "platform"))
     # Select an installed directory by identity. No remote field is ever
     # interpreted as a filesystem path, including during canonicalization.
@@ -88,7 +93,9 @@ class PrivateContextProcessor:
 
     def available(self) -> bool:
         if self.broker is not None:
-            return bool(os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT"))
+            return (
+                os.environ.get("GALADRIL_MODEL_ARTIFACT_ROOT") == _SNAPSHOT_ROOT
+            )
         try:
             private_model_directory(self.model_dir)
         except (OSError, ValueError):

@@ -433,6 +433,7 @@ def test_generation_uses_the_admitted_slot_and_keeps_instructions(
         "short",
         "linked",
         "linked_parent",
+        "unapproved_mount",
     ),
 )
 def test_private_projection_requires_verified_binding_and_release(
@@ -467,6 +468,10 @@ def test_private_projection_requires_verified_binding_and_release(
         redirected.symlink_to(location, target_is_directory=True)
     key = tmp_path / "key"
     key.write_bytes(b"a" * 32)
+    if failure != "unapproved_mount":
+        monkeypatch.setattr(
+            "galadril_scribe.private_context._SNAPSHOT_ROOT", str(tmp_path)
+        )
     monkeypatch.setenv("GALADRIL_MODEL_ARTIFACT_ROOT", str(tmp_path))
     execution = {
         "tenant": "tenant_a" if failure != "foreign" else "tenant_b",

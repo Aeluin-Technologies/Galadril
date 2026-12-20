@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -34,10 +33,12 @@ PRIVATE_MODEL_ASSETS = (
 
 def private_mount(configured: str) -> Path:
     """Accept only absolute canonical mount names with no redirected components."""
-    if not re.fullmatch(r"(?:/[a-zA-Z0-9._-]+)+", configured):
-        raise ValueError("Invalid private model mount")
     directory = Path(configured)
-    if ".." in directory.parts or str(directory) != configured:
+    if (
+        not directory.is_absolute()
+        or ".." in directory.parts
+        or str(directory) != configured
+    ):
         raise ValueError("Invalid private model mount")
     if directory.resolve(strict=True) != directory or not directory.is_dir():
         raise ValueError("Invalid private model mount")
