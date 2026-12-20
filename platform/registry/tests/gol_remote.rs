@@ -371,6 +371,8 @@ async fn stale_transitive_generation_invalidates_the_root_plan() -> Result<()>
 #[tokio::test]
 async fn model_snapshots_are_verified_before_atomic_installation() -> Result<()>
 {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
     use std::sync::Arc;
 
     use galadril_registry::adapters::model_artifacts::S3ModelArtifacts;
@@ -382,8 +384,25 @@ async fn model_snapshots_are_verified_before_atomic_installation() -> Result<()>
     let fixture = rustfs::start()
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir(&root)?;
+    // This Docker fixture must not inherit its cleanup root from TMPDIR.
+    let scratch = Path::new("/tmp").canonicalize()?;
+    let name = format!("galadril-models-{}", uuid::Uuid::new_v4());
+    let root = scratch.join(&name);
+    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    for invalid in [
+        root.join("..").join(&name),
+        root.join("."),
+        Path::new("/").to_owned(),
+    ] {
+        assert!(
+            S3ModelArtifacts::new(
+                fixture.client.clone(),
+                rustfs::BUCKET,
+                &invalid
+            )
+            .is_err()
+        );
+    }
     let store = memory::MemoryStore::default();
     let initial = store.ensure_tenant("a").await?.revision_id;
     store.ensure_tenant("b").await?;

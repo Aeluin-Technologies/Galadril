@@ -6,7 +6,7 @@ mod manifest;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ impl S3ModelArtifacts {
     /// Bind an operator-owned volume and dedicated model bucket.
     ///
     /// # Errors
-    /// Rejects ambiguous storage names or a missing/non-directory mount.
+    /// Rejects ambiguous storage names, aliases and non-directory mounts.
     pub fn new(client: Client, bucket: &str, root: &Path) -> Result<Self> {
         ensure!(
             (3..=63).contains(&bucket.len()) &&
@@ -48,19 +48,38 @@ impl S3ModelArtifacts {
                     b == b'-'),
             "Invalid model bucket"
         );
-        ensure!(
-            root.is_absolute() &&
-                root.parent().is_some() &&
-                root.symlink_metadata()?.is_dir(),
-            "Invalid model volume"
-        );
+        let root = snapshot_root(root)?;
         Ok(Self {
             client,
             bucket: bucket.to_owned(),
-            root: root.canonicalize()?,
+            root,
             admission: Arc::new(Semaphore::new(1)),
         })
     }
+}
+
+fn snapshot_root(path: &Path) -> Result<PathBuf> {
+    let mut components = path.components();
+    ensure!(
+        components.next() == Some(Component::RootDir),
+        "Absolute model volume required"
+    );
+    let mut root = PathBuf::from("/");
+    for component in components {
+        let Component::Normal(name) = component else {
+            anyhow::bail!("Invalid model volume component");
+        };
+        root.push(name);
+    }
+    ensure!(
+        root.parent().is_some() && root.as_os_str() == path.as_os_str(),
+        "Invalid model volume"
+    );
+    ensure!(
+        root.symlink_metadata()?.is_dir() && root.canonicalize()? == root,
+        "Invalid model volume mount"
+    );
+    Ok(root)
 }
 
 #[async_trait]
