@@ -30,8 +30,8 @@ pub struct Approval {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delegation {
-    claim: Vec<u8>,
-    signature: Vec<u8>,
+    pub(crate) claim: Vec<u8>,
+    pub(crate) signature: Vec<u8>,
 }
 
 impl Approval {
@@ -104,8 +104,8 @@ impl Approval {
 /// Caller holds no provisioning credentials or cluster privileges.
 pub struct Client {
     caller: Key,
-    service: &'static str,
-    profile: &'static str,
+    service: String,
+    profile: String,
     connection: ExecutionClient<Channel>,
 }
 
@@ -126,8 +126,8 @@ impl Client {
     /// Invalid endpoints, missing keys or transport failures abort startup.
     pub async fn connect(
         endpoint: &str,
-        service: &'static str,
-        profile: &'static str,
+        service: &str,
+        profile: &str,
         key: &Path,
     ) -> Result<Self> {
         let caller = Key::load(key)?;
@@ -138,8 +138,8 @@ impl Client {
             .await?;
         Ok(Self {
             caller,
-            service,
-            profile,
+            service: service.to_owned(),
+            profile: profile.to_owned(),
             connection: ExecutionClient::new(channel)
                 .max_decoding_message_size(MAX_RPC)
                 .max_encoding_message_size(MAX_RPC),
@@ -158,7 +158,8 @@ impl Client {
         input: Vec<u8>,
     ) -> Result<Vec<u8>> {
         ensure!(
-            grant.claim.len() <= 2048 && grant.signature.len() == 32,
+            grant.claim.len() <= 2048 &&
+                matches!(grant.signature.len(), 32 | 40),
             "Invalid authority"
         );
         let claim = Claim::decode(grant.claim.as_slice())?;

@@ -16,6 +16,7 @@ pub mod proto;
 use proto::{Claim, Demand, RunRequest, RunResponse};
 
 pub mod client;
+pub mod sealed;
 
 #[cfg(test)]
 mod tests;
@@ -170,7 +171,8 @@ pub fn authenticate(
     authority.require_distinct(caller)?;
     let claim = request.claim.as_ref().context("Missing claim")?;
     ensure!(
-        request.delegation.len() == 32 && request.caller_mac.len() == 32,
+        matches!(request.delegation.len(), 32 | 40) &&
+            request.caller_mac.len() == 32,
         "Invalid credentials"
     );
     hmac::verify(
@@ -179,12 +181,16 @@ pub fn authenticate(
         &request.caller_mac,
     )
     .map_err(|_| anyhow::anyhow!("Unauthenticated caller"))?;
-    hmac::verify(
-        &authority.0,
-        &frame(b"authority", claim, &[]),
-        &request.delegation,
-    )
-    .map_err(|_| anyhow::anyhow!("Invalid delegation"))?;
+    if request.delegation.len() == 40 {
+        sealed::verify(authority, claim, &request.delegation)?;
+    } else {
+        hmac::verify(
+            &authority.0,
+            &frame(b"authority", claim, &[]),
+            &request.delegation,
+        )
+        .map_err(|_| anyhow::anyhow!("Invalid delegation"))?;
+    }
     ensure!(
         claim.input_sha256.as_slice() == digest(&request.input),
         "Input mismatch"

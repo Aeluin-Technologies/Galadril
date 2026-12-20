@@ -125,3 +125,57 @@ fn same_key_cannot_supply_both_authorities() -> Result<()> {
     assert!(authenticate(&request, &caller, &caller).is_err());
     Ok(())
 }
+
+/// A holder of the service key cannot move its deployment to a new scope.
+#[test]
+fn scoped_permits_never_authorize_another_tenant_or_runtime() -> Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let issuer = fresh_key()?;
+    let caller = fresh_key()?;
+    let expires = u64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )? + 60000;
+    let scope: sealed::Scope = serde_json::from_value(serde_json::json!({
+        "service":"vision","tenant":"a","artifact":vec![1;32],
+        "authorization":vec![2;32],"cpu_millis":500,"memory_bytes":1000,
+        "expires_at_ms":expires,
+    }))?;
+    let permit = scope.approve(&issuer)?;
+    let demand = Demand {
+        cpu_millis: 500,
+        memory_bytes: 1000,
+        scratch_bytes: 0,
+    };
+    let data = b"exact";
+    assert!(
+        permit
+            .bind("vision", "b", [1; 32], [2; 32], demand, data)
+            .is_err()
+    );
+    let bound = permit.bind("vision", "a", [1; 32], [2; 32], demand, data)?;
+    let claim = Claim::decode(bound.claim.as_slice())?;
+    let send = |changed| {
+        caller.request(changed, bound.signature.clone(), data.to_vec())
+    };
+    authenticate(&send(claim.clone()), &issuer, &caller)?;
+    for change in 0..7 {
+        let mut candidate = claim.clone();
+        match change {
+            0 => candidate.service.push('z'),
+            1 => candidate.tenant.push('z'),
+            2 => candidate.authorization_sha256.fill(0),
+            3 => candidate.artifact_sha256.fill(0),
+            4 => candidate.profile = "workspace.v1".into(),
+            5 => candidate.expires_at_ms = expires + 1,
+            _ => {
+                candidate
+                    .demand
+                    .as_mut()
+                    .context("missing demand")?
+                    .cpu_millis += 1
+            },
+        }
+        assert!(authenticate(&send(candidate), &issuer, &caller).is_err());
+    }
+    Ok(())
+}
