@@ -151,16 +151,15 @@ impl GolService {
         value: &Value,
         (pipeline, step): (&str, &str),
     ) -> Result<LineageOrigin> {
-        let origin = self
-            .release_record(
-                principal,
-                facts,
-                record,
-                value,
-                &["pipeline_id", "step_id", "partition_report"],
-            )
-            .await?
-            .context("Missing report lineage")?;
+        let origin = Box::pin(self.release_record(
+            principal,
+            facts,
+            record,
+            value,
+            &["pipeline_id", "step_id", "partition_report"],
+        ))
+        .await?
+        .context("Missing report lineage")?;
         let producer = SignedProducer {
             pipeline: origin.pipeline_id.clone(),
             revision: origin.pipeline_revision_id.clone(),

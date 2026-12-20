@@ -3201,6 +3201,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn partition_reads_keep_the_runtime_future_bounded() -> Result<()> {
+        use super::super::runtime::{PartitionRead, PartitionRequest};
+
+        let (service, token, _worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let read = service.runtime_partition(PartitionRequest {
+            tenant_id: TENANT.into(),
+            pipeline_id: PIPELINE.into(),
+            pipeline_revision_id: REVISION.into(),
+            block_id: BLOCK.into(),
+            source_object_id: SOURCE.into(),
+            admission: token,
+            context_id: "context".into(),
+            partition_read: PartitionRead::Scope,
+        });
+        let bytes = std::mem::size_of_val(&read);
+        assert!(
+            bytes <= 16 * 1024,
+            "Partition future occupies {bytes} bytes"
+        );
+        Ok(())
+    }
+
     #[test]
     fn published_delivery_locator_survives_restart_but_never_changes_scope()
     -> Result<()> {

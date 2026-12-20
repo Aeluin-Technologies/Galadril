@@ -490,9 +490,7 @@ impl Evidence for Admitted<'_> {
         source: &StoredSource,
         isolated: bool,
     ) -> Result<Vec<Value>> {
-        self.service
-            .stored_rows(self.worker, source, isolated)
-            .await
+        Box::pin(self.service.stored_rows(self.worker, source, isolated)).await
     }
 
     async fn report(
@@ -506,10 +504,15 @@ impl Evidence for Admitted<'_> {
             hexadecimal(run_id, 64) && hexadecimal(data_digest, 64),
             "Invalid replay"
         );
-        let (_, report, origin) = self
-            .service
-            .admitted_report(worker, &lease.pipeline, self.owner, run_id)
-            .await?;
+        // Keep the nested authorization and storage futures out of the
+        // manifest resolver's stack frame for both replay and composition.
+        let (_, report, origin) = Box::pin(self.service.admitted_report(
+            worker,
+            &lease.pipeline,
+            self.owner,
+            run_id,
+        ))
+        .await?;
         let actor = &worker.admission.actor;
         verify_replay(
             &report,
@@ -538,7 +541,7 @@ impl GolService {
         &self,
         request: PartitionRequest,
     ) -> Result<Value, RuntimeError> {
-        self.partition_operation(request).await.map_err(|error| {
+        Box::pin(self.partition_operation(request)).await.map_err(|error| {
             let failure = super::worker_runtime_failure(&error);
             tracing::warn!(event.name="gol.partition.denied",reason=?failure);
             failure
@@ -601,13 +604,13 @@ impl GolService {
                     .params
                     .pointer("/partition/discovery")
                     .is_some_and(Value::is_object);
-                self.resolve_manifest(
+                Box::pin(self.resolve_manifest(
                     &worker,
                     &lease,
                     owner,
                     scan,
                     step.params.get("scenario"),
-                )
+                ))
                 .await?
             },
             PartitionRead::Result => {
