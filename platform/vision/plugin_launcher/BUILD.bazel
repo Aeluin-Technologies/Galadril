@@ -12,12 +12,7 @@ rust_binary(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "@crates//:anyhow",
-        "@crates//:landlock",
-        "@crates//:nix",
-        "@crates//:seccompiler",
-        "@crates//:serde",
-        "@crates//:serde_json",
-        "@crates//:sha2",
+        "//platform/execution/native",
     ],
     visibility = [
         "//machine-learning/scribe/tests:__pkg__",

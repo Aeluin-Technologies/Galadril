@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::domain::{MAX_FRAME, MAX_PDF_BYTES};
+use galadril_native::workspace::WALL_SECONDS;
 use nix::errno::Errno;
 use nix::spawn::{
     PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn,
@@ -21,8 +22,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
-
-use crate::sandbox_policy::WALL_SECONDS;
 
 struct WorkerProcess {
     pid: Pid,

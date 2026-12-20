@@ -10,9 +10,6 @@
 )]
 #![forbid(unsafe_code)]
 
-mod artifact;
-mod kernel;
-
 use std::env;
 use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -20,12 +17,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, ensure};
-use nix::unistd::Pid;
 
 struct LaunchOptions {
     layout: PathBuf,
     digest: String,
-    parent: Pid,
+    parent: i32,
     args: Vec<CString>,
 }
 
@@ -68,7 +64,7 @@ fn launch_options() -> Result<LaunchOptions> {
     Ok(LaunchOptions {
         layout,
         digest,
-        parent: Pid::from_raw(parent),
+        parent,
         args,
     })
 }
@@ -78,20 +74,17 @@ fn main() -> ExitCode {
         eprintln!("isolated plugin launch arguments rejected");
         return ExitCode::FAILURE;
     };
-    if kernel::verify_parent(options.parent).is_err() {
-        eprintln!("isolated plugin supervisor rejected");
-        return ExitCode::FAILURE;
-    }
-    let Ok(bytes) =
-        artifact::verified_executable(&options.layout, &options.digest)
-    else {
-        eprintln!("isolated plugin artifact rejected");
-        return ExitCode::FAILURE;
-    };
-    match kernel::replace_child(&bytes, &options.args) {
+    match galadril_native::launch(
+        &options.layout,
+        &options.digest,
+        options.parent,
+        &options.args,
+    ) {
         Ok(replaced) => match replaced {},
         Err(_) => {
-            eprintln!("isolated plugin kernel restrictions or exec rejected");
+            eprintln!(
+                "isolated plugin supervisor, kernel or artifact rejected"
+            );
             ExitCode::FAILURE
         },
     }

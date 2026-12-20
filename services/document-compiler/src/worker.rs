@@ -99,7 +99,7 @@ pub fn run() -> Result<()> {
 /// and output failures.
 pub fn run_with_status(status: &mut dyn StatusBackend) -> Result<()> {
     let paths = WorkerPaths::from_environment()?;
-    crate::kernel::restrict_engine(&paths)?;
+    paths.restrict()?;
 
     let project = WorkerProject::read(std::io::stdin().lock())?;
     let pdf = project.render_pdf(&paths, status)?;
@@ -439,7 +439,7 @@ fn runtime_digest(path: &Path) -> Result<DigestData> {
 /// when the readiness signal cannot be written.
 pub fn probe() -> Result<()> {
     let paths = crate::sandbox_policy::WorkerPaths::from_environment()?;
-    crate::kernel::restrict_engine(&paths)?;
+    paths.restrict()?;
     std::io::stdout().write_all(b"ready\n")?;
     Ok(())
 }

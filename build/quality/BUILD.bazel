@@ -48,6 +48,7 @@ filegroup(
     testonly = True,
     srcs = [
         "//platform/document-compiler:engineering_docs",
+        "//platform/execution/native:engineering_docs",
         "//platform/ontology/rust:engineering_docs",
         "//platform/ontology/rust/wire:engineering_docs",
         "//platform/registry:engineering_docs",

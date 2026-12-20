@@ -42,8 +42,6 @@ _API_CRATES = [
 ]
 
 _WORKER_CRATES = [
-    "landlock",
-    "seccompiler",
     "tectonic",
     "tectonic_bundles",
     "tectonic_io_base",
@@ -60,7 +58,7 @@ rust_library(
     aliases = aliases(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = crate_deps(_API_CRATES + ["nix"])
-    + ["//platform/document-compiler", "//platform/telemetry"],
+    + ["//platform/document-compiler", "//platform/execution/native", "//platform/telemetry"],
     visibility = ["//visibility:public"],
 )
 
@@ -77,7 +75,7 @@ rust_library(
         aliases = aliases(),
         proc_macro_deps = all_crate_deps(proc_macro = True),
         deps = crate_deps(_API_CRATES + extra_crates)
-        + ["//platform/document-compiler", "//platform/telemetry"],
+        + ["//platform/document-compiler", "//platform/execution/native", "//platform/telemetry"],
         visibility = ["//visibility:private"],
     )
     for name, features, extra_crates in [
@@ -147,6 +145,7 @@ rust_test(
     crate_root = "tests/sandbox_policy.rs",
     deps = [
         "//platform/document-compiler",
+        "//platform/execution/native",
         "@crates//:anyhow",
         "@crates//:serde_json",
         "@crates//:tempfile",
@@ -161,9 +160,8 @@ rust_library(
         "src/worker_lib.rs",
         "src/worker.rs",
         "src/sandbox_policy.rs",
-        "src/kernel.rs",
     ],
-    deps = ["//platform/document-compiler"]
+    deps = ["//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(["anyhow", "nix", "serde_json", "tempfile"] + _WORKER_CRATES),
 )
 rust_library(
@@ -174,9 +172,8 @@ rust_library(
     srcs = [
         "src/supervisor_lib.rs",
         "src/supervisor.rs",
-        "src/sandbox_policy.rs",
     ],
-    deps = ["//platform/document-compiler"]
+    deps = ["//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(
         ["anyhow", "serde_json", "nix", "tempfile", "tokio", "tracing", "uuid"]
     ),
@@ -292,7 +289,7 @@ rust_binary(
     name = "kernel_probe",
     testonly = True,
     srcs = ["tests/fixtures/kernel_probe.rs"],
-    deps = [":worker_lib", "//platform/document-compiler"]
+    deps = [":worker_lib", "//platform/document-compiler", "//platform/execution/native"]
     + crate_deps(["anyhow", "serde_json", "nix"]),
 )
 

@@ -8,7 +8,7 @@ rust_binary(
     crate_root = "src/main.rs",
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//services/gateway:__pkg__"],
-    deps = all_crate_deps(normal = True) + ["//platform/ingestion/structured"],
+    deps = all_crate_deps(normal = True) + ["//platform/execution/native", "//platform/ingestion/structured"],
 )
 
 rust_test(

@@ -2316,12 +2316,12 @@ dependencies = [
  "diesel",
  "diesel-libsql",
  "galadril-document-compiler",
+ "galadril-native",
  "galadril-telemetry",
  "landlock",
  "nix",
  "opentelemetry",
  "reqwest 0.13.5",
- "seccompiler",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2928,6 +2928,19 @@ dependencies = [
  "ring",
  "secrecy",
  "subtle",
+]
+
+[[package]]
+name = "galadril-native"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "landlock",
+ "nix",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -8938,13 +8951,11 @@ name = "upload-inspector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "galadril-native",
  "galadril-structured-ingestion",
  "image",
  "lopdf",
- "nix",
  "rustix 0.38.44",
- "seccompiler",
- "serde_json",
  "zip",
 ]
 

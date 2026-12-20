@@ -1,0 +1,161 @@
+//! Process setup must complete on the sole thread before receiving input.
+use std::fs::read_dir;
+use std::os::fd::RawFd;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use landlock::{
+    ABI, Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd,
+    Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+};
+use nix::errno::Errno;
+use nix::sys::prctl;
+use nix::sys::resource::{Resource, setrlimit};
+use nix::sys::signal::Signal;
+use nix::unistd::{Pid, close, geteuid, getppid, getuid};
+use serde_json::Value;
+
+use crate::workspace;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) memory: u64,
+    pub(crate) cpu: (u64, u64),
+    pub(crate) descriptors: u64,
+    pub(crate) file: u64,
+}
+
+pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
+    ensure!(
+        !getuid().is_root() && getuid() == geteuid() && parent.as_raw() > 0,
+        "Unprivileged supervision required"
+    );
+    let mut tasks = read_dir("/proc/self/task")?;
+    ensure!(
+        tasks.next().transpose()?.is_some() &&
+            tasks.next().transpose()?.is_none(),
+        "Isolation requires a single thread"
+    );
+    ensure!(getppid() == parent, "Missing supervisor");
+    prctl::set_pdeathsig(Signal::SIGKILL)?;
+    ensure!(getppid() == parent, "Supervisor exited during setup");
+    prctl::set_dumpable(false)?;
+    prctl::set_no_new_privs()?;
+    Ok(())
+}
+
+fn close_inherited(keep: Option<RawFd>) -> Result<()> {
+    // Drop the iterator before closing any FDs. Its own entry may have
+    // disappeared by the time the list is traversed.
+    let descriptors = read_dir("/proc/self/fd")?
+        .map(|entry| -> Result<RawFd> {
+            Ok(entry?
+                .file_name()
+                .to_str()
+                .context("Invalid descriptor")?
+                .parse()?)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for fd in descriptors
+        .into_iter()
+        .filter(|fd| *fd > 2 && Some(*fd) != keep)
+    {
+        match close(fd) {
+            Ok(()) | Err(Errno::EBADF) => {},
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
+    let all = AccessFs::from_all(ABI::V3);
+    let mut rules = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(all)?
+        .create()?;
+    if let Some((public, scratch)) = directories {
+        ensure!(
+            public.parent().is_some() &&
+                scratch.parent().is_some() &&
+                !public.starts_with(scratch) &&
+                !scratch.starts_with(public),
+            "Overlapping worker resources"
+        );
+        std::env::set_current_dir(scratch)?;
+        rules = rules
+            .add_rule(PathBeneath::new(
+                PathFd::new(public)?,
+                AccessFs::ReadFile | AccessFs::ReadDir,
+            ))?
+            .add_rule(PathBeneath::new(
+                PathFd::new(scratch)?,
+                all & !AccessFs::Execute,
+            ))?;
+    } else {
+        std::env::set_current_dir("/")?;
+    }
+    let status = rules.restrict_self()?;
+    ensure!(
+        status.ruleset == RulesetStatus::FullyEnforced && status.no_new_privs,
+        "Mandatory filesystem policy unavailable"
+    );
+    Ok(())
+}
+
+pub(crate) fn install(
+    policy: &Value,
+    name: &str,
+    limits: Limits,
+    executable: Option<RawFd>,
+    directories: Option<(&Path, &Path)>,
+) -> Result<()> {
+    let encoded = serde_json::to_vec(policy)?;
+    let filters = seccompiler::compile_from_json(
+        encoded.as_slice(),
+        std::env::consts::ARCH.try_into()?,
+    )?;
+    let filter = filters.get(name).context("Missing syscall filter")?;
+    close_inherited(executable)?;
+    // Landlock needs a ruleset descriptor even for the three-FD profile.
+    restrict_filesystem(directories)?;
+    for (resource, bound) in [
+        (Resource::RLIMIT_CORE, 0),
+        (Resource::RLIMIT_NPROC, 0),
+        (Resource::RLIMIT_AS, limits.memory),
+        (Resource::RLIMIT_FSIZE, limits.file),
+        (Resource::RLIMIT_NOFILE, limits.descriptors),
+    ] {
+        setrlimit(resource, bound, bound)?;
+    }
+    setrlimit(Resource::RLIMIT_CPU, limits.cpu.0, limits.cpu.1)?;
+    seccompiler::apply_filter(filter)?;
+    Ok(())
+}
+
+/// Restrict a UID 1000 worker to public inputs and disjoint private scratch.
+///
+/// # Errors
+/// Invalid identities, paths or unavailable kernel controls reject startup.
+pub fn restrict_workspace(
+    parent: i32,
+    public: &Path,
+    scratch: &Path,
+) -> Result<()> {
+    ensure!(getuid().as_raw() == 1000, "Dedicated worker UID required");
+    guard_parent(Pid::from_raw(parent))?;
+    let public = public.canonicalize()?;
+    let scratch = scratch.canonicalize()?;
+    install(
+        &workspace::seccomp_policy(std::env::consts::ARCH)?,
+        "engine",
+        Limits {
+            memory: workspace::MEMORY_BYTES,
+            cpu: (workspace::CPU_SOFT_SECONDS, workspace::CPU_HARD_SECONDS),
+            file: workspace::FILE_BYTES,
+            descriptors: workspace::FILE_DESCRIPTORS,
+        },
+        None,
+        Some((&public, &scratch)),
+    )
+}

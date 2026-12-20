@@ -6,5 +6,4 @@
     clippy::missing_safety_doc
 )]
 
-pub mod sandbox_policy;
 pub mod supervisor;

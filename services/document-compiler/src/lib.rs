@@ -17,6 +17,3 @@ pub mod supervisor;
 pub mod worker;
 
 pub mod domain;
-
-#[cfg(all(target_os = "linux", feature = "worker"))]
-pub mod kernel;
