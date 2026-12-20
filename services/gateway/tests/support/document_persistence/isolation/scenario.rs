@@ -76,7 +76,7 @@ async fn document_index_is_tenant_scoped_published_and_bound_to_live_source_cont
         expires_at: Some(now() + 60000),
         revision: 1,
         updated_at: 0,
-        data: json!({"uploadPolicy":"contract","name":"unknown.txt","mime":"text/plain","checksum":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","status":"ready"}),
+        data: json!({"uploadPolicy":"contract","uploadContext":"private-context","name":"unknown.txt","mime":"text/plain","checksum":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","status":"ready"}),
     };
     for tenant in ["tenant_a", "tenant_b"] {
         files

@@ -140,9 +140,13 @@ fn graph_sources(
 
 /// Temporary lookup failures must not erase history or revoke a valid
 /// generation.
-fn file_evidence_visible(result: Result<Record>) -> Result<bool> {
+/// Only an absent document can qualify for the author's retention exception.
+fn file_evidence_visible(
+    result: Result<Option<Record>>,
+    retain_deleted: bool,
+) -> Result<bool> {
     match result {
-        Ok(_) => Ok(true),
+        Ok(file) => Ok(file.is_some() || retain_deleted),
         Err(error) if error.is::<UnavailableAttachment>() => Ok(false),
         Err(error)
             if matches!(
@@ -1468,7 +1472,21 @@ impl PengoloService {
         temporary_session: Option<&str>,
         ready: bool,
     ) -> Result<Record> {
-        let file = self
+        self.find_file(actor, id, temporary_session, ready)
+            .await?
+            .context(UnavailableAttachment)
+    }
+
+    /// Keep a missing record distinct from a failed authorization. A terminal
+    /// replay may retain a deleted source but must recheck every live file.
+    async fn find_file(
+        &self,
+        actor: &Principal<'_>,
+        id: &str,
+        temporary_session: Option<&str>,
+        ready: bool,
+    ) -> Result<Option<Record>> {
+        let Some(file) = self
             .store
             .get(
                 actor.tenant,
@@ -1477,7 +1495,9 @@ impl PengoloService {
                 temporary_session.is_some(),
             )
             .await?
-            .ok_or(UnavailableAttachment)?;
+        else {
+            return Ok(None);
+        };
         self.authorize_record(actor, &file).await?;
         ensure!(
             file.data.get("temporarySession").and_then(Value::as_str) ==
@@ -1495,7 +1515,7 @@ impl PengoloService {
                 UnavailableAttachment
             );
         }
-        Ok(file)
+        Ok(Some(file))
     }
 
     /// Revalidates subscription scopes without retrieving document bodies.
@@ -1945,7 +1965,10 @@ impl PengoloService {
                     return Ok(false);
                 };
                 if !file_evidence_visible(
-                    self.authorize_record(actor, &chat).await.map(|()| chat),
+                    self.authorize_record(actor, &chat)
+                        .await
+                        .map(|()| Some(chat)),
+                    false,
                 )? {
                     return Ok(false);
                 }
@@ -1955,32 +1978,26 @@ impl PengoloService {
                 source.resource_type.as_str(),
                 "pengolo_file" | "pengolo_temporary_file"
             ) {
-                if retain_deleted &&
-                    self.store
-                        .get(
-                            actor.tenant,
-                            Collection::File,
-                            &source.resource_id,
-                            source.resource_type == "pengolo_temporary_file",
+                let temporary_session =
+                    if source.resource_type == "pengolo_temporary_file" {
+                        Some(
+                            source
+                                .entity_id
+                                .as_deref()
+                                .context("Missing temporary session")?,
                         )
-                        .await?
-                        .is_none()
-                {
-                    continue;
-                }
-                if !file_evidence_visible(
-                    self.file(
+                    } else {
+                        None
+                    };
+                let file = self
+                    .find_file(
                         actor,
                         &source.resource_id,
-                        if source.resource_type == "pengolo_temporary_file" {
-                            source.entity_id.as_deref()
-                        } else {
-                            None
-                        },
-                        !retain_deleted,
+                        temporary_session,
+                        true,
                     )
-                    .await,
-                )? {
+                    .await;
+                if !file_evidence_visible(file, retain_deleted)? {
                     return Ok(false);
                 }
             } else {
@@ -3527,6 +3544,34 @@ mod tests {
     }
 
     #[test]
+    fn retained_history_distinguishes_deletion_from_denied_live_evidence()
+    -> Result<()> {
+        for retained in [true, false] {
+            assert_eq!(file_evidence_visible(Ok(None), retained)?, retained);
+            assert!(!file_evidence_visible(
+                Err(UnavailableAttachment.into()),
+                retained
+            )?);
+            assert!(!file_evidence_visible(
+                Err(anyhow::anyhow!("Project unavailable")),
+                retained
+            )?);
+            for cause in
+                ["Document scope unavailable", "Document contract changed"]
+            {
+                let error = file_evidence_visible(
+                    Err(anyhow::anyhow!(cause)),
+                    retained,
+                )
+                .err()
+                .context("a denied document must stop replay")?;
+                assert_eq!(error.to_string(), cause);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn generated_outputs_never_become_implicit_model_inputs() {
         let user = json!({"role":"user", "fileIds":["input"]});
         assert_eq!(history_file_ids(&user).collect::<Vec<_>>(), ["input"]);
@@ -3558,10 +3603,13 @@ mod tests {
     #[test]
     fn file_evidence_dependency_errors_are_not_treated_as_revocation()
     -> Result<()> {
-        ensure!(!file_evidence_visible(Err(UnavailableAttachment.into()))?);
+        ensure!(!file_evidence_visible(
+            Err(UnavailableAttachment.into()),
+            false
+        )?);
         let unavailable = anyhow::Error::from(sqlx::Error::PoolTimedOut)
             .context("temporary file lookup failure");
-        let error = file_evidence_visible(Err(unavailable))
+        let error = file_evidence_visible(Err(unavailable), false)
             .err()
             .context("dependency failure was hidden")?;
         ensure!(error.downcast_ref::<sqlx::Error>().is_some());
@@ -3570,7 +3618,10 @@ mod tests {
             "Project unavailable",
             "Workspace resource unavailable",
         ] {
-            ensure!(!file_evidence_visible(Err(anyhow::anyhow!(denial)))?);
+            ensure!(!file_evidence_visible(
+                Err(anyhow::anyhow!(denial)),
+                false
+            )?);
         }
         Ok(())
     }

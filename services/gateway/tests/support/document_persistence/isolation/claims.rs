@@ -115,10 +115,13 @@ impl Scenario {
         index
             .checkpoint("tenant_a", job, &["enrichment_pending".into()])
             .await?;
-        assert_eq!(
-            index.candidates(self.scope(), None, None).await?.hits.len(),
-            1
-        );
+        let candidates = index.candidates(self.scope(), None, None).await?;
+        let [hit] = candidates.hits.as_slice() else {
+            anyhow::bail!("Expected one published hit");
+        };
+        for field in ["key", "stagingKey", "uploadPolicy", "uploadContext"] {
+            assert!(hit.file.data.get(field).is_none());
+        }
         assert!(index.checkpoint("tenant_a", stale, &[]).await.is_err());
         index
             .complete("tenant_a", job, units, std::slice::from_ref(profile))
