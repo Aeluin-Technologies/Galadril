@@ -28,24 +28,62 @@ pub(crate) struct Limits {
     pub(crate) file: u64,
 }
 
-/// Verify authority and signal state after installing parent protection.
-fn check_attributes() -> Result<()> {
-    let status = std::fs::read_to_string("/proc/self/status")?;
-    let field = |key: &str| -> Result<u64> {
-        let value = status
-            .lines()
-            .find_map(|line| line.strip_prefix(key))
-            .context("Missing process attribute")?;
-        Ok(u64::from_str_radix(value.trim(), 16)?)
-    };
+/// Read the exact procfs value. A missing field is never a zero value.
+fn field<'a>(status: &'a str, key: &str) -> Result<&'a str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key))
+        .map(str::trim)
+        .context("Missing process attribute")
+}
+
+/// Require the real, effective, saved and filesystem IDs to agree.
+fn same_identity(value: &str, expected: u32) -> bool {
+    expected != 0 &&
+        value
+            .split_ascii_whitespace()
+            .map(|number| number.parse::<u32>().ok())
+            .eq([Some(expected); 4])
+}
+
+/// Additional groups can carry independent access to host devices or mounts.
+fn check_identity(status: &str, uid: u32, gid: u32) -> Result<()> {
+    ensure!(
+        same_identity(field(status, "Uid:")?, uid) &&
+            same_identity(field(status, "Gid:")?, gid) &&
+            field(status, "Groups:")?
+                .split_ascii_whitespace()
+                .all(|value| value.parse::<u32>() == Ok(gid)),
+        "Unexpected worker identity"
+    );
+    Ok(())
+}
+
+/// Reject inherited privileges even if the primary UID is unprivileged.
+fn check_authority(status: &str) -> Result<()> {
     for key in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:", "TracerPid:"] {
-        ensure!(field(key)? == 0, "Privileged worker or debugger");
+        ensure!(
+            u64::from_str_radix(field(status, key)?, 16)? == 0,
+            "Privileged worker or debugger"
+        );
     }
-    let ignored = field("SigIgn:")?;
+    let ignored = u64::from_str_radix(field(status, "SigIgn:")?, 16)?;
     for signal in [Signal::SIGXCPU, Signal::SIGXFSZ, Signal::SIGTERM] {
         let bit = u32::try_from(signal as i32 - 1)?;
         ensure!(ignored & (1_u64 << bit) == 0, "Ignored supervision signal");
     }
+    Ok(())
+}
+
+/// Verify authority and signal state after installing parent protection.
+fn check_attributes() -> Result<()> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    check_identity(
+        &status,
+        getuid().as_raw(),
+        nix::unistd::getgid().as_raw(),
+    )?;
+    check_authority(&status)?;
     SigSet::empty().thread_set_mask()?;
     umask(Mode::from_bits_truncate(0o077));
     ensure!(
@@ -100,11 +138,10 @@ pub(crate) fn guard_parent(parent: Pid) -> Result<()> {
     check_attributes()
 }
 
-/// Close all non-protocol descriptors except the held executable.
-fn close_inherited(keep: Option<RawFd>) -> Result<()> {
-    // Drop the iterator before closing any FDs. Its own entry may have
-    // disappeared by the time the list is traversed.
-    let descriptors = read_dir("/proc/self/fd")?
+/// Snapshot the descriptor table on the only thread before closing files.
+/// The enumeration descriptor will disappear when the iterator is dropped.
+fn inherited() -> Result<Vec<RawFd>> {
+    read_dir("/proc/self/fd")?
         .map(|entry| -> Result<RawFd> {
             Ok(entry?
                 .file_name()
@@ -112,8 +149,12 @@ fn close_inherited(keep: Option<RawFd>) -> Result<()> {
                 .context("Invalid descriptor")?
                 .parse()?)
         })
-        .collect::<Result<Vec<_>>>()?;
-    for fd in descriptors
+        .collect()
+}
+
+/// Close all non-protocol descriptors except the held executable.
+fn close_inherited(keep: Option<RawFd>) -> Result<()> {
+    for fd in inherited()?
         .into_iter()
         .filter(|fd| *fd > 2 && Some(*fd) != keep)
     {
@@ -125,22 +166,25 @@ fn close_inherited(keep: Option<RawFd>) -> Result<()> {
     Ok(())
 }
 
-/// Grant separate read and scratch rights before making the rules permanent.
-fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
+/// Never grant workspace access to an ancestor or the public runtime.
+fn separated(public: &Path, scratch: &Path) -> bool {
+    public.parent().is_some() &&
+        scratch.parent().is_some() &&
+        !public.starts_with(scratch) &&
+        !scratch.starts_with(public)
+}
+
+/// Build both rules before entering the private directory or restricting it.
+fn filesystem_rules(
+    directories: Option<(&Path, &Path)>,
+) -> Result<landlock::RulesetCreated> {
     let all = AccessFs::from_all(ABI::V3);
     let mut rules = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(all)?
         .create()?;
     if let Some((public, scratch)) = directories {
-        ensure!(
-            public.parent().is_some() &&
-                scratch.parent().is_some() &&
-                !public.starts_with(scratch) &&
-                !scratch.starts_with(public),
-            "Overlapping worker resources"
-        );
-        std::env::set_current_dir(scratch)?;
+        ensure!(separated(public, scratch), "Overlapping worker resources");
         rules = rules
             .add_rule(PathBeneath::new(
                 PathFd::new(public)?,
@@ -150,9 +194,16 @@ fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
                 PathFd::new(scratch)?,
                 all & !AccessFs::Execute,
             ))?;
-    } else {
-        std::env::set_current_dir("/")?;
     }
+    Ok(rules)
+}
+
+/// Grant separate read and scratch rights before making the rules permanent.
+fn restrict_filesystem(directories: Option<(&Path, &Path)>) -> Result<()> {
+    let rules = filesystem_rules(directories)?;
+    std::env::set_current_dir(
+        directories.map_or(Path::new("/"), |(_, scratch)| scratch),
+    )?;
     let status = rules.restrict_self()?;
     ensure!(
         status.ruleset == RulesetStatus::FullyEnforced && status.no_new_privs,
@@ -231,4 +282,80 @@ pub fn restrict_workspace(
         None,
         Some((&public, &scratch)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsRawFd;
+
+    use super::{
+        Path, Result, check_authority, check_identity, filesystem_rules,
+        inherited, same_identity, separated,
+    };
+
+    /// Parse all four identities and allow only the same primary group.
+    #[test]
+    fn unrelated_groups_and_changed_ids_are_rejected() -> Result<()> {
+        let identity =
+            "Uid:\t1000 1000 1000 1000\nGid:\t1001 1001 1001 1001\nGroups:\t";
+        for groups in ["", "1001", "1001 1001"] {
+            check_identity(&format!("{identity}{groups}"), 1000, 1001)?;
+        }
+        for groups in ["0", "1001 9", "1001 x"] {
+            assert!(
+                check_identity(&format!("{identity}{groups}"), 1000, 1001)
+                    .is_err()
+            );
+        }
+        for ids in [
+            "1 1 1 2",
+            "1 1 2 1",
+            "2 1 1 1",
+            "1 2 1 1",
+            "1 1 1",
+            "1 1 1 1 1",
+            "x 1 1 1",
+        ] {
+            assert!(!same_identity(ids, 1));
+        }
+        assert!(!same_identity("0 0 0 0", 0));
+        assert!(check_identity("", 1, 1).is_err());
+        Ok(())
+    }
+
+    /// Missing procfs state, capabilities and ignored termination signals
+    /// must stop installation before the worker handles input.
+    #[test]
+    fn supervision_cannot_inherit_privileges() -> Result<()> {
+        let base = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapAmb: 0\nTracerPid: 0\nSigIgn: 0";
+        check_authority(base)?;
+        for (index, _) in base.match_indices(": 0") {
+            let mut denied = base.to_owned();
+            denied.replace_range(index..index + 3, ": ffffffff");
+            assert!(check_authority(&denied).is_err());
+        }
+        assert!(check_authority("CapInh: invalid").is_err());
+        Ok(())
+    }
+
+    /// Exercise live descriptor discovery and the real v3 ruleset builder
+    /// without restricting the test process or its coverage writer.
+    #[test]
+    fn live_rules_require_independent_directories() -> Result<()> {
+        let work = std::env::current_dir()?;
+        let root = Path::new("/");
+        let file = std::fs::File::open(&work)?;
+        assert!(inherited()?.contains(&file.as_raw_fd()));
+        assert!(!separated(root, &work));
+        assert!(!separated(&work, root));
+        assert!(!separated(&work, &work.join("child")));
+        assert!(!separated(&work.join("child"), &work));
+        assert!(filesystem_rules(Some((&work, &work))).is_err());
+        drop(filesystem_rules(None)?);
+        drop(filesystem_rules(Some((
+            Path::new("/usr"),
+            Path::new("/tmp"),
+        )))?);
+        Ok(())
+    }
 }

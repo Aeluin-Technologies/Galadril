@@ -134,6 +134,26 @@ class WorkerTest(unittest.TestCase):
         """Bazel writes Python coverage after the native test suite exits."""
         self.assertEqual(os.getuid(), CONTROLLER_UID)
 
+    @unittest.skipUnless(CONTROLLER_UID == 0, "Requires changing child groups")
+    def test_unrelated_supplementary_group_prevents_startup(self) -> None:
+        """A valid job cannot inherit the launcher's unrelated group."""
+        credentials = worker_credentials()
+        credentials["extra_groups"] = (65534,)
+        with tempfile.TemporaryDirectory(dir=self.root) as workspace:
+            result = subprocess.run(
+                [str(self.runtime / "compiler-worker")],
+                env=self.environment(self.runtime, Path(workspace)),
+                input=rendered(
+                    rb"\documentclass{article}\begin{document}Denied\end{document}"
+                ),
+                capture_output=True,
+                timeout=70,
+                check=False,
+                **credentials,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
+
     def test_real_latex_class_and_macro_produce_pdf(self) -> None:
         measure("compiler", self.compile_letter)
 
