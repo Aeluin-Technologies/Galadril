@@ -32,7 +32,7 @@ Never pass the credential to Bazel, a remote worker or the command line.
 | `GALADRIL_REQUEST_ID` | A new UUID for this note, reused for its retries |
 
 ```sh
-bazel build //platform/plugin_sdk/examples:ingestion
+bazel build --config=remote //platform/plugin_sdk/examples:ingestion
 bazel-bin/platform/plugin_sdk/examples/ingestion --deliver
 ```
 

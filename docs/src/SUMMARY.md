@@ -69,6 +69,8 @@
   - [Plugin Ontologies](architecture/plugin-ontologies.md)
   - [Mutation Consistency](architecture/mutation-consistency.md)
   - [ESKG Graph Contract](architecture/eskg.md)
+  - [Published ingestion contracts](architecture/ingestion_contracts.md)
+  - [File admission and recovery](architecture/secure_uploads.md)
   - [Intake Service](architecture/intake_service.md)
   - [Vision Service](architecture/vision_service.md)
     - [Vision Rust service](architecture/vision_rust_worker.md)
