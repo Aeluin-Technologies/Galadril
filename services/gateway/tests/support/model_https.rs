@@ -1,5 +1,6 @@
 //! Exercise production TLS, authentication and parsing with simulated DNS.
 use std::io::{BufRead as _, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use super::*;
@@ -30,10 +31,20 @@ impl Resolve for Answers {
     }
 }
 
-fn launch() -> Result<(Child, Peer)> {
+fn launch() -> Result<(Child, Peer, ClientIdentities)> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = Path::new("/tmp").join(uuid::Uuid::new_v4().to_string());
+    std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let result = launch_in(&directory);
+    std::fs::remove_dir_all(directory)?;
+    result
+}
+
+fn launch_in(directory: &Path) -> Result<(Child, Peer, ClientIdentities)> {
     // Bazel runs tests at the workspace root of the runfiles tree.
     let mut child = Command::new("./services/gateway/model_tls_peer")
-        .env("TMPDIR", std::env::var("TEST_TMPDIR")?)
+        .env("TMPDIR", directory)
         .stdout(Stdio::piped())
         .spawn()?;
     let mut metadata = String::new();
@@ -41,7 +52,7 @@ fn launch() -> Result<(Child, Peer)> {
     BufReader::new(pipe).read_line(&mut metadata)?;
     let peer = serde_json::from_str(&metadata)
         .context("Fixture initialization failed")?;
-    Ok((child, peer))
+    Ok((child, peer, ClientIdentities::load(directory)?))
 }
 
 fn credential(value: &[u8]) -> Result<PrivateText> {
@@ -56,9 +67,7 @@ struct ClientIdentities {
 }
 
 impl ClientIdentities {
-    fn load() -> Result<Self> {
-        let directory =
-            std::path::PathBuf::from(std::env::var("TEST_TMPDIR")?);
+    fn load(directory: &Path) -> Result<Self> {
         let read = |filename: &str| -> Result<PrivateText> {
             let path = directory.join(filename);
             let bytes =
@@ -98,12 +107,11 @@ impl Peer {
 
     async fn authentication(
         &self,
+        clients: &ClientIdentities,
         http: &ModelHttp,
         plan: &ModelPlan,
         input: &Value,
     ) -> Result<()> {
-        let clients =
-            tokio::task::spawn_blocking(ClientIdentities::load).await??;
         let basic = credential(b"user:pass")?;
         let key = credential(b"recorded")?;
         let wrong = credential(b"user:wrong")?;
@@ -150,7 +158,7 @@ impl Peer {
         Ok(())
     }
 
-    async fn verify(&self) -> Result<()> {
+    async fn verify(&self, clients: &ClientIdentities) -> Result<()> {
         let mut http = self.transport(HOST, true)?;
         let connection = self.connection(HOST, "v1");
         let value = credential(b"recorded")?;
@@ -161,7 +169,7 @@ impl Peer {
         );
         let plan = fixture_plan()?;
         let request = json!({"messages":[{"role":"user","content":"question"}],"max_tokens":15,"temperature":0.0});
-        self.authentication(&http, &plan, &request).await?;
+        self.authentication(clients, &http, &plan, &request).await?;
         let answer = http
             .remote("acme", &plan, &connection, &value, request)
             .await?;
@@ -216,8 +224,9 @@ impl Peer {
 #[tokio::test]
 async fn private_mistral_requires_pinned_tls_authority_and_authorization()
 -> Result<()> {
-    let (mut child, peer) = tokio::task::spawn_blocking(launch).await??;
-    let result = peer.verify().await;
+    let (mut child, peer, clients) =
+        tokio::task::spawn_blocking(launch).await??;
+    let result = peer.verify(&clients).await;
     tokio::task::spawn_blocking(move || -> Result<()> {
         if child.try_wait()?.is_none() {
             child.kill()?;
