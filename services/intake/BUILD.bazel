@@ -4,7 +4,9 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build:oci_test.bzl", "multiarch_index_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 rust_library(
     name = "intake_lib",
@@ -110,3 +112,19 @@ multiarch_index_test(
 )
 
 engineering_rust_docs(["intake", "intake_lib"])
+
+sh_test(
+    name = "redpanda_test",
+    size = "large",
+    srcs = ["tests/redpanda.sh"],
+    args = ["$(rootpath :intake_test)"],
+    data = [":intake_test"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = [
+        "exclusive-if-local",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+)
