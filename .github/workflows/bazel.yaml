@@ -86,6 +86,19 @@ jobs:
           bazel run //build/quality:check --config=ci --config=ci-test \
             --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" -- architecture
 
+      - name: Kotlin compiler controls and source inventory
+        if: always() && steps.bazel.outcome == 'success'
+        run: |
+          bash build/quality/kotlin/verify.sh --config=ci --config=ci-test \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+
+      - name: Kotlin quality and packaged Camel Quarkus tests
+        if: always() && steps.bazel.outcome == 'success'
+        run: |
+          bazel test --config=ci --config=ci-test --keep_going \
+            --remote_header="x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" \
+            //build/quality/kotlin/... //services/intake-kotlin/...
+
       - name: Python formatting, lint and typing diagnostics
         if: always() && steps.bazel.outcome == 'success'
         run: |
