@@ -382,15 +382,15 @@ mod tests {
     /// without restricting the test process or its coverage writer.
     #[test]
     fn live_rules_require_independent_directories() -> Result<()> {
-        let work = std::env::current_dir()?;
+        let work = Path::new("/usr");
         let root = Path::new("/");
-        let file = std::fs::File::open(&work)?;
+        let file = std::fs::File::open(work)?;
         assert!(inherited()?.contains(&file.as_raw_fd()));
-        assert!(!separated(root, &work));
-        assert!(!separated(&work, root));
-        assert!(!separated(&work, &work.join("child")));
-        assert!(!separated(&work.join("child"), &work));
-        assert!(filesystem_rules(Some((&work, &work))).is_err());
+        assert!(!separated(root, work));
+        assert!(!separated(work, root));
+        assert!(!separated(work, &work.join("child")));
+        assert!(!separated(&work.join("child"), work));
+        assert!(filesystem_rules(Some((work, work))).is_err());
         drop(filesystem_rules(None)?);
         drop(filesystem_rules(Some((
             Path::new("/usr"),

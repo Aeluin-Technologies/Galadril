@@ -72,7 +72,10 @@ fn prepare_permit(key: &Key, artifact: [u8; 32], service: &str) -> Result<()> {
         "service":service,"tenant":tenant,"artifact":artifact,
         "authorization":publication,"cpu_millis":cpu,"memory_bytes":268435456
     });
-    write("/caller/metadata.json", serde_json::to_vec(&metadata)?)?;
+    // Publish only the typed synthetic binding, before adding the signature.
+    if service == "scribe" {
+        println!("{metadata}");
+    }
     let now = u64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     )?;
@@ -293,13 +296,6 @@ async fn main() -> Result<()> {
         "prepare-gateway" => {
             prepare(false, "verdict", true)?;
             std::fs::copy("/policy/approval.json", "/policy/verdict.json")?;
-            Ok(())
-        },
-        "metadata" => {
-            println!(
-                "{}",
-                std::fs::read_to_string("/run/credentials/metadata.json")?
-            );
             Ok(())
         },
         "prepare" => prepare(false, &mode, false),

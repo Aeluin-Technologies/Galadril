@@ -117,7 +117,7 @@ class RuntimeTest(unittest.TestCase):
         mounts = tuple(
             arg for v in volumes for arg in ("-v", f"{v}{suffix}:/{v}")
         )
-        docker(
+        metadata = docker(
             "run",
             "--rm",
             "--network=none",
@@ -206,7 +206,7 @@ class RuntimeTest(unittest.TestCase):
             if mode == "vision":
                 self.check_vision(safe, controller, suffix)
             elif mode == "scribe":
-                self.check_scribe(safe, controller, suffix)
+                self.check_scribe(safe, controller, suffix, metadata)
             elif os.getenv("GALADRIL_EXECUTION_BENCH") == "1":
                 print(docker("run", "--rm", *client, "bench", timeout=360))
                 for role, container in (
@@ -273,7 +273,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn("Signalprobe reservation retired", result)
 
     def check_scribe(
-        self, safe: tuple[str, ...], controller: str, suffix: str
+        self, safe: tuple[str, ...], controller: str, suffix: str, metadata: str
     ) -> None:
         """Exercise the packaged client using only a caller key and a permit."""
         base = (
@@ -285,7 +285,6 @@ class RuntimeTest(unittest.TestCase):
             "-v",
             f"caller{suffix}:/run/credentials:ro",
         )
-        metadata = docker(*base, "--entrypoint=/live", IMAGE, "metadata")
         payload = (
             b'{"version":1,"id":1,"type":"start"}\n'
             b'{"version":1,"id":2,"type":"load"}\n'
@@ -293,7 +292,13 @@ class RuntimeTest(unittest.TestCase):
             b'{"version":1,"id":4,"type":"destroy"}\n'
         )
         self.assertIn("tenant-a", metadata)
-        for tenant in ("tenant-b", "tenant-a"):
+        permit = "/run/credentials/permit.json"
+        for location, record, accepted in (
+            (permit, metadata.replace("tenant-a", "tenant-b"), False),
+            ("/run/credentials/./permit.json", metadata, False),
+            (permit, metadata + "{}", False),
+            (permit, metadata, True),
+        ):
             result = subprocess.run(
                 [
                     "docker",
@@ -303,10 +308,9 @@ class RuntimeTest(unittest.TestCase):
                     "-e",
                     "GALADRIL_EXECUTION_ENDPOINT=http://127.0.0.1:50071",
                     "-e",
-                    "GALADRIL_EXECUTION_PERMIT=/run/credentials/permit.json",
+                    f"GALADRIL_EXECUTION_PERMIT={location}",
                     "-e",
-                    "GALADRIL_EXECUTION_METADATA="
-                    + metadata.replace("tenant-a", tenant),
+                    f"GALADRIL_EXECUTION_METADATA={record}",
                     IMAGE,
                 ],
                 input=payload,
@@ -314,7 +318,7 @@ class RuntimeTest(unittest.TestCase):
                 check=False,
                 capture_output=True,
             )
-            if tenant == "tenant-b":
+            if not accepted:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
                 continue
