@@ -4,8 +4,7 @@ import asyncio
 import os
 import re
 from pathlib import Path
-from typing import Self
-from urllib.parse import urlsplit
+from typing import Literal, Self
 
 import galadril_ontology
 import httpx
@@ -43,6 +42,26 @@ def _workload(path: Path) -> SecretStr:
     return SecretStr(value.hex())
 
 
+_GATEWAYS = (
+    "http://127.0.0.1:8081",
+    "http://gateway:8081",
+    "http://gateway.galadril.svc.cluster.local:8081",
+    "https://gateway:8081",
+    "https://gateway.galadril.svc.cluster.local:8081",
+)
+
+
+def _gateway(endpoint: str) -> str:
+    """Select a compiled private service origin before attaching any identity."""
+    candidate = endpoint.removesuffix("/")
+    if candidate == "http://gateway":
+        return "http://gateway:8081"
+    for origin in _GATEWAYS:
+        if candidate == origin:
+            return origin
+    raise ModelFailure("Model Gateway unavailable")
+
+
 class ModelClient:
     """The endpoint and workload identity are installed by the operator."""
 
@@ -52,18 +71,7 @@ class ModelClient:
         key_file: Path,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        url = urlsplit(endpoint)
-        if (
-            url.scheme not in {"https", "http"}
-            or not url.hostname
-            or url.username is not None
-            or url.password is not None
-            or url.query
-            or url.fragment
-            or url.path not in {"", "/"}
-        ):
-            raise ModelFailure("Model Gateway unavailable")
-        self._endpoint = endpoint.rstrip("/")
+        self._endpoint = _gateway(endpoint)
         self._key_file = key_file
         self._transport = transport
 
@@ -166,17 +174,22 @@ class ModelClient:
     async def _post(
         self,
         client: httpx.AsyncClient,
-        operation: str,
+        operation: Literal["resolve", "execute"],
         payload: dict[str, object],
         effect: tuple[RemoteEffect, float] | None = None,
     ) -> bytes:
         lease = galadril_ontology.active_gol_lease()
         if lease is not None and lease.tenant_id != payload.get("tenant"):
             raise ModelFailure("Model tenant unavailable")
+        path = (
+            "/internal/models/resolve"
+            if operation == "resolve"
+            else "/internal/models/execute"
+        )
         key = await asyncio.to_thread(_workload, self._key_file)
         async with client.stream(
             "POST",
-            f"{self._endpoint}/internal/models/{operation}",
+            self._endpoint + path,
             headers={
                 "authorization": "Bearer " + key.get_secret_value(),
                 "accept-encoding": "identity",

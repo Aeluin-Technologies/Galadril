@@ -132,6 +132,21 @@ def test_query_receipt_uses_the_effective_encoder_and_original_admission(
                 asyncio.run(port.embed(body))
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "https://external.example",
+        "http://gateway:8000",
+        "http://gateway:8081/path",
+    ),
+)
+def test_workload_rejects_untrusted_broker_origins(
+    tmp_path: Path, endpoint: str
+) -> None:
+    with pytest.raises(ValueError, match="unavailable"):
+        RetrievalPort(endpoint, tmp_path / "key")
+
+
 @pytest.mark.parametrize("size", (0, 31, 33, 64))
 def test_invalid_workload_identity_never_leaves_the_process(
     tmp_path: Path, size: int
@@ -143,7 +158,7 @@ def test_invalid_workload_identity_never_leaves_the_process(
         raise AssertionError("Invalid workload attempted model resolution")
 
     port = RetrievalPort(
-        "http://gateway:8000", key, httpx.MockTransport(transport)
+        "http://gateway:8081", key, httpx.MockTransport(transport)
     )
     with (
         model_tenant("tenant_a"),
@@ -169,7 +184,7 @@ def test_workload_resolution_cannot_cross_tenants(tmp_path: Path) -> None:
         return httpx.Response(403, content=b"private diagnostics")
 
     port = RetrievalPort(
-        "http://gateway:8000", key, httpx.MockTransport(transport)
+        "http://gateway:8081", key, httpx.MockTransport(transport)
     )
 
     async def exercise(tenant: str) -> None:
@@ -408,7 +423,17 @@ def test_generation_uses_the_admitted_slot_and_keeps_instructions(
 
 
 @pytest.mark.parametrize(
-    "failure", ("none", "foreign", "remote", "tampered", "revoked", "short")
+    "failure",
+    (
+        "none",
+        "foreign",
+        "remote",
+        "tampered",
+        "revoked",
+        "short",
+        "linked",
+        "linked_parent",
+    ),
 )
 def test_private_projection_requires_verified_binding_and_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -436,6 +461,10 @@ def test_private_projection_requires_verified_binding_and_release(
         (root / name).write_bytes(name.encode())
     if failure == "tampered":
         (root / "model.safetensors").write_bytes(b"invalid")
+    if failure in ("linked", "linked_parent"):
+        redirected = root if failure == "linked" else root.parent
+        location = redirected.rename(tmp_path / "outside")
+        redirected.symlink_to(location, target_is_directory=True)
     key = tmp_path / "key"
     key.write_bytes(b"a" * 32)
     monkeypatch.setenv("GALADRIL_MODEL_ARTIFACT_ROOT", str(tmp_path))

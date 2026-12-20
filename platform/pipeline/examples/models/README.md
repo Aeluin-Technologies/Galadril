@@ -32,6 +32,20 @@ docker compose -f docker-compose.yaml -f models.yaml --profile vision-local-work
 
 For Kubernetes, use the [models overlay](../../../../infrastructure/kubernetes-overlays/models/kustomization.yaml). Pin the Ray CPU image built for this release. Supply the `model-snapshots` read-write-many claim, `model-operator` ConfigMap with `owner` and optional `routes`, `model-workloads` Secret with three binary keys, `vision-ray-auth` Secret with `token`, `vision-runtime.journal_database_url` and `vision-ray-worker` Secret with controller configuration and scientific profiles. Use `0.0.0.0:8409` and `http://gateway:8081` for the two driver addresses. The internal Service selects the existing worker. The waypoint only admits Gateway on the inference path. Keep port 8409 off public ingress. Validate all operator-approved private routes against the network segmentation rules in the Gateway guide.
 
+### Workload addresses and offline exports
+
+The model client accepts the local proxy at `http://127.0.0.1:8081`
+or the internal service at `gateway:8081` or
+`gateway.galadril.svc.cluster.local:8081` over HTTP or HTTPS. Use mesh TLS
+for internal HTTP. Configure provider destinations in Registry only.
+
+For [disconnected Vision assignments](../../../vision/orchestration/DEPLOYMENT.md),
+the host must separately authorize export and map the tenant's resolved
+local deployment to an immutable target and the enrolled engine. Record
+the Registry revision with that assignment. A remote model identity does
+not identify exportable weights. Keep provider credentials on Gateway.
+The disconnected director does not perform this mapping automatically.
+
 ## Stage public snapshots
 
 The lockfiles [snapshots.json](snapshots.json) and [tenant-snapshots.json](tenant-snapshots.json) contain the upstream Git revisions and expected SHA-256 values. Fetch only the listed files at those revisions outside the repository. The Qwen [generator](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF), [encoder](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF) and [reranker](https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/tree/a02f48bb4f057028298c21fa033da2b30d7742d5) declare Apache-2.0. The [BGE ONNX conversion](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX) cites the [Apache-2.0 upstream model](https://huggingface.co/BAAI/bge-reranker-v2-m3). Its conversion card has no separate license declaration. Retain the upstream notices and confirm conversion provenance before redistribution.

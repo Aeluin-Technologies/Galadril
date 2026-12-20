@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -22,18 +23,31 @@ _OUTCOMES = metrics.get_meter("galadril.scribe.redaction").create_counter(
 )
 
 
+PRIVATE_MODEL_ASSETS = (
+    "gliner_config.json",
+    "model.safetensors",
+    "config.json",
+    "tokenizer_config.json",
+    "spm.model",
+)
+
+
+def private_mount(configured: str) -> Path:
+    """Accept only absolute canonical mount names with no redirected components."""
+    if not re.fullmatch(r"(?:/[a-zA-Z0-9._-]+)+", configured):
+        raise ValueError("Invalid private model mount")
+    directory = Path(configured)
+    if ".." in directory.parts or str(directory) != configured:
+        raise ValueError("Invalid private model mount")
+    if directory.resolve(strict=True) != directory or not directory.is_dir():
+        raise ValueError("Invalid private model mount")
+    return directory
+
+
 def private_model_directory(configured: str) -> Path:
-    """Resolve deployment-owned assets without following links out of the model mount."""
-    if not configured:
-        raise ValueError("Private model directory is not configured")
-    directory = Path(configured).resolve(strict=True)
-    for name in (
-        "gliner_config.json",
-        "model.safetensors",
-        "config.json",
-        "tokenizer_config.json",
-        "spm.model",
-    ):
+    """Validate the fixed assets beneath an administrator-owned model mount."""
+    directory = private_mount(configured)
+    for name in PRIVATE_MODEL_ASSETS:
         asset = directory / name
         if asset.is_symlink() or not asset.is_file():
             raise ValueError("Invalid private model assets")

@@ -275,7 +275,9 @@ def serve_models(limit: int, timeout: float) -> Generator[None]:
     host, _, port = bind.rpartition(":")
     if not host or not port.isdecimal() or not 1 <= int(port) <= 65535:
         raise ValueError("Invalid model listener")
-    path = Path(os.environ["GALADRIL_MODEL_RAY_KEY_FILE"])
+    path = Path("/run/model-secrets/ray-key")
+    if os.environ.get("GALADRIL_MODEL_RAY_KEY_FILE") != str(path):
+        raise ValueError("Invalid model identity mount")
     _identity(path)
     capacity = int(
         os.getenv("GALADRIL_MODEL_RAY_MAX_RESIDENTS", str(min(2, limit)))

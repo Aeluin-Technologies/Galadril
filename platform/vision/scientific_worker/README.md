@@ -186,8 +186,10 @@ against PostgreSQL with isolated model and permit transports.
 Select the existing managed or distributed Ray scientific worker. In the
 operator-owned `runtime.environment` of one driver, configure
 `GALADRIL_MODEL_RAY_BIND` (for example `127.0.0.1:8409`),
-`GALADRIL_MODEL_RAY_KEY_FILE` and `GALADRIL_MODEL_ARTIFACT_ROOT`. The latter
-defaults in deployment examples to `/var/lib/galadril/model-snapshots`.
+`GALADRIL_MODEL_RAY_KEY_FILE` and `GALADRIL_MODEL_ARTIFACT_ROOT`. Mount the
+listener key at exactly `/run/model-secrets/ray-key` and use that path for
+the key setting. Use a canonical absolute snapshot path without symbolic
+links, for example `/var/lib/galadril/model-snapshots`.
 Use a read-only mount of the snapshots on every worker node. Restrict
 ingress to Gateway using workload identity and mesh TLS or shared loopback.
 The file contains the private Gateway-to-driver bearer key as exactly 32 raw
