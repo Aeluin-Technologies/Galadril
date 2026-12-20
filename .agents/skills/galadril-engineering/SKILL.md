@@ -21,6 +21,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 ## Routing
 Use property-tests for actual invariants; security for trust boundaries; ontology for GOL; distributed-pipelines for delivery and compute; frontend-engineering for Vue; design-system for shared visual primitives; analytics for query execution. Do not load all specialists.
 
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), keep Camel routes thin and Quarkus wiring at the edge. Verify strict Kotlin types, English KDoc and inward Bazel dependencies before adding a use case.
+
 ## Load on demand
 
 - [ENGINEERING.md](../../references/ENGINEERING.md)

@@ -9,6 +9,12 @@ source record without executable points leaves its functions unmeasured. Rust `m
 reported complexity. Inspect the function and measurement before interpreting
 a score. Never lower a threshold or truncate the checked scope to pass.
 
+For Kotlin, use the [Bazel JVM gates](../../build/quality/kotlin/README.md).
+They run JaCoCo and PIT on the same production bytecode with a source and
+descriptor inventory. Check the per-method CRAP log, compiler-generated
+instructions, Dryer scope and PIT XML. The aggregate Crapper report covers
+its supported source languages. It cannot certify Kotlin coverage.
+
 Use [Dryer](https://github.com/unclebob/dryer) to review duplication in changed
 paths. Start with similarity ≥ 0.8. Confirm the candidates encode the same
 decision and share ownership before extracting. A bounded negative result

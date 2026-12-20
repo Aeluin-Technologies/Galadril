@@ -4,6 +4,7 @@ Reviewed against Galadril main `75c12e1efaa0346146b4b1599bd18f92df558e54`. This 
 | Concern | Start here | Verify |
 |---|---|---|
 | Engineering | `AGENTS.md`, `build/quality/README.md` | Bazel, ownership, strict typing, tests and gates |
+| Bronze Intake | [Rust delivery contract](../../services/intake/README.md), [Kotlin target](../../services/intake-kotlin/AGENTS.md) | Gateway admission, replay, framework boundaries and migration status |
 | UI | `front/AGENTS.md`, `front/DESIGN_SYSTEM.md`, `front/ui/README.md`, `front/dashboard/AGENTS.md` | Shared exports, charter, Nuxt, browser behavior |
 | GOL | `docs/src/architecture/gol.md`, `gol_grammar.md`, `gol_semantics.md`, `gol-validation.md`, `gol-registry.md`, `gol-dashboard.md` (all under architecture) | Shared compiler, source and generation, projections |
 | GOL authority | `docs/src/architecture/gol_security.md`, `gol_ifc.md`, `gol_ifc_validation.md`, `gol-runtime-effects.md` | Approved config, runtime admission, receipts and IFC |

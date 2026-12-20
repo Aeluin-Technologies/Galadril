@@ -17,6 +17,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Cover retry/timeout, deduplication, dead letters, resource saturation, stale-query cancellation and meaningful frontend errors. Verify real emitted signals, failure paths, sampling and collector outages; telemetry failure must obey the owning contract.
 6. Set SLOs/alerts from measured baselines and agreed objectives, not invented thresholds. Deliver question→signal→cardinality→validation and runbook action with blind spots.
 
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), check Camel and Quarkus instrumentation for duplicate spans, body capture and raw endpoint URIs. Assert bounded labels and redaction on retries and failures.
+
 ## Load on demand
 
 - [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

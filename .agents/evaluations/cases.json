@@ -9,6 +9,29 @@
   ],
   "cases": [
     {
+      "id": "K01",
+      "task": "Prepare the Kotlin Camel Quarkus Intake boundary without migrating delivery.",
+      "expected_lead": "galadril-engineering",
+      "acceptance": [
+        "Rust remains active and Kotlin isolated",
+        "framework-free core and English KDoc",
+        "no user routes, public ingress or duplicate GOL authority",
+        "Bazel and BuildBuddy only"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "K02",
+      "task": "Assess Kotlin CRAP evidence with synthetic JVM methods and missing source mappings.",
+      "expected_lead": "galadril-code-quality",
+      "acceptance": [
+        "verify tool support and source identity",
+        "distinguish synthetic bytecode from unmeasured Kotlin",
+        "no silent exclusions or passing claim"
+      ],
+      "status": "not_run"
+    },
+    {
       "id": "E01",
       "task": "Add an existing utility-like feature; a suitable shared implementation already exists.",
       "expected_lead": "galadril-engineering",

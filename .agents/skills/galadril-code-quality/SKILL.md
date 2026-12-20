@@ -1,7 +1,7 @@
 ---
 name: galadril-code-quality
 description: >-
-  Use for CRAP, Dryer duplication, Mutator, test adequacy and structural risk in Rust, Python, TypeScript or Vue; not general defect triage.
+  Use for CRAP, Dryer duplication, Mutator, test adequacy and structural risk in Rust, Kotlin, Python, TypeScript or Vue; verify language support.
 metadata:
   version: "2.0.0"
 ---
@@ -16,6 +16,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 4. For Dryer, examine whether candidates implement the same invariant and belong to the same owner. For Mutator, isolate bounded critical functions and real Bazel tests; distinguish survivors from equivalent mutants, build failures and timeouts.
 5. Improve design or assertions, not merely scores. Keep cohesive functions and meaningful failure tests. Prefer named `const` arrow bindings in TS/Vue as instructed; normal class methods remain valid. No suppression, artificial splitting, tautological test or coverage exclusion.
 6. Deliver per-function evidence, affected callers, duplicate candidates, surviving mutants, meaningful fixes, exact command/results and limitations.
+
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), check the pinned gate’s actual Kotlin support for each metric. Trace JVM coverage to the exact Kotlin source and distinguish generated methods from unmeasured code. Report missing support explicitly.
 
 ## Load on demand
 
