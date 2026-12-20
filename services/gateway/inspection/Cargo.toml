@@ -14,6 +14,7 @@ zip = { version = "8", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31", features = ["process", "signal", "resource", "user"] }
+rustix = { version = "0.38.44", features = ["runtime"] }
 seccompiler = { version = "0.5", features = ["json"] }
 
 [lints]

@@ -5,7 +5,6 @@ mod formats;
 mod kernel;
 
 use std::io::Read;
-use std::process::ExitCode;
 
 use anyhow::{Context, Result, ensure};
 
@@ -34,10 +33,12 @@ fn run() -> Result<()> {
     formats::check(std::str::from_utf8(mime)?, bytes)
 }
 
-fn main() -> ExitCode {
-    if run().is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+fn main() {
+    let status = i32::from(run().is_err());
+    // The confined child can only return a verdict. Runtime exit hooks
+    // (including LLVM profile writers) must never attempt filesystem I/O.
+    #[cfg(target_os = "linux")]
+    rustix::runtime::exit_group(status);
+    #[cfg(not(target_os = "linux"))]
+    std::process::exit(status);
 }

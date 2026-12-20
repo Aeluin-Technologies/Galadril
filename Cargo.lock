@@ -8942,6 +8942,7 @@ dependencies = [
  "image",
  "lopdf",
  "nix",
+ "rustix 0.38.44",
  "seccompiler",
  "serde_json",
  "zip",
