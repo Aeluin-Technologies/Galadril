@@ -109,6 +109,7 @@ pub struct Client {
     connection: ExecutionClient<Channel>,
 }
 
+/// Reject a missing or excessive lifetime before sending any payload.
 fn unexpired(claim: &Claim) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let remaining = u128::from(claim.expires_at_ms).checked_sub(now);

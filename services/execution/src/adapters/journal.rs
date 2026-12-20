@@ -110,12 +110,14 @@ impl Journal {
 
 #[async_trait::async_trait]
 impl Persistence for Journal {
+    /// Make the lease and replay entry durable in one writer transition.
     async fn reserve(&self, ticket: &Ticket, now: u64) -> Result<Lease> {
         let ticket = ticket.clone();
         self.change(move |ledger, policy| ledger.reserve(policy, &ticket, now))
             .await
     }
 
+    /// Persist the running phase before the application can send any bytes.
     async fn begin(
         &self,
         lease: &Lease,
@@ -128,6 +130,7 @@ impl Persistence for Journal {
             .await
     }
 
+    /// Commit the evidence-bound retirement before acknowledging the release.
     async fn finish(
         &self,
         lease: &Lease,
@@ -143,6 +146,7 @@ pub(crate) struct Denials(pub PathBuf, pub Arc<Journal>);
 
 #[async_trait::async_trait]
 impl Revocation for Denials {
+    /// Persist new denials before assessing the current ticket.
     async fn check(&self, ticket: &Ticket, now: u64) -> Result<()> {
         let path = self.0.clone();
         let state = Arc::clone(&self.1.0);

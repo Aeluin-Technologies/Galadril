@@ -10,6 +10,7 @@ pub(super) enum Work {
     Compile,
 }
 
+/// Bind the live action and exact payload to the operator-approved worker.
 pub(super) async fn delegate(
     work: Work,
     tenant: &str,

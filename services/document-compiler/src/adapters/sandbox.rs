@@ -34,6 +34,8 @@ impl RemoteSandbox {
 
 #[async_trait::async_trait]
 impl Sandbox for RemoteSandbox {
+    /// Request a fresh grant for the serialized project and verify its
+    /// receipt.
     async fn compile(
         &self,
         scope: crate::ports::ExecutionScope<'_>,

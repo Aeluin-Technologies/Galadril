@@ -28,6 +28,8 @@ struct Endpoint {
 impl TryFrom<&Claim> for Ticket {
     type Error = anyhow::Error;
 
+    /// Parse wire identifiers and fixed-size digests before touching the
+    /// ledger.
     fn try_from(claim: &Claim) -> Result<Self> {
         let demand = claim.demand.context("Missing demand")?;
         Ok(Self {
@@ -55,6 +57,7 @@ fn denied() -> Status {
 
 #[tonic::async_trait]
 impl Execution for Endpoint {
+    /// Authenticate both roles and return a receipt only after reconciliation.
     #[tracing::instrument(name = "execution.run", skip_all)]
     async fn run(
         &self,

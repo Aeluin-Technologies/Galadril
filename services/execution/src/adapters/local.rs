@@ -125,6 +125,7 @@ impl Local {
 
 #[async_trait::async_trait]
 impl Provisioner for Local {
+    /// Exchange one payload with the exact supervisor selected by the ledger.
     async fn run(&self, lease: &Lease, input: Vec<u8>) -> Result<Vec<u8>> {
         let mut socket = self.connect(lease, false).await?;
         send(&mut socket, &input).await?;
@@ -132,6 +133,7 @@ impl Provisioner for Local {
         receive(&mut socket, MAX_RPC).await
     }
 
+    /// Challenge the same serial listener after the data connection closes.
     async fn fence(&self, lease: &Lease) -> Result<Termination> {
         evidence(self.connect(lease, true).await?).await
     }

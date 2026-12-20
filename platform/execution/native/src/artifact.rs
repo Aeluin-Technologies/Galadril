@@ -36,6 +36,7 @@ struct Manifest {
     layers: [Descriptor; 1],
 }
 
+/// Accept only canonical SHA-256 names with no path separators.
 fn validated_digest(value: &str) -> bool {
     value.len() == 64 &&
         value
@@ -43,6 +44,7 @@ fn validated_digest(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Read a bounded regular file relative to the pinned blob directory.
 fn verified_blob(
     dir: impl AsFd,
     digest: &str,
@@ -69,6 +71,7 @@ fn verified_blob(
     Ok(bytes)
 }
 
+/// Require exact descriptor size, digest and media type for this layer.
 fn descriptor_bytes(
     dir: impl AsFd,
     descriptor: &Descriptor,
@@ -93,6 +96,7 @@ fn descriptor_bytes(
     Ok(bytes)
 }
 
+/// Extract a fixed-width ELF field without overflow or unchecked indexing.
 fn bytes_at<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N]> {
     let end = offset
         .checked_add(N)
@@ -102,6 +106,7 @@ fn bytes_at<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N]> {
         .ok_or_else(|| anyhow::anyhow!("Truncated ELF header"))
 }
 
+/// Reject foreign architectures, interpreters and invalid segment ranges.
 fn verify_elf(data: &[u8]) -> Result<()> {
     // An interpreter would let the kernel load executable bytes outside the
     // sealed blob.
@@ -152,6 +157,7 @@ fn verify_elf(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Resolve exactly one approved executable through the held OCI directory.
 pub(super) fn verified_executable(
     layout: &Path,
     digest: &str,

@@ -50,6 +50,7 @@ impl Budget {
 impl TryFrom<&str> for Profile {
     type Error = anyhow::Error;
 
+    /// Accept exact, versioned profile names without aliases or negotiation.
     fn try_from(value: &str) -> Result<Self> {
         match value {
             "verdict.v1" => Ok(Self::Verdict),

@@ -34,6 +34,7 @@ pub fn digest(bytes: &[u8]) -> [u8; 32] {
 pub struct Key(hmac::Key);
 
 impl Key {
+    /// Construct a dedicated MAC key from exactly one secret.
     fn new(secret: &[u8; 32]) -> Self {
         Self(hmac::Key::new(hmac::HMAC_SHA256, secret))
     }
@@ -144,6 +145,7 @@ impl Key {
     }
 }
 
+/// Keep the purpose, length-prefixed claim and binary suffix unambiguous.
 fn frame(purpose: &[u8], claim: &Claim, suffix: &[u8]) -> Vec<u8> {
     let mut bytes = b"galadril.execution.v1/".to_vec();
     bytes.extend_from_slice(purpose);
@@ -153,6 +155,7 @@ fn frame(purpose: &[u8], claim: &Claim, suffix: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// Correlate the granted limits and response digest with the full claim.
 fn result_frame(claim: &Claim, grant: &Demand, output: &[u8]) -> Vec<u8> {
     let mut suffix = grant.encode_length_delimited_to_vec();
     suffix.extend(digest(output));
