@@ -1,0 +1,3 @@
+package controls
+
+private fun redundant(value: String): Int? = value?.length

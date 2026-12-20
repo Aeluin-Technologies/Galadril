@@ -1,0 +1,57 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+java_binary(
+    name = "dokka",
+    testonly = True,
+    jvm_flags = [
+        "-XX:ActiveProcessorCount=2",
+        "-Xmx1g",
+    ],
+    main_class = "org.jetbrains.dokka.MainKt",
+    runtime_deps = ["@dokka_maven//:org_jetbrains_dokka_dokka_cli"],
+)
+
+_PLUGINS = [
+    "@dokka_maven//:org_jetbrains_dokka_dokka_base",
+    "@dokka_maven//:org_jetbrains_dokka_analysis_kotlin_symbols",
+    "@dokka_maven//:org_jetbrains_kotlinx_kotlinx_html_jvm",
+    "@dokka_maven//:org_freemarker_freemarker",
+]
+
+_CLASSPATH = [
+    "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
+    "@maven//:io_quarkus_quarkus_core",
+    "@maven//:jakarta_inject_jakarta_inject_api",
+    "@maven//:org_apache_camel_camel_core_engine",
+    "@maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    "@maven//:org_apache_camel_camel_api",
+    "@maven//:org_apache_camel_camel_core_model",
+    "@maven//:jakarta_enterprise_jakarta_enterprise_cdi_api",
+]
+
+_ARGS = [
+    "$(rootpath :dokka)",
+    ";".join(["$(rootpath %s)" % jar for jar in _PLUGINS]),
+    ";".join(["$(rootpath %s)" % jar for jar in _CLASSPATH]),
+]
+
+_DATA = [":dokka"] + _PLUGINS + _CLASSPATH
+
+sh_test(
+    name = "dokka_controls_test",
+    srcs = ["controls.sh"],
+    args = ["$(rootpath gate.sh)"] + _ARGS,
+    data = _DATA + [
+        "fixtures/Documented.kt",
+        "fixtures/Missing.kt",
+        "gate.sh",
+    ],
+)
+
+sh_test(
+    name = "dokka_test",
+    srcs = ["gate.sh"],
+    args = _ARGS + ["$(rootpaths //services/intake-kotlin:srcs)"],
+    data = _DATA + ["//services/intake-kotlin:srcs"],
+)

@@ -1,0 +1,15 @@
+load("//build/kotlin:defs.bzl", "kt_jvm_library")
+
+[
+    kt_jvm_library(
+        name = rule,
+        testonly = True,
+        srcs = [source],
+        tags = ["manual"],
+    )
+    for rule, source in [
+        ("explicit_api", "Implicit.kt"),
+        ("warnings", "Warning.kt"),
+        ("infrastructure", "Infrastructure.kt"),
+    ]
+]

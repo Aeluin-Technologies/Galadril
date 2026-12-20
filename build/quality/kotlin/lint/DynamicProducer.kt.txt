@@ -1,0 +1,7 @@
+package controls
+
+import org.apache.camel.ProducerTemplate
+
+internal fun dispatch(template: ProducerTemplate, uri: String) {
+    template.sendBodyAndHeader(uri, "test", "key", "value")
+}

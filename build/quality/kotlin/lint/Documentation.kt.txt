@@ -1,0 +1,10 @@
+package controls
+
+/**
+ * Donne une valeur.
+ *
+ * Invariant: Cette valeur reste fixe.
+ * Errors: Aucun échec possible.
+ * Safety: Aucune ressource externe.
+ */
+fun constant(): Int = 1

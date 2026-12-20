@@ -1,0 +1,66 @@
+# gazelle:ignore
+
+load("@rules_java//java:defs.bzl", "java_import", "java_library", "java_test")
+load("//build/kotlin:defs.bzl", "original_jars")
+load(":classpath.bzl", "lint_classpath")
+
+java_import(
+    name = "detekt",
+    jars = ["@detekt_cli//file"],
+    neverlink = True,
+)
+
+java_library(
+    name = "listener",
+    srcs = ["Policy.java", "PolicyListener.java"],
+    resources = ["META-INF/services/dev.detekt.api.FileProcessListener"],
+    resource_strip_prefix = "build/quality/kotlin/lint",
+    deps = [":detekt"],
+)
+
+original_jars(
+    name = "plugin",
+    srcs = [":listener"],
+)
+
+lint_classpath(
+    name = "classpath",
+    testonly = True,
+    library = "//services/intake-kotlin:foundation_test_lib",
+)
+
+_TOOLS = [
+    "@detekt_cli//file",
+    "@ktlint_cli//file",
+    ":plugin",
+    ":classpath",
+]
+
+_SOURCES = [
+    "//services/intake-kotlin:production_sources",
+    "//services/intake-kotlin:test_sources",
+    "//services/intake-kotlin/interop:galadril/intake/interop/GolInteropTest.kt",
+]
+
+java_test(
+    name = "controls_test",
+    size = "medium",
+    srcs = ["LintTest.java"],
+    args = ["$(rootpath %s)" % tool for tool in _TOOLS] + ["controls"],
+    data = _TOOLS + glob(["*.kt.txt"]),
+    main_class = "galadril.lint.LintTest",
+    use_testrunner = False,
+)
+
+java_test(
+    name = "policy_test",
+    size = "medium",
+    srcs = ["LintTest.java"],
+    args = ["$(rootpath %s)" % tool for tool in _TOOLS] + ["sources"] + [
+        "$(rootpaths %s)" % target
+        for target in _SOURCES
+    ],
+    data = _TOOLS + _SOURCES,
+    main_class = "galadril.lint.LintTest",
+    use_testrunner = False,
+)
