@@ -1,8 +1,29 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 
 py_test(
     name = "linked_test",
     srcs = ["linked.py"],
     main = "linked.py",
     deps = ["//platform/plugin_sdk"],
+)
+
+_INGESTION_DEPS = [
+    "//platform/pipeline/src/galadril_pipeline/config",
+    "//platform/plugin_runtime:ingestion",
+    "//platform/plugin_sdk",
+    "@pip//httpx",
+]
+
+py_binary(
+    name = "ingestion",
+    srcs = ["ingestion.py"],
+    main = "ingestion.py",
+    deps = _INGESTION_DEPS,
+)
+
+py_test(
+    name = "ingestion_test",
+    srcs = ["ingestion.py"],
+    main = "ingestion.py",
+    deps = _INGESTION_DEPS,
 )

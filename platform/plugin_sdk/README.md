@@ -4,6 +4,11 @@ The [Plugin API](../../docs/src/architecture/galadril_plugin_api.md) describes r
 An approved `FrontendDescriptor.business_context` names a GOL package, local root entities, traversable relations, the document-link policy, a node bound and requested vault slots.
 The declaration narrows the available data. Gateway rechecks activation, ownership and authorization on each operation.
 
+See the [ingestion example](examples/README.md#an-authorized-file-source)
+for a typed source, plugin requirement and idempotent delivery through
+Gateway. [Published ingestion contracts](../../docs/src/architecture/ingestion_contracts.md)
+describe how the release is associated with its GOL symbol and model slots.
+
 Use `FrontendDescriptor.analytics` to contribute
 [analytical dashboard templates](../../docs/src/architecture/galadril_plugin_api.md#declaring-analytical-templates).
 Declare source field mappings, dimensions, measures and visualization kinds.

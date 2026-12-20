@@ -1,6 +1,8 @@
 """Input services must use the authorized upload protocol without leaking credentials."""
 
 import asyncio
+import base64
+import hashlib
 
 import httpx
 import pytest
@@ -12,6 +14,12 @@ from galadril_plugin_runtime.ingestion import (
 from pydantic import JsonValue, TypeAdapter
 
 _JSON = TypeAdapter(dict[str, JsonValue])
+_DIGEST = base64.b64encode(hashlib.sha256(b"document").digest()).decode()
+_HEADERS = [
+    {"name": "if-none-match", "value": "*"},
+    {"name": "x-amz-checksum-sha256", "value": _DIGEST},
+    {"name": "content-type", "value": "text/plain"},
+]
 _NONCE = "aB" * 16
 _FINALIZED = f"tenant/raw/email/{_NONCE}/message.txt"
 
@@ -30,6 +38,9 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             assert "authorization" not in request.headers
             assert "cookie" not in request.headers
             assert request.content == b"document"
+            assert request.headers["if-none-match"] == "*"
+            assert request.headers["x-amz-checksum-sha256"] == _DIGEST
+            assert request.headers["content-type"] == "text/plain"
             calls.append("put")
             return httpx.Response(200)
         if service:
@@ -43,14 +54,26 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
             b"requestStagingUpload" in request.content
             or b'"operation":"stage"' in request.content
         ):
+            body = _JSON.validate_json(request.content)
+            variables = body if service else body["variables"]
+            assert isinstance(variables, dict)
+            declaration = variables["declaration"]
+            assert isinstance(declaration, dict)
+            assert declaration["name"] == "message.txt"
+            assert declaration["checksum"] == _DIGEST
+            assert declaration["size"] == 8
+            assert declaration["mime"] == "text/plain"
+            assert declaration["idempotencyKey"]
             calls.append("stage")
             return httpx.Response(
                 200,
                 json={
                     "data": {
                         "requestStagingUpload": {
+                            "stageStatus": "reserved",
+                            "headers": _HEADERS,
                             "stagingKey": "tenant/user/email/" + _NONCE,
-                            "uploadUrl": "https://storage/staging?signature=private",
+                            "uploadUrl": f"https://storage/staging/tenant/user/email/{_NONCE}?signature=private",
                         }
                     }
                 },
@@ -92,6 +115,82 @@ def test_ingestion_stages_without_credentials_and_finalizes_before_receipt(
 
     asyncio.run(run())
     assert calls == ["stage", "put", "complete"]
+
+
+@pytest.mark.parametrize("service", [False, True])
+def test_restart_reuses_admission_without_requesting_another_write(
+    service: bool,
+) -> None:
+    """A lost final receipt cannot cause a second object or a second transfer."""
+    identifiers: list[JsonValue] = []
+    puts = 0
+    attempts = 0
+
+    async def token() -> str:
+        return "fixture"
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal puts, attempts
+        if request.method == "PUT":
+            puts += 1
+            return httpx.Response(200)
+        body = _JSON.validate_json(request.content)
+        variables = body if service else body["variables"]
+        assert isinstance(variables, dict)
+        if "declaration" in variables:
+            declaration = variables["declaration"]
+            assert isinstance(declaration, dict)
+            identifiers.append(declaration["idempotencyKey"])
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "requestStagingUpload": {
+                            "stageStatus": "admitted"
+                            if attempts
+                            else "reserved",
+                            "headers": [] if attempts else _HEADERS,
+                            "stagingKey": "tenant/user/email/" + _NONCE,
+                            "uploadUrl": ""
+                            if attempts
+                            else f"https://storage/staging/tenant/user/email/{_NONCE}",
+                        }
+                    }
+                },
+            )
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("Lost receipt")
+        return httpx.Response(
+            200, json={"data": {"completeUpload": _FINALIZED}}
+        )
+
+    async def run() -> None:
+        settings = IngestionSettings(
+            authentication="service" if service else "bearer",
+            gateway_url="https://gateway/internal/extensions/v1/ingestion"
+            if service
+            else "https://gateway/graphql",
+            tenant_id="tenant",
+            subject="user",
+            group_id="email",
+            storage_origins=("https://storage",),
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport)
+        ) as http:
+            with pytest.raises(IngestionError):
+                await IngestionClient(settings, http, token).upload(
+                    b"document", name="message.txt", content_type="text/plain"
+                )
+            receipt = await IngestionClient(settings, http, token).upload(
+                b"document", name="message.txt", content_type="text/plain"
+            )
+            assert receipt.key == _FINALIZED
+
+    asyncio.run(run())
+    assert len(identifiers) == 2 and identifiers[0] == identifiers[1]
+    assert puts == 1 and attempts == 2
 
 
 @pytest.mark.parametrize(
@@ -136,6 +235,8 @@ def test_ingestion_fails_closed_without_receipts_or_private_errors(
                 json={
                     "data": {
                         "requestStagingUpload": {
+                            "stageStatus": "reserved",
+                            "headers": _HEADERS,
                             "stagingKey": (
                                 "other" if failure == "scope" else "tenant"
                             )
@@ -143,7 +244,7 @@ def test_ingestion_fails_closed_without_receipts_or_private_errors(
                             + _NONCE,
                             "uploadUrl": "https://"
                             + ("evil" if failure == "origin" else "storage")
-                            + "/staging?secret=private",
+                            + f"/staging/tenant/user/email/{_NONCE}?secret=private",
                         }
                     }
                 },

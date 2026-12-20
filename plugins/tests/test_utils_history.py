@@ -190,8 +190,32 @@ class History(unittest.TestCase):
                 if stages == 2:
                     return httpx.Response(503)
                 data = {
+                    "stageStatus": "reserved",
+                    "headers": [
+                        {"name": "if-none-match", "value": "*"},
+                        {
+                            "name": "content-type",
+                            "value": json_at(
+                                body,
+                                "variables",
+                                "declaration",
+                                "mime",
+                                expected=str,
+                            ),
+                        },
+                        {
+                            "name": "x-amz-checksum-sha256",
+                            "value": json_at(
+                                body,
+                                "variables",
+                                "declaration",
+                                "checksum",
+                                expected=str,
+                            ),
+                        },
+                    ],
                     "stagingKey": f"one/owner/email/{stages:032x}",
-                    "uploadUrl": "https://objects.test/staging",
+                    "uploadUrl": f"https://objects.test/staging/one/owner/email/{stages:032x}",
                 }
                 return httpx.Response(
                     200, json={"data": {"requestStagingUpload": data}}
