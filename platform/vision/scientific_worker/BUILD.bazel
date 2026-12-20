@@ -194,6 +194,7 @@ py_test(
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//platform/vision/src/galadril_vision/connectors/s3",
         "@pip//pydantic",
         "@pip//httpx",
         "@pip//pytest",
