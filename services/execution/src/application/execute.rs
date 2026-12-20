@@ -51,6 +51,7 @@ pub(crate) struct ResultFrame {
 }
 
 pub(crate) struct Control {
+    pub admission: super::Admission,
     pub store: Arc<dyn Persistence>,
     pub provisioner: Arc<dyn Provisioner>,
     pub revocation: Arc<dyn Revocation>,
@@ -104,6 +105,11 @@ impl Control {
         input: Vec<u8>,
         client: &mut oneshot::Sender<Result<ResultFrame>>,
     ) -> Result<ResultFrame> {
+        let _turn = tokio::select! {
+            biased;
+            () = client.closed() => anyhow::bail!("Cancelled while waiting"),
+            turn = self.admission.turn(&ticket.service) => turn?,
+        };
         self.live(ticket).await?;
         ensure!(!client.is_closed(), "Client gone");
         let lease = self.store.reserve(ticket, now()?).await?;
@@ -127,8 +133,11 @@ impl Control {
     ) -> Result<Vec<u8>> {
         self.live(ticket).await?;
         self.store.begin(lease, ticket, now()?).await?;
-        let remaining =
-            ticket.expires.checked_sub(now()?).context("Expired")?;
+        let remaining = ticket
+            .expires
+            .checked_sub(now()?)
+            .filter(|ms| *ms > 0)
+            .context("Expired")?;
         let monitor = async {
             loop {
                 sleep(Duration::from_millis(200)).await;

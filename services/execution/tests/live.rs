@@ -326,6 +326,20 @@ async fn main() -> Result<()> {
         return check_result(&mode, &response?);
     }
     let valid = b"text/plain\0isolated content";
+    // A mixed browser upload may submit both valid files at the same time.
+    // These are independent grants sharing the same single-flight class.
+    let pair = || async {
+        let grant =
+            approval.issue(&authority, "tenant-a", b"pair", digest(valid))?;
+        let output = client.run("tenant-a", grant, valid.to_vec()).await?;
+        ensure!(output.is_empty(), "Unexpected concurrent verdict");
+        Ok::<(), anyhow::Error>(())
+    };
+    let (a, b) = tokio::join!(pair(), pair());
+    ensure!(
+        a.is_ok() && b.is_ok(),
+        "Concurrent valid inspections were not serialized"
+    );
     for (tenant, action, input, accepted) in [
         ("tenant-a", b"admitted".as_slice(), valid.as_slice(), true),
         ("tenant-a", b"revoked", valid, false),

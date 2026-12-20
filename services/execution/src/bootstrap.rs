@@ -11,7 +11,7 @@ use galadril_execution_protocol::Key;
 use crate::adapters::grpc;
 use crate::adapters::journal::{Denials, Journal, read};
 use crate::adapters::local::Local;
-use crate::application::Control;
+use crate::application::{Admission, Control};
 use crate::domain::Policy;
 
 /// The same service may own several slots, but a key must never cross
@@ -61,9 +61,11 @@ pub(crate) async fn recover(
     policy: Policy,
     provisioner: Local,
 ) -> Result<Arc<Control>> {
+    let admission = Admission::new(&policy);
     let (store, pending) = Journal::open(directory, policy)?;
     let store = Arc::new(store);
     let control = Arc::new(Control {
+        admission,
         revocation: Arc::new(Denials(
             denials.to_path_buf(),
             Arc::clone(&store),
