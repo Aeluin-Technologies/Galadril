@@ -200,7 +200,7 @@ test("a PUT must name the exact path-style key and carry all declared bindings",
   );
   for (const candidate of [
     path + "x",
-    path.replace("%2540", "%40"),
+    path.replaceAll("%2540", "%40"),
     path.replace("tenant", "other"),
     "/staging/other",
   ])
