@@ -166,7 +166,8 @@ rust_library(
 rust_library(
     name = "supervisor_lib",
     testonly = True,
-    crate_name = "document_compiler",
+    crate_name = "compiler_process_fixture",
+    visibility = ["//tests/e2e/law_document:__pkg__"],
     crate_root = "tests/fixtures/supervisor_lib.rs",
     srcs = [
         "tests/fixtures/supervisor_lib.rs",
