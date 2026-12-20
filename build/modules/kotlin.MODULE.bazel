@@ -1,0 +1,113 @@
+bazel_dep(name = "rules_java", version = "9.6.1")
+bazel_dep(name = "rules_kotlin", version = "2.3.20")
+bazel_dep(name = "rules_jvm_external", version = "6.10")
+bazel_dep(name = "rules_quarkus", version = "1.0.2")
+bazel_dep(name = "rules_graalvm", version = "0.12.0")
+
+# Upstream discovers deployment dependencies separately from the runtime lock.
+single_version_override(
+    module_name = "rules_quarkus",
+    patch_strip = 1,
+    patches = ["//build/patches:quarkus_artifacts.patch"],
+    version = "1.0.2",
+)
+
+graalvm = use_extension("@rules_graalvm//:extensions.bzl", "graalvm")
+graalvm.graalvm(
+    name = "graalvm",
+    distribution = "ce",
+    java_version = "25",
+    version = "25.0.3",
+)
+use_repo(graalvm, "graalvm")
+register_toolchains("@graalvm//:sdk")
+
+_CENTRAL = "https://repo.maven.apache.org/maven2"
+_PLATFORM = [
+    "io.quarkus.platform:quarkus-bom:3.33.5",
+    "io.quarkus.platform:quarkus-camel-bom:3.33.5",
+]
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "maven",
+    artifacts = [
+        "com.tngtech.archunit:archunit:1.4.1",
+        "io.kotest:kotest-property-jvm:5.9.1",
+        "io.quarkus:quarkus-arc:3.33.5",
+        "io.quarkus:quarkus-kotlin:3.33.5",
+        "jakarta.enterprise:jakarta.enterprise.cdi-api:4.1.0",
+        "org.apache.camel.quarkus:camel-quarkus-direct:3.33.4",
+        "org.apache.camel:camel-api:4.18.5",
+        "org.apache.camel:camel-base-engine:4.18.5",
+        "org.apache.camel:camel-core-engine:4.18.5",
+        "org.apache.camel:camel-core-languages:4.18.5",
+        "org.apache.camel:camel-core-model:4.18.5",
+        "org.apache.camel:camel-direct:4.18.5",
+        "org.apache.camel:camel-support:4.18.5",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.3.20",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+    ],
+    boms = _PLATFORM,
+    fail_if_repin_required = True,
+    known_contributing_modules = ["protobuf"],
+    lock_file = "//build/kotlin:maven_install.json",
+    repositories = [_CENTRAL],
+)
+maven.install(
+    name = "dokka_maven",
+    artifacts = [
+        "org.freemarker:freemarker:2.3.32",
+        "org.jetbrains.dokka:analysis-kotlin-symbols:2.2.0",
+        "org.jetbrains.dokka:analysis-markdown:2.2.0",
+        "org.jetbrains.dokka:dokka-base:2.2.0",
+        "org.jetbrains.dokka:dokka-cli:2.2.0",
+        "org.jetbrains.kotlinx:kotlinx-html-jvm:0.9.1",
+    ],
+    fail_if_repin_required = True,
+    lock_file = "//build/kotlin:dokka_install.json",
+    repositories = [_CENTRAL],
+)
+# Keep JUnit 5 independent of the platform BOM, which selects JUnit 6.
+maven.install(
+    name = "kotlin_test_maven",
+    artifacts = [
+        "junit:junit:4.13.2",
+        "org.jacoco:org.jacoco.agent:jar:runtime:0.8.13",
+        "org.jacoco:org.jacoco.core:0.8.13",
+        "org.junit.jupiter:junit-jupiter-api:5.12.2",
+        "org.junit.jupiter:junit-jupiter-engine:5.12.2",
+        "org.junit.platform:junit-platform-console:1.12.2",
+        "org.ow2.asm:asm:9.8",
+        "org.pitest:pitest-command-line:1.19.4",
+        "org.pitest:pitest-junit5-plugin:1.2.3",
+    ],
+    fail_if_repin_required = True,
+    lock_file = "//build/kotlin:test_install.json",
+    repositories = [_CENTRAL],
+)
+use_repo(maven, "dokka_maven", "kotlin_test_maven", "maven")
+
+quarkus = use_extension("@rules_quarkus//quarkus:extensions.bzl", "quarkus")
+quarkus.toolchain(
+    lock_file = "//build/kotlin:maven_install.json",
+    platform_boms = _PLATFORM,
+    quarkus_version = "3.33.5",
+)
+use_repo(quarkus, "quarkus")
+
+kotlin_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+kotlin_file(
+    name = "detekt_cli",
+    downloaded_file_path = "detekt-cli-2.0.0-alpha.3-all.jar",
+    sha256 = "dc71f1eb705fa87abac0d63a5ebb51868d6a6e64bc96eaf56cd2c2a889d2491d",
+    urls = [_CENTRAL + "/dev/detekt/detekt-cli/2.0.0-alpha.3/detekt-cli-2.0.0-alpha.3-all.jar"],
+)
+
+kotlin_file(
+    name = "ktlint_cli",
+    downloaded_file_path = "ktlint-cli-1.5.0-all.jar",
+    sha256 = "a27854622198800f50971a049dcdba38f2105d47e7e7258786c7d28045c5735d",
+    urls = [_CENTRAL + "/com/pinterest/ktlint/ktlint-cli/1.5.0/ktlint-cli-1.5.0-all.jar"],
+)
