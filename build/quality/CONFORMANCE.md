@@ -1,6 +1,6 @@
 # Component conformance
 
-Review every tracked proprietary Rust, Python, TypeScript and Vue source,
+Review every tracked proprietary Rust, Kotlin, Java, Python, TypeScript and Vue source,
 including tests, tooling and files without diagnostics. Use the owning Bazel
 package or deployable component as the review boundary. Include its public
 contracts, build rules and documentation. Review generated code through the
@@ -18,7 +18,9 @@ coverage separately from measured zero coverage.
 
 Run targeted Bazel controls on the applicable BuildBuddy executors after each
 lot, preserving strict lockfile verification. Use the canonical Bazel LCOV and
-Crapper for workspace measurements at significant milestones. Run the complete
+Crapper for workspace measurements at significant milestones. Check the
+[Kotlin JVM reports](kotlin/README.md#reading-measurements) alongside LCOV
+for source mapping, CRAP and mutations. Run the complete
 presubmit before the conformance pull request.
 
 ## Continuation from merged main
@@ -4630,3 +4632,35 @@ in 823 seconds with `--lockfile_mode=error` and test result reuse disabled.
 - [Intake, Registry, Vision and E2E support after both fixes](https://app.buildbuddy.io/invocation/820a8242-f048-4167-ac6e-f7d8075622ad)
 - [Intake binary and test targets with strict Rust checks](https://app.buildbuddy.io/invocation/9b612455-7a32-47d9-a7ad-1127e7e4a7ec)
 - [Uncached pipeline lifecycle after both fixes](https://app.buildbuddy.io/invocation/4354e6f3-baaf-44c4-8a2d-b8da7c189ee6)
+
+## Kotlin Intake preparation
+
+The [migration baseline](../../services/intake/MIGRATION.md) audits Rust
+at `53cba3239`. The following BuildBuddy runs use that revision plus the
+preparation changes. They qualify the isolated Linux x86-64 preview and
+the named Rust contracts. Rust remains the only deployed publisher.
+
+- [Uncached targeted run](https://app.buildbuddy.io/invocation/4543ee93-bfc8-41a1-ac88-dccbff748f52)
+  passed all 17 targets, including both Quarkus binaries, nine foundation
+  tests and three JVM calls to the Rust GOL compiler. The [test invocation](https://app.buildbuddy.io/invocation/8076479e-b62a-4e58-88c4-8aa2681b1115)
+  contains per-target logs. All 15 mapped methods had zero missed lines
+  and branches. Maximum CRAP was 4. PIT killed 23 of 23 mutants. Dryer
+  found zero candidates in five eligible functions.
+- [Redpanda and Schema Registry](https://app.buildbuddy.io/invocation/9a82df62-339f-4bb9-bccf-e7c24fdd9ccf)
+  ran both Rust fixtures omitted by the ordinary unit harness. They check
+  the admitted mail record and two versioned Avro writers on a single node.
+- [Coverage and CI CRAP](https://app.buildbuddy.io/invocation/8719a32c-77cd-42c9-b0e4-095c80bceeed)
+  passed 471 targets with cache reuse. LCOV included all five production
+  Kotlin files. The existing CI report still contains high scores and
+  missing coverage warnings outside the preview.
+- [Rust engineering checks](https://app.buildbuddy.io/invocation/2eefdd29-b72e-45bf-a5d9-3207352941fa)
+  passed. The Python CI lane reported 124 strict diagnostics on both
+  [the baseline](https://app.buildbuddy.io/invocation/70cd70db-39fd-45ad-b7a3-a51603de950b)
+  and [the candidate](https://app.buildbuddy.io/invocation/a508553a-031f-44c7-b7e7-4f309f13fdf7).
+  The [three new Python files](https://app.buildbuddy.io/invocation/2cd7bdb7-392b-465e-92a2-2f4e22d43f3a)
+  passed strict typing independently.
+- Negative controls rejected [a modified augmentation hash](https://app.buildbuddy.io/invocation/d696b3c0-f78d-4656-8f0f-732ed3941484)
+  and [a mandatory test hidden with a manual tag](https://app.buildbuddy.io/invocation/6175ab9e-4915-4300-897a-7609dcb7635a).
+
+These measurements do not establish deployment parity, native Rust ABI
+compatibility, multi-node failover or recovery after a partial publication.

@@ -69,3 +69,17 @@ restart both services before resuming uploads. Ingress rejects unsigned or
 mismatched raw messages. Re-admit outstanding files from earlier deployments
 through Gateway. Retrying an unchanged signed record cannot grant a revoked
 permission.
+
+## Migration reference
+
+Rust remains the deployed Bronze service. The [migration baseline](MIGRATION.md),
+[wire contracts](WIRE.md) and [cross-service checks](CONSUMERS.md) describe
+the behavior to preserve. The [Kotlin preview](../intake-kotlin/README.md)
+has no live input or publication capability.
+
+Run `bazel test --config=ci --config=ci-test //services/intake:redpanda_test`
+on BuildBuddy to exercise both loopback-only broker contracts. The
+[fixture](tests/redpanda.sh) starts the pinned E2E Redpanda image and Schema
+Registry in an isolated Docker VM. It requires both named Rust tests to run
+and pass, then removes the container and its volumes. Keep the ordinary
+`:intake_test` and `:pipeline_integration_test` runs alongside this check.
