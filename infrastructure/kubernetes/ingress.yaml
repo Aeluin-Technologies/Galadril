@@ -30,6 +30,15 @@ spec:
   - name: public-gateway
   rules:
   - matches:
+    - path: {type: PathPrefix, value: /staging/}
+      method: PUT
+    filters:
+    - type: RequestHeaderModifier
+      requestHeaderModifier:
+        remove: [Cookie, Authorization, X-Galadril-Sub, X-Galadril-Tenant]
+    backendRefs:
+    - {name: rustfs, port: 9000}
+  - matches:
     - path:
         type: Exact
         value: /graphql
@@ -106,6 +115,9 @@ spec:
         - /model-credentials/v1
         - /pengolo/files/*
   - to:
+    - operation:
+        methods: [PUT]
+        paths: [/staging/*]
     - operation:
         methods: [GET]
         notPaths: [/pengolo/files/*]

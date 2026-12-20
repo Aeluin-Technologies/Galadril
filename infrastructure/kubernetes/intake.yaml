@@ -21,6 +21,7 @@ spec:
       serviceAccountName: intake
       automountServiceAccountToken: false
       securityContext:
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
         runAsUser: 1000
@@ -29,6 +30,10 @@ spec:
         image: ghcr.io/aeluin-technologies/galadril-intake:latest
         imagePullPolicy: IfNotPresent
         env:
+        - name: GALADRIL_INGESTION_KEY_FILE
+          value: /run/ingestion-secrets/intake-key
+        - name: GALADRIL_INGESTION_GATEWAY_URL
+          value: http://gateway:8081
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
           value: http://otel-collector.observability.svc.cluster.local:4317
         - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -51,6 +56,12 @@ spec:
           limits:
             memory: 512Mi
         volumeMounts:
+        - name: ingestion-secrets
+          mountPath: /run/ingestion-secrets
+          readOnly: true
+        - name: ingestion-delivery
+          mountPath: /run/ingestion-delivery
+          readOnly: true
         - name: connectors
           mountPath: /etc/galadril
           readOnly: true
@@ -63,6 +74,14 @@ spec:
           mountPath: /schemas/spicedb
           readOnly: true
       volumes:
+      - name: ingestion-secrets
+        secret:
+          secretName: ingestion-secrets
+          defaultMode: 0440
+      - name: ingestion-delivery
+        secret:
+          secretName: ingestion-delivery
+          defaultMode: 0440
       - name: connectors
         secret:
           secretName: intake-connectors

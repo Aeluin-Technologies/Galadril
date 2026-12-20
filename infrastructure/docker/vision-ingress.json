@@ -1,5 +1,6 @@
 {
   "role": "ingress",
+  "attest_native_inputs": true,
   "registry_endpoint": "http://127.0.0.1:50054",
   "gateway_origin": "http://127.0.0.1:8082",
   "gateway_key_file": "/run/gol-worker-secrets/worker-key",

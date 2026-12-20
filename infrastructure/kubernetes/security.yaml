@@ -87,6 +87,15 @@ spec:
   - from:
     - source:
         principals:
+        - cluster.local/ns/galadril/sa/intake
+    to:
+    - operation:
+        methods: [POST]
+        paths: [/internal/ingestion/permit]
+        ports: ['8081']
+  - from:
+    - source:
+        principals:
         - cluster.local/ns/galadril/sa/public-gateway-istio
     to:
     - operation:

@@ -18,6 +18,7 @@ data:
   vision.json: |
     {
       "role": "ingress",
+      "attest_native_inputs": true,
       "registry_endpoint": "http://registry.galadril.svc.cluster.local:50053",
       "gateway_origin": "http://gateway:8081",
       "gateway_key_file": "/run/gol-worker-secrets/worker-key",
@@ -79,6 +80,12 @@ spec:
           limits:
             memory: 512Mi
         volumeMounts:
+        - name: ingestion-delivery
+          mountPath: /run/ingestion-delivery
+          readOnly: true
+        - name: gol-handoff-secrets
+          mountPath: /run/gol-handoff-secrets
+          readOnly: true
         - name: gol-worker-key
           mountPath: /run/gol-worker-secrets
           readOnly: true
@@ -89,6 +96,14 @@ spec:
           mountPath: /schemas/avro
           readOnly: true
       volumes:
+      - name: ingestion-delivery
+        secret:
+          secretName: ingestion-delivery
+          defaultMode: 0440
+      - name: gol-handoff-secrets
+        secret:
+          secretName: gol-handoff-secrets
+          defaultMode: 0440
       - name: gol-worker-key
         secret:
           secretName: gol-worker-key
