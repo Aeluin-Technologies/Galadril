@@ -103,6 +103,7 @@ _MUTATION_FIELDS = frozenset(
         "installGolOntologyPackage",
         "saveAnalyticalDashboard",
         "saveModelProfile",
+        "testModelConnection",
         "saveGolOntology",
         "validateGolOntology",
         "publishGolOntology",
