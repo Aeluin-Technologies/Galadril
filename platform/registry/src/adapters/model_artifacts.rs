@@ -199,10 +199,16 @@ impl Transfer {
                 "Invalid snapshot directory"
             );
         }
-        let target = owner.join(&self.artifact.weights);
-        if target.try_exists()? {
-            return self.check_existing(&target);
+        // Verify existing snapshots through entries from the trusted owner
+        // directory. Never follow a caller-selected path into the inventory.
+        for entry in fs::read_dir(&owner)? {
+            let entry = entry?;
+            if entry.file_name() == self.artifact.weights.as_str() {
+                ensure!(entry.file_type()?.is_dir(), "Invalid snapshot root");
+                return self.check_existing(&entry.path());
+            }
         }
+        let target = owner.join(&self.artifact.weights);
         let occupied = usage(&owner, 0)?;
         ensure!(occupied < MAX_OWNER, "Model storage quota exceeded");
         let draft = owner.join(format!(".import-{}", uuid::Uuid::new_v4()));
