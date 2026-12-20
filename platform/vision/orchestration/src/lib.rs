@@ -7,7 +7,7 @@ pub use adapters::ray::owner as ray;
 pub use adapters::wire;
 use adapters::{process, session};
 pub use application::worker_runtime as runtime;
-pub use domain::{model, supervisor};
+pub use domain::{inference, model, supervisor};
 
 mod adapters;
 mod application;

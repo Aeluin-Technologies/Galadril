@@ -135,6 +135,12 @@ impl ResourceVector {
 #[serde(try_from = "ResourceVector", into = "ResourceVector")]
 pub struct Requirements(ResourceVector);
 
+impl Requirements {
+    pub(crate) fn reserves_accelerator(self) -> bool {
+        self.0.gpu_millis > 0 && self.0.vram_bytes > 0
+    }
+}
+
 impl TryFrom<ResourceVector> for Requirements {
     type Error = ModelError;
 

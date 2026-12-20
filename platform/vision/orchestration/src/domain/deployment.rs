@@ -6,6 +6,7 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::inference::Backend;
 use crate::model::{Requirements, ResourceVector, RuntimeName};
 
 /// Metadata-safe failures suitable for disconnected callers.
@@ -141,7 +142,9 @@ impl Grant {
         if work.runtime != inventory.runtime ||
             inventory.capacity.after_reserving(work.resources).is_none() ||
             work.model.as_ref().is_some_and(|model| {
-                Some(&model.engine) != inventory.inference.as_ref()
+                Some(&model.engine) != inventory.inference.as_ref() ||
+                    (model.engine.as_str() == Backend::TensorRt.abi() &&
+                        !Backend::TensorRt.supports(work.resources))
             })
         {
             return Err(Error::Incompatible);
@@ -181,4 +184,44 @@ impl Record {
         }
         Ok(())
     }
+}
+
+/// Raw bytes require independent purpose-specific approval.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Purpose {
+    /// Local incident investigation.
+    Incident,
+    /// Operator-requested sensor calibration.
+    Calibration,
+}
+
+/// Capture class prevents substitution across sensor channels.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Media {
+    /// One video sample.
+    Video,
+    /// One audio window.
+    Audio,
+    /// One range scan.
+    Lidar,
+}
+
+/// Separate authorization for one exact capture linked to a signed report.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawPermit {
+    /// Digest of the signed assignment, including device and tenant.
+    pub assignment: Target,
+    /// Digest of the original signed observation.
+    pub report: Target,
+    /// Digest and length of the requested bytes.
+    pub payload: Target,
+    /// Sensor channel.
+    pub media: Media,
+    /// Must match independently established local necessity.
+    pub purpose: Purpose,
+    /// First authorized Unix second.
+    pub valid_from: u64,
+    /// Exclusive export deadline in Unix seconds.
+    pub expires: u64,
 }

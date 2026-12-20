@@ -16,6 +16,7 @@ const ASSIGN: &[u8] = b"galadril.assignment.v1\0";
 const ATTEST: &[u8] = b"galadril.inventory.v1\0";
 const REPORT: &[u8] = b"galadril.observation.v1\0";
 const RECEIPT: &[u8] = b"galadril.receipt.v1\0";
+const RAW: &[u8] = b"galadril.raw-export.v1\0";
 /// Includes the signature and domain prefix. Does not include model bytes.
 pub const MAX_ENVELOPE: usize = 8192;
 
@@ -161,6 +162,20 @@ impl Identity {
         now: u64,
         commit: impl FnOnce(Target, &Record) -> Result<(), Error>,
     ) -> Result<Vec<u8>, Error> {
+        let (_, record) =
+            self.check_report(enrolled, assignment, signed, now)?;
+        let id = Target::new(signed)?;
+        commit(id, &record)?;
+        self.sign(RECEIPT, &id)
+    }
+
+    fn check_report(
+        &self,
+        enrolled: &Device,
+        assignment: &[u8],
+        signed: &[u8],
+        now: u64,
+    ) -> Result<(Grant, Record), Error> {
         let grant = self.public().assignment(assignment)?;
         let record = enrolled.key.observation(signed)?;
         if &grant.device != enrolled ||
@@ -171,13 +186,54 @@ impl Identity {
         {
             return Err(Error::Denied);
         }
-        let id = Target::new(signed)?;
-        commit(id, &record)?;
-        self.sign(RECEIPT, &id)
+        Ok((grant, record))
+    }
+
+    /// Signs an explicit operator decision after checking the original
+    /// accepted report. The host must verify current export policy first.
+    ///
+    /// # Errors
+    /// Rejects unbound data, expired authority and invalid identities.
+    #[tracing::instrument(name = "deployment.authorize_raw", skip_all, err)]
+    pub fn authorize_raw(
+        &self,
+        enrolled: &Device,
+        assignment: &[u8],
+        signed: &[u8],
+        permit: &RawPermit,
+        now: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let (grant, record) =
+            self.check_report(enrolled, assignment, signed, now)?;
+        if permit.report != Target::new(signed)? ||
+            permit.assignment != record.assignment ||
+            permit.valid_from < record.captured ||
+            !(permit.valid_from..permit.expires).contains(&now) ||
+            permit.expires > grant.export_until
+        {
+            return Err(Error::Denied);
+        }
+        self.sign(RAW, permit)
     }
 }
 
 impl PublicKey {
+    /// Verify a raw transfer decision before matching it to retained data.
+    ///
+    /// # Errors
+    /// Rejects stale permits, unrelated signatures and malformed metadata.
+    pub fn raw_permit(
+        &self,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<RawPermit, Error> {
+        let permit: RawPermit = self.verify(RAW, bytes)?;
+        if !(permit.valid_from..permit.expires).contains(&now) {
+            return Err(Error::Denied);
+        }
+        Ok(permit)
+    }
+
     fn verify<T: DeserializeOwned>(
         &self,
         domain: &[u8],
