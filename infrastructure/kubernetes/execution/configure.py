@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -103,16 +106,63 @@ def compile_policy(
     return files
 
 
+@contextmanager
+def _directory(parent: int, name: str, *, create: bool) -> Iterator[int]:
+    """Open one component without following links or replacing a directory."""
+    component = os.path.basename(name)
+    if component in {"", ".", ".."} or component != name:
+        raise ValueError("Invalid directory component")
+    if create:
+        os.mkdir(component, mode=0o750, dir_fd=parent)
+    try:
+        child = os.open(
+            component,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=parent,
+        )
+    except NotADirectoryError as exc:
+        raise ValueError("Expected an unlinked directory") from exc
+    try:
+        yield child
+    finally:
+        os.close(child)
+
+
+def _write(parent: int, name: str, content: str) -> None:
+    """Create one public configuration file exclusively beneath a held directory."""
+    fd = os.open(
+        name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o640,
+        dir_fd=parent,
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(content + "\n")
+
+
 def generate(directory: Path, verdict: Pin, workspace: Pin, arch: str) -> None:
-    """Write a fresh deployment only. Never replace a journal or denial list."""
+    """Create a fresh deployment beneath the trusted staging directory."""
     files = compile_policy(verdict, workspace, arch)
-    directory.mkdir(mode=0o750, exist_ok=False)
+    base = Path.cwd()
+    relative = directory.absolute().relative_to(base)
+    if not relative.parts or ".." in relative.parts:
+        raise ValueError("Expected an output beneath the staging directory")
+    with ExitStack() as stack:
+        parent = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, parent)
+        for part in relative.parts[:-1]:
+            parent = stack.enter_context(_directory(parent, part, create=False))
+        with _directory(parent, relative.name, create=True) as output:
+            _publish(output, files)
+
+
+def _publish(output: int, files: dict[str, dict[str, str]]) -> None:
+    """Keep immutable ConfigMaps separate from the mutable denial feed."""
     resources: list[dict[str, object]] = []
     for group, entries in files.items():
-        target = directory / group
-        target.mkdir()
-        for filename, content in entries.items():
-            (target / filename).write_text(content + "\n", encoding="utf-8")
+        with _directory(output, group, create=True) as target:
+            for filename, content in entries.items():
+                _write(target, filename, content)
         resources.append(
             {
                 "apiVersion": "v1",
@@ -131,14 +181,8 @@ def generate(directory: Path, verdict: Pin, workspace: Pin, arch: str) -> None:
                 },
             }
         )
-    # The mutable denial feed must be separately initialized or restored.
-    (directory / "bindings.json").write_text(
-        json.dumps(
-            {"apiVersion": "v1", "kind": "List", "items": resources}, indent=2
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    bindings = {"apiVersion": "v1", "kind": "List", "items": resources}
+    _write(output, "bindings.json", json.dumps(bindings, indent=2))
 
 
 if __name__ == "__main__":
