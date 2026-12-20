@@ -1,0 +1,55 @@
+diff --git a/src/dryer/py.typed b/src/dryer/py.typed
+new file mode 100644
+--- /dev/null
++++ b/src/dryer/py.typed
+@@ -0,0 +1 @@
++# Expose the pinned source annotations to the Bazel type checker.
+diff --git a/src/dryer/treesitter.py b/src/dryer/treesitter.py
+--- a/src/dryer/treesitter.py
++++ b/src/dryer/treesitter.py
+@@ -8,4 +8,6 @@
+-    from tree_sitter_language_pack import download, get_parser
+-
+-    download([language])
+-    return get_parser(language)
++    from tree_sitter import Language, Parser
++    import tree_sitter_kotlin
++
++    if language != "kotlin":
++        raise ValueError(f"No Bazel grammar for {language}")
++    return Parser(Language(tree_sitter_kotlin.language()))
+diff --git a/src/dryer/astnorm.py b/src/dryer/astnorm.py
+--- a/src/dryer/astnorm.py
++++ b/src/dryer/astnorm.py
+@@ -153 +153,3 @@
+-_TYPE_ARGS = {"type_arguments", "type_parameters"}
++# Kotlin calls can have both value arguments and a trailing lambda. Keep both
++# after the callee in the same ordered list used for generic arguments.
++_TYPE_ARGS = {"type_arguments", "type_parameters", "value_arguments", "annotated_lambda"}
+diff --git a/src/dryer/extract.py b/src/dryer/extract.py
+--- a/src/dryer/extract.py
++++ b/src/dryer/extract.py
+@@ -12 +12,4 @@
++from collections.abc import Iterator
++from tree_sitter import Node
++
+ from dryer.astnorm import normalize
+@@ -180 +183,14 @@
++def _kotlin_nodes(data: bytes, root: Node) -> Iterator[Node]:
++    """Keep local functions and closures inside their enclosing declaration."""
++    stack = [root]
++    while stack:
++        node = stack.pop()
++        if node.type == "function_declaration":
++            if _has(node, "function_body"):
++                yield node
++            continue
++        stack.extend(reversed(node.named_children))
++
++
+ _PICKERS = {
++    "kotlin": ("kotlin", _kotlin_nodes),
+@@ -193 +209,3 @@
+     data, tree = parse(source, grammar)
++    if tree.root_node.has_error:
++        raise ValueError(f"Cannot parse {file} as {language}")

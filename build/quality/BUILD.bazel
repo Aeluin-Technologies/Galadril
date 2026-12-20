@@ -71,6 +71,7 @@ py_binary(
     main = "main.py",
     deps = [
         ":policy",
+        "@dryer",
         "@pip//basedpyright",
         "@pip//botocore_stubs",
         "@pip//galadril",
