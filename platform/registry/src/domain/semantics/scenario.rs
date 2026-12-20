@@ -23,6 +23,42 @@ fn direct(step: &Value, source: &str) -> bool {
         matches!(step.get("input_from").and_then(Value::as_array).map(Vec::as_slice),Some([id]) if id.as_str()==Some(source))
 }
 
+/// The shared ingestion validator has already checked media, effect sets,
+/// symbol agreement and the selected direct consumer. Accept only complete
+/// ingestion declarations alongside the original text source fields.
+/// An attachment has no trigger and cannot introduce another graph edge.
+fn isolated_source(source: &Value, step: &Value) -> bool {
+    const TEXT: &[&str] = &[
+        "id",
+        "parser",
+        "source_kind",
+        "topic",
+        "match_pattern",
+        "schema_path",
+    ];
+    const INGESTION: &[&str] = &[
+        "group_id",
+        "content_types",
+        "ingestion_block",
+        "ingestion",
+        "secondary_ingestion",
+    ];
+    if source.get("parser").and_then(Value::as_str) != Some("text") {
+        return false;
+    }
+    if only(source, TEXT) {
+        return true;
+    }
+    source.get("ingestion").is_some_and(Value::is_object) &&
+        source.get("ingestion_block") == step.get("step") &&
+        source.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                TEXT.contains(&key.as_str()) ||
+                    INGESTION.contains(&key.as_str())
+            })
+        })
+}
+
 /// Restrict the entire pipeline to one isolated execution and one report.
 ///
 /// # Errors
@@ -37,18 +73,7 @@ pub(super) fn validate_graph(
         anyhow::bail!("scenario_requires_one_input")
     };
     ensure!(
-        source.get("parser").and_then(Value::as_str) == Some("text") &&
-            only(
-                source,
-                &[
-                    "id",
-                    "parser",
-                    "source_kind",
-                    "topic",
-                    "match_pattern",
-                    "schema_path"
-                ]
-            ) &&
+        isolated_source(source, step) &&
             steps.len() == 2 &&
             step.get("type").and_then(Value::as_str) == Some("inference") &&
             direct(step, required_string(source, "id", "scenario")?) &&

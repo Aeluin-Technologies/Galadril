@@ -1107,3 +1107,77 @@ fn explicit_ingestion_cannot_hide_or_override_the_consuming_model()
     assert!(compile(&conflicting).is_err());
     Ok(())
 }
+
+/// The authoring preview and execution must agree about the single trigger.
+/// Attached evidence shares that source without acquiring a trigger of its
+/// own.
+#[test]
+fn isolated_scenario_accepts_only_bound_ingestion_on_its_direct_input()
+-> Result<()> {
+    use anyhow::Context;
+    use galadril_registry::composition::compile_with_stats;
+    use galadril_registry::domain::ingestion::PublishedIngestion;
+    let mut graph = scenario_graph("postgres", true);
+    let primary = json!({
+        "destination":"observations","ontology_id":"analysis","symbol_key":"analysis::Result",
+        "max_bytes":1048576,"formats":[{"extensions":["txt"],"media_type":"text/plain"}],
+        "effects":["store","read"]
+    });
+    let mut source = json!({
+        "id":"samples","parser":"text","topic":"raw","source_kind":"fixture","schema_path":"text.avsc",
+        "match_pattern":"^tenant/raw/default/record\\.txt$","group_id":"default",
+        "content_types":["text/plain"],"ingestion_block":"simulate","ingestion":primary
+    });
+    let compile = |root: &serde_json::Value| {
+        compile_with_stats(
+            "lab",
+            "preview",
+            root,
+            &std::collections::BTreeMap::new(),
+        )
+    };
+    let insert = |root: &mut serde_json::Value,
+                  value: serde_json::Value|
+     -> Result<()> {
+        *root.pointer_mut("/sources/0").context("source")? = value;
+        Ok(())
+    };
+    insert(&mut graph, source.clone())?;
+    compile(&graph)?;
+    source.as_object_mut().context("missing source")?.insert("secondary_ingestion".into(),json!({
+        "match_pattern":"^tenant/raw/default/evidence\\.txt$","contract":{
+            "destination":"evidence","ontology_id":"analysis","symbol_key":"analysis::Result",
+            "max_bytes":1048576,"formats":[{"extensions":["txt"],"media_type":"text/plain"}],"effects":["attach"]
+        }
+    }));
+    insert(&mut graph, source.clone())?;
+    let compiled = compile(&graph)?;
+    let routes = PublishedIngestion::from_pipeline(
+        "lab",
+        &"a".repeat(32),
+        &compiled.definition,
+    )?;
+    assert_eq!(routes.len(), 2);
+    assert_eq!(
+        routes.iter().filter(|route| !route.is_secondary()).count(),
+        1
+    );
+    for (field, invalid) in [
+        ("capability_id", json!("foreign.extension")),
+        ("ingestion_block", json!("archive")),
+        ("parser", json!("json")),
+        ("ingestion", serde_json::Value::Null),
+        ("secondary_ingestion", primary),
+        ("content_types", json!(["text/html"])),
+        ("unreviewed", json!(true)),
+    ] {
+        let mut changed = source.clone();
+        changed
+            .as_object_mut()
+            .context("source")?
+            .insert(field.into(), invalid);
+        insert(&mut graph, changed)?;
+        assert!(compile(&graph).is_err(), "accepted {field}");
+    }
+    Ok(())
+}
