@@ -1,4 +1,4 @@
-import { graphQL } from "./graphql-fixture.ts";
+import { graphQL, stagingHeaders } from "./graphql-fixture.ts";
 import { record, text } from "../shared/records.ts";
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
@@ -91,6 +91,19 @@ test("library selection groups actions, hides completed progress and starts an a
       contentType: "text/plain",
     }),
   );
+  const staged = new Map<string, string>();
+  const admitted: string[] = [];
+  let queuedDocument: Record<string, unknown> | undefined;
+  const sending = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  await page.route("**/staging/transfer/*", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    if (route.request().postData() === "cancel.txt") {
+      sending.resolve(undefined);
+      await release.promise;
+    }
+    await route.fulfill({ status: 200, body: "" });
+  });
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
     let data: Record<string, unknown> = {};
@@ -115,10 +128,86 @@ test("library selection groups actions, hides completed progress and starts an a
         pengoloProjects: [project],
         pengoloChats: { items: [], after: null },
       };
-    else if (query.includes("query DocumentSearch"))
+    else if (query.includes("uploadDestinations")) {
+      data = {
+        uploadDestinations: [
+          {
+            destination: "Personal library",
+            scope: "library",
+            groupId: null,
+            pipelineId: null,
+            sourceId: null,
+            revisionId: null,
+            formats: [{ mediaType: "text/plain", extensions: ["txt"] }],
+            metadata: [],
+            effects: ["index"],
+            maxBytes: 65536,
+          },
+        ],
+      };
+    } else if (
+      query.includes("beginPengoloUpload") ||
+      query.includes("finishPengoloUpload")
+    ) {
+      const input = record(variables.input);
+      const begin = query.includes("beginPengoloUpload");
+      const id = begin ? String(staged.size + 1).repeat(32) : text(input.id);
+      if (begin && input.name === "blocked.txt")
+        return route.fulfill({
+          json: { errors: [{ extensions: { code: "REQUEST_FAILED" } }] },
+        });
+      if (begin) {
+        expect(input).toMatchObject({
+          mime: "text/plain",
+          projectId: null,
+          temporarySession: null,
+        });
+        expect(text(input.idempotencyKey)).toHaveLength(36);
+        staged.set(id, text(input.name));
+      }
+      const name = text(staged.get(id));
+      const file = {
+        id,
+        ownerId: "owner",
+        projectId: null,
+        revision: 1,
+        updatedAt: 1,
+        expiresAt: null,
+        data: {
+          name,
+          mime: "text/plain",
+          size: name.length,
+          status: begin ? "uploading" : "ready",
+          temporarySession: null,
+          indexing: null,
+          retrieval: null,
+        },
+      };
+      if (begin)
+        data = {
+          beginPengoloUpload: {
+            file,
+            url: "/staging/transfer/" + id,
+            headers: stagingHeaders(input),
+          },
+        };
+      else {
+        admitted.push(name);
+        queuedDocument = {
+          ...file,
+          data: { ...file.data, indexing: { stage: "queued", percent: 0 } },
+        };
+        data = { finishPengoloUpload: file };
+      }
+    } else if (query.includes("query DocumentSearch"))
       data = { documentSearch: { hits: [], warnings: [] } };
     else if (query.includes("pengoloLibrary"))
-      data = { pengoloLibrary: { items: files, after: null } };
+      data = {
+        pengoloLibrary: {
+          items: queuedDocument ? [queuedDocument] : files,
+          after: null,
+        },
+      };
     else if (query.includes("pengoloDownload"))
       data = {
         pengoloDownload: {
@@ -274,6 +363,97 @@ test("library selection groups actions, hides completed progress and starts an a
     library.getByText("No files yet", { exact: true }),
   ).toBeVisible();
   expect(deleted).toBe(2);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await library.evaluate((element) => {
+    const transfer = new DataTransfer();
+    for (const name of ["accept.txt", "cancel.txt", "bad.exe", "blocked.txt"])
+      transfer.items.add(new File([name], name, { type: "text/plain" }));
+    element.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const transfers = page.getByRole("region", { name: "File transfers" });
+  await transfers.getByRole("button", { name: /Transfers/ }).click();
+  await sending.promise;
+  try {
+    await transfers
+      .getByRole("button", { name: "Cancel transfer of cancel.txt" })
+      .click();
+    await expect(
+      transfers.getByText("Cancelled", { exact: true }),
+    ).toBeVisible();
+    // Cancel is replaced by a dismiss icon under the pointer. Finish the hover interaction before testing keyboard focus.
+    await page.mouse.move(1, 1);
+    await expect.poll(() => deleted).toBe(3);
+  } finally {
+    release.resolve(undefined);
+  }
+  await expect(
+    transfers.getByText("This format is not accepted here."),
+  ).toBeVisible();
+  await expect(
+    transfers.getByText(
+      "File unavailable. Check your access and the file requirements.",
+    ),
+  ).toBeVisible();
+  await expect(
+    transfers.getByRole("button", { name: "Retry transfer of blocked.txt" }),
+  ).toHaveCount(0);
+  expect(staged.size).toBe(2);
+  await expect.poll(() => admitted).toEqual(["accept.txt"]);
+  await expect(transfers.getByText("Admitted · Processing")).toBeVisible();
+  const readyId = [...staged].find(([, name]) => name === "accept.txt")?.[0];
+  if (!readyId) throw new Error("Missing admission");
+  queuedDocument = undefined;
+  files = [
+    {
+      ...original,
+      id: readyId,
+      data: { ...original.data, name: "accept.txt" },
+    },
+  ];
+  invalidate();
+  await expect(transfers.getByText("Indexed", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const toggle = transfers.getByRole("button", { name: /Transfers/ });
+  const dismiss = transfers.getByRole("button", {
+    name: "Dismiss transfer of accept.txt",
+  });
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await dismiss.focus();
+  await expect(dismiss).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveCount(1);
+  const help = transfers.getByRole("tooltip", {
+    name: "Dismiss transfer of accept.txt",
+  });
+  await expect(help).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(help).toBeHidden();
+  await expect(dismiss).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await library
+    .getByRole("checkbox", { name: "Select all documents", exact: true })
+    .check();
+  const toolbar = library.getByRole("toolbar", {
+    name: "Selected documents",
+    exact: true,
+  });
+  await expect(toolbar).toBeVisible();
+  const bottom = await toolbar.evaluate(
+    (el) => el.getBoundingClientRect().bottom,
+  );
+  const top = await toggle.evaluate((el) => el.getBoundingClientRect().top);
+  expect(bottom).toBeLessThanOrEqual(top);
+  await page.screenshot({
+    path: testInfo.outputPath("library-transfers-mobile.png"),
+  });
 });
 
 test("projects use colored Heroicons and confirm owner deletion", async ({

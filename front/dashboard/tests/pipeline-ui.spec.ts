@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { graphQL } from "./graphql-fixture.ts";
+import { graphQL, stagingHeaders } from "./graphql-fixture.ts";
 import { text, parseObject, record } from "../shared/records.ts";
 import { expect } from "@playwright/test";
 import { test } from "../../testing/browser-test.ts";
@@ -1482,8 +1482,9 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
     gol_symbol_key: "test::Entity",
     gol_transfer_symbol_key: "test::Output",
   };
+  let declarationId = "";
   let requestId = "";
-  await page.route("**/control-upload", (route) => {
+  await page.route("**/staging/control-upload", (route) => {
     expect(route.request().method()).toBe("PUT");
     const file = parseObject(route.request().postData());
     const body = record(file.galadril_partition);
@@ -1499,18 +1500,50 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
       overrides: { ["a".repeat(32)]: "split" },
     });
     expect(requestId).toHaveLength(36);
+    expect(requestId).toBe(declarationId);
     return route.fulfill({ status: 200, body: "" });
   });
   await page.route("**/graphql", (route) => {
     const { query, variables } = graphQL(route.request().postDataJSON());
+    if (query.includes("uploadDestinations"))
+      return route.fulfill({
+        json: {
+          data: {
+            uploadDestinations: [
+              {
+                destination: "Evidence",
+                scope: "pipeline",
+                groupId: "default",
+                pipelineId: id,
+                revisionId: "abc",
+                sourceId: saved?.sources[0]?.id,
+                formats: [{ mediaType: "text/plain", extensions: ["txt"] }],
+                maxBytes: 65536,
+                metadata: [],
+                effects: ["admission"],
+              },
+            ],
+          },
+        },
+      });
     if (query.includes("requestStagingUpload")) {
+      declarationId = text(record(variables.declaration).idempotencyKey);
+      expect(variables.declaration).toMatchObject({
+        name: "partition.txt",
+        mime: "text/plain",
+        pipelineId: id,
+        revisionId: "abc",
+        sourceId: saved?.sources[0]?.id,
+      });
       expect(variables.group).toBe("default");
       return route.fulfill({
         json: {
           data: {
             requestStagingUpload: {
-              uploadUrl: "/control-upload",
-              stagingKey: "staging/1",
+              stageStatus: "reserved",
+              uploadUrl: "/staging/control-upload",
+              headers: stagingHeaders(variables.declaration),
+              stagingKey: "control-upload",
             },
           },
         },
@@ -1519,7 +1552,7 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
     if (query.includes("completeUpload")) {
       expect(variables).toEqual({
         group: "default",
-        key: "staging/1",
+        key: "control-upload",
         name: "partition.txt",
       });
       return route.fulfill({
@@ -1822,6 +1855,12 @@ test("partitioned inference authors a GOL plan and refines a signed result", asy
   await expect(
     page.getByRole("button", { name: "Deployed", exact: true }),
   ).toBeDisabled();
+  await page.getByRole("button", { name: "Upload to pipeline" }).click();
+  const staging = page.getByRole("dialog", { name: "Upload a resource" });
+  await expect(staging).toBeVisible();
+  await staging.getByText("Processing details").click();
+  await expect(staging.getByText("Published revision abc")).toBeVisible();
+  await staging.getByRole("button", { name: "Cancel", exact: true }).click();
   await configure("inference");
   await panel.getByRole("button", { name: "Explore signed results" }).click();
   await expect(

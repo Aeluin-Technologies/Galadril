@@ -14,6 +14,7 @@ const props = defineProps<{
   version?: string;
   revision?: string | null;
   group?: string;
+  sourceId?: string;
   pattern?: string;
   dashboard?: boolean;
 }>();
@@ -146,6 +147,7 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
       :pipeline="pipeline"
       :step="step"
       :revision="revision"
+      :source-id="sourceId"
       :pattern="pattern"
       :group="group"
       :report="report"
@@ -207,6 +209,7 @@ const refine = (key: string, action: "split" | "merge" | "keep") => {
         :step="step"
         :revision="dashboard ? report.revision : revision"
         :group="group"
+        :source-id="sourceId"
         :pattern="pattern"
         @received="received"
         @denied="

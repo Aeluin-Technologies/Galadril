@@ -61,6 +61,7 @@ export const usePengoloUi = defineStore("pengoloUi", () => {
   async function closeTemporary() {
     if (!temporary.value) return;
     const session = temporarySession.value ?? usePengoloChats().active?.id;
+    temporarySession.value = null;
     if (session) {
       usePengoloRuns().forgetTemporary(session);
       try {
@@ -73,7 +74,6 @@ export const usePengoloUi = defineStore("pengoloUi", () => {
     usePengoloChats().active = null;
     prompt.value = "";
     files.value = [];
-    temporarySession.value = null;
   }
   /** Prevent a stored conversation from inheriting temporary-session scope. */
   async function prepareStoredChat() {

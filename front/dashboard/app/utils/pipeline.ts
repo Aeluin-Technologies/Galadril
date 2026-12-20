@@ -31,7 +31,22 @@ interface LogicalModel {
     | "forecast"
     | "scientific";
 }
-export interface NodeConfig {
+interface IngestionContract {
+  destination: string;
+  ontology_id: string;
+  symbol_key: string;
+  max_bytes: number;
+  formats: { media_type: string; extensions: string[] }[];
+  metadata?: string[];
+  effects?: string[];
+  model_requirements?: LogicalModel[];
+}
+interface IngestionFields {
+  ingestion?: IngestionContract;
+  ingestion_block?: string;
+  secondary_ingestion?: { match_pattern: string; contract: IngestionContract };
+}
+export interface NodeConfig extends IngestionFields {
   ontology_required?: boolean;
   connector?: string;
   topic?: string;
@@ -73,8 +88,11 @@ export const sourceKeys = new Set([
   "source_kind",
   "group_id",
   "content_types",
+  "ingestion",
+  "ingestion_block",
+  "secondary_ingestion",
 ]);
-export interface SourceDefinition {
+export interface SourceDefinition extends IngestionFields {
   capability_id?: string;
   capability_version?: string;
   id: string;
@@ -185,6 +203,18 @@ export interface StoredGraph {
   edges: Array<GraphEdge & { id: string }>;
 }
 
+const pluginSourceParameters = (
+  source: Record<string, unknown>,
+): Record<string, Json> => {
+  const parameters: [string, Json][] = [];
+  for (const [key, value] of Object.entries(source)) {
+    if (sourceKeys.has(key)) continue;
+    if (!json(value)) throw new Error("PIPELINE_UNAVAILABLE");
+    parameters.push([key, value]);
+  }
+  return Object.fromEntries(parameters);
+};
+
 /** Reconstruct authored fan-out and labeled routes without expanding linked pipelines. */
 export function graphFromDefinition(
   value: unknown,
@@ -211,9 +241,7 @@ export function graphFromDefinition(
         stepType: "source",
         config: copyConfig({
           ...config,
-          params: Object.fromEntries(
-            Object.entries(config).filter(([key]) => !sourceKeys.has(key)),
-          ),
+          params: pluginSourceParameters(config),
         }),
         title: definition.editor?.labels?.[id] ?? title(config),
       },
@@ -291,10 +319,32 @@ function copyJson(value: Json): Json {
   return value;
 }
 
+const copyIngestion = (contract: IngestionContract): IngestionContract => ({
+  ...contract,
+  formats: contract.formats.map((format) => ({
+    ...format,
+    extensions: [...format.extensions],
+  })),
+  ...(contract.metadata ? { metadata: [...contract.metadata] } : {}),
+  ...(contract.effects ? { effects: [...contract.effects] } : {}),
+  ...(contract.model_requirements
+    ? {
+        model_requirements: contract.model_requirements.map((item) => ({
+          ...item,
+        })),
+      }
+    : {}),
+});
+
 /** Reads reactive values into plain data before history or draft ownership changes. */
 export function copyConfig(config: NodeConfig): NodeConfig {
   return {
     ...config,
+    ingestion: config.ingestion && copyIngestion(config.ingestion),
+    secondary_ingestion: config.secondary_ingestion && {
+      ...config.secondary_ingestion,
+      contract: copyIngestion(config.secondary_ingestion.contract),
+    },
     params:
       config.params &&
       Object.fromEntries(
@@ -365,6 +415,70 @@ const validLogicalParams = (params: Record<string, unknown>) => {
       ))
   );
 };
+const validLogicalModel = (requirement: unknown): requirement is LogicalModel =>
+  record(requirement) &&
+  Object.keys(requirement).length === 2 &&
+  typeof requirement.slot === "string" &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(requirement.slot) &&
+  typeof requirement.capability === "string" &&
+  [
+    "generation",
+    "embedding",
+    "reranking",
+    "vision",
+    "ocr",
+    "transcription",
+    "forecast",
+    "scientific",
+  ].includes(requirement.capability);
+const strings = (value: unknown) =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+const validIngestion = (value: unknown): value is IngestionContract =>
+  record(value) &&
+  typeof value.destination === "string" &&
+  typeof value.ontology_id === "string" &&
+  typeof value.symbol_key === "string" &&
+  typeof value.max_bytes === "number" &&
+  Number.isSafeInteger(value.max_bytes) &&
+  Array.isArray(value.formats) &&
+  value.formats.every(
+    (format: unknown) =>
+      record(format) &&
+      typeof format.media_type === "string" &&
+      strings(format.extensions),
+  ) &&
+  (value.metadata === undefined || strings(value.metadata)) &&
+  (value.effects === undefined || strings(value.effects)) &&
+  (value.model_requirements === undefined ||
+    (Array.isArray(value.model_requirements) &&
+      value.model_requirements.every(validLogicalModel)));
+const validIngestionFields = (
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & IngestionFields => {
+  const secondary = value.secondary_ingestion;
+  return (
+    (value.ingestion === undefined || validIngestion(value.ingestion)) &&
+    (value.ingestion_block === undefined ||
+      typeof value.ingestion_block === "string") &&
+    (secondary === undefined ||
+      (record(secondary) &&
+        typeof secondary.match_pattern === "string" &&
+        validIngestion(secondary.contract)))
+  );
+};
+
+/** Keep host-owned ingestion fields separate from mutable plugin parameters. */
+export const ingestionFields = (
+  value: Record<string, unknown>,
+): IngestionFields => {
+  if (!validIngestionFields(value)) throw new Error("PIPELINE_UNAVAILABLE");
+  return {
+    ingestion: value.ingestion,
+    ingestion_block: value.ingestion_block,
+    secondary_ingestion: value.secondary_ingestion,
+  };
+};
+
 const validLogicalStep = (step: Record<string, unknown>) => {
   const requirement = step.model_requirement;
   const params = step.params;
@@ -382,21 +496,7 @@ const validLogicalStep = (step: Record<string, unknown>) => {
       "credential",
       "api_key",
     ].every((key) => step[key] == null) &&
-    record(requirement) &&
-    Object.keys(requirement).length === 2 &&
-    typeof requirement.slot === "string" &&
-    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(requirement.slot) &&
-    typeof requirement.capability === "string" &&
-    [
-      "generation",
-      "embedding",
-      "reranking",
-      "vision",
-      "ocr",
-      "transcription",
-      "forecast",
-      "scientific",
-    ].includes(requirement.capability) &&
+    validLogicalModel(requirement) &&
     record(params) &&
     validLogicalParams(params) &&
     typeof params.gol_transfer_symbol_key === "string" &&
@@ -417,6 +517,7 @@ function isDefinition(value: unknown): value is Definition {
     value.sources.every(
       (source) =>
         record(source) &&
+        validIngestionFields(source) &&
         ["id", "topic", "match_pattern", "schema_path"].every(
           (key) => typeof source[key] === "string",
         ),
@@ -580,6 +681,9 @@ export function definitionFromGraph(
         source_kind: config.source_kind,
         group_id: config.group_id,
         content_types: config.content_types,
+        ingestion: config.ingestion,
+        ingestion_block: config.ingestion_block,
+        secondary_ingestion: config.secondary_ingestion,
       });
       continue;
     }

@@ -15,3 +15,13 @@ export function graphQL(value: unknown): {
 
   return { query, variables: record(variables) };
 }
+
+/** Gateway binds the exact media type, immutable write and byte digest before issuing a PUT. */
+export const stagingHeaders = (value: unknown) => {
+  const declaration = record(value);
+  return [
+    { name: "if-none-match", value: "*" },
+    { name: "content-type", value: text(declaration.mime) },
+    { name: "x-amz-checksum-sha256", value: text(declaration.checksum) },
+  ];
+};

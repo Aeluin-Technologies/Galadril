@@ -4,7 +4,7 @@ import {
   useCommandPaletteSearch,
   type SearchHit,
 } from "~/composables/useCommandPaletteSearch";
-import { record, records } from "../../shared/records.ts";
+import { uploadDestinations, type Destination } from "~/services/ingestion";
 import { useOnboardingStore } from "~/stores/useOnboarding";
 import { usePengoloSearch } from "~/stores/usePengoloSearch";
 import { usePengoloUi } from "~/stores/usePengoloUi";
@@ -365,50 +365,11 @@ export const useCommandBarLogic = (
   };
 };
 
-const requestUploadTicket = async (signal: AbortSignal) => {
-  const payload = record(
-    await $fetch<unknown>("/graphql", {
-      method: "POST",
-      credentials: "same-origin",
-      signal,
-      body: {
-        query:
-          "mutation RequestStaging { requestStagingUpload { uploadUrl stagingKey } }",
-      },
-    }),
-  );
-  const errors = records(payload.errors);
-  if (errors.length) {
-    const message = errors[0]?.message;
-    throw new Error(typeof message === "string" ? message : "");
-  }
-
-  const { uploadUrl, stagingKey } = record(
-    record(payload.data).requestStagingUpload,
-  );
-  if (
-    typeof uploadUrl !== "string" ||
-    !uploadUrl ||
-    typeof stagingKey !== "string" ||
-    !stagingKey
-  ) {
-    throw new Error();
-  }
-  return { uploadUrl, stagingKey };
-};
-
-/** Publish an upload ticket only while its requesting command view is active. */
 function useCommandBarUpload() {
   const { t } = useI18n();
   const onboarding = useOnboardingStore();
   const isStagingModalOpen = ref(false);
-  const isSuccessModalOpen = ref(false);
-  const finalUploadedKey = ref("");
-  const activeStagingData = shallowRef<{
-    uploadUrl: string;
-    stagingKey: string;
-    originalName: string;
-  } | null>(null);
+  const activeStagingData = shallowRef<Destination[]>([]);
   const localAlertMessage = ref<string | null>(null);
   let pending: AbortController | undefined;
 
@@ -425,29 +386,38 @@ function useCommandBarUpload() {
     localAlertMessage.value = null;
 
     try {
-      const ticket = await requestUploadTicket(request.signal);
+      const destinations = await uploadDestinations(request.signal);
       if (pending !== request) return;
-
-      activeStagingData.value = {
-        ...ticket,
-        originalName: `upload_${Date.now()}.png`,
-      };
+      activeStagingData.value = destinations.filter(
+        (item) =>
+          item.scope === "pipeline" ||
+          (item.scope === "library" && !item.metadata.length),
+      );
+      if (!activeStagingData.value.length) throw new Error();
       isStagingModalOpen.value = true;
       onReady();
-    } catch (error: unknown) {
+    } catch {
       if (pending === request) {
-        localAlertMessage.value =
-          (error instanceof Error && error.message) ||
-          t("command_palette.errors.insufficient_privileges");
+        localAlertMessage.value = t(
+          "command_palette.errors.insufficient_privileges",
+        );
       }
     } finally {
       if (pending === request) pending = undefined;
     }
   };
 
-  const onUploadSuccess = (destKey: string) => {
-    finalUploadedKey.value = destKey;
-    isSuccessModalOpen.value = true;
+  const { session } = useAccount();
+  const reset = () => {
+    invalidateRequest();
+    isStagingModalOpen.value = false;
+    activeStagingData.value = [];
+  };
+  useEventListener(window, "pengolo-access-invalidated", reset);
+  watch([() => session.value?.subject, () => session.value?.tenant], reset, {
+    flush: "sync",
+  });
+  const onUploadSuccess = () => {
     if (!onboarding.hasIngestedData) {
       onboarding.setStepCompleted("ingest");
     }
@@ -456,8 +426,6 @@ function useCommandBarUpload() {
   return {
     activeStagingData,
     isStagingModalOpen,
-    isSuccessModalOpen,
-    finalUploadedKey,
     localAlertMessage,
     beginUpload,
     invalidateRequest,

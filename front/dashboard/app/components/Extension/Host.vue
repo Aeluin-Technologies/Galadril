@@ -24,6 +24,13 @@ const refreshed = ref(0);
 </script>
 <template>
   <div v-if="current" class="studio-extension-surface studio-extension-stack">
+    <UploadPublishedAction
+      v-if="entry.kind === 'page'"
+      :target="{
+        capabilityId: release.capabilityId,
+        capabilityVersion: release.version,
+      }"
+    />
     <ExtensionConsent
       v-if="consent"
       :release="release"

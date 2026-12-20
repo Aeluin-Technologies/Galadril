@@ -12,6 +12,7 @@ defineProps<{
   pipeline: string;
   step: string;
   revision?: string | null;
+  sourceId?: string;
   pattern?: string;
   group?: string;
 }>();
@@ -449,6 +450,7 @@ const propose = (template: ProcessTemplate) => {
       v-model="plan"
       :pipeline="pipeline"
       :revision="config.params?.trigger === 'cron' ? null : revision"
+      :source-id="sourceId"
       :pattern="pattern"
       :group="group"
       :step="step"

@@ -64,7 +64,7 @@ export default defineNuxtConfig({
     },
   },
   telemetry: false,
-  runtimeConfig: { public: { extensionConsent: "" } },
+  runtimeConfig: { public: { extensionConsent: "", uploadStorageOrigin: "" } },
   css: [
     "katex/dist/katex.min.css",
     "highlight.js/styles/github.css",

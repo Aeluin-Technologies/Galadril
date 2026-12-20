@@ -1,4 +1,10 @@
 import {
+  rawUpload,
+  uniqueDestination,
+  uploadDestinations,
+} from "~/services/ingestion";
+import { useUploads } from "~/stores/useUploads";
+import {
   parsePreview,
   parseChanges,
   parseDiagnostics,
@@ -15,6 +21,7 @@ import { parseDefinition } from "~/utils/pipeline";
 
 /** Requests remain on the authenticated Gateway; no artifact URL is client-owned. */
 export function usePipelineCatalog() {
+  const uploads = useUploads();
   const controllers = new Set<AbortController>();
   let epoch = 0;
   function cancel() {
@@ -271,50 +278,14 @@ export function usePipelineCatalog() {
     );
     return data.pipelineCapabilities.capabilities;
   }
-  async function stagePartition(group: string, body: string, current: number) {
-    const ticket = await query<{
-      requestStagingUpload: { uploadUrl: unknown; stagingKey: unknown };
-    }>(
-      "mutation($group:String){requestStagingUpload(groupId:$group){uploadUrl stagingKey}}",
-      { group },
-    );
-    const { uploadUrl, stagingKey } = ticket.requestStagingUpload;
-    if (
-      current !== epoch ||
-      typeof uploadUrl !== "string" ||
-      typeof stagingKey !== "string" ||
-      !stagingKey
-    )
-      throw new Error("INVALID_STAGING");
-    const url = new URL(uploadUrl, window.location.origin);
-    if (
-      url.protocol !== "https:" &&
-      !(url.protocol === "http:" && window.location.protocol === "http:")
-    )
-      throw new Error("INVALID_UPLOAD");
-    const controller = new AbortController();
-    controllers.add(controller);
-    const timer = setTimeout(() => controller.abort(), 30000);
-    try {
-      const response = await fetch(url, {
-        method: "PUT",
-        body,
-        credentials: "omit",
-        redirect: "error",
-        headers: { "Content-Type": "text/plain" },
-        signal: controller.signal,
-      });
-      if (!response.ok || current !== epoch) throw new Error("INVALID_UPLOAD");
-    } finally {
-      clearTimeout(timer);
-      controllers.delete(controller);
-    }
-    return stagingKey;
-  }
-  async function stageScenarioReplay(group: string, body: string) {
+  async function stageScenarioReplay(
+    group: string,
+    body: string,
+    name: string,
+  ) {
     const data = await query<{ stageScenarioReplay: unknown }>(
-      "mutation($group:String,$body:String!){stageScenarioReplay(groupId:$group,control:$body)}",
-      { group, body },
+      "mutation($group:String,$body:String!,$name:String!){stageScenarioReplay(groupId:$group,control:$body,targetName:$name)}",
+      { group, body, name },
     );
     if (
       typeof data.stageScenarioReplay !== "string" ||
@@ -324,18 +295,55 @@ export function usePipelineCatalog() {
     return data.stageScenarioReplay;
   }
   return {
+    processed: uploads.processed,
     /** Replay controls stay on Gateway. Ordinary partition references use the existing signed upload. */
     async submitPartition(
       name: string,
       group: string,
       body: string,
-      mode: "partition" | "scenario" = "partition",
+      route:
+        | {
+            pipelineId: string;
+            revisionId: string;
+            sourceId?: string;
+            requestId: string;
+          }
+        | "scenario",
     ) {
       const current = epoch;
-      const stagingKey =
-        mode === "scenario"
-          ? await stageScenarioReplay(group, body)
-          : await stagePartition(group, body, current);
+      if (route !== "scenario") {
+        const controller = new AbortController();
+        controllers.add(controller);
+        try {
+          const targets = await uploadDestinations(controller.signal, group);
+          const target = uniqueDestination(
+            targets.filter(
+              (item) =>
+                item.scope === "pipeline" &&
+                item.groupId === group &&
+                item.pipelineId === route.pipelineId &&
+                item.revisionId === route.revisionId &&
+                (!route.sourceId || item.sourceId === route.sourceId),
+            ),
+          );
+          const file = new File([body], name, { type: "text/plain" });
+          await uploads.submit(
+            file,
+            rawUpload(
+              target,
+              name,
+              [],
+              () => {},
+              controller.signal,
+              route.requestId,
+            ),
+          );
+          return;
+        } finally {
+          controllers.delete(controller);
+        }
+      }
+      const stagingKey = await stageScenarioReplay(group, body, name);
       if (current !== epoch) throw new Error("PIPELINE_CANCELLED");
       const result = await query<{ completeUpload: unknown }>(
         "mutation($group:String,$key:String!,$name:String!){completeUpload(groupId:$group,stagingKey:$key,targetName:$name)}",

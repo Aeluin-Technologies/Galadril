@@ -25,6 +25,13 @@ js_library(
 )
 
 js_test(
+    name = "upload_test",
+    copy_data_to_bin = False,
+    data = ["app/services/upload.ts", "app/services/uploadTransport.ts", "package.json"],
+    entry_point = "tests/upload.test.ts",
+)
+
+js_test(
     name = "pengolo_library_test",
     data = ["app/utils/pengolo-library.ts"],
     entry_point = "tests/pengolo-library.test.ts",

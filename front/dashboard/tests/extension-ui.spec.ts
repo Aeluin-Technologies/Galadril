@@ -574,6 +574,41 @@ test("approved instance page edits a pinned record and discards links after revo
     expect(JSON.stringify(input)).not.toContain("synthetic-value");
     const discovery = extensionQuery(route, input, approved ? [release] : []);
     if (discovery) return discovery;
+    if (input.query.includes("uploadDestinations")) {
+      const active = {
+        scope: "pipeline",
+        destination: "Reports",
+        groupId: "inbox",
+        pipelineId: "weather",
+        revisionId: "published",
+        sourceId: "input",
+        capabilityId: release.capabilityId,
+        capabilityVersion: release.version,
+        formats: [{ mediaType: "text/plain", extensions: ["txt"] }],
+        maxBytes: 65536,
+        metadata: [],
+        effects: ["store"],
+      };
+      return route.fulfill({
+        json: {
+          data: {
+            uploadDestinations: [
+              active,
+              {
+                ...active,
+                destination: "Old version",
+                capabilityVersion: "stale",
+              },
+              {
+                ...active,
+                destination: "Other plugin",
+                capabilityId: "another",
+              },
+            ],
+          },
+        },
+      });
+    }
     if (input.query.includes("reservePluginInstance")) {
       expectExtensionOperation(input, release);
       expect(input.variables).toMatchObject({ workspaceId, symbol: "Station" });
@@ -778,6 +813,15 @@ test("approved instance page edits a pinned record and discards links after revo
     return route.fulfill({ json: { reference: provisioned, revision: 1 } });
   });
   await page.goto(path);
+  await page.getByRole("button", { name: "Upload to pipeline" }).click();
+  const staging = page.getByRole("dialog", { name: "Upload a resource" });
+  await staging.getByRole("combobox", { name: "Destination" }).click();
+  await expect(page.getByRole("option", { name: /Reports/ })).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: /Old version|Other plugin/ }),
+  ).toHaveCount(0);
+  await page.getByRole("option", { name: /Reports/ }).click();
+  await staging.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("textbox", { name: "Workspace ID" }).fill(workspaceId);
   await page.getByRole("button", { name: "Load records" }).click();
   const table = page.getByRole("table", { name: "Station" });

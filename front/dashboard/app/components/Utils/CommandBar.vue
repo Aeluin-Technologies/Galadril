@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SearchHit } from "~/composables/useCommandPaletteSearch";
 import { useCommandBarLogic } from "~/composables/useCommandBar";
-import { XMarkIcon, CheckCircleIcon } from "@heroicons/vue/24/outline";
+import { XMarkIcon } from "@heroicons/vue/24/outline";
 
 const emit = defineEmits<{ select: [item: SearchHit] }>();
 
@@ -17,9 +17,7 @@ const {
   visibleItems,
   localAlertMessage,
   isStagingModalOpen,
-  isSuccessModalOpen,
   activeStagingData,
-  finalUploadedKey,
   handleKeyDown,
   selectItem,
   handleRemoveHistory,
@@ -236,40 +234,10 @@ const removeActiveHistory = () => {
 
   <UploadStagingModal
     :is-open="isStagingModalOpen"
-    :staging-data="activeStagingData"
+    :destinations="activeStagingData"
     @close="isStagingModalOpen = false"
     @success="onUploadSuccess"
   />
-
-  <UiDialog
-    :open="isSuccessModalOpen"
-    :title="$t('storage.upload.success_title')"
-    @close="isSuccessModalOpen = false"
-  >
-    <div class="flex flex-col items-center text-center space-y-4 py-2">
-      <div
-        class="p-3 bg-success-subtle rounded-full text-success border border-success"
-      >
-        <CheckCircleIcon class="w-10 h-10" />
-      </div>
-      <div>
-        <p class="text-sm text-muted">
-          {{ $t("storage.upload.success_desc") }}
-        </p>
-      </div>
-      <div
-        class="w-full bg-canvas rounded-xl p-3 border border-border/60 font-mono text-xs text-muted break-all select-all"
-      >
-        {{ finalUploadedKey }}
-      </div>
-    </div>
-
-    <template #footer>
-      <UiButton variant="primary" @click="isSuccessModalOpen = false">
-        {{ $t("storage.upload.success_btn") }}
-      </UiButton>
-    </template>
-  </UiDialog>
 </template>
 
 <style scoped>

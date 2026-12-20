@@ -140,6 +140,14 @@ function keyboard(event: KeyboardEvent) {
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <UploadPublishedAction
+          v-if="artifact?.published_revision_id && branch === 'main'"
+          :target="{
+            pipelineId: artifact.pipeline_id,
+            revisionId: artifact.published_revision_id,
+          }"
+          :disabled="busy || loading"
+        />
         <span class="text-xs text-muted" role="status">{{
           $t(dirty ? "pipeline.chrome.unsaved" : "pipeline.chrome.saved")
         }}</span

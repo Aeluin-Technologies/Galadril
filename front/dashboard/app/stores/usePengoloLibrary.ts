@@ -1,6 +1,13 @@
+import type { Destination } from "~/services/ingestion";
+import { usePengoloUi } from "~/stores/usePengoloUi";
+import { useUploads } from "~/stores/useUploads";
+import { usePengoloAgents } from "~/stores/usePengoloAgents";
+import { usePengoloProjects } from "~/stores/usePengoloProjects";
+import { libraryTransfer, documentTarget } from "~/services/libraryTransfer";
+import { UploadError } from "~/services/upload";
 import { defineStore } from "pinia";
 import { librarySnapshot } from "~/utils/pengolo-library";
-import { createRequestCache } from "~/utils/pengolo";
+import { createRequestCache, executionContexts } from "~/utils/pengolo";
 import {
   pengoloMutation,
   pengoloRequest,
@@ -12,7 +19,18 @@ import {
 export const usePengoloLibrary = defineStore("pengoloLibrary", () => {
   const items = ref<FileRecord[]>([]);
   const loading = ref(false);
-  const uploading = ref(0);
+  const uploads = useUploads();
+  const ui = usePengoloUi();
+  watch(
+    () => ui.temporarySession,
+    (_, previous) => {
+      if (previous) uploads.clearTemporary();
+    },
+    { flush: "sync" },
+  );
+  const projects = usePengoloProjects();
+  const agents = usePengoloAgents();
+  const { session } = useAccount();
   const after = ref<string | null>(null);
   const matches = ref<DocumentPage | null>(null);
   const cache = createRequestCache<{
@@ -134,63 +152,92 @@ export const usePengoloLibrary = defineStore("pengoloLibrary", () => {
     }
   }
 
-  async function upload(
+  const destination = async (
+    projectId: string | null,
+    temporary: boolean,
+    attachment: boolean,
+  ) => {
+    const targets = await uploads.documents();
+    const context = projects.items.find((item) => item.id === projectId)?.data
+      .executionContext;
+    const privateProject =
+      !!context &&
+      executionContexts(agents.catalog).find(
+        (item) => item.id === context || item.aliases.includes(context),
+      )?.privacy === "pseudonymized";
+    return documentTarget(
+      targets,
+      projectId,
+      temporary,
+      privateProject,
+      attachment,
+    );
+  };
+  const plan = (
+    target: Destination,
+    projectId: string | null,
+    temporarySession: string | null,
+    attached?: (file: FileRecord) => void,
+  ) => {
+    const owner = session.value?.subject;
+    const tenant = session.value?.tenant;
+    const current = () =>
+      owner === session.value?.subject && tenant === session.value?.tenant;
+    if (!owner || !tenant) throw new UploadError("denied");
+    return libraryTransfer(target, {
+      owner,
+      projectId,
+      temporarySession,
+      onReady: (ready) => {
+        if (!current()) return;
+        cache.clear();
+        if (
+          !temporarySession &&
+          selection === JSON.stringify([projectId, ""]) &&
+          !items.value.some((item) => item.id === ready.id)
+        )
+          items.value.unshift(ready);
+        uploads.observe(ready);
+        attached?.(ready);
+      },
+    });
+  };
+  const upload = async (
     file: File,
     projectId: string | null,
     temporarySession: string | null = null,
-  ) {
-    const epoch = identityEpoch;
-    const current = () => {
-      if (epoch !== identityEpoch)
-        throw new Error("Workspace identity changed");
-    };
-    uploading.value++;
-    try {
-      const digest = new Uint8Array(
-        await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
-      );
-      current();
-      const checksum = btoa(String.fromCharCode(...digest));
-      const result = await pengoloMutation<{
-        file: FileRecord;
-        url: string;
-        headers: Array<{ name: string; value: string }>;
-      }>("beginPengoloUpload", {
-        name: file.name,
-        mime: file.type || "text/plain",
-        size: file.size,
-        checksum,
-        projectId,
-        temporarySession,
-      });
-      current();
-      const response = await fetch(result.url, {
-        method: "PUT",
-        headers: Object.fromEntries(
-          result.headers.map((header) => [header.name, header.value]),
-        ),
-        body: file,
-        credentials: "omit",
-      });
-      if (!response.ok) throw new Error("Upload failed. Try again.");
-      current();
-      const ready = await pengoloMutation<FileRecord>("finishPengoloUpload", {
-        id: result.file.id,
-        temporarySession,
-      });
-      current();
-      cache.clear();
-      if (
-        !temporarySession &&
-        selection === JSON.stringify([projectId, ""]) &&
-        !items.value.some((file) => file.id === ready.id)
-      )
-        items.value.unshift(ready);
-      return ready;
-    } finally {
-      uploading.value--;
-    }
-  }
+    attached?: (file: FileRecord) => void,
+    attachment = false,
+  ) => {
+    const identity = session.value;
+    const target = await destination(projectId, !!temporarySession, attachment);
+    if (
+      !identity ||
+      identity.tenant !== session.value?.tenant ||
+      identity.subject !== session.value?.subject ||
+      (temporarySession && temporarySession !== ui.temporarySession)
+    )
+      throw new UploadError("cancelled");
+    await uploads.submit(
+      file,
+      plan(target, projectId, temporarySession, attached),
+    );
+  };
+  const personalPlan = (target: Destination, onReady: () => void) => {
+    if (target.scope !== "library" || target.metadata.length)
+      throw new UploadError("contract");
+    return plan(target, null, null, onReady);
+  };
+  watch(
+    () =>
+      items.value.map((item) => [
+        item.id,
+        item.data.indexing?.stage,
+        item.data.retrieval?.status,
+      ]),
+    () => items.value.forEach(uploads.observe),
+    { flush: "post" },
+  );
   async function remove(id: string, temporarySession: string | null = null) {
     const identity = identityEpoch;
     await pengoloMutation("deletePengoloFile", { id, temporarySession });
@@ -223,7 +270,8 @@ export const usePengoloLibrary = defineStore("pengoloLibrary", () => {
   return {
     items,
     loading,
-    uploading,
+    destination,
+    personalPlan,
     after,
     load,
     upload,

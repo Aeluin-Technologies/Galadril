@@ -1,160 +1,196 @@
 <script setup lang="ts">
-import { CloudArrowUpIcon, DocumentIcon } from "@heroicons/vue/24/outline";
-import { useS3Upload } from "~/composables/useS3Upload";
-import type { IamPermission } from "~/composables/useIamPermissions";
-
-const props = defineProps({
-  isOpen: Boolean,
-  stagingData: {
-    type: Object as () => {
-      uploadUrl: string;
-      stagingKey: string;
-      originalName: string;
-    } | null,
-    default: null,
-  },
-});
-const emit = defineEmits(["close", "success"]);
-
-const { uploadToS3Presigned, completeUpload, isUploading, error } =
-  useS3Upload();
-
-const selectedFile = ref<File | null>(null);
-const targetName = ref("");
-const permissions = ref<IamPermission[]>([]);
-const fileInputRef = ref<HTMLInputElement | null>(null);
-
-watch(
-  () => props.stagingData,
-  (newVal) => {
-    if (newVal) {
-      targetName.value = newVal.originalName;
-      selectedFile.value = null;
-      permissions.value = [];
+import { ArrowUpTrayIcon, XMarkIcon } from "@heroicons/vue/24/outline";
+import { rawUpload, type Destination } from "~/services/ingestion";
+import { acceptedMime, UploadError } from "~/services/upload";
+import { usePengoloLibrary } from "~/stores/usePengoloLibrary";
+import { useUploads } from "~/stores/useUploads";
+const props = defineProps<{ isOpen: boolean; destinations: Destination[] }>();
+const emit = defineEmits<{ close: []; success: [] }>();
+const { t } = useI18n();
+const uploads = useUploads();
+const library = usePengoloLibrary();
+const picker = useTemplateRef<{ open: () => void }>("picker");
+const selected = ref("0");
+const files = shallowRef<File[]>([]);
+const values = ref<string[]>([]);
+const error = ref("");
+const target = computed(() => props.destinations[Number(selected.value)]);
+const options = computed(() =>
+  props.destinations.map((item, index) => ({
+    value: String(index),
+    label:
+      item.scope === "library"
+        ? t("pengolo.copy.personal_library")
+        : [item.destination, item.pipelineId, item.sourceId].join(" · "),
+  })),
+);
+const formats = computed(() =>
+  target.value?.formats
+    .flatMap((format) =>
+      format.extensions?.length
+        ? format.extensions.map((ext) => "." + ext)
+        : [format.mime],
+    )
+    .join(", "),
+);
+const issues = computed(() =>
+  files.value.map((file) => {
+    try {
+      acceptedMime(
+        file,
+        target.value?.formats ?? [],
+        target.value?.scope === "pipeline",
+      );
+      return "";
+    } catch (error) {
+      return error instanceof UploadError ? error.issue : "contract";
     }
+  }),
+);
+const ready = computed(
+  () =>
+    target.value &&
+    files.value.length > 0 &&
+    !issues.value.some(Boolean) &&
+    target.value.metadata.every((_, index) => {
+      const value = values.value[index];
+      return (
+        value?.trim() &&
+        !/\p{Cc}/u.test(value) &&
+        new TextEncoder().encode(value).length <= 1024
+      );
+    }),
+);
+watch(selected, () => {
+  values.value = [];
+});
+watch(
+  () => props.isOpen,
+  () => {
+    files.value = [];
+    values.value = [];
+    error.value = "";
+    selected.value = "0";
   },
 );
-
-function handleFileChange(e: Event) {
-  const input = e.target;
-  if (!(input instanceof HTMLInputElement)) return;
-  const files = input.files;
-  if (files && files.length > 0) {
-    selectedFile.value = files[0] || null;
-  }
-}
-
-async function processFinalUpload() {
-  if (!selectedFile.value || !props.stagingData) return;
-
-  isUploading.value = true;
-  error.value = null;
-
-  const s3Success = await uploadToS3Presigned(
-    props.stagingData.uploadUrl,
-    selectedFile.value,
-  );
-  if (!s3Success) {
-    isUploading.value = false;
+const add = (batch: File[]) => {
+  if (files.value.length + batch.length > 32) {
+    error.value = t("transfers.errors.limit");
     return;
   }
-
-  const finalDestKey = await completeUpload(
-    props.stagingData.stagingKey,
-    targetName.value.trim(),
-    permissions.value,
-  );
-
-  isUploading.value = false;
-  if (finalDestKey) {
-    emit("success", finalDestKey);
-    handleClose();
+  error.value = "";
+  files.value = [...files.value, ...batch];
+};
+const submit = () => {
+  const destination = target.value;
+  if (!destination || !ready.value) return;
+  if (
+    files.value.length +
+      uploads.rows.filter(
+        (row) =>
+          row.retryable ||
+          ["queued", "hashing", "reserving", "uploading", "verifying"].includes(
+            row.phase,
+          ),
+      ).length >
+    32
+  ) {
+    error.value = t("transfers.errors.limit");
+    return;
   }
-}
-
-function handleClose() {
-  selectedFile.value = null;
-  error.value = null;
+  for (const file of files.value) {
+    const onReady = () => emit("success");
+    const plan =
+      destination.scope === "library"
+        ? library.personalPlan(destination, onReady)
+        : rawUpload(destination, file.name, values.value, onReady);
+    void uploads.submit(file, plan).catch(() => undefined);
+  }
   emit("close");
-}
+};
 </script>
-
 <template>
   <UiDialog
     :open="isOpen"
-    :title="$t('storage.upload.modal_title')"
-    @close="handleClose"
+    :title="t('storage.upload.modal_title')"
+    @close="emit('close')"
   >
-    <div class="space-y-4 py-1">
-      <p class="text-xs text-muted -mt-2 mb-2">
-        {{ $t("storage.upload.staging_notice") }}
-      </p>
-
-      <div
-        v-if="error"
-        class="bg-danger-subtle border border-danger text-danger px-3 py-2.5 rounded-xl text-xs"
-      >
-        {{ error }}
-      </div>
-
-      <div
-        v-if="!selectedFile"
-        class="border-2 border-dashed border-border hover:border-focus bg-canvas/50 hover:bg-primary-subtle/20 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center group"
-        @click="fileInputRef?.click()"
-      >
-        <CloudArrowUpIcon
-          class="w-10 h-10 text-muted group-hover:text-primary-foreground transition-colors mb-2"
-        />
-        <span class="text-xs font-medium text-muted">{{
-          $t("storage.upload.drag_drop")
-        }}</span>
-        <input
-          ref="fileInputRef"
-          type="file"
-          class="hidden"
-          @change="handleFileChange"
-        />
-      </div>
-
-      <div
-        v-else
-        class="bg-canvas p-3 rounded-xl border border-border flex items-center space-x-3"
-      >
-        <div class="p-2 bg-primary-subtle text-primary-foreground rounded-lg">
-          <DocumentIcon class="w-5 h-5" />
+    <div v-if="target" class="grid min-w-0 gap-4">
+      <UiSelect
+        v-model="selected"
+        :label="t('transfers.destination')"
+        :options="options"
+      />
+      <UiFileDrop :label="t('transfers.drop')" @files="add">
+        <div
+          class="grid gap-2 border border-dashed border-border bg-canvas p-4"
+        >
+          <div class="flex flex-wrap items-center gap-3">
+            <UiButton variant="secondary" @click="picker?.open()"
+              ><ArrowUpTrayIcon class="size-4" aria-hidden="true" />{{
+                t("transfers.choose")
+              }}</UiButton
+            >
+            <span class="text-ui">{{ t("transfers.drop") }}</span>
+          </div>
+          <UploadPicker
+            ref="picker"
+            :label="t('transfers.choose')"
+            :accept="formats"
+            @files="add"
+          />
+          <p class="text-ui text-muted">
+            {{
+              t("transfers.formats", {
+                formats,
+                bytes: target.formats[0]?.maxBytes.toLocaleString(),
+              })
+            }}
+          </p>
         </div>
-        <div class="flex-1 min-w-0">
-          <label
-            class="block text-[10px] font-bold uppercase tracking-wider text-muted mb-0.5"
-            >{{ $t("storage.upload.final_key_label") }}</label
-          >
-          <UiInput v-model="targetName" type="text" class="w-full" />
-        </div>
-      </div>
-
-      <UploadPermissionsManager v-if="selectedFile" v-model="permissions" />
+      </UiFileDrop>
+      <UiAlert v-if="error" tone="danger">{{ error }}</UiAlert>
+      <ul v-if="files.length" class="divide-y divide-border">
+        <li
+          v-for="(file, index) in files"
+          :key="index"
+          class="flex items-center justify-between gap-3 py-1 text-ui"
+        >
+          <div class="min-w-0 break-all">
+            <bdi>{{ file.name }}</bdi>
+            <p v-if="issues[index]" role="alert" class="text-danger">
+              {{ t("transfers.errors." + issues[index]) }}
+            </p>
+          </div>
+          <UiIconButton
+            :label="t('transfers.remove', { name: file.name })"
+            :icon="XMarkIcon"
+            @click="files = files.filter((_, i) => i !== index)"
+          />
+        </li>
+      </ul>
+      <UiInput
+        v-for="(key, index) in target.metadata"
+        :key="key"
+        v-model="values[index]"
+        required
+        :label="key"
+      />
+      <details class="text-ui text-muted">
+        <summary>{{ t("transfers.details") }}</summary>
+        <p v-if="target.revisionId" class="break-all">
+          {{ t("transfers.revision", { revision: target.revisionId }) }}
+        </p>
+        <p v-if="target.effects.length">{{ target.effects.join(" · ") }}</p>
+      </details>
     </div>
-
     <template #footer>
-      <UiButton :disabled="isUploading" variant="ghost" @click="handleClose">
-        {{ $t("actions.cancel") }}
-      </UiButton>
-      <UiButton
-        :disabled="!selectedFile || isUploading"
-        variant="primary"
-        class="flex items-center space-x-2"
-        @click="processFinalUpload"
-      >
-        <span
-          v-if="isUploading"
-          class="animate-spin rounded-full h-3.5 w-3.5 border-2 border-border border-t-transparent"
-        />
-        <span>{{
-          isUploading
-            ? $t("storage.upload.processing")
-            : $t("storage.upload.confirm")
-        }}</span>
-      </UiButton>
+      <UiButton variant="ghost" @click="emit('close')">{{
+        t("transfers.cancel")
+      }}</UiButton>
+      <UiButton :disabled="!ready" variant="primary" @click="submit">{{
+        t("transfers.upload")
+      }}</UiButton>
     </template>
   </UiDialog>
 </template>
