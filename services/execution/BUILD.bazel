@@ -138,3 +138,10 @@ sh_test(
     data = ["proofs/reservation.rs", "src/domain/invariants.rs"],
     tags = ["local", "manual", "requires-verus"],
 )
+
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = glob(["src/domain/*.rs", "src/application/*.rs"], exclude = ["src/domain/tests.rs"]),
+    visibility = ["//tests/architecture:__pkg__"],
+)
