@@ -3,11 +3,11 @@
 import os
 import select
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from native_measurement import measure
+from native_startup import inherited_attributes
 from unprivileged_supervisor import drop_supervisor_privileges
 
 
@@ -58,30 +58,19 @@ class IsolatedInspector(unittest.TestCase):
 
     def test_untrusted_parent_and_partial_install_never_read(self) -> None:
         binary = "services/gateway/inspection/upload-inspector"
-        for setup, parent in (
-            ("", "0"),
-            ("signal.signal(signal.SIGXCPU, signal.SIG_IGN)", str(os.getpid())),
-            (
-                "resource.setrlimit(resource.RLIMIT_CPU, (1,1))",
-                str(os.getpid()),
-            ),
-        ):
-            with self.subTest(setup=setup):
+        cases = list(inherited_attributes([binary, str(os.getpid())]))
+        cases.append(("wrong-parent", False, [binary, "0"]))
+        for mode, allowed, command in cases:
+            with self.subTest(mode=mode):
                 result = subprocess.run(
-                    [
-                        sys.executable,
-                        "-I",
-                        "-c",
-                        f"import os,resource,signal,sys\nsignal.signal(signal.SIGXFSZ,signal.SIG_DFL)\n{setup}\nos.execve(sys.argv[1],sys.argv[1:],{{}})",
-                        binary,
-                        parent,
-                    ],
+                    command,
                     input=b"text/plain\0ok",
                     capture_output=True,
                     timeout=5,
                     check=False,
+                    env={},
                 )
-                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
                 self.assertFalse(result.stdout or result.stderr)
 
     def test_checked_text(self) -> None:

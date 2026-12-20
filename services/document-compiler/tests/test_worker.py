@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from native_measurement import measure
+from native_startup import inherited_attributes
 from worker_fixture import offline_bundle
 
 MANIFEST = Path(sys.argv.pop(1)).resolve()
@@ -256,6 +257,25 @@ class WorkerTest(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
+
+    def test_mandatory_setup_precedes_project_decode(self) -> None:
+        worker = str(self.probe_runtime / "compiler-worker")
+        for mode, allowed, command in inherited_attributes([worker]):
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory(dir=self.root) as workspace,
+            ):
+                result = subprocess.run(
+                    command,
+                    env=self.environment(self.probe_runtime, Path(workspace)),
+                    input=rendered(b"filesystem"),
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                    **worker_credentials(),
+                )
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(result.stdout.startswith(b"%PDF-"), allowed)
 
     def test_network_syscall_kills_the_process(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.root) as workspace:

@@ -3,7 +3,7 @@ load("@rules_python//python:defs.bzl", "py_library")
 py_library(
     name = "native_measurement",
     testonly = True,
-    srcs = ["native_measurement.py"],
+    srcs = ["native_measurement.py", "native_startup.py"],
     imports = ["."],
     visibility = [
         "//platform/vision/plugin_launcher:__pkg__",

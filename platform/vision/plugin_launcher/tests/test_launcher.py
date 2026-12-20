@@ -13,6 +13,7 @@ from io import BufferedReader
 from pathlib import Path
 
 from native_measurement import measure
+from native_startup import inherited_attributes
 from unprivileged_supervisor import drop_supervisor_privileges
 
 
@@ -146,6 +147,20 @@ class LauncherTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, b"reached\n")
+
+    def test_partial_install_cannot_reach_the_sealed_entrypoint(self) -> None:
+        for mode, allowed, command in inherited_attributes(self.launch("hold")):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    command,
+                    env={},
+                    input=b"",
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(result.stdout.strip().isdigit(), allowed)
 
     def test_wrong_parent_fails_before_executing_payload(self) -> None:
         command = self.launch("hold")
