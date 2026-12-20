@@ -228,14 +228,15 @@ async fn homonymous_tickets_keep_separate_opaque_audit_trails() -> Result<()> {
         anyhow::bail!("Expected two audited reservations and cancellations");
     };
     assert_ne!(first.resource_id, second.resource_id);
-    for ticket in events.chunks_exact(4) {
-        let reference =
-            &ticket.first().context("missing audit attempt")?.resource_id;
+    for [attempt, terminal, cancel, cancelled] in events.as_chunks::<4>().0 {
+        let reference = &attempt.resource_id;
         assert!(
             reference.bytes().all(|b| b.is_ascii_hexdigit()) &&
                 reference.len() == 64
         );
-        assert!(ticket.iter().all(|event| &event.resource_id == reference));
+        for event in [terminal, cancel, cancelled] {
+            assert_eq!(&event.resource_id, reference);
+        }
     }
     Ok(())
 }
