@@ -192,7 +192,11 @@ impl crate::application::ports::pengolo_store::PengoloObjects for S3Uploader {
             .context("Staged file unavailable")?;
         crate::adapters::outbound::inspection::inspect(
             self.controls.as_ref(),
-            file.name,
+            crate::application::ports::upload_inspection::InspectionScope {
+                tenant: file.tenant,
+                actor: file.owner,
+                object: file.source,
+            },
             file.mime,
             file.size,
             file.checksum,

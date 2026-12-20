@@ -50,9 +50,16 @@ impl PluginArchiveQuarantine for RegistryClient {
     ) -> Result<PluginArchiveReceipt, PluginArchiveError> {
         let digest = archive.sha256();
         let bytes = archive.into_bytes();
-        super::inspection::inspect_package(&bytes)
-            .await
-            .map_err(|_| PluginArchiveError::Invalid)?;
+        super::inspection::inspect_package(
+            crate::application::ports::upload_inspection::InspectionScope {
+                tenant,
+                actor,
+                object: &digest,
+            },
+            &bytes,
+        )
+        .await
+        .map_err(|_| PluginArchiveError::Invalid)?;
         let mut client = self.clone();
         let response = tokio::time::timeout(
             QUARANTINE_TIMEOUT,

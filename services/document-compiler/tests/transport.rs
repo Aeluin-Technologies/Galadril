@@ -131,7 +131,11 @@ impl Drop for DropSignal {
 
 #[tonic::async_trait]
 impl Sandbox for EngineFixture {
-    async fn compile(&self, project: Rendered) -> Result<Vec<u8>> {
+    async fn compile(
+        &self,
+        _scope: document_compiler::ports::ExecutionScope<'_>,
+        project: Rendered,
+    ) -> Result<Vec<u8>> {
         ensure!(
             project
                 .assets
@@ -191,7 +195,11 @@ struct UnusedSandbox;
 
 #[tonic::async_trait]
 impl Sandbox for UnusedSandbox {
-    async fn compile(&self, _project: Rendered) -> Result<Vec<u8>> {
+    async fn compile(
+        &self,
+        _scope: document_compiler::ports::ExecutionScope<'_>,
+        _project: Rendered,
+    ) -> Result<Vec<u8>> {
         anyhow::bail!("Rejected submissions must never start a compilation")
     }
 }

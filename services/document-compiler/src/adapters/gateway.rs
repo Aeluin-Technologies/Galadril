@@ -2,10 +2,11 @@
 //! use.
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use galadril_document_compiler::delegation::{
     Action, AuthorizationRequest, Grant,
 };
+use galadril_execution_protocol::client::Delegation;
 
 use crate::ports::Authorizer;
 
@@ -56,10 +57,42 @@ impl Authorizer for Gateway {
         capability: &str,
         request: AuthorizationRequest,
     ) -> Result<Grant> {
+        Ok(self.check(capability, request, None).await?.0)
+    }
+}
+
+impl Gateway {
+    pub(super) async fn delegate(
+        &self,
+        scope: &crate::ports::ExecutionScope<'_>,
+        input: [u8; 32],
+    ) -> Result<Delegation> {
+        let request = AuthorizationRequest {
+            action: Action::Use,
+            template: Some(scope.policy.clone()),
+        };
+        let (current, delegation) =
+            self.check(scope.capability, request, Some(input)).await?;
+        ensure!(&current == scope.grant, "Authorization changed");
+        delegation.context("Missing execution grant")
+    }
+
+    async fn check(
+        &self,
+        capability: &str,
+        request: AuthorizationRequest,
+        input: Option<[u8; 32]>,
+    ) -> Result<(Grant, Option<Delegation>)> {
         let binding = request.action == Action::Bind;
         let mut outbound =
             self.client.post(&self.endpoint).bearer_auth(capability);
-        if binding {
+        if let Some(hash) = input {
+            outbound = outbound.header(
+                "x-galadril-execution-input",
+                serde_json::to_string(&hash)?,
+            );
+        }
+        if binding || input.is_some() {
             let key = std::env::var("DOCUMENT_COMPILER_BINDING_KEY")?;
             ensure!(key.len() == 64, "Invalid compiler binding key");
             let mut header = reqwest::header::HeaderValue::from_str(&key)?;
@@ -86,6 +119,20 @@ impl Authorizer for Gateway {
                 grant.generation.len() <= 64,
             "Invalid delegation"
         );
-        Ok(grant)
+        let delegation = if input.is_some() {
+            let mut values = response
+                .headers()
+                .get_all("x-galadril-execution-grant")
+                .iter();
+            let header = values.next().context("Execution denied")?;
+            ensure!(
+                values.next().is_none() && header.len() <= 8192,
+                "Invalid execution grant"
+            );
+            Some(serde_json::from_slice(header.as_bytes())?)
+        } else {
+            None
+        };
+        Ok((grant, delegation))
     }
 }

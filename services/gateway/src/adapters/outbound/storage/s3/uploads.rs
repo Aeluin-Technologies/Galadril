@@ -356,7 +356,11 @@ impl UploadStore for S3Uploader {
         );
         crate::adapters::outbound::inspection::inspect(
             self.controls.as_ref(),
-            &s.file.name,
+            crate::application::ports::upload_inspection::InspectionScope {
+                tenant: &s.tenant,
+                actor: &s.owner,
+                object: &s.staging,
+            },
             &s.file.mime,
             s.file.size,
             &s.file.checksum,
