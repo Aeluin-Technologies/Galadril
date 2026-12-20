@@ -2,6 +2,7 @@
 //! publications.
 #![forbid(unsafe_code)]
 
+mod remote_plugin;
 mod worker_config;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -26,7 +27,7 @@ use galadril_vision::kafka::{
 };
 use galadril_vision::ledger::LeaseDuration;
 use galadril_vision::ledger_postgres::PostgresExecutionLedger;
-use galadril_vision::ports::{ArtifactVerifier, Clock};
+use galadril_vision::ports::Clock;
 use galadril_vision::publication::{
     Publication, PublicationCatalog, PublicationId, ResourceClass,
     RoutingStrategy, StepKind,
@@ -45,8 +46,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-use vision_orchestration::model::ProfileId;
-use vision_orchestration::pool::{LocalOrchestrator, LocalProfile};
+use vision_orchestration::pool::LocalOrchestrator;
 use vision_orchestration::ray::{DriverExit, RayError, RayOrchestrator};
 use vision_orchestration::runtime::{
     WorkerInvocation, WorkerReply, WorkerRuntime,
@@ -55,10 +55,9 @@ use vision_orchestration::supervisor::{LifecycleError, Supervisor};
 use vision_orchestration::wire::RuntimeName;
 
 use crate::worker_config::{
-    CommandConcurrency, ConfigurationError, ISOLATED_PLUGIN_LAUNCHER,
-    IngressConfig, PluginArtifactConfig, PublicationConfig,
-    RAY_JOURNAL_DATABASE_ENV, ResolutionMode, RuntimeBackend, RuntimeConfig,
-    VisionConfig, WorkerConfig,
+    CommandConcurrency, ConfigurationError, IngressConfig,
+    PluginArtifactConfig, PublicationConfig, RAY_JOURNAL_DATABASE_ENV,
+    ResolutionMode, RuntimeBackend, RuntimeConfig, VisionConfig, WorkerConfig,
 };
 
 type RunResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -162,7 +161,8 @@ async fn run_worker(settings: WorkerConfig) -> RunResult {
                 .runtime
                 .ok_or(ConfigurationError::PluginIsolation)?,
             plugin_profiles,
-        )?
+        )
+        .await?
     } else if profiles.is_empty() {
         Runtime::Native
     } else {
@@ -443,43 +443,13 @@ impl ConfiguredBinding {
     }
 }
 
+#[derive(Clone)]
 struct PluginLaunch {
     artifact: PluginArtifactConfig,
     step: RuntimeName,
     capability_id: String,
     capability_version: String,
     publication_sha256: String,
-}
-
-impl PluginLaunch {
-    fn local_profile(&self, profile: &RuntimeName) -> RunResult<LocalProfile> {
-        let digest = self.artifact.artifact_sha256.as_str();
-        Ok(LocalProfile::new(
-            PathBuf::from(ISOLATED_PLUGIN_LAUNCHER),
-            vec![
-                "--layout".into(),
-                self.artifact.oci_layout.clone().into_os_string(),
-                "--artifact-sha256".into(),
-                digest.into(),
-                "--parent-pid".into(),
-                std::process::id().to_string().into(),
-                "--".into(),
-                "--profile".into(),
-                profile.as_str().into(),
-                "--entrypoint".into(),
-                self.step.as_str().into(),
-                "--capability-id".into(),
-                self.capability_id.as_str().into(),
-                "--capability-version".into(),
-                self.capability_version.as_str().into(),
-                "--publication-sha256".into(),
-                self.publication_sha256.as_str().into(),
-                "--artifact-sha256".into(),
-                digest.into(),
-            ],
-            Default::default(),
-        )?)
-    }
 }
 
 fn binding(
@@ -498,7 +468,7 @@ fn binding(
         return Err(ConfigurationError::PluginIsolation.into());
     }
     if let Some(artifact) = config.plugin_artifact {
-        if !artifact.oci_layout.is_absolute() {
+        if !artifact.permit.is_absolute() {
             return Err(ConfigurationError::PluginIsolation.into());
         }
         let profile = config.profile.ok_or(ConfigurationError::Runtime)?;
@@ -626,26 +596,10 @@ fn binding(
     ))
 }
 
-struct PinnedArtifactApprovals(
-    HashMap<RuntimeName, galadril_vision::ArtifactDigest>,
-);
-
-impl ArtifactVerifier for PinnedArtifactApprovals {
-    fn approves(
-        &self,
-        profile: &ProfileId,
-        digest: &galadril_vision::ArtifactDigest,
-    ) -> bool {
-        self.0.get(profile.as_str()) == Some(digest)
-    }
-}
-
 enum Runtime {
     Native,
-    Local {
-        runtime: LocalOrchestrator,
-        plugin_artifacts: Option<PinnedArtifactApprovals>,
-    },
+    Local { runtime: LocalOrchestrator },
+    Sealed(Box<remote_plugin::RemotePlugin>),
     Ray(RayOrchestrator),
 }
 
@@ -671,7 +625,6 @@ impl Runtime {
                             .collect(),
                         policy,
                     )?,
-                    plugin_artifacts: None,
                 })
             },
             RuntimeBackend::Ray { mode, scope } => {
@@ -696,38 +649,20 @@ impl Runtime {
         }
     }
 
-    fn start_plugin(
+    /// Only published algorithms use the isolated execution service.
+    async fn start_plugin(
         settings: RuntimeConfig,
         launches: HashMap<RuntimeName, &PluginLaunch>,
     ) -> RunResult<Self> {
-        settings.check_isolated_plugin_launcher()?;
-        if !cfg!(target_os = "linux") ||
-            !std::path::Path::new(ISOLATED_PLUGIN_LAUNCHER).is_file()
-        {
-            return Err(ConfigurationError::PluginIsolation.into());
-        }
-        let (_, _, policy, limits) = settings.profile()?;
-        let mut profiles = HashMap::with_capacity(launches.len());
-        let mut artifacts = HashMap::with_capacity(launches.len());
-        for (profile, launch) in launches {
-            profiles.insert(profile.clone(), launch.local_profile(&profile)?);
-            artifacts.insert(profile, launch.artifact.artifact_sha256.clone());
-        }
-
-        let supervisor = Supervisor::new(
-            limits.capacity,
-            limits.tenant_capacity,
-            limits.worker_limit,
-        );
-        Ok(Self::Local {
-            runtime: LocalOrchestrator::start(supervisor, profiles, policy)?,
-            plugin_artifacts: Some(PinnedArtifactApprovals(artifacts)),
-        })
+        Ok(Self::Sealed(Box::new(
+            remote_plugin::RemotePlugin::connect(settings, launches).await?,
+        )))
     }
 
     async fn shutdown(&mut self) -> RunResult {
         match self {
             Self::Native => Ok(()),
+            Self::Sealed(runtime) => runtime.shutdown(),
             Self::Local { runtime, .. } => Ok(runtime.shutdown().await?),
             Self::Ray(runtime) => {
                 let report = runtime.shutdown().await?;
@@ -750,11 +685,10 @@ impl ScientificRuntime for Runtime {
     ) -> Result<WorkerReply, RuntimeDispatchError> {
         match self {
             Self::Native => Err(RuntimeDispatchError::Unavailable),
-            Self::Local {
-                runtime,
-                plugin_artifacts: None,
-            } => ScientificRuntime::execute(runtime, invocation).await,
-            Self::Local { .. } => Err(RuntimeDispatchError::Unavailable),
+            Self::Local { runtime } => {
+                ScientificRuntime::execute(runtime, invocation).await
+            },
+            Self::Sealed(_) => Err(RuntimeDispatchError::Unavailable),
             Self::Ray(runtime) => WorkerRuntime::execute(runtime, invocation)
                 .await
                 .map_err(|error| match error {
@@ -780,19 +714,10 @@ impl ScientificRuntime for Runtime {
         invocation: WorkerInvocation,
         approved_artifact_sha256: &galadril_vision::ArtifactDigest,
     ) -> Result<WorkerReply, RuntimeDispatchError> {
-        let Self::Local {
-            runtime,
-            plugin_artifacts: Some(artifacts),
-        } = self
-        else {
+        let Self::Sealed(remote) = self else {
             return Err(RuntimeDispatchError::Unavailable);
         };
-        if !artifacts
-            .approves(invocation.affinity.profile(), approved_artifact_sha256)
-        {
-            return Err(RuntimeDispatchError::Unavailable);
-        }
-        ScientificRuntime::execute(runtime, invocation).await
+        remote.run(invocation, approved_artifact_sha256).await
     }
 }
 

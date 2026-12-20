@@ -5,7 +5,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load(":images.bzl", "vision_images")
 
-_WORKER_SOURCES = ["src/main.rs", "src/worker_config.rs"]
+_WORKER_SOURCES = ["src/main.rs", "src/worker_config.rs", "src/remote_plugin.rs"]
 
 _WORKER_UNIT_TESTS = ["tests/unit/worker/config.rs"]
 
@@ -46,6 +46,7 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         ":vision",
+        "//platform/execution/protocol",
         "//platform/registry",
         "//platform/telemetry",
         "//platform/vision/orchestration",
@@ -129,4 +130,10 @@ rust_test(
     data = glob(["src/application/**/*.rs", "src/domain/**/*.rs"]) + [
         "//platform/vision/orchestration:inner_layer_sources",
     ],
+)
+
+filegroup(
+    name = "execution_boundary_sources",
+    srcs = _WORKER_SOURCES,
+    visibility = ["//tests/architecture:__pkg__"],
 )

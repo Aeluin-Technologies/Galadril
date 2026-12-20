@@ -201,17 +201,18 @@ fn fenced_resolve_is_the_default_and_read_only_is_explicit()
 }
 
 #[test]
-fn isolated_plugin_launcher_rejects_host_environment_and_nonlocal_modes()
+fn execution_service_rejects_launch_parameters_and_local_modes()
 -> Result<(), Box<dyn Error>> {
     let limits = json!({"cpu_millis":1000,"memory_bytes":1073741824,"gpu_millis":0,"vram_bytes":0});
     let config = json!({
-        "mode":"local","program":"/usr/local/bin/isolated-plugin","args":[],"environment":{},
+        "mode":"execution","args":[],"environment":{},
         "capacity":limits,"tenant_capacity":limits,"worker_limit":1,"queue_capacity":1,
         "idle_seconds":10,"lifecycle_seconds":30,"execution_seconds":60
     });
     let valid: RuntimeConfig = serde_json::from_value(config.clone())?;
-    valid.check_isolated_plugin_launcher()?;
+    valid.check_execution_service()?;
     for (field, value) in [
+        ("mode", json!("local")),
         ("mode", json!("ray-managed")),
         ("program", json!("/bin/sh")),
         ("args", json!(["--dangerous-override"])),
@@ -223,7 +224,7 @@ fn isolated_plugin_launcher_rejects_host_environment_and_nonlocal_modes()
         let invalid: RuntimeConfig =
             serde_json::from_value(Value::Object(invalid))?;
         assert!(matches!(
-            invalid.check_isolated_plugin_launcher(),
+            invalid.check_execution_service(),
             Err(super::ConfigurationError::PluginIsolation)
         ));
     }
@@ -250,12 +251,12 @@ fn isolated_plugin_is_bound_to_the_exact_registry_artifact_and_profile()
                     "input_path":"record.raw_payload.content","output_key":"count"}}]
         }))?,
     )?;
-    let config = |layout: &str, artifact_sha256: &str| {
+    let config = |permit: &str, artifact_sha256: &str| {
         serde_json::from_value(json!({
             "tenant":"tenant","pipeline":"fixture","revision":REVISION,
             "step":"count","profile":"neutral-worker",
             "resources":{"cpu_millis":1000,"memory_bytes":1073741824,"gpu_millis":0,"vram_bytes":0},
-            "plugin_artifact":{"oci_layout":layout,"artifact_sha256":artifact_sha256}
+            "plugin_artifact":{"permit":permit,"artifact_sha256":artifact_sha256}
         }))
     };
     assert!(
@@ -276,32 +277,14 @@ fn isolated_plugin_is_bound_to_the_exact_registry_artifact_and_profile()
         return Err("isolated plugin binding was not selected".into());
     };
 
-    let profile =
-        launch.local_profile(&RuntimeName::try_from("neutral-worker")?)?;
-    let command = profile.command();
-    let command = command.as_std();
-    assert_eq!(command.get_program(), "/usr/local/bin/isolated-plugin");
-    assert_eq!(command.get_envs().count(), 0);
-    assert!(command.get_args().eq([
-        "--layout",
-        "/approved/plugin",
-        "--artifact-sha256",
-        digest.as_str(),
-        "--parent-pid",
-        &std::process::id().to_string(),
-        "--",
-        "--profile",
-        "neutral-worker",
-        "--entrypoint",
-        "count",
-        "--capability-id",
-        "signalprobe.algorithm.count",
-        "--capability-version",
-        "7.2.1+fixture",
-        "--publication-sha256",
-        publication.definition_sha256(),
-        "--artifact-sha256",
-        digest.as_str(),
-    ]));
+    assert_eq!(launch.artifact.artifact_sha256.as_str(), digest);
+    assert_eq!(
+        launch.artifact.permit,
+        std::path::Path::new("/approved/plugin")
+    );
+    assert_eq!(launch.step, RuntimeName::try_from("count")?);
+    assert_eq!(launch.capability_id, "signalprobe.algorithm.count");
+    assert_eq!(launch.capability_version, "7.2.1+fixture");
+    assert_eq!(launch.publication_sha256, publication.definition_sha256());
     Ok(())
 }

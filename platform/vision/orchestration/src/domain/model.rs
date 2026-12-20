@@ -136,6 +136,17 @@ impl ResourceVector {
 pub struct Requirements(ResourceVector);
 
 impl Requirements {
+    /// Return the CPU and memory ceilings for a CPU-only sealed program.
+    /// An accelerator request cannot be silently reinterpreted as native work.
+    #[must_use]
+    pub const fn native_limits(self) -> Option<(u32, u64)> {
+        if self.0.gpu_millis == 0 && self.0.vram_bytes == 0 {
+            Some((self.0.cpu_millis, self.0.memory_bytes))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn reserves_accelerator(self) -> bool {
         self.0.gpu_millis > 0 && self.0.vram_bytes > 0
     }

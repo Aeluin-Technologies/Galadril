@@ -4,7 +4,6 @@ load("//build:oci_test.bzl", "multiarch_index_test")
 load("//machine-learning/galadril-inference/src/galadril_inference/models:onnx_runtime.bzl", "onnx_cuda_layer")
 load("//platform/vision/scientific_worker:cpu_dependencies.bzl", "onnx_dependencies_test")
 load("@aspect_rules_py//py:defs.bzl", "py_image_layer")
-load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_load", "oci_push")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
@@ -18,24 +17,12 @@ def vision_images():
         package_dir = "/usr/local/bin",
     )
 
-    copy_file(
-        name = "isolated_plugin_executable",
-        src = "//platform/vision/plugin_launcher:isolated_plugin",
-        out = "isolated-plugin",
-        is_executable = True,
-    )
-    pkg_tar(
-        name = "isolated_plugin_image_layer",
-        srcs = [":isolated_plugin_executable"],
-        mode = "0555",
-        package_dir = "/usr/local/bin",
-    )
     oci_image(
         name = "plugin_local_linux",
         base = "@distroless_cc",
         cmd = ["/etc/galadril/vision.json"],
         entrypoint = ["/usr/local/bin/worker"],
-        tars = [":native_image_layer", ":isolated_plugin_image_layer"],
+        tars = [":native_image_layer"],
         target_compatible_with = ["@platforms//cpu:x86_64", "@platforms//os:linux"],
         testonly = True,
         user = "1000:1000",
