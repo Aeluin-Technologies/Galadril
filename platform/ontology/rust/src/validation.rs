@@ -4,7 +4,7 @@
 //! validates no reference existence, and authorizes no mutation. Facts and
 //! control dependencies must retain their security obligations at the host.
 
-#[cfg(all(feature = "archive", feature = "parser"))]
+#[cfg(feature = "parser")]
 mod compile;
 mod evaluate;
 mod scalar;

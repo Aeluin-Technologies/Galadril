@@ -12,3 +12,4 @@ pub use domain::{model, supervisor};
 mod adapters;
 mod application;
 mod domain;
+pub use adapters::deployment;
