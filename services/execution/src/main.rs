@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod adapters;
 mod application;
+mod bootstrap;
 mod domain;
 
 use anyhow::Result;
@@ -16,7 +17,7 @@ async fn main() -> Result<()> {
                 version: env!("CARGO_PKG_VERSION"),
             }
             .configure()?;
-            let served = adapters::grpc::serve().await;
+            let served = bootstrap::serve().await;
             served.and(telemetry.shutdown_async().await)
         },
         #[cfg(target_os = "linux")]

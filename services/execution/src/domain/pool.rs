@@ -20,6 +20,7 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    /// Sum all resource dimensions without saturating an accounting error.
     fn add(self, other: Self) -> Option<Self> {
         Some(Self {
             cpu_millis: self.cpu_millis.checked_add(other.cpu_millis)?,
@@ -30,10 +31,12 @@ impl Budget {
         })
     }
 
+    /// Keep the same unit order across all verified predicates.
     fn dimensions(self) -> (u64, u64, u64) {
         (self.cpu_millis, self.memory_bytes, self.scratch_bytes)
     }
 
+    /// Check both the signed demand and the remaining physical capacity.
     fn fits(self, used: Self, capacity: Self, requested: Self) -> bool {
         invariants::fits_budget(
             used.dimensions(),
@@ -68,6 +71,7 @@ pub(crate) struct Slot {
     pub budget: Budget,
 }
 
+/// Restrict identities that also select credential and socket paths.
 fn identifier(value: &str) -> bool {
     (1..=128).contains(&value.len()) &&
         !matches!(value, "." | "..") &&
@@ -77,6 +81,7 @@ fn identifier(value: &str) -> bool {
 }
 
 impl Slot {
+    /// Reject unsupported profile shapes and unbounded runtime classes.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             identifier(&self.name) &&
@@ -93,6 +98,7 @@ impl Slot {
         Ok(())
     }
 
+    /// Bind the exact reviewed program to its service and isolation class.
     fn matches(&self, claim: &Ticket) -> bool {
         self.service == claim.service &&
             self.profile == claim.profile &&
@@ -110,6 +116,7 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
+    /// Check slot uniqueness and whether each fits the pool in isolation.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=128).contains(&self.slots.len()) &&
@@ -149,6 +156,7 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
+    /// Check authority shape and lifetime before touching the ledger.
     pub fn validate(&self, now: u64) -> Result<()> {
         ensure!(
             !self.id.is_nil() &&
@@ -192,6 +200,22 @@ pub(crate) struct Termination {
     pub disposed: bool,
 }
 
+impl Termination {
+    /// Validate a startup challenge without changing any reservation.
+    pub(crate) fn confirm(self, operation: Uuid) -> Result<()> {
+        ensure!(
+            invariants::releasable(
+                self.id == operation,
+                self.reaped,
+                self.empty,
+                self.disposed
+            ),
+            "Unready slot"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ledger {
@@ -203,6 +227,7 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
+    /// Select a free class within all limits and remember the operation.
     pub fn reserve(
         &mut self,
         policy: &Policy,
@@ -272,6 +297,7 @@ impl Ledger {
         Ok(lease)
     }
 
+    /// Reject clock rollback and monotonic denial records.
     pub fn check_authority(&self, ticket: &Ticket, now: u64) -> Result<()> {
         ensure!(
             invariants::live(
@@ -285,6 +311,7 @@ impl Ledger {
         Ok(())
     }
 
+    /// Accumulate effective denials and close admission if storage fills.
     pub fn deny(&mut self, values: &[[u8; 32]]) -> bool {
         if self.closed {
             return false;
@@ -305,6 +332,7 @@ impl Ledger {
         before != self.revoked.len()
     }
 
+    /// Require the same live authority and all original reservation terms.
     pub fn begin(
         &mut self,
         lease: &Lease,
@@ -345,6 +373,7 @@ impl Ledger {
         Ok(())
     }
 
+    /// Retire exactly one matching generation after a complete proof.
     pub fn finish(&mut self, lease: &Lease, proof: Termination) -> Result<()> {
         let current = self
             .active
@@ -373,6 +402,7 @@ impl Ledger {
     }
 }
 
+/// Map the full digest into two lossless words for the proof predicate.
 fn halves(digest: [u8; 32]) -> (u128, u128) {
     let (left, right) = digest.split_at(16);
     let mut hi = [0_u8; 16];

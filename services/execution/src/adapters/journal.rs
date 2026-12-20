@@ -12,7 +12,8 @@ use tempfile::NamedTempFile;
 use crate::application::{Persistence, Revocation};
 use crate::domain::{Lease, Ledger, Policy, Termination, Ticket};
 
-pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+/// Cap both operator configuration and persisted recovery images.
+pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(1024 * 1024 + 1)
@@ -29,6 +30,7 @@ struct State {
 }
 
 impl State {
+    /// Synchronize file contents and the directory entry before replying.
     fn persist(&self, ledger: &Ledger) -> Result<()> {
         let mut next = NamedTempFile::new_in(&self.directory)?;
         serde_json::to_writer(&mut next, ledger)?;
@@ -39,9 +41,10 @@ impl State {
     }
 }
 
-pub(super) struct Journal(Arc<Mutex<State>>);
+pub(crate) struct Journal(Arc<Mutex<State>>);
 
 impl Journal {
+    /// Recover a single writer without forgetting retired deployments.
     pub fn open(
         directory: &Path,
         policy: Policy,
@@ -83,6 +86,7 @@ impl Journal {
         Ok((Self(Arc::new(Mutex::new(state))), pending))
     }
 
+    /// Poison uncertain state and isolate synchronous disk I/O from RPCs.
     async fn change<T: Send + 'static>(
         &self,
         transition: impl FnOnce(&mut Ledger, &Policy) -> Result<T> + Send + 'static,
@@ -135,7 +139,7 @@ impl Persistence for Journal {
     }
 }
 
-pub(super) struct Denials(pub PathBuf, pub Arc<Journal>);
+pub(crate) struct Denials(pub PathBuf, pub Arc<Journal>);
 
 #[async_trait::async_trait]
 impl Revocation for Denials {

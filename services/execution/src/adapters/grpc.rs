@@ -2,11 +2,10 @@
 //! verified over the exact request, including the requested resource ceiling.
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use galadril_execution_protocol::proto::execution_server::{
     Execution, ExecutionServer,
 };
@@ -17,10 +16,8 @@ use galadril_execution_protocol::{Key, MAX_RPC, authenticate};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::journal::{Denials, Journal, read};
-use super::local::Local;
 use crate::application::Control;
-use crate::domain::{Budget, Policy, Ticket};
+use crate::domain::{Budget, Ticket};
 
 struct Endpoint {
     control: Arc<Control>,
@@ -51,6 +48,7 @@ impl TryFrom<&Claim> for Ticket {
     }
 }
 
+/// Collapse authentication and decoding failures into one public status.
 fn denied() -> Status {
     Status::permission_denied("Execution denied")
 }
@@ -95,56 +93,13 @@ impl Execution for Endpoint {
     }
 }
 
-/// The same service may own several slots, but a key must never cross
-/// identity boundaries or grant caller access to the issuer credential.
-fn identities(
-    keys: &Path,
-    policy: &Policy,
-) -> Result<(Key, BTreeMap<String, Key>)> {
-    let authority = Key::load(&keys.join("authority"))?;
-    let mut callers = BTreeMap::new();
-    for slot in &policy.slots {
-        if callers.contains_key(&slot.service) {
-            continue;
-        }
-        let caller =
-            Key::load(&keys.join(format!("caller-{}", slot.service)))?;
-        authority.require_distinct(&caller)?;
-        for other in callers.values() {
-            caller.require_distinct(other)?;
-        }
-        callers.insert(slot.service.clone(), caller);
-    }
-    Ok((authority, callers))
-}
-
-pub(crate) async fn serve() -> Result<()> {
-    let bind: SocketAddr = std::env::var("EXECUTION_BIND")?.parse()?;
-    ensure!(
-        bind.ip().is_loopback() ||
-            std::env::var("EXECUTION_MESH").as_deref() == Ok("ambient"),
-        "Private mesh required"
-    );
-    let policy: Policy = read(Path::new("/etc/execution/policy.json"))?;
-    policy.validate()?;
-    let (authority, callers) =
-        identities(Path::new("/run/credentials"), &policy)?;
-    let provisioner = Local("/run/slots".into());
-    provisioner.ready(&policy.slots).await?;
-    let (store, pending) =
-        Journal::open(Path::new("/var/lib/execution"), policy)?;
-    let store = Arc::new(store);
-    let control = Arc::new(Control {
-        revocation: Arc::new(Denials(
-            "/etc/execution/revoked.json".into(),
-            Arc::clone(&store),
-        )),
-        store,
-        provisioner: Arc::new(provisioner),
-    });
-    for lease in pending {
-        control.reconcile(&lease).await?;
-    }
+/// Serve bounded authenticated requests for one already recovered controller.
+pub(crate) async fn serve(
+    bind: SocketAddr,
+    control: Arc<Control>,
+    authority: Key,
+    callers: BTreeMap<String, Key>,
+) -> Result<()> {
     let endpoint = Endpoint {
         control,
         authority,

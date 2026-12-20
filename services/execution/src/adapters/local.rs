@@ -20,6 +20,7 @@ pub(super) struct Dispatch {
     pub input: Option<[u8; 32]>,
 }
 
+/// Check the wire length before allocating any payload buffer.
 pub(super) async fn receive(
     socket: &mut UnixStream,
     limit: usize,
@@ -31,81 +32,90 @@ pub(super) async fn receive(
     Ok(buffer)
 }
 
+/// Prefix one frame with its checked network-order length.
 pub(super) async fn send(socket: &mut UnixStream, bytes: &[u8]) -> Result<()> {
     socket.write_u32(bytes.len().try_into()?).await?;
     socket.write_all(bytes).await?;
     Ok(())
 }
 
-pub(super) struct Local(pub PathBuf);
+/// Slots are pre-provisioned, exclusively owned by this controller.
+pub(crate) struct Local(pub PathBuf);
+
+/// Retry only a dependency that is still starting. A policy or identity
+/// mismatch terminates bootstrap immediately.
+async fn wait_for_slot(path: &std::path::Path) -> Result<UnixStream> {
+    loop {
+        match UnixStream::connect(path).await {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound |
+                        std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            },
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// Check the kernel-reported peer identity before sending any bytes.
+async fn dispatch(
+    mut socket: UnixStream,
+    slot: &Slot,
+    operation: Uuid,
+    input: Option<[u8; 32]>,
+) -> Result<UnixStream> {
+    ensure!(
+        socket.peer_cred()?.uid() == 1000,
+        "Wrong supervisor identity"
+    );
+    let header = Dispatch {
+        slot: slot.clone(),
+        operation,
+        input,
+    };
+    send(&mut socket, &serde_json::to_vec(&header)?).await?;
+    Ok(socket)
+}
+
+/// Read a small termination record independently of any worker output.
+async fn evidence(mut socket: UnixStream) -> Result<Termination> {
+    Ok(serde_json::from_slice(&receive(&mut socket, 512).await?)?)
+}
 
 impl Local {
-    pub(super) async fn ready(&self, slots: &[Slot]) -> Result<()> {
+    /// Each configured slot must prove an idle generation before admission.
+    pub(crate) async fn ready(&self, slots: &[Slot]) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(60), async {
             for slot in slots {
                 let path = self.0.join(&slot.name).join("worker.sock");
-                loop {
-                    match UnixStream::connect(&path).await {
-                        Ok(stream) => {
-                            ensure!(
-                                stream.peer_cred()?.uid() == 1000,
-                                "Invalid supervisor"
-                            );
-                            let operation = Uuid::new_v4();
-                            let header = Dispatch {
-                                slot: slot.clone(),
-                                operation,
-                                input: None,
-                            };
-                            let mut stream = stream;
-                            send(&mut stream, &serde_json::to_vec(&header)?)
-                                .await?;
-                            let evidence: Termination =
-                                serde_json::from_slice(
-                                    &receive(&mut stream, 512).await?,
-                                )?;
-                            ensure!(
-                                evidence.id == operation &&
-                                    evidence.reaped &&
-                                    evidence.empty &&
-                                    evidence.disposed,
-                                "Unready slot"
-                            );
-                            break;
-                        },
-                        Err(err)
-                            if matches!(
-                                err.kind(),
-                                std::io::ErrorKind::NotFound |
-                                    std::io::ErrorKind::ConnectionRefused
-                            ) =>
-                        {
-                            tokio::time::sleep(Duration::from_millis(100))
-                                .await
-                        },
-                        Err(err) => return Err(err.into()),
-                    }
-                }
+                let stream = wait_for_slot(&path).await?;
+                let operation = Uuid::new_v4();
+                let proof =
+                    evidence(dispatch(stream, slot, operation, None).await?)
+                        .await?;
+                proof.confirm(operation)?;
             }
             Ok::<_, anyhow::Error>(())
         })
         .await?
     }
 
+    /// Data and cleanup connections are serialized by the same slot.
     async fn connect(&self, lease: &Lease, fence: bool) -> Result<UnixStream> {
         let path = self.0.join(&lease.slot.name).join("worker.sock");
-        let mut socket = UnixStream::connect(path).await?;
-        ensure!(
-            socket.peer_cred()?.uid() == 1000,
-            "Wrong supervisor identity"
-        );
-        let header = Dispatch {
-            slot: lease.slot.clone(),
-            operation: lease.id,
-            input: (!fence).then_some(lease.input),
-        };
-        send(&mut socket, &serde_json::to_vec(&header)?).await?;
-        Ok(socket)
+        let socket = UnixStream::connect(path).await?;
+        dispatch(
+            socket,
+            &lease.slot,
+            lease.id,
+            (!fence).then_some(lease.input),
+        )
+        .await
     }
 }
 
@@ -119,7 +129,6 @@ impl Provisioner for Local {
     }
 
     async fn fence(&self, lease: &Lease) -> Result<Termination> {
-        let mut socket = self.connect(lease, true).await?;
-        Ok(serde_json::from_slice(&receive(&mut socket, 512).await?)?)
+        evidence(self.connect(lease, true).await?).await
     }
 }

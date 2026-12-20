@@ -4,28 +4,34 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use tokio::sync::{Semaphore, oneshot};
-
-// Include detached cleanup even when the gRPC request was cancelled.
-static OWNERS: Semaphore = Semaphore::const_new(8);
 use tokio::time::{sleep, timeout};
 
 use crate::domain::{Budget, Lease, Termination, Ticket};
 
+// Include detached cleanup even when the gRPC request was cancelled.
+static OWNERS: Semaphore = Semaphore::const_new(8);
+
 #[async_trait::async_trait]
+/// Commit each lifecycle transition durably before returning success.
 pub(crate) trait Persistence: Send + Sync {
+    /// Claim an exclusive slot and consume the operation ID atomically.
     async fn reserve(&self, ticket: &Ticket, now: u64) -> Result<Lease>;
+    /// Recheck authority and persist the dispatch intent before worker I/O.
     async fn begin(
         &self,
         lease: &Lease,
         ticket: &Ticket,
         now: u64,
     ) -> Result<()>;
+    /// Release exactly the incarnation covered by the termination evidence.
     async fn finish(&self, lease: &Lease, evidence: Termination)
     -> Result<()>;
 }
 
 #[async_trait::async_trait]
+/// Refresh the authoritative denials without discarding earlier records.
 pub(crate) trait Revocation: Send + Sync {
+    /// Reject stale or revoked authority, including on read failure.
     async fn check(&self, ticket: &Ticket, now: u64) -> Result<()>;
 }
 
@@ -33,7 +39,9 @@ pub(crate) trait Revocation: Send + Sync {
 /// A subsequent fence must run after all earlier accepted operations.
 #[async_trait::async_trait]
 pub(crate) trait Provisioner: Send + Sync {
+    /// Send the approved input only to the leased supervisor.
     async fn run(&self, lease: &Lease, input: Vec<u8>) -> Result<Vec<u8>>;
+    /// Obtain fresh cleanup evidence after the last accepted dispatch.
     async fn fence(&self, lease: &Lease) -> Result<Termination>;
 }
 
@@ -48,6 +56,7 @@ pub(crate) struct Control {
     pub revocation: Arc<dyn Revocation>,
 }
 
+/// Read epoch milliseconds without truncation or clock error fallback.
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -56,6 +65,7 @@ fn now() -> Result<u64> {
 }
 
 impl Control {
+    /// Keep a bounded cleanup owner alive across RPC cancellation.
     pub async fn run(
         self: &Arc<Self>,
         ticket: Ticket,
@@ -77,6 +87,7 @@ impl Control {
         result
     }
 
+    /// Bound the denial lookup and check expiry after waiting for it.
     async fn live(&self, ticket: &Ticket) -> Result<()> {
         timeout(
             Duration::from_secs(1),
@@ -86,6 +97,7 @@ impl Control {
         ticket.validate(now()?)
     }
 
+    /// Keep the charge until reconciliation, including on execution failure.
     async fn supervise(
         &self,
         ticket: &Ticket,
@@ -105,6 +117,7 @@ impl Control {
         })
     }
 
+    /// Race execution against expiration, live withdrawal and caller loss.
     async fn exchange(
         &self,
         ticket: &Ticket,
@@ -131,6 +144,7 @@ impl Control {
         }
     }
 
+    /// Restart and normal completion use the same termination challenge.
     pub async fn reconcile(&self, lease: &Lease) -> Result<()> {
         let evidence =
             timeout(Duration::from_secs(5), self.provisioner.fence(lease))

@@ -15,7 +15,10 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::Code;
 use uuid::Uuid;
 
-use super::{Control, Denials, Endpoint, Journal, Local, identities};
+use super::{Control, Endpoint};
+use crate::adapters::journal::{Denials, Journal, read};
+use crate::adapters::local::Local;
+use crate::bootstrap::identities;
 use crate::domain::{Budget, Policy, Profile, Slot};
 
 fn policy() -> Policy {
@@ -134,8 +137,7 @@ async fn unauthenticated_requests_never_charge_and_uncertain_dispatch_stays_char
         Client::connect(&address, "gateway", "verdict.v1", &caller).await?;
     assert!(client.run("other", foreign, input.clone()).await.is_err());
     assert!(client.run("tenant", altered, vec![1]).await.is_err());
-    let disk =
-        || super::read::<crate::domain::Ledger>(&path.join("ledger.json"));
+    let disk = || read::<crate::domain::Ledger>(&path.join("ledger.json"));
     assert!(disk()?.active.is_empty());
     assert!(client.run("tenant", grant, input).await.is_err());
     assert_eq!(disk()?.active.len(), 1);
