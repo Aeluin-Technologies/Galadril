@@ -28,35 +28,46 @@ pub struct GatewayPermits {
     secret: SecretString,
 }
 
+fn permit_url(origin: &str) -> Result<Url> {
+    let root = match origin {
+        "http://127.0.0.1:8081" => Url::parse("http://127.0.0.1:8081")?,
+        "http://gateway:8081" => Url::parse("http://gateway:8081")?,
+        _ => bail!("Invalid ingestion Gateway URL"),
+    };
+    Ok(root.join("internal/ingestion/permit")?)
+}
+
+fn workload_secret(reader: impl Read) -> Result<SecretString> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(33));
+    reader.take(33).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == 32, "Invalid ingestion workload identity");
+    let mut encoded = String::with_capacity(64);
+    for byte in bytes.iter() {
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(SecretString::from(encoded))
+}
+
+fn mounted_identity() -> Result<SecretString> {
+    const KEY_FILE: &str = "/run/ingestion-secrets/intake-key";
+    ensure!(
+        std::env::var("GALADRIL_INGESTION_KEY_FILE")? == KEY_FILE,
+        "Invalid ingestion credential mount"
+    );
+    workload_secret(std::fs::File::open(KEY_FILE)?)
+}
+
 impl GatewayPermits {
     /// Read the dedicated binary key before consuming any notifications.
     ///
     /// # Errors
     /// Rejects missing credentials, ambiguous URLs and client setup failures.
     pub fn from_environment() -> Result<Self> {
-        const KEY_FILE: &str = "/run/ingestion-secrets/intake-key";
-        let endpoint = match std::env::var("GALADRIL_INGESTION_GATEWAY_URL")?
-            .as_str()
-        {
-            "http://127.0.0.1:8081" => Url::parse("http://127.0.0.1:8081")?,
-            "http://gateway:8081" => Url::parse("http://gateway:8081")?,
-            _ => bail!("Invalid ingestion Gateway URL"),
-        };
-        let mut bytes = Zeroizing::new(Vec::with_capacity(33));
-        ensure!(
-            std::env::var("GALADRIL_INGESTION_KEY_FILE")? == KEY_FILE,
-            "Invalid ingestion credential mount"
-        );
-        std::fs::File::open(KEY_FILE)?
-            .take(33)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() == 32, "Invalid ingestion workload identity");
-        let mut encoded = String::with_capacity(64);
-        for byte in bytes.iter() {
-            write!(&mut encoded, "{byte:02x}")?;
-        }
         Ok(Self {
-            endpoint: endpoint.join("internal/ingestion/permit")?,
+            endpoint: permit_url(&std::env::var(
+                "GALADRIL_INGESTION_GATEWAY_URL",
+            )?)?,
+            secret: mounted_identity()?,
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -64,7 +75,6 @@ impl GatewayPermits {
                 .connect_timeout(Duration::from_secs(3))
                 .timeout(Duration::from_secs(15))
                 .build()?,
-            secret: SecretString::from(encoded),
         })
     }
 }
@@ -155,6 +165,24 @@ mod tests {
 
     use super::*;
     use crate::domain::permits::PermitPhase;
+
+    #[test]
+    fn requires_a_complete_identity_and_approved_url() -> Result<()> {
+        for size in [0, 31, 33, 4096] {
+            assert!(workload_secret(vec![0xab; size].as_slice()).is_err());
+        }
+        let secret = workload_secret([0xab; 32].as_slice())?;
+        assert_eq!(secret.expose_secret(), "ab".repeat(32));
+        for host in ["gateway", "127.0.0.1"] {
+            let url = format!("http://{host}:8081");
+            let endpoint = permit_url(&url)?;
+            assert_eq!(endpoint.path(), "/internal/ingestion/permit");
+            for suffix in ["/", "@foreign", "?redirect=evil", "#fragment"] {
+                assert!(permit_url(&format!("{url}{suffix}")).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn bound_client_cannot_accept_a_legacy_or_partial_grant() {
