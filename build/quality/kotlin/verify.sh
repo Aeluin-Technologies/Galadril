@@ -26,7 +26,7 @@ expect_kotlin_diagnostic infrastructure "unresolved reference 'apache'" "$@"
 directory=$(mktemp -d)
 trap 'rm -f "$directory"/{actual,lint,compiled,non_strict,tests}; rmdir "$directory"' EXIT
 export LC_ALL=C
-suite='tests(//build/quality/kotlin/... union //services/intake-kotlin/...)'
+suite='tests(//build/quality/kotlin/... union //services/intake-kotlin/... union //tests/e2e:all)'
 bazel query --lockfile_mode=error "$suite except attr(tags, 'manual', $suite)" > "$directory/tests"
 while read -r target; do
     if ! grep -Fxq -- "$target" "$directory/tests"; then
@@ -44,9 +44,22 @@ done <<'REQUIRED'
 //build/quality/kotlin/metrics:coverage_test
 //build/quality/kotlin/metrics:mutation_test
 //services/intake-kotlin:foundation_test
+//services/intake-kotlin/bindings:bindings_test
+//services/intake-kotlin/bindings/java:channel_test
 //services/intake-kotlin/interop:gol_interop_test
 //services/intake-kotlin/runtime:jvm_test
+//services/intake-kotlin/runtime:linux_image_test
+//services/intake-kotlin/runtime:linux_jvm_image_test
 //services/intake-kotlin/runtime:native_test
+//tests/e2e:intake_vision_jvm_test
+//tests/e2e:intake_vision_native_test
+//tests/e2e:intake_vision_rust_test
+//tests/e2e:intake_sources_jvm_test
+//tests/e2e:intake_sources_native_test
+//tests/e2e:intake_sources_rust_test
+//tests/e2e:pipeline_lifecycle_jvm_test
+//tests/e2e:pipeline_lifecycle_native_test
+//tests/e2e:pipeline_lifecycle_test
 REQUIRED
 
 git ls-files --cached --others --exclude-standard -- '*.kt' |

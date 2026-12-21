@@ -28,6 +28,68 @@ Production expiration and authentication limits are unchanged.
 | `pengolo.py` | Draft/idempotency boundaries, project hierarchy and role changes, immutable upload/download and revocation, optional private-graph warning without model evidence, temporary storage/expiry and cancellation. Role revocation precedes browser isolation checks. |
 | `dashboard/live.spec.ts` | Real authenticated cookies and catalog response, compatible default selected in the DOM, upload and graph selection, detached inference across reload, terminal completion, mobile layout, shared project/file access, live role grant/revoke and closing a now-forbidden preview. |
 
+## Bronze comparison
+
+Use one Linux x86-64 BuildBuddy run for these targets. Each test loads a single
+engine as the same Compose service and uses a separate broker and journal.
+
+```sh
+bazel test --config=ci --config=ci-test --config=release --nocache_test_results \
+  //tests/e2e:e2e_support_test //tests/e2e:intake_vision_rust_test \
+  //tests/e2e:intake_vision_jvm_test //tests/e2e:intake_vision_native_test
+```
+
+[The workload](test_intake_vision_smoke.py) uses the real Gateway, S3, Registry,
+Redpanda, Schema Registry and Vision ingress. The local inference worker uses
+a deterministic CPU fixture. The first upload checks idempotent retry and
+content conflict. Every release must match its S3-derived UUID, authenticated
+publication and exact storage path in the Vision command. The receiver probe
+also checks the original content, SHA-256, byte count, source and lineage.
+A live admission marker in the released record fails the test. Candidates must
+also carry the binary CloudEvents headers. The legacy oracle omits them.
+The [broker probe](clients.py) checks transport shape. Vision verifies the
+MAC and reads the Avro datum before the command can appear.
+
+After four additional warmups, each engine uploads 32 synthetic text objects
+sequentially. Compare the three `intake-<engine>.json` test outputs only after
+every assertion passes. The producer timestamp difference spans notification
+to raw record creation on a common VM clock. The client elapsed time includes
+upload, S3 inspection, Kafka consumer setup and command observation.
+Throughput includes Gateway journal and final offset checks. The Docker
+cgroup sampler measures CPU time, throttling when available and sampled
+memory usage including cache for the entire Intake container. It reads
+before and after the cohort and approximately once a second during it.
+These figures cannot establish the true maximum RSS, saturated throughput,
+isolated computation time or production latency.
+The p99 is the slowest sample. Repeat on equivalent workers to assess spread.
+
+The consumer then stops with a queued upload. Two publishers contend at
+one Registry head. Only the winner deploys. The old upload must settle
+without advancing the raw or command log. The restart interval includes
+consumer assignment and polling for commit. A copy of trusted metadata across
+tenant paths must stop processing before commit. Deleting the foreign copy
+allows recovery through confirmed absence. Another outage holds a promoted
+upload during live SpiceDB revocation. Progress past that notification must
+leave both output logs unchanged. The manual `intake_vision_smoke` runs the
+initial Rust proof alone.
+
+Run the structured and lifecycle scenarios on the same isolated infrastructure.
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  //tests/e2e:intake_sources_{rust,jvm,native}_test \
+  //tests/e2e:pipeline_lifecycle_test \
+  //tests/e2e:pipeline_lifecycle_{jvm,native}_test
+```
+
+The [source comparison](test_intake_sources.py) requires a committed
+attachment notification without a raw delivery or a Vision command.
+A subsequent 24-row CSV must materialize every expected value with distinct
+event identities and authorization links back to the promoted file.
+The [lifecycle test](test_pipeline_lifecycle.py) pauses Vision, requires
+publication in the Gateway journal, restarts Gateway and checks the durable
+sink, access decisions, lineage, telemetry and failure handling.
+
 ## Plugin applications
 
 Run `//tests/e2e:plugin_instances_test` and

@@ -19,10 +19,11 @@ from clients import (
     PipelineExecutionError,
     SpiceDBProbe,
     canonical_spicedb_object_id,
+    delivery_settled,
     read_trial_states,
     stage_upload,
 )
-from empirical_data import load_trial_rows, trial_estimate
+from empirical_data import TrialRow, load_trial_rows, trial_estimate
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
 from pipeline_timing import CohortTiming
 from scenario import ADMIN, encode_trial_rows
@@ -41,6 +42,53 @@ async def exercise_empirical_causal(
             tuple(row for row in rows if row.condition == 1)[:12]
             + tuple(row for row in rows if row.condition == 6)[:12]
         )
+    observed, durable = await materialize_trial(gateway, spicedb, token, rows)
+    frame = pd.DataFrame(
+        {
+            "treatment": [observed[index][0] for index in sorted(observed)],
+            "outcome": [observed[index][1] for index in sorted(observed)],
+        }
+    )
+    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
+    print("E2E stage: estimating randomized effect with Amarth", flush=True)
+    estimate = await asyncio.to_thread(
+        DowhyEstimator(refutation_simulations=0).estimate_effect,
+        frame,
+        graph,
+        "treatment",
+        "outcome",
+    )
+    assert estimate is not None
+    assert math.isfinite(estimate.ate)
+    independent = trial_estimate(rows)
+    assert estimate.ate == pytest.approx(independent.difference, abs=0.01)
+    if full:
+        assert independent.lower < 0 < independent.upper
+    verified = monotonic()
+    print(
+        f"E2E trial: {len(rows)} observations and causal estimate in {verified - started:.1f}s",
+        flush=True,
+    )
+    return CohortTiming(len(observed), started, durable, verified)
+
+
+def _trial_measurement(value: object) -> float:
+    """Require a finite number or its decimal storage representation."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise AssertionError("Invalid trial measurement type")
+    number = float(value)
+    if not math.isfinite(number):
+        raise AssertionError("Non-finite trial measurement")
+    return number
+
+
+async def materialize_trial(
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    token: str,
+    rows: tuple[TrialRow, ...],
+) -> tuple[dict[int, tuple[float, float]], float]:
+    """Check every CSV observation and its durable authorization lineage."""
     target = f"trial-{len(rows)}.csv"
     staging_key = await stage_upload(
         gateway,
@@ -69,6 +117,11 @@ async def exercise_empirical_causal(
         abort_on=(PipelineExecutionError,),
     )
     durable = monotonic()
+    await eventually(
+        lambda: delivery_settled(TENANT_ID, raw_key),
+        timeout_seconds=90.0,
+        description="Published CSV batch in the Gateway journal",
+    )
     expected = {row.record_id: row for row in rows}
     observed: dict[int, tuple[float, float]] = {}
     event_ids: set[str] = set()
@@ -80,8 +133,8 @@ async def exercise_empirical_causal(
         evidence = require_mapping(
             state.get("scalar_evidence"), "trial metrics"
         )
-        treatment = float(evidence["treatment"])
-        outcome = float(evidence["outcome"])
+        treatment = _trial_measurement(evidence["treatment"])
+        outcome = _trial_measurement(evidence["outcome"])
         assert treatment == (1.0 if row.condition == 1 else 0.0)
         assert outcome == row.units_selected
         observed[record_id] = (treatment, outcome)
@@ -94,30 +147,4 @@ async def exercise_empirical_causal(
         == canonical_spicedb_object_id(raw_key)
         for event_id in event_ids
     )
-    frame = pd.DataFrame(
-        {
-            "treatment": [observed[index][0] for index in sorted(observed)],
-            "outcome": [observed[index][1] for index in sorted(observed)],
-        }
-    )
-    graph: nx.DiGraph[Hashable] = nx.DiGraph([("treatment", "outcome")])
-    print("E2E stage: estimating randomized effect with Amarth", flush=True)
-    estimate = await asyncio.to_thread(
-        DowhyEstimator(refutation_simulations=0).estimate_effect,
-        frame,
-        graph,
-        "treatment",
-        "outcome",
-    )
-    assert estimate is not None
-    assert math.isfinite(estimate.ate)
-    independent = trial_estimate(rows)
-    assert estimate.ate == pytest.approx(independent.difference, abs=0.01)
-    if full:
-        assert independent.lower < 0 < independent.upper
-    verified = monotonic()
-    print(
-        f"E2E trial: {len(rows)} observations and causal estimate in {verified - started:.1f}s",
-        flush=True,
-    )
-    return CohortTiming(len(persisted), started, durable, verified)
+    return observed, durable

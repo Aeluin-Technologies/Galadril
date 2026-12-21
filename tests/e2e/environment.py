@@ -766,6 +766,7 @@ class ComposeEnvironment:
         "_config_volume",
         "_environment",
         "_images",
+        "_loaders",
         "_markers",
         "_scribe_plugins",
         "_qualification_key",
@@ -788,7 +789,13 @@ class ComposeEnvironment:
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
         self._markers: dict[str, str] = {}
-        self._images = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
+        self._loaders = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
+        self._images = tuple(
+            "intake" if image in ("intake_jvm", "intake_native") else image
+            for image in self._loaders
+        )
+        if self._images.count("intake") > 1:
+            raise ValueError("A Compose project must use one Intake engine")
         self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
         self._command = (
@@ -943,7 +950,7 @@ class ComposeEnvironment:
         """Loads the application images and bounded inference protocol fixture."""
         if self._qualification_key is not None:
             await asyncio.to_thread(self._mount_models, self._qualification_key)
-        for service in self._images:
+        for service in self._loaders:
             if service == "chat_model" and self._qualification_key is not None:
                 continue
             target = f"tests/e2e/load_{service}.sh"
@@ -1265,6 +1272,14 @@ class ComposeEnvironment:
             environment=self._environment,
             timeout_seconds=1200.0,
         )
+        if {"intake_jvm", "intake_native"}.intersection(self._loaders):
+            # The Camel workload has no topic administration responsibility.
+            await _run(
+                (*self._command, "up", "--detach", "--wait", "redpanda"),
+                environment=self._environment,
+                timeout_seconds=1200.0,
+            )
+            await self._create_cpu_topics(("s3-notification",), 1)
         services = ("gateway", "hydra", "kratos", "studio") + tuple(
             service
             for service in ("intake", "scribe")
@@ -2100,6 +2115,19 @@ sys.stdout.buffer.write(response.read(100_000))
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []
+
+    async def set_intake_running(self, *, running: bool) -> None:
+        """Interrupt or resume only the fixture consumer, preserving offsets."""
+        await _run(
+            (*self._command, "start" if running else "stop", "intake"),
+            environment=self._environment,
+            timeout_seconds=60.0,
+        )
+        state = await self.intake_process_state()
+        if state.get("status") != ("running" if running else "exited"):
+            raise AssertionError(
+                "Unexpected Intake state after lifecycle change"
+            )
 
     async def intake_process_state(self) -> dict[str, object]:
         """Reads this project's Intake process state and restart evidence."""

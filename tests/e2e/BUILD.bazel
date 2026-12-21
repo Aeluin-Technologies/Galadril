@@ -835,24 +835,44 @@ vision_kafka_smoke_tests()
 
 vision_cpu_e2e_tests()
 
-pipeline_e2e_test(
-    name = "intake_vision_smoke",
-    src = "test_intake_vision_smoke.py",
-    intake = True,
-    vision_database = True,
-    extra_images = ["vision_native_ingress", "vision_native_local_fixture"],
-    environment = {"GALADRIL_E2E_VISION_CPU_MODE": "rust-local"},
-    tags = ["manual"],
-    deps = [
-        ":e2e_assertions",
-        ":e2e_clients",
-        ":gateway_scenario",
-        ":pipeline_publication",
-        ":vision_cpu_fixture",
-        "//platform/plugin_runtime:ingestion",
-        "@pip//httpx",
-    ],
-)
+# Each Docker action imports a single Intake under the isolated Compose tag.
+[
+    oci_load(
+        name = "load_intake_" + engine,
+        image = "//services/intake-kotlin/runtime:" + target,
+        repo_tags = ["local/galadril-intake:e2e"],
+        testonly = True,
+    )
+    for engine, target in [("native", "linux"), ("jvm", "linux_jvm")]
+]
+
+[
+    pipeline_e2e_test(
+        name = "intake_vision_smoke" if smoke else "intake_vision_" + engine + "_test",
+        src = "test_intake_vision_smoke.py",
+        intake = True,
+        intake_engine = engine,
+        vision_database = True,
+        extra_images = ["vision_native_ingress", "vision_native_local_fixture"],
+        environment = {
+            "GALADRIL_E2E_INTAKE_PROFILE": "smoke" if smoke else "qualification",
+            "GALADRIL_E2E_VISION_CPU_MODE": "rust-local",
+        },
+        tags = ["manual"] if smoke else [],
+        deps = [
+            ":e2e_assertions",
+            ":e2e_clients",
+            ":gateway_scenario",
+            ":pipeline_ingestion",
+            ":pipeline_publication",
+            ":vision_cpu_fixture",
+            ":vision_cpu_load",
+            "//platform/plugin_runtime:ingestion",
+            "@pip//httpx",
+        ],
+    )
+    for engine, smoke in [("rust", True), ("rust", False), ("jvm", False), ("native", False)]
+]
 
 py_test(
     name = "pipeline_fixture_test",
@@ -1103,6 +1123,39 @@ pipeline_e2e_test(
     vision = True,
     deps = [":e2e_clients", ":gateway_scenario", ":pipeline_ingestion", ":pipeline_publication"],
 )
+
+[
+    pipeline_e2e_test(
+        name = "pipeline_lifecycle_" + engine + "_test",
+        src = "test_pipeline_lifecycle.py",
+        intake = True,
+        intake_engine = engine,
+        vision = True,
+        deps = [":e2e_clients", ":gateway_scenario", ":pipeline_ingestion", ":pipeline_publication"],
+    )
+    for engine in ["jvm", "native"]
+]
+
+[
+    pipeline_e2e_test(
+        name = "intake_sources_" + engine + "_test",
+        src = "test_intake_sources.py",
+        intake = True,
+        intake_engine = engine,
+        vision = True,
+        deps = [
+            ":e2e_assertions",
+            ":e2e_clients",
+            ":empirical_data_support",
+            ":empirical_lifecycle_support",
+            ":gateway_scenario",
+            ":pipeline_definition",
+            ":pipeline_ingestion",
+            ":pipeline_publication",
+        ],
+    )
+    for engine in ["rust", "jvm", "native"]
+]
 
 pipeline_e2e_test(
     name = "pipeline_publication_test",
