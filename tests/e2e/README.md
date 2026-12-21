@@ -121,6 +121,14 @@ Camel images must emit fresh `prepare/rejected` and `reject/success`
 observations. The raw and command offsets must stay fixed.
 A subsequent 24-row CSV must materialize every expected value with distinct
 event identities and authorization links back to the promoted file.
+On a terminal access denial, inspect `diagnostics.trial_decision` in
+`integration-performance.json`. The scenario waits up to 12 seconds for
+Gateway evidence. The report recomputes attribution from the final copy
+of the Collector log. A unique occurrence, trace and span establish the
+Gateway response. Only matching phases and known reasons can add detail.
+Missing or conflicting evidence can leave this field absent or limited to
+`gateway`. Never classify an absent event as an allow or a local denial.
+
 The [lifecycle test](test_pipeline_lifecycle.py) pauses Vision, requires
 publication in the Gateway journal, restarts Gateway and checks the durable
 sink, access decisions, lineage, telemetry and failure handling.

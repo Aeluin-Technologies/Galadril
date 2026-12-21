@@ -262,7 +262,9 @@ def _log_fields(record: Mapping[str, object]) -> dict[str, str]:
 
 
 _GATEWAY_EFFECT_PHASES = frozenset(
-    """admission dependencies live_binding release effect_reader provenance
+    """admission relationship_revision dependencies live_binding
+    embedding_profile release related_resource related_resource_bytes
+    effect_reader provenance
     retained_dependencies receipt_dependencies write_instance write_invariant
     write_proposal_fields write_proposal_projection write_proposal_validation
     write_visibility outcome_flow active_snapshot pinned_snapshot read_provenance
@@ -295,15 +297,23 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
                 == str(failure.occurrence_id)
             ):
                 owners.add(key)
-            if fields.get("event.name") == "gol.worker.effect.denied":
+            name = fields.get("event.name")
+            if name == "gol.worker.effect.denied":
                 phases.setdefault(key, set()).add(fields.get("phase", ""))
-            if fields.get("event.name") == "gol.worker.policy.denied":
+            elif name == "gol.worker.policy.denied":
                 policies.setdefault(key, set()).add(
                     (
-                        fields.get("archive", ""),
+                        f"{fields.get('archive', '')}_policy",
                         fields.get("operation", ""),
                         fields.get("reason", ""),
                     )
+                )
+            elif name in {
+                "gol.worker.invariant.denied",
+                "gol.worker.dependency.denied",
+            }:
+                policies.setdefault(key, set()).add(
+                    (name, "", fields.get("reason", ""))
                 )
     if len(owners) != 1:
         return None
@@ -324,12 +334,21 @@ def _gateway_decision(
     summary = f"gateway {phase}"
     if len(decisions) != 1:
         return summary
-    ((archive, operation, reason),) = decisions
+    ((check, operation, reason),) = decisions
+    if reason not in _GOL_DENIALS:
+        return summary
+    if check == "gol.worker.invariant.denied" and phase == "write_invariant":
+        return f"{summary} {reason}"
+    if check == "gol.worker.dependency.denied" and phase in {
+        "dependencies",
+        "receipt_dependencies",
+        "retained_dependencies",
+    }:
+        return f"{summary} {reason}"
     if (
-        archive in {"active", "pinned"}
-        and phase == f"{archive}_policy"
+        check == phase
+        and phase in {"active_policy", "pinned_policy"}
         and operation in {"Read", "Write", "Transfer"}
-        and reason in _GOL_DENIALS
     ):
         return f"{summary} {operation} {reason}"
     return summary
@@ -835,6 +854,7 @@ class ComposeEnvironment:
         "_scribe_plugins",
         "_qualification_key",
         "_synthetic_legal",
+        "_trial_failure",
     )
 
     def __init__(
@@ -849,6 +869,7 @@ class ComposeEnvironment:
             qualification_key
         )
         self._synthetic_legal = synthetic_legal
+        self._trial_failure: Failure | None = None
         self._approved_catalog = approved_catalog
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
@@ -2233,23 +2254,31 @@ sys.stdout.buffer.write(response.read(100_000))
 
     async def pipeline_failure_events(self) -> list[PipelineFailureEvent]:
         """Reads the bounded Collector file for correlated pipeline events."""
-        with TemporaryDirectory() as temporary:
-            log_path = Path(temporary) / "otlp.jsonl"
-            if await self._copy_collector_log(log_path):
-                with log_path.open(encoding="utf-8") as logs:
-                    return _pipeline_failure_events(logs)
-        return []
+        events, _ = await self._failure_snapshot(None)
+        return events
 
     async def trial_denial(self, failure: Failure) -> str | None:
-        """Return bounded Gateway evidence without identifiers or free text."""
-        with TemporaryDirectory() as temporary:
-            path = Path(temporary) / "trial.jsonl"
-            if not await self._copy_collector_log(path):
-                return None
+        """Track the terminal row and return its current Gateway evidence."""
+        self._trial_failure = failure
+        _, decision = await self._failure_snapshot(failure)
+        return decision
 
-            def read() -> str | None:
+    async def _failure_snapshot(
+        self, failure: Failure | None
+    ) -> tuple[list[PipelineFailureEvent], str | None]:
+        """Read events and any correlated decision from the same frozen copy."""
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "otlp.jsonl"
+            if not await self._copy_collector_log(path):
+                return [], None
+
+            def read() -> tuple[list[PipelineFailureEvent], str | None]:
                 with path.open(encoding="utf-8") as logs:
-                    return _trial_denial(logs, failure)
+                    events = _pipeline_failure_events(logs)
+                    if failure is None:
+                        return events, None
+                    logs.seek(0)
+                    return events, _trial_denial(logs, failure)
 
             return await asyncio.to_thread(read)
 
@@ -2382,20 +2411,26 @@ sys.stdout.buffer.write(response.read(100_000))
 
     async def failure_artifact(self) -> dict[str, object]:
         """Collects operational failure identifiers and bounded SQL data before teardown."""
-        keys = ("failure_events", "postgres", "dominant_statements", "pipeline")
-        events, snapshot, statements, pipeline = await asyncio.gather(
-            self.pipeline_failure_events(),
+        keys = ("postgres", "dominant_statements", "pipeline")
+        evidence, snapshot, statements, pipeline = await asyncio.gather(
+            self._failure_snapshot(self._trial_failure),
             self._postgres_diagnostics("snapshot"),
             self._postgres_diagnostics("statements"),
             self._postgres_diagnostics("pipeline"),
             return_exceptions=True,
         )
-        values: tuple[object, ...] = (events, snapshot, statements, pipeline)
-        return {
+        values: tuple[object, ...] = (snapshot, statements, pipeline)
+        artifact = {
             key: value
             for key, value in zip(keys, values, strict=True)
             if not isinstance(value, BaseException)
         }
+        if not isinstance(evidence, BaseException):
+            events, decision = evidence
+            artifact["failure_events"] = events
+            if decision is not None:
+                artifact["trial_decision"] = decision
+        return artifact
 
     async def close(self) -> None:
         """Removes containers, networks, and volumes created by this test."""

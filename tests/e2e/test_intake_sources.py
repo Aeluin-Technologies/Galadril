@@ -17,6 +17,7 @@ from clients import (
 )
 from empirical_causal import materialize_trial, promote_trial
 from empirical_data import load_trial_rows
+from galadril_pipeline.telemetry_contract import ErrorCode
 from gateway_scenario import GatewayScenario, gateway_scenario
 from pipeline_definition import attachment_source, pipeline_fixture
 from pipeline_ingestion import upload_fixture_text
@@ -91,16 +92,15 @@ async def test_attachment_and_csv_have_distinct_delivery_contracts() -> None:
             )
         except PipelineExecutionError as terminal:
             failure = terminal.diagnostic
-            if failure is not None:
+            if failure is not None and failure.code is ErrorCode.ACCESS_DENIED:
                 try:
-                    evidence = await eventually(
+                    await eventually(
                         lambda: scenario.environment.trial_denial(failure),
                         timeout_seconds=12.0,
                         description="Gateway effect decision",
                     )
                 except AssertionError:
-                    evidence = "unavailable"
-                terminal.add_note(f"Correlated trial decision: {evidence}")
+                    terminal.add_note("No Gateway decision before deadline")
             raise
         assert len(observed) == 24
 

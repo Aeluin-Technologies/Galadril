@@ -1127,6 +1127,7 @@ pipeline_e2e_test(
             ":pipeline_definition",
             ":pipeline_ingestion",
             ":pipeline_publication",
+            "//platform/pipeline/src/galadril_pipeline",
         ],
     )
     for engine in ["jvm", "native"]

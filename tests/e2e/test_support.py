@@ -2467,15 +2467,10 @@ def test_failure_artifact_keeps_pipeline_progress_without_payloads(
     ) -> object:
         return progress if name == "pipeline" else {}
 
-    async def empty_failures(_environment: ComposeEnvironment) -> list[object]:
-        return []
-
     monkeypatch.setattr(
         ComposeEnvironment, "_postgres_diagnostics", diagnostics
     )
-    monkeypatch.setattr(
-        ComposeEnvironment, "pipeline_failure_events", empty_failures
-    )
+    _stub_collector_log(monkeypatch, [])
     monkeypatch.setattr(e2e_environment, "runfile", Path)
 
     artifact = asyncio.run(ComposeEnvironment().failure_artifact())
@@ -3106,6 +3101,13 @@ def _stub_collector_log(
         ("wrong-service", None),
         ("unknown", "gateway pinned_policy"),
         ("conflict", "gateway pinned_policy"),
+        ("dependency", "gateway dependencies Relationship"),
+        ("invariant", "gateway write_invariant Relationship"),
+        ("read-snapshot", "gateway relationship_revision"),
+        ("unknown-stage", "gateway"),
+        ("foreign-stage", "gateway write_invariant"),
+        ("late-policy", "gateway pinned_policy Transfer Relationship"),
+        ("late-owner", None),
     ],
 )
 def test_trial_denial_requires_exact_gateway_evidence(
@@ -3132,6 +3134,18 @@ def test_trial_denial_requires_exact_gateway_evidence(
         "reason": "private actor" if case == "unknown" else "Relationship",
         "archive": "pinned",
     }
+    phase = {
+        "dependency": "dependencies",
+        "invariant": "write_invariant",
+        "read-snapshot": "relationship_revision",
+        "unknown-stage": "private stage",
+        "foreign-stage": "write_invariant",
+    }.get(case, "pinned_policy")
+    if case in {"dependency", "invariant"}:
+        policy = {
+            "event.name": f"gol.worker.{case}.denied",
+            "reason": "Relationship",
+        }
     entries = [
         event("", "02" * 8 if case == "wrong-span" else span, policy),
         event(
@@ -3139,7 +3153,7 @@ def test_trial_denial_requires_exact_gateway_evidence(
             span,
             {
                 "event.name": "gol.worker.effect.denied",
-                "phase": "pinned_policy",
+                "phase": phase,
             },
         ),
         event(
@@ -3162,8 +3176,39 @@ def test_trial_denial_requires_exact_gateway_evidence(
         "resource": {"attributes": _attributes({"service.name": service})},
         "scopeLogs": [{"logRecords": entries}],
     }
+
+    async def diagnostics(
+        _environment: ComposeEnvironment, _name: str
+    ) -> object:
+        return {}
+
+    monkeypatch.setattr(
+        ComposeEnvironment, "_postgres_diagnostics", diagnostics
+    )
+    initial = batch
+    if case == "late-policy":
+        initial = {
+            **batch,
+            "scopeLogs": [{"logRecords": entries[-1:]}],
+        }
+    _stub_collector_log(monkeypatch, [json.dumps({"resourceLogs": [initial]})])
+    environment = ComposeEnvironment()
+    first = asyncio.run(environment.trial_denial(failure))
+    if case == "late-policy":
+        assert first == "gateway"
+    elif case == "late-owner":
+        assert first == "gateway pinned_policy Transfer Relationship"
+        entries.append({**entries[-1], "spanId": "03" * 8})
+    else:
+        assert first == expected
     _stub_collector_log(monkeypatch, [json.dumps({"resourceLogs": [batch]})])
-    assert asyncio.run(ComposeEnvironment().trial_denial(failure)) == expected
+    artifact = asyncio.run(environment.failure_artifact())
+    assert artifact.get("trial_decision") == expected
+    if expected is not None:
+        _stub_collector_log(monkeypatch, [])
+        cleared = asyncio.run(environment.failure_artifact())
+        assert "trial_decision" not in cleared
+        assert asyncio.run(environment.trial_denial(failure)) is None
 
 
 def test_pipeline_diagnostics_retain_only_structured_failure_details(
