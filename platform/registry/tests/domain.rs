@@ -904,8 +904,8 @@ async fn runtime_expands_pinned_transfers_without_following_new_heads()
 }
 
 #[tokio::test]
-async fn ingestion_drafts_need_a_writer_path_only_at_publication()
--> Result<()> {
+async fn ingestion_drafts_need_a_writer_path_only_at_publication() -> Result<()>
+{
     for path in [
         None,
         Some(json!(null)),

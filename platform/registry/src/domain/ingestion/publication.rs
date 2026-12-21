@@ -416,5 +416,6 @@ impl PublishedIngestion {
 }
 
 pub(crate) fn validate_declarations(definition: &Value) -> Result<()> {
-    PublishedIngestion::project("", "", definition, Projection::Draft).map(drop)
+    PublishedIngestion::project("", "", definition, Projection::Draft)
+        .map(drop)
 }
