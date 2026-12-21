@@ -1,5 +1,6 @@
 """Shared Kotlin compilation policy for all Galadril libraries and tests."""
 
+load("@rules_java//java:defs.bzl", "JavaInfo")
 load("@rules_kotlin//kotlin:jvm.bzl", _kt_jvm_library = "kt_jvm_library")
 
 def kt_jvm_library(name, srcs, **kwargs):
@@ -39,4 +40,18 @@ original_jars = rule(
             cfg = "exec",
         ),
     },
+)
+
+def _worker_jars_impl(ctx):
+    jars = depset(transitive = [dep[JavaInfo].transitive_runtime_jars for dep in ctx.attr.roots])
+    return [DefaultInfo(files = depset([
+        jar
+        for jar in jars.to_list()
+        if jar.short_path.startswith("services/intake-kotlin/acquisition/")
+    ]))]
+
+worker_jars = rule(
+    implementation = _worker_jars_impl,
+    doc = "Package first-party acquisition classes. Quarkus resolves third-party libraries separately.",
+    attrs = {"roots": attr.label_list(mandatory = True, providers = [JavaInfo])},
 )
