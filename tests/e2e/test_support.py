@@ -3294,6 +3294,9 @@ def _stub_collector_log(
             "write-down",
             "gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation",
         ),
+        ("bad-proposal", "gateway write_proposal_validation InvalidJson"),
+        ("private-proposal", "gateway write_proposal_validation"),
+        ("other-proposal", "gateway write_proposal_validation"),
         ("foreign-write", "gateway write_invariant Flow"),
         ("conflict-write", "gateway write_invariant Flow"),
         ("unknown-write", "gateway write_invariant Flow"),
@@ -3359,6 +3362,25 @@ def test_trial_denial_requires_exact_gateway_evidence(
             },
         ),
     ]
+    if case.endswith("-proposal"):
+        entries[0] = event(
+            "",
+            "02" * 8 if case == "other-proposal" else span,
+            {
+                "event.name": "gol.worker.write_contract.denied",
+                "reason": "private value"
+                if case == "private-proposal"
+                else "InvalidJson",
+            },
+        )
+        entries[1] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": "write_proposal_validation",
+            },
+        )
     if case == "write-down" or case.endswith("-write"):
         entries[0] = event(
             "",

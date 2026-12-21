@@ -23,6 +23,7 @@ from science.transport import Chunk
 
 from scientific.outcomes import (
     Outcome,
+    SinkFailure,
     check_isolation,
     collect_outcome,
     resolve_probe,
@@ -178,7 +179,7 @@ class _Journal:
         self.window: tuple[object, ...] = (3, 3, 1, True)
         self.requests: list[tuple[str, tuple[object, ...]]] = []
         self.downstream: list[tuple[object, ...]] = [
-            ("completed", False, False)
+            ("completed", False, False, None)
         ]
         self.pending = False
         self.resolutions: list[tuple[object, ...]] = [("completed", None, True)]
@@ -376,7 +377,8 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             result.readings,
             (Reading(8, "one", "event1", "subject", "7", {"x0": 1.0}),),
         )
-        journal, _, graph, window = self.db.requests
+        journal, progress, graph, window = self.db.requests
+        self.assertIn("NOT failed.retry_pending", progress[0])
         self.assertIn("ticket->>'issuer' = %s", journal[0])
         self.assertEqual(
             journal[1],
@@ -579,7 +581,7 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.probes)
 
     async def test_resolve_probe_waits_for_matching_sink(self) -> None:
-        self.db.downstream = [("failed", False, False)]
+        self.db.downstream = [("failed", False, False, "private")]
         with self.assertRaisesRegex(AssertionError, "downstream sink"):
             await self._probe()
         sql, params = self.db.requests[-1]
@@ -587,6 +589,24 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("authz_outbox", sql)
         self.assertIn(f"s3://lake/{self.db.key}", params)
         self.assertFalse(self.probes)
+
+    async def test_sink_error_retains_its_own_occurrence_after_resolution(
+        self,
+    ) -> None:
+        failure = Failure(
+            code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER
+        )
+        self.db.downstream = [
+            ("failed", False, False, failure.model_dump_json())
+        ]
+        with self.assertRaisesRegex(
+            SinkFailure, "downstream sink.*access_denied"
+        ) as terminal:
+            await self._probe()
+        self.assertEqual(terminal.exception.diagnostic, failure)
+        self.assertNotIn(str(failure.occurrence_id), str(terminal.exception))
+        self.assertEqual(self.probes, [])
+        self.assertIn("downstream.error", self.db.requests[-1][0])
 
     async def test_resolve_probe_exact_denial_only(self) -> None:
         failure = Failure(

@@ -196,7 +196,7 @@ async def _persisted(
               ) AS current_capture
               FROM pipeline_executions AS failed
               WHERE failed.tenant_id = %s AND failed.pipeline = %s
-                AND failed.status = 'failed'
+                AND failed.status = 'failed' AND NOT failed.retry_pending
               ORDER BY failed.created_at, failed.command_id
             ), failures AS (
               SELECT * FROM candidates WHERE current_capture LIMIT 1
@@ -547,6 +547,10 @@ async def _resolution(
     )
 
 
+class SinkFailure(PipelineExecutionError):
+    """The exact resolution succeeded but the following sink failed terminally."""
+
+
 async def _sink_settled(lane: Lane, key: str) -> bool | None:
     """Drain this exact delivery before replacing the process generation."""
     pipeline = f"{lane.tenant}/{lane.pipeline}/{lane.revision}"
@@ -554,7 +558,7 @@ async def _sink_settled(lane: Lane, key: str) -> bool | None:
         cursor = await db.execute(
             """
             SELECT downstream.status, downstream.retry_pending,
-                   EXISTS (SELECT 1 FROM authz_outbox WHERE tenant_id = origin.tenant_id)
+                   EXISTS (SELECT 1 FROM authz_outbox WHERE tenant_id = origin.tenant_id), downstream.error
             FROM pipeline_executions AS origin
             JOIN pipeline_executions AS downstream
               ON downstream.tenant_id = origin.tenant_id
@@ -573,8 +577,16 @@ async def _sink_settled(lane: Lane, key: str) -> bool | None:
         return None
     if len(rows) != 1:
         raise AssertionError("Ambiguous downstream sink")
-    status, retry, pending = rows[0]
+    status, retry, pending, error = rows[0]
     if retry is True or status == "running":
+        return None
+    if status == "failed" and retry is False and pending is False:
+        failure = SinkFailure(
+            f"Resolved record failed at downstream sink: {bounded_failure(error)}"
+        )
+        failure.diagnostic = _capture_denial(error)
+        raise failure
+    if status == "failed" and retry is False and pending is True:
         return None
     if status != "completed" or retry is not False:
         raise PipelineExecutionError(

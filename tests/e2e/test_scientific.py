@@ -13,6 +13,7 @@ from time import monotonic_ns
 from uuid import UUID, uuid4
 
 import pytest
+from assertions import eventually
 from authentication import authenticated_token, token_claims
 from clients import UPLOADER_ID
 from environment import run_command, runfile
@@ -23,6 +24,7 @@ from scientific.acquire import Workers, deployment
 from scientific.gateway import Controller
 from scientific.outcomes import (
     Outcome,
+    SinkFailure,
     check_isolation,
     collect_outcome,
     resolve_probe,
@@ -79,6 +81,7 @@ class _Capture:
     lane: Lane
     cleanup: AsyncExitStack
     controllers: list[Controller] = field(default_factory=list, init=False)
+    sink_failures: list[SinkFailure] = field(default_factory=list, init=False)
     rows: tuple[Observation, ...]
     side: str
 
@@ -130,15 +133,38 @@ class _Capture:
                 "Unexpected prototype revision before activation"
             )
         generation = await self.controller.activate()
-        decision = await resolve_probe(
-            self.lane,
-            chunk,
-            source=self.controller.name,
-            generation=generation,
-            expect_creation=before is None,
-            check=lambda: self.check(workers),
-            denial=scenario.environment.resolution_denial,
-        )
+        downstream: SinkFailure | None = None
+        try:
+            decision = await resolve_probe(
+                self.lane,
+                chunk,
+                source=self.controller.name,
+                generation=generation,
+                expect_creation=before is None,
+                check=lambda: self.check(workers),
+                denial=scenario.environment.resolution_denial,
+            )
+        except SinkFailure as terminal:
+            # The command and outbox have settled. Finish the other observations
+            # before failing the comparison. Never retry a rejected write.
+            decision = "resolved"
+            downstream = terminal
+            failure = terminal.diagnostic
+            if failure is not None:
+
+                async def evidence() -> str | None:
+                    return await scenario.environment.trial_denial(failure)
+
+                try:
+                    detail = await eventually(
+                        evidence,
+                        timeout_seconds=12.0,
+                        description="sink decision",
+                    )
+                except AssertionError:
+                    detail = "unattributed"
+                terminal.add_note(f"{mode} {self.side} sink {detail}")
+            self.sink_failures.append(terminal)
         after = await prototype_revision(self.lane.tenant)
         if decision == "resolved":
             if after is None or (before is not None and before != after):
@@ -158,6 +184,11 @@ class _Capture:
                     sha256=chunk.sha256,
                     generation=generation,
                     decision=decision,
+                    sink="failed"
+                    if downstream is not None
+                    else "settled"
+                    if decision == "resolved"
+                    else "not_reached",
                     prototype="unchanged" if before == after else "created",
                 ),
                 sort_keys=True,
@@ -286,6 +317,8 @@ async def _compare(
             decisions.append(decision)
             catalogue.append(revision)
     await verify_pins(scenario.gateway, left.lane, right.lane)
+    if failures := left.sink_failures + right.sink_failures:
+        raise ExceptionGroup("Downstream failures after resolution", failures)
     expected_result = (
         "gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation"
         if denial
@@ -392,6 +425,10 @@ async def test_scientific() -> None:
             decision, _ = await left.probe(
                 scenario, workers, "local", chunk, None
             )
+            if left.sink_failures:
+                raise ExceptionGroup(
+                    "Downstream failure after resolution", left.sink_failures
+                )
             if decision != "resolved":
                 raise AssertionError(f"Scientific resolve refused: {decision}")
         elif mode in ("compare", "denial"):

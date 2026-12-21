@@ -188,6 +188,7 @@ def scientific_tests():
                 "GALADRIL_E2E_VISION_CPU_MODE": "rust-ray-managed" if mode == "ray" else "rust-local",
             },
             deps = [
+                ":e2e_assertions",
                 ":e2e_authentication",
                 ":e2e_clients",
                 ":gateway_scenario",

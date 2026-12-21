@@ -335,6 +335,7 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
             elif name in {
                 "gol.worker.invariant.denied",
                 "gol.worker.dependency.denied",
+                "gol.worker.write_contract.denied",
             }:
                 policies.setdefault(key, set()).add(
                     (name, "", fields.get("reason", ""))
@@ -396,6 +397,28 @@ def _gateway_decision(
     if len(decisions) != 1:
         return summary
     ((check, operation, reason),) = decisions
+    if (
+        check == "gol.worker.write_contract.denied"
+        and phase == "write_proposal_validation"
+    ):
+        return (
+            f"{summary} {reason}"
+            if reason
+            in {
+                "Unavailable",
+                "Precision",
+                "Unsupported",
+                "Profile",
+                "Limit",
+                "Mapping",
+                "InvalidJson",
+                "WriteDenied",
+                "AuthorizationUnavailable",
+                "ArchiveUnavailable",
+                "Business",
+            }
+            else summary
+        )
     if reason not in _GOL_DENIALS:
         return summary
     if check == "gol.worker.invariant.denied" and phase == "write_invariant":
