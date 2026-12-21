@@ -5,6 +5,6 @@ mod producer;
 
 pub use consumer::KafkaConsumerAdapter;
 pub use galadril_ingestion_bronze::adapters::spi::kafka::{
-    SchemaCodec, decode_notification, ensure_topic, provision,
+    SchemaCodec, decode_notification, ensure_topic,
 };
 pub use producer::KafkaProducerAdapter;

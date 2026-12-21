@@ -45,14 +45,3 @@ pub async fn ensure_topic(
     );
     Ok(())
 }
-
-/// Prepare the notification topic without creating a producer or consumer.
-///
-/// # Errors
-///
-/// Fails on broker or provisioning errors other than an existing topic.
-pub async fn provision(brokers: &str, topic: &str) -> Result<()> {
-    let mut config = ClientConfig::new();
-    config.set("bootstrap.servers", brokers);
-    ensure_topic(&config, topic).await
-}

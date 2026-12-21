@@ -1,0 +1,19 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+java_library(
+    name = "channel",
+    srcs = ["Channel.java", "Frames.java", "Pipe.java", "Reply.java", "TraceFields.java"],
+    visibility = [
+        "//build/quality/kotlin:__subpackages__",
+        "//services/intake-kotlin:__subpackages__",
+    ],
+)
+
+java_test(
+    name = "channel_test",
+    size = "small",
+    srcs = ["ChannelTest.java"],
+    main_class = "galadril.bindings.ChannelTest",
+    use_testrunner = False,
+    deps = [":channel"],
+)

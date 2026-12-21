@@ -4,6 +4,6 @@ mod admin;
 mod notification;
 mod schema;
 
-pub use admin::{ensure_topic, provision};
+pub use admin::ensure_topic;
 pub use notification::decode_notification;
 pub use schema::SchemaCodec;
