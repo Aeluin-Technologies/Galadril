@@ -50,6 +50,7 @@ rust_test(
         ":draft_rivers_gol",
         ":draft_rivers_json",
         "//infrastructure/gol:configuration",
+        "//tests/e2e/fixtures:gol_authority_baseline",
     ],
     edition = "2024",
     deps = [

@@ -63,3 +63,63 @@ fn every_consumer_is_bound_and_routes_are_scoped() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn cold_identity_flow_separates_ingress_from_clearance_and_controls()
+-> Result<()> {
+    use galadril_ontology::authorization::{
+        Clearance, Compilation, Computation, Flow, FlowError, Operation,
+        Route, compile,
+    };
+    use galadril_ontology::{Classification, ModuleVersion, Version};
+
+    let authority: GolAuthorityConfig = serde_json::from_slice(&fs::read(
+        "tests/e2e/fixtures/gol-authorities.json",
+    )?)?;
+    let types = ExternalTypeRegistry::default();
+    let mut ceiling = Clearance::new(Classification::Restricted);
+    ceiling.compartments.insert("Legal".parse()?);
+    ceiling.compartments.insert("Mailbox".parse()?);
+    let public = Flow::new(Classification::Public);
+    let restricted = Flow::new(Classification::Restricted);
+    let destination = "identity_state".parse()?;
+    let purpose = "identity_resolution".parse()?;
+
+    for (dataset, name) in
+        [("causrca", "science.machine"), ("rivers", "science.river")]
+    {
+        let path = format!("benchmarks/science/models/{dataset}.gol");
+        let text = fs::read_to_string(&path)?;
+        let syntax = parse_source(&path, &text)?;
+        let project = analyze_project(&[syntax], &Environment::new(&types))?;
+        let security = authority.environment(&project)?;
+        let Compilation::Validated(contract) = compile(&project, &security)
+        else {
+            anyhow::bail!("Cannot verify the original scientific authority");
+        };
+        let module = ModuleVersion::new(name.parse()?, Version::new(1, 0, 0));
+        let target = module.reference("IdentityPrototype".parse()?);
+        let write = contract
+            .descriptor(&Route::new(target, Operation::Write))
+            .ok_or_else(|| anyhow::anyhow!("Missing identity write"))?;
+        assert_eq!(write.flow(), &public);
+        assert!(write.dependencies().is_empty());
+        for (_, route) in contract.routes() {
+            assert_eq!(route.control_flow(), &public);
+            assert!(route.fields().is_empty());
+        }
+        let mut state =
+            Computation::from_inputs(ceiling.clone(), public.clone())?;
+        state.observe(write.control_flow())?;
+        assert_eq!(state.current_label()?, &public);
+        state.check_write(write.flow(), &destination, &purpose)?;
+        state.observe(&restricted)?;
+        assert_eq!(state.current_label()?, &restricted);
+        assert_eq!(
+            state.check_write(write.flow(), &destination, &purpose),
+            Err(FlowError::WriteDown)
+        );
+        state.check_write(&restricted, &destination, &purpose)?;
+    }
+    Ok(())
+}

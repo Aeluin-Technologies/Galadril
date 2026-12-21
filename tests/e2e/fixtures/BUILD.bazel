@@ -272,3 +272,10 @@ py_test(
         "@pip//pytest",
     ],
 )
+
+filegroup(
+    name = "gol_authority_baseline",
+    testonly = True,
+    srcs = ["gol-authorities.json"],
+    visibility = ["//benchmarks/science/models:__pkg__"],
+)
