@@ -107,13 +107,21 @@ test("a private source and its measured event stay in the signed-in lane", async
     timeout: 30_000,
   });
   const pivot = page.locator('[data-analytics-widget="byCoordinate"]');
-  await expect(pivot.getByText("measurement", { exact: true })).toBeVisible();
+  const heading = stringField(fixture.coordinate) + " · Event count · count";
   await expect(
     pivot.getByRole("columnheader", {
-      name: stringField(fixture.coordinate) + " · Event count",
+      name: heading,
       exact: true,
     }),
   ).toBeVisible();
-  await expect(pivot.getByText("1", { exact: true }).first()).toBeVisible();
+  const measurement = pivot.getByRole("row").filter({
+    has: page.getByText("measurement", { exact: true }),
+  });
+  const count = measurement.getByRole("button", {
+    name: "Select measurement " + heading + " 1",
+    exact: true,
+  });
+  await expect(count).toBeVisible();
+  await expect(count).toHaveText("1");
   await expect(page.locator("body")).not.toContainText(peer);
 });
