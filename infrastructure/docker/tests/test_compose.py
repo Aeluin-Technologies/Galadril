@@ -98,8 +98,11 @@ class ComposeContractTest(unittest.TestCase):
                     self.assertIn('service_name="galadril-intake"', query)
                     self.assertIn('galadril_intake_engine=~"jvm|native"', query)
                     self.assertNotIn("vector(0)", query)
-                    if number in (35, 37):
+                    if number in (32, 33, 35, 37):
                         self.assertNotIn("$", query)
+                    if number in (32, 33, 35):
+                        self.assertEqual(defaults["unit"], "short")
+                        self.assertNotIn("rate(", query)
 
     def test_expensive_profiling_is_opt_in_and_backends_are_local(self) -> None:
         telemetry = services("observability.yaml")

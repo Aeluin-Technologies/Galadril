@@ -37,9 +37,11 @@ tenants, credentials, object keys, endpoint URIs or individual processors.
   bucket rates by upper bound and the displayed dimensions before computing
   the quantile. Low traffic makes estimates imprecise. Percentiles from
   separate stages cannot be added or subtracted to recover another stage.
-- Panel 35 displays cumulative counts because a handshake usually happens
-  only once. Restarts and changes in visible replicas can reset those
-  totals. Panel 37 uses gauges. Both panels work with a single export.
+- Panels 32, 33 and 35 display cumulative counts. A denial, a retry
+  just before shutdown or a handshake can have only one sample. A rate
+  would miss that signal. Restarts and changes in visible replicas can
+  reset the totals. Panel 37 uses gauges. These panels can show data
+  from a single export.
 - A blank series means insufficient evidence. A new counter may need
   another export for a rate, and an idle histogram has no defined P95.
   Check Observability Health, Collector queue pressure and Mimir ingestion

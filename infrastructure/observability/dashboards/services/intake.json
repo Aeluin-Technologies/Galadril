@@ -1084,7 +1084,7 @@
     },
     {
       "id": 32,
-      "title": "Access denials and batch rejections / second",
+      "title": "Access denials and batch rejections since startup",
       "description": "A denied permit and a deterministically invalid batch require different investigations. A successful rejection receipt does not count as another rejection.",
       "type": "timeseries",
       "datasource": {
@@ -1100,14 +1100,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (galadril_intake_engine,galadril_intake_operation,galadril_intake_outcome) (rate(galadril_intake_operation_duration_seconds_count{service_name=\"galadril-intake\",galadril_intake_engine=~\"jvm|native\",galadril_intake_outcome=~\"denied|rejected\"}[$__rate_interval]))",
+          "expr": "sum by (galadril_intake_engine,galadril_intake_operation,galadril_intake_outcome) (galadril_intake_operation_duration_seconds_count{service_name=\"galadril-intake\",galadril_intake_engine=~\"jvm|native\",galadril_intake_outcome=~\"denied|rejected\"})",
           "legendFormat": "{{galadril_intake_engine}} · {{galadril_intake_operation}} · {{galadril_intake_outcome}}",
           "range": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "short",
           "color": {
             "mode": "palette-classic"
           },
@@ -1141,7 +1141,7 @@
     },
     {
       "id": 33,
-      "title": "Retries required and errors / second",
+      "title": "Retries required and errors since startup",
       "description": "Retry indicates unresolved work. Error indicates failure. Neither proves successful replay. Check the subsequent journal state and committed offset.",
       "type": "timeseries",
       "datasource": {
@@ -1157,14 +1157,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (galadril_intake_engine,galadril_intake_operation,galadril_intake_outcome) (rate(galadril_intake_operation_duration_seconds_count{service_name=\"galadril-intake\",galadril_intake_engine=~\"jvm|native\",galadril_intake_outcome=~\"retry|error\"}[$__rate_interval]))",
+          "expr": "sum by (galadril_intake_engine,galadril_intake_operation,galadril_intake_outcome) (galadril_intake_operation_duration_seconds_count{service_name=\"galadril-intake\",galadril_intake_engine=~\"jvm|native\",galadril_intake_outcome=~\"retry|error\"})",
           "legendFormat": "{{galadril_intake_engine}} · {{galadril_intake_operation}} · {{galadril_intake_outcome}}",
           "range": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "short",
           "color": {
             "mode": "palette-classic"
           },
