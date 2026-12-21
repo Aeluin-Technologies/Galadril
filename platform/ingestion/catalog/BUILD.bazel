@@ -1,0 +1,32 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+# gazelle:ignore
+
+exports_files(["catalog.json"])
+
+py_library(
+    name = "projection",
+    srcs = ["projection.py"],
+    imports = ["."],
+    deps = [
+        "@pip//pydantic",
+        "@pip//pyyaml",
+    ],
+)
+
+py_binary(
+    name = "generate",
+    srcs = ["generate.py"],
+    deps = [":projection"],
+)
+
+py_test(
+    name = "catalog_test",
+    size = "small",
+    srcs = ["catalog_test.py"],
+    data = ["catalog.json"],
+    deps = [
+        ":projection",
+        "@pip//pydantic",
+    ],
+)
