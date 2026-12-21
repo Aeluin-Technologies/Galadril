@@ -57,7 +57,9 @@ rust_test(
         "//platform/ontology/rust:ontology",
         "//platform/registry",
         "@crates//:anyhow",
+        "@crates//:cedar-policy",
         "@crates//:serde_json",
+        "@crates//:tokio",
     ],
 )
 
