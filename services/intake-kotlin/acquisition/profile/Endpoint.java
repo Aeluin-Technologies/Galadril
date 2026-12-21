@@ -1,5 +1,7 @@
 package galadril.acquisition;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -56,6 +58,23 @@ public record Endpoint(String driver, String host, int port, String path, int ti
         int second = Integer.parseInt(parts[1]);
         return parts[0].equals("10") || (parts[0].equals("192") && second == 168)
                 || (parts[0].equals("172") && second >= 16 && second <= 31);
+    }
+
+    /** Parse one canonical Gateway origin under the same host restrictions as the data plane. */
+    static URI gatewayOrigin(String value) throws Rejected {
+        try {
+            var uri = new URI(value);
+            String host = uri.getHost();
+            if (host == null || !validHost(host) || uri.getPort() < 1 || uri.getPort() > 65535
+                    || !value.equals(uri.getScheme() + "://" + host + ":" + uri.getPort())
+                    || !("https".equals(uri.getScheme())
+                    || ("http".equals(uri.getScheme()) && "127.0.0.1".equals(host)))) {
+                throw new Rejected();
+            }
+            return uri;
+        } catch (URISyntaxException malformed) {
+            throw new Rejected();
+        }
     }
 
     @Override

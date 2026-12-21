@@ -29,9 +29,14 @@ public final class Worker implements Workload {
     /** One supervisor polls serially. Only its current leased assignment can enter a driver. */
     private static final class Leases implements Control {
         private static final long WINDOW = TimeUnit.SECONDS.toNanos(45);
-        private record Permit(Job job, long started) {}
+        private sealed interface State permits Permit, Attempt, Captured {
+            Job job();
+        }
+        private record Permit(Job job, long started) implements State {}
+        private record Attempt(Job job) implements State {}
+        private record Captured(Job job, Observation sample) implements State {}
 
-        private final AtomicReference<Permit> current = new AtomicReference<>();
+        private final AtomicReference<State> current = new AtomicReference<>();
         private final Control gateway;
         private final LongSupplier clock;
 
@@ -53,15 +58,33 @@ public final class Worker implements Workload {
             return jobs;
         }
 
-        void consume(Job job) throws Rejected {
-            Permit permit = current.getAndSet(null);
-            if (permit == null || !permit.job().equals(job)) throw new Rejected();
+        Attempt consume(Job job) throws Rejected {
+            State state = current.get();
+            // The object issued by this poll is the local capability. Equal fields from
+            // a different worker, probe or earlier session do not grant a read.
+            if (!(state instanceof Permit permit) || permit.job() != job) throw new Rejected();
+            var attempt = new Attempt(job);
+            if (!current.compareAndSet(permit, attempt)) throw new Rejected();
             long age = clock.getAsLong() - permit.started();
             if (age < 0 || age >= WINDOW) throw new Rejected();
+            return attempt;
+        }
+
+        void captured(Attempt attempt, Observation sample) throws Rejected {
+            Job job = attempt.job();
+            if (!current.compareAndSet(attempt, new Captured(job, job.probe() ? null : sample))) {
+                throw new Rejected();
+            }
         }
 
         @Override public void finish(Job job, String outcome, Observation result) throws IOException {
-            current.set(null);
+            State state = current.getAndSet(null);
+            if (state == null || state.job() != job) throw new Rejected();
+            if ("success".equals(outcome)) {
+                if (!(state instanceof Captured captured) || captured.sample() != result) throw new Rejected();
+            } else if (result != null) {
+                throw new Rejected();
+            }
             gateway.finish(job, outcome, result);
         }
     }
@@ -96,7 +119,7 @@ public final class Worker implements Workload {
         return control.poll();
     }
 
-    /** Invalidate any outstanding read before submitting this result. */
+    /** Settle once. A successful capture must return this session's exact immutable sample. */
     @Override public void finish(Job job, String outcome, Observation result) throws IOException {
         control.finish(job, outcome, result);
     }
@@ -108,12 +131,13 @@ public final class Worker implements Workload {
     @Override public @NotNull Observation read(@NotNull Job job) throws IOException {
         Profiles current = profiles;
         if (current == null) throw new Rejected();
-        var route = current.resolve(job);
         try {
-            control.consume(job);
+            var route = current.resolve(job);
+            var attempt = control.consume(job);
             Observation item = acquire(route, job);
             verify(job, route.endpoint(), item);
             if (profiles == null) throw new Rejected();
+            control.captured(attempt, item);
             return item;
         } catch (Rejected denied) {
             throw new Rejected();

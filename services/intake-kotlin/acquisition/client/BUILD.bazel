@@ -2,6 +2,7 @@ load("@rules_java//java:defs.bzl", "java_library", "java_test")
 
 _DEPS = [
     "//services/intake-kotlin/acquisition/api",
+    "//services/intake-kotlin/acquisition/profile",
     "@maven//:com_fasterxml_jackson_core_jackson_core",
     "@maven//:com_fasterxml_jackson_core_jackson_databind",
 ]

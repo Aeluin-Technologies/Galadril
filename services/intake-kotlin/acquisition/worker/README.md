@@ -18,6 +18,12 @@ fixed authenticated Gateway origin and 1–32 profiles within 256 KiB. The follo
 shape is illustrative only. Provision the private Gateway origin and a matching
 read-only selection through operator policy. Credential strings are empty for anonymous
 reads. No file interpolation, secret lookup, URI template or dynamic class is accepted.
+Use a canonical HTTPS origin with an explicit port for Gateway. The hostname
+must meet the same [authority checks](../profile/Endpoint.java) as a source.
+Literal IPv4 loopback permits HTTP only for isolated peers. No data profile
+may address the Gateway host and port pair. This comparison checks configured
+names. Pin DNS and network egress separately to prevent address substitution,
+including aliases for the control endpoint and advertised broker addresses.
 
 ```json
 {
@@ -48,6 +54,14 @@ class names and URLs out of caller control. The plugin adapter accepts only the
 `plugin` driver and family, using a fixed HTTP snapshot from a vetted, isolated peer.
 The deployment must restrict outbound traffic, including DNS and resolved destinations.
 
+The supervisor passes the exact job object issued by the poll through Camel to
+the reader and back to the control client. A successful capture must return the
+same immutable observation that the local reader validated. A probe retains no
+sample and cannot submit bytes. Each settlement attempt consumes the local
+state before any network call, even if the reply is lost. A subsequent poll or
+shutdown discards pending observations. These checks prevent accidental mixing
+of sessions. Only Gateway can authenticate and admit an actual submission.
+
 A returned sample cannot exceed the job quota. The adapter rejects verbatim copies of
 the selected connection secret or the lease token. This check cannot prove the absence
 of transformed or encoded secrets. Operators must use trusted read-only sources, restrict
@@ -57,6 +71,7 @@ copies can remain in memory. Do not collect heap dumps or emit profiles in diagn
 
 Run `bazel test --config=ci --config=ci-test //services/intake-kotlin/acquisition/worker:all`
 on BuildBuddy. The focused JVM tests cover synthetic mount permissions and generation
-links, invalid assignments, quota checks, loopback HTTP and plugin capture, and reflected
-credential rejection. They do not authenticate a live provider, attest a plugin image,
+links, invalid assignments, quota checks, loopback HTTP and plugin capture,
+reflected credential rejection and independent workers with identical aliases
+and payloads. They do not authenticate a live provider, attest a plugin image,
 run a Kubernetes rollout or qualify Gateway-to-Vision delivery.

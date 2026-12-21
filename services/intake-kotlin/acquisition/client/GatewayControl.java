@@ -2,7 +2,6 @@ package galadril.acquisition;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -46,7 +45,7 @@ public final class GatewayControl implements Control, AutoCloseable {
      * @throws IOException if the operator profile is invalid
      */
     public GatewayControl(String gateway, String worker, byte[] key) throws IOException {
-        this.gateway = endpoint(gateway);
+        this.gateway = Endpoint.gatewayOrigin(gateway);
         if (!worker.matches("[a-z][a-z0-9_-]{0,62}") || key.length != 32) throw failure();
         this.worker = worker;
         this.replica = "r" + randomHex(16);
@@ -54,22 +53,6 @@ public final class GatewayControl implements Control, AutoCloseable {
                 .proxy(HttpClient.Builder.NO_PROXY).followRedirects(HttpClient.Redirect.NEVER)
                 .version(HttpClient.Version.HTTP_1_1).build();
         this.key = key.clone();
-    }
-
-    private static URI endpoint(String value) throws IOException {
-        try {
-            var uri = new URI(value);
-            String host = uri.getHost();
-            if (host == null || host.contains("%") || uri.getPort() < 1 || uri.getPort() > 65535
-                    || !value.equals(uri.getScheme() + "://" + host + ":" + uri.getPort())
-                    || !("https".equals(uri.getScheme())
-                    || ("http".equals(uri.getScheme()) && "127.0.0.1".equals(host)))) {
-                throw failure();
-            }
-            return uri;
-        } catch (URISyntaxException malformed) {
-            throw failure();
-        }
     }
 
     @Override public List<Job> poll() throws IOException {

@@ -26,13 +26,46 @@ final class Profiles {
 
     private record Alias(String connection, String selection) {}
     enum Adapter {
-        WEB("infrastructure"), BROKER("infrastructure"), STORAGE("infrastructure"),
-        MQTT("industrial"), INDUSTRIAL("industrial"), EDGE("edge"), EARTH("earth"),
-        TRANSPORT("transport"), FINANCE("finance"), PLUGIN("plugin");
+        WEB("infrastructure", "http", "rest", "openapi", "websocket"),
+        BROKER("infrastructure", "kafka", "mail"),
+        STORAGE("infrastructure", "aws2-s3", "sql", "sftp"),
+        MQTT("industrial", "paho-mqtt5"),
+        INDUSTRIAL("industrial", "modbus", "coap", "tcp", "udp", "opcua", "plc4x"),
+        EDGE("edge", "camera", "rtsp", "mediamtx", "ringil"),
+        EARTH("earth", "copernicus", "stac", "firms", "eumetsat", "geojson"),
+        TRANSPORT("transport", "gtfs", "gtfs-rt", "siri", "datex2", "rte", "ais"),
+        FINANCE("finance", "open-banking", "powens", "fix", "rss", "atom", "press", "institutional"),
+        PLUGIN("plugin", "plugin");
 
         private final String family;
+        private final Set<String> drivers;
 
-        Adapter(String family) { this.family = family; }
+        Adapter(String family, String... drivers) {
+            this.family = family;
+            this.drivers = Set.of(drivers);
+        }
+    }
+
+    private static final Map<String, Adapter> READERS = readers();
+
+    private static Map<String, Adapter> readers() {
+        var index = new HashMap<String, Adapter>();
+        for (Adapter adapter : Adapter.values()) {
+            for (String id : adapter.drivers) {
+                if (index.put(id, adapter) != null) throw new IllegalStateException("duplicate driver");
+            }
+        }
+        if (!index.keySet().containsAll(NATIVE_READERS)) throw new IllegalStateException("unknown driver");
+        return Map.copyOf(index);
+    }
+
+    /** Fixed driver identifiers only. No deployment aliases or profile material. */
+    static Map<String, String> installed(boolean nativeImage) {
+        var result = new HashMap<String, String>();
+        for (String id : nativeImage ? NATIVE_READERS : READERS.keySet()) {
+            result.put(id, READERS.get(id).family);
+        }
+        return Map.copyOf(result);
     }
 
     record Route(Endpoint endpoint, int maxBytes, Adapter adapter) {
@@ -131,12 +164,17 @@ final class Profiles {
         var profiles = root.path("profiles");
         if (!root.isObject() || root.size() != 3 || !profiles.isArray()
                 || profiles.isEmpty() || profiles.size() > 32) throw new Rejected();
+        String gateway = text(root, "gateway");
+        var control = Endpoint.gatewayOrigin(gateway);
         var routes = new HashMap<Alias, Route>();
         for (var entry : profiles) {
             var alias = new Alias(name(entry, "connection"), name(entry, "selection"));
-            if (routes.putIfAbsent(alias, route(entry)) != null) throw new Rejected();
+            Route selected = route(entry);
+            if (control.getHost().equals(selected.endpoint().host())
+                    && control.getPort() == selected.endpoint().port()) throw new Rejected();
+            if (routes.putIfAbsent(alias, selected) != null) throw new Rejected();
         }
-        return new Profiles(name(root, "worker"), text(root, "gateway"), routes);
+        return new Profiles(name(root, "worker"), gateway, routes);
     }
 
     private static Route route(JsonNode entry) throws Rejected {
@@ -153,19 +191,9 @@ final class Profiles {
     }
 
     private static Adapter adapter(String driver) throws Rejected {
-        return switch (driver) {
-            case "http", "rest", "openapi", "websocket" -> Adapter.WEB;
-            case "kafka", "mail" -> Adapter.BROKER;
-            case "aws2-s3", "sql", "sftp" -> Adapter.STORAGE;
-            case "paho-mqtt5" -> Adapter.MQTT;
-            case "modbus", "coap", "tcp", "udp", "opcua", "plc4x" -> Adapter.INDUSTRIAL;
-            case "camera", "rtsp", "mediamtx", "ringil" -> Adapter.EDGE;
-            case "copernicus", "stac", "firms", "eumetsat", "geojson" -> Adapter.EARTH;
-            case "gtfs", "gtfs-rt", "siri", "datex2", "rte", "ais" -> Adapter.TRANSPORT;
-            case "open-banking", "powens", "fix", "rss", "atom", "press", "institutional" -> Adapter.FINANCE;
-            case "plugin" -> Adapter.PLUGIN;
-            default -> throw new Rejected();
-        };
+        Adapter adapter = READERS.get(driver);
+        if (adapter == null) throw new Rejected();
+        return adapter;
     }
 
     Route resolve(Job job) throws Rejected {

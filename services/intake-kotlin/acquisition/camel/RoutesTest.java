@@ -81,6 +81,42 @@ public final class RoutesTest {
         }
     }
 
+    /** Equal source IDs in separate worker contexts can never reuse the other reader or route cache. */
+    private static void tenantCaches(DefaultCamelContext first) throws Exception {
+        try (var second = new DefaultCamelContext()) {
+            second.start();
+            var original = job("private", 1, "one");
+            var peer = job("private", 1, "two");
+            var reads = new AtomicInteger();
+            try (var left = new Routes(first, request -> {
+                    check(request == original);
+                    reads.incrementAndGet();
+                    return new Observation("a".repeat(64), new byte[]{1});
+                });
+                var right = new Routes(second, request -> {
+                    check(request == peer);
+                    reads.incrementAndGet();
+                    return new Observation("b".repeat(64), new byte[]{2});
+                })) {
+                check(left.acquire(original).content()[0] == 1);
+                check(right.acquire(peer).content()[0] == 2);
+                check(first.getRoute(SLOT) != second.getRoute(SLOT));
+                for (var substituted : new Job[]{
+                        peer,
+                        new Job("private", 1, "another", "one", "file", original.token(), false, 16),
+                        new Job("private", 1, "account", "one", "http", original.token(), false, 16),
+                        new Job("private", 1, "account", "one", "file", original.token(), false, 17),
+                        new Job("private", 1, "account", "one", "file", original.token(), false, 16, "plugin")}) {
+                    rejected(() -> left.acquire(substituted));
+                }
+                check(reads.get() == 2);
+                left.remove("private");
+                check(first.getRoute(SLOT) == null && second.getRoute(SLOT) != null);
+                check(right.acquire(peer).content()[0] == 2 && reads.get() == 3);
+            }
+        }
+    }
+
     private static void recover(DefaultCamelContext context, Routes routes, Job job) throws Exception {
         var controller = context.getRouteController();
         controller.stopRoute("galadril-fetch");
@@ -173,6 +209,7 @@ public final class RoutesTest {
             }
             cancellation(context);
             outcomes(context);
+            tenantCaches(context);
         }
     }
 }

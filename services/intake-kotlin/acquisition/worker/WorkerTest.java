@@ -156,9 +156,108 @@ public final class WorkerTest {
         Worker.verify(job, endpoint, Samples.of(job, "abababab".getBytes(StandardCharsets.UTF_8)));
     }
 
+    private static void refuseFinish(Worker worker, Job job, Observation sample) throws IOException {
+        try {
+            worker.finish(job, "success", sample);
+            throw new AssertionError("unbound receipt");
+        } catch (Rejected denied) {
+            verify(denied.getCause() == null);
+        }
+    }
+
+    private static final class Tenant implements Control {
+        // Even colliding aliases, tokens and bytes in disjoint deployments confer no local authority.
+        final Job job;
+        int receipts;
+        boolean loseReply;
+
+        Tenant(boolean probe) {
+            job = new Job("id", 1, "local", "item", "http", "b".repeat(64), probe, 1024);
+        }
+
+        @Override public List<Job> poll() { return List.of(job); }
+        @Override public void finish(Job lease, String outcome, Observation result) throws IOException {
+            verify(lease == job && "success".equals(outcome) && (result == null) == lease.probe());
+            receipts++;
+            if (loseReply) throw new IOException("lost reply");
+        }
+    }
+
+    private static Worker isolated(Tenant tenant, int port, String credential) throws IOException {
+        String config = PROFILE.formatted("http", port).replace("private-canary", credential);
+        return new Worker(Profiles.parse(config.getBytes(StandardCharsets.UTF_8)), tenant,
+                System::nanoTime, () -> {});
+    }
+
+    /** Disjoint sessions reuse a selection name on one origin without sharing credentials or captures. */
+    private static void isolation() throws IOException {
+        var first = new Tenant(false);
+        var second = new Tenant(false);
+        var expected = new AtomicReference<>("first-canary");
+        var reads = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
+        server.createContext("/feed", request -> {
+            try (request) {
+                var headers = request.getRequestHeaders();
+                verify(headers.get("Authorization").equals(List.of("Bearer " + expected.get())));
+                verify(headers.getFirst("Cookie") == null && headers.getFirst("x-acquisition-proof") == null);
+                reads.incrementAndGet();
+                request.getResponseHeaders().add("Set-Cookie", "session=private-canary");
+                request.sendResponseHeaders(200, 1);
+                request.getResponseBody().write(42);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        try (var a = isolated(first, port, "first-canary"); var b = isolated(second, port, "second-canary")) {
+            a.poll();
+            reject(a, second.job);
+            verify(reads.get() == 0);
+            a.poll();
+            var one = a.read(first.job);
+            b.poll();
+            refuseFinish(b, second.job, one);
+            b.poll();
+            expected.set("second-canary");
+            var two = b.read(second.job);
+            verify(one.identity().equals(two.identity()) && reads.get() == 2);
+            refuseFinish(b, second.job, one);
+            refuseFinish(b, second.job, two);
+            a.finish(first.job, "success", one);
+            refuseFinish(a, first.job, one);
+            verify(first.receipts == 1 && second.receipts == 0);
+            probe(port);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void probe(int port) throws IOException {
+        var tenant = new Tenant(true);
+        try (var worker = isolated(tenant, port, "second-canary")) {
+            var job = tenant.job;
+            worker.poll();
+            refuseFinish(worker, job, null);
+            worker.poll();
+            refuseFinish(worker, job, worker.read(job));
+            worker.poll();
+            worker.read(job);
+            tenant.loseReply = true;
+            try {
+                worker.finish(job, "success", null);
+                throw new AssertionError("reply expected to be lost");
+            } catch (IOException expected) {
+                verify(tenant.receipts == 1);
+            }
+            refuseFinish(worker, job, null);
+            verify(tenant.receipts == 1);
+        }
+    }
+
     public static void main(String[] args) throws IOException {
         exercise("plugin", "plugin");
         exercise("http", "infrastructure");
         credentials();
+        isolation();
     }
 }

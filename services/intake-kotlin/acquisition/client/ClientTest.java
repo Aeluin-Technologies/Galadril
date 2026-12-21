@@ -155,6 +155,12 @@ public final class ClientTest {
                 "https://a@gateway:443", "https://gateway:443?x", "https://gateway:443#x", "http://localhost:80")) {
             denied(() -> new GatewayControl(endpoint, "worker", key()).close());
         }
+        for (String host : List.of("169.254.169.254", "0.0.0.0", "127.0.0.2", "[::1]", "[fe80::1]",
+                "metadata.google.internal", "localhost", "jobs.localhost", "jobs.example.org.",
+                "jobs.example.org:443@" + TOKEN + ".example.org")) {
+            denied(() -> new GatewayControl("https://" + host + ":443", "worker", key()).close());
+        }
+        new GatewayControl("https://jobs.example.org:8443", "worker", key()).close();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
         server.createContext("/internal/acquisition/", ClientTest::respond);
         server.start();

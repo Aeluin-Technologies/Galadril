@@ -65,6 +65,16 @@ public final class ProfilesTest {
     private static void documents() throws IOException {
         String valid = config(PROFILE);
         parse(valid).requireNativeReaders();
+        rejected(() -> parse(valid.replace("8765", "8081")));
+        String remote = valid.replace("http://127.0.0.1", "https://jobs.example.org")
+                .replace("127.0.0.1", "jobs.example.org");
+        parse(remote);
+        rejected(() -> parse(remote.replace("8765", "8081")));
+        for (String injection : new String[]{"{{endpoint}}", "${env:HOSTNAME}", "%2f", "?", "#",
+                "\\u0000", "\\r\\n", "/..", ";option=true", "@", "\\u2215"}) {
+            rejected(() -> parse(valid.replace("/feed", "/feed" + injection)));
+            rejected(() -> parse(valid.replace("local", "local" + injection)));
+        }
         for (String driver : new String[]{"sftp", "sql", "paho-mqtt5", "kafka", "modbus"}) {
             Profiles onlyJvm = parse(valid.replace("driver\":\"http", "driver\":\"" + driver));
             rejected(onlyJvm::requireNativeReaders);
