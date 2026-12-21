@@ -562,3 +562,14 @@ also passed. These results cover the pilot volume only.
 | --- | --- |
 | Local | `fdef526cd9f5a5ac8969ec48a24cb8bf4e6913a7f8baa97e82271dd39c3e528d` |
 | Ray | `bc196a43979b800e9f08a2643f64f0ab5eca83c366844d44dee42f51b1302101` |
+
+### Standard volume with the original 15-minute window
+
+The [direct Bazel run](https://app.buildbuddy.io/invocation/d89f88e3-167c-4dc3-9d7a-64a5eea30b5a)
+produced two failed test logs. Ray verified 48 of 192 rows through analytics
+before the concurrent phase failed. Local verified 80 before the staggered
+phase failed. In both cases the river lane lacked a verified result in the
+failing phase and Amarth reported a skipped run. Neither reached Studio.
+The counts include only complete captures, irrespective of how many other
+rows reached storage. The client disconnected before the final aggregate
+verdict. The individual Bazel test logs contain both failures.
