@@ -155,6 +155,23 @@ _PROXY_CONFIGURATION_PROBE = (
     'test -z "$(find /config/application /config/observability '
     '/config/database -name key.pem)"'
 )
+SCIENCE_EXECUTION_PROGRESS = """
+    SELECT json_build_object('executions', COALESCE(json_agg(progress), '[]'::json))
+    FROM (
+        SELECT CASE tenant_id WHEN 'debug_tenant' THEN 'left' ELSE 'right' END AS lane,
+               step, status, retry_pending,
+               date_trunc('hour', created_at AT TIME ZONE 'UTC') <>
+                   date_trunc('hour', updated_at AT TIME ZONE 'UTC') AS crossed_hour,
+               count(*) AS count
+        FROM pipeline_executions
+        WHERE tenant_id IN ('debug_tenant', 'isolated_e2e_tenant')
+          AND step IN ('infer', 'resolve', 'sink', 'discover')
+          AND status IN ('running', 'completed', 'failed')
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY 1, 2, 3, 4, 5
+        LIMIT 96
+    ) AS progress
+"""
 _PIPELINE_EXECUTION_PROGRESS = """
     SELECT json_build_object(
         'executions', COALESCE((
@@ -280,7 +297,9 @@ def _log_fields(record: Mapping[str, object]) -> dict[str, str]:
 
 
 _GATEWAY_EFFECT_PHASES = frozenset(
-    """admission relationship_revision dependencies live_binding
+    """admission effect_request effect_boundary effect_ownership worker_source
+    lease_binding native_settlement parent_pipeline worker_identity
+    relationship_revision dependencies live_binding
     embedding_profile release related_resource related_resource_bytes
     effect_reader provenance
     retained_dependencies receipt_dependencies write_instance write_invariant
@@ -2732,7 +2751,11 @@ sys.stdout.buffer.write(response.read(100_000))
     async def _postgres_diagnostics(self, filename: str) -> object:
         """Reads bounded summaries without serializing SQL text or parameters."""
         statement = (
-            _PIPELINE_EXECUTION_PROGRESS
+            (
+                SCIENCE_EXECUTION_PROGRESS
+                if self._scientific
+                else _PIPELINE_EXECUTION_PROGRESS
+            )
             if filename == "pipeline"
             else runfile(f"database/diagnostics/{filename}.sql").read_text(
                 encoding="utf-8"

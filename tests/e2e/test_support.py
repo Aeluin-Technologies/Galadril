@@ -2639,6 +2639,28 @@ def test_cpu_vision_provisions_input_and_result_topics_before_starting(
     assert startup[-2:] == ("vision-cpu-ingress", "vision-cpu-worker")
 
 
+def test_science_progress_retains_both_lanes_without_payloads() -> None:
+    query = e2e_environment.SCIENCE_EXECUTION_PROGRESS
+    for marker in (
+        "debug_tenant",
+        "isolated_e2e_tenant",
+        "retry_pending",
+        "crossed_hour",
+        "LIMIT 96",
+    ):
+        assert marker in query
+    assert "GROUP BY" in query
+    for private in (
+        "command_id",
+        "correlation_id",
+        "error",
+        "payload",
+        "result",
+        "receipt",
+    ):
+        assert private not in query
+
+
 def test_failure_artifact_keeps_pipeline_progress_without_payloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

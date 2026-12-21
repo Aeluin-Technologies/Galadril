@@ -2004,8 +2004,10 @@ impl GolService {
         request: BeginEffects,
         phase: &mut &'static str,
     ) -> Result<EffectResponse> {
+        *phase = "effect_request";
         request.validate()?;
         self.validate_attachment_receiver(&request)?;
+        *phase = "admission";
         let worker = self.worker(
             &request.admission,
             &request.tenant_id,
@@ -2015,7 +2017,9 @@ impl GolService {
             !request.attests_input() || worker.resume.is_none(),
             RuntimeError::Denied
         );
+        *phase = "effect_boundary";
         let boundary = self.worker_boundary(&worker).await?;
+        *phase = "effect_ownership";
         ensure!(
             worker
                 .sealed
@@ -2033,7 +2037,9 @@ impl GolService {
             "GOL sealed stage only authorizes its broker transfer"
         );
 
+        *phase = "worker_source";
         self.verify_worker(&worker, &request.pipeline_id).await?;
+        *phase = "lease_binding";
         let lease = worker
             .leases
             .lock()
@@ -2049,12 +2055,15 @@ impl GolService {
                     request.generation_id,
             "GOL lease unavailable"
         );
+        *phase = "native_settlement";
         let native_running =
             self.check_native_running(&worker, &request, &lease).await?;
+        *phase = "parent_pipeline";
         if lease.binding_pipeline != lease.pipeline {
             self.verify_pipeline_execute(&worker, &lease.binding_pipeline)
                 .await?;
         }
+        *phase = "worker_identity";
         let backend = self.backend()?;
         let actor = self
             .actor(&request.tenant_id, &worker.admission.actor.subject_id)
