@@ -92,3 +92,20 @@ revisions and overlap. Counts are Bazel targets and must not be added.
   coordinator and CLI functions under `benchmarks/science`. This was
   neither a warning-free strict gate nor coverage of live deployment tests.
   No thresholds or exclusions were changed.
+
+## Weekly live qualification
+
+[Scientific benchmarks](../.github/workflows/scientific-benchmarks.yaml)
+runs on Sunday at 03:17 UTC once installed on the default branch. Each
+engine gets an independent BuildBuddy job with both tenants, the standard
+192-row schedule, a one-hour Amarth window and two Studio sessions.
+Manual dispatch also offers the original 15-minute window. Keep results
+from the two publications separate. The existing repository secret
+`BUILDBUDDY_ORG_API_KEY` is needed only for Bazel steps.
+
+Open **Show benchmark results** or the Actions job summary. The table
+counts rows in batches that reached verified analytics. A dash means no
+delivery was scheduled. Zero means no verified capture for that batch.
+A failed job stays failed even if every batch completed before Studio.
+The workflow reports operational checks. For offline scientific scores
+use the [frozen study](science/pilot/README.md).
