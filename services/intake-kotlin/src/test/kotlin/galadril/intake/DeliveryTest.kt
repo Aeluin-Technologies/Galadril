@@ -123,7 +123,7 @@ internal class DeliveryTest {
         assertSame(value, delivery.value)
         assertEquals("sensor.raw-2", delivery.topic)
         assertEquals(OBSERVATION_ID, delivery.key.value)
-        assertNotNull(frame(value = "{}".encodeToByteArray()))
+        assertNull(frame(value = "{}".encodeToByteArray()))
         assertNotNull(frame(value = ByteArray(983_040)))
         assertNull(frame(value = ByteArray(983_041)))
         assertNull(frame(value = byteArrayOf()))

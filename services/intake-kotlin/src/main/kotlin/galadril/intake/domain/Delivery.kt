@@ -48,7 +48,7 @@ public class Observation private constructor(
  * @property publication Coordinates of the writer.
  * @property topic Exact destination selected by Registry.
  * @property key Stable identity of the observation.
- * @property value Complete serialized record including any schema header.
+ * @property value Complete Confluent Avro frame including its writer ID.
  * @property mac Authentication tag over the original transport inputs.
  */
 public class Delivery private constructor(
@@ -88,13 +88,7 @@ public class Delivery private constructor(
             }
         }
 
-        private fun validFrame(bytes: ByteArray): Boolean {
-            if (bytes.size !in 2..MAX_FRAME_BYTES) return false
-            return when (bytes.first().toInt()) {
-                0 -> bytes.size >= AVRO_HEADER_BYTES
-                '{'.code -> bytes.last().toInt() == '}'.code
-                else -> false
-            }
-        }
+        private fun validFrame(bytes: ByteArray): Boolean =
+            bytes.size in AVRO_HEADER_BYTES..MAX_FRAME_BYTES && bytes.first().toInt() == 0
     }
 }

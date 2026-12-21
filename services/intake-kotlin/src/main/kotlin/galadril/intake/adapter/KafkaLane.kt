@@ -315,8 +315,7 @@ private class CloudPublisher(
         message.setHeader("ce_id", key)
         message.setHeader("ce_source", "urn:galadril:intake".encodeToByteArray())
         message.setHeader("ce_type", "io.galadril.ingestion.observation.v1".encodeToByteArray())
-        val media = if (delivery.value.first().toInt() == 0) "application/avro" else "application/json"
-        message.setHeader("content-type", media.encodeToByteArray())
+        message.setHeader("content-type", "application/avro".encodeToByteArray())
 
         val start = System.nanoTime()
         var acknowledged = false

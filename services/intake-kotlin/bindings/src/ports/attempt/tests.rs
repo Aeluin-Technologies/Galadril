@@ -62,7 +62,7 @@ fn resolved() -> Result<Stage> {
         identity: PipelineIdentity::new("lab", "mail", "r1")?,
         source_id: "input".into(),
         topic: "raw".into(),
-        schema_path: None,
+        schema_path: Some("mail.avsc".into()),
         published_schema: None,
         parser: "text".into(),
         source_kind: "test".into(),
@@ -85,6 +85,23 @@ fn only(attempt: &Attempt, allowed: Option<PermitPhase>) {
             assert_eq!(pin.is_none(), phase == PermitPhase::Read);
         }
     }
+}
+
+#[test]
+fn missing_writer_cannot_advance_or_reject_an_object() -> Result<()> {
+    for path in [None, Some("  ".into())] {
+        let mut attempt = inspected()?;
+        attempt.accept(PermitPhase::Read, "lab".into(), grant(), binding()?)?;
+        let Stage::Resolved(mut route) = resolved()? else {
+            anyhow::bail!("missing fixture")
+        };
+        route.schema_path = path;
+        attempt.stage = Stage::Resolved(route);
+        assert!(attempt.route().is_err());
+        only(&attempt, None);
+        assert!(attempt.batch().is_err());
+    }
+    Ok(())
 }
 
 #[test]

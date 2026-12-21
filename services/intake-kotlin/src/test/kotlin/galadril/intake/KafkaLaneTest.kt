@@ -75,7 +75,7 @@ private class MixedNotification : Channel {
         listOf(
             byteArrayOf(0, 0, 0, 0, 42, 2),
             byteArrayOf(0, 0, 0, 0, 42, 4),
-            """{"action":"login_attempt"}""".encodeToByteArray(),
+            byteArrayOf(0, 0, 0, 0, 43, 6),
         )
     private var candidate = -1
     private var sent = 0
@@ -419,12 +419,17 @@ internal class KafkaLaneTest {
                 val value = binary.headers().lastHeader(name).value()
                 assertArrayEquals(message.getHeader(name, ByteArray::class.java), value)
             }
+        }
+    }
+
+    @Test
+    fun refusesJsonBeforeSendingOrCommitting() {
+        exercise {
             body = "{}".encodeToByteArray()
-            assertNull(receive().exception)
-            assertArrayEquals(
-                "application/json".encodeToByteArray(),
-                frames.last().message.getHeader("content-type", ByteArray::class.java),
-            )
+            assertNotNull(receive().exception)
+            assertEquals(listOf("acquire", "READ", "PUBLISH", "halt"), events)
+            assertEquals(listOf(false), completions)
+            assertTrue(frames.isEmpty())
         }
     }
 

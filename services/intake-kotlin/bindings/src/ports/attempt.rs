@@ -121,6 +121,11 @@ impl Attempt {
         let Stage::Resolved(route) = &self.stage else {
             bail!("Missing resolved source")
         };
+        // Vision requires this reference even for a versioned writer.
+        ensure!(
+            route.schema_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "Missing Avro schema path"
+        );
         Ok(route)
     }
 
