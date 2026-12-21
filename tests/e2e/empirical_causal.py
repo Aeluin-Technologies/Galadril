@@ -82,18 +82,14 @@ def _trial_measurement(value: object) -> float:
     return number
 
 
-async def materialize_trial(
-    gateway: GatewayClient,
-    spicedb: SpiceDBProbe,
-    token: str,
-    rows: tuple[TrialRow, ...],
-) -> tuple[dict[int, tuple[float, float]], float]:
-    """Check every CSV observation and its durable authorization lineage."""
-    target = f"trial-{len(rows)}.csv"
+async def promote_trial(
+    gateway: GatewayClient, token: str, content: bytes, target: str
+) -> str:
+    """Promote a syntactically valid table before Intake checks its schema."""
     staging_key = await stage_upload(
         gateway,
         token,
-        encode_trial_rows(rows),
+        content,
         target,
         group="trial",
         mime="text/csv",
@@ -110,6 +106,19 @@ async def materialize_trial(
     nonce = staging_key.rsplit("/", 1)[-1]
     raw_key = f"{TENANT_ID}/raw/trial/{nonce}/{target}"
     assert promoted.get("completeUpload") == raw_key
+    return raw_key
+
+
+async def materialize_trial(
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    token: str,
+    rows: tuple[TrialRow, ...],
+) -> tuple[dict[int, tuple[float, float]], float]:
+    """Check every CSV observation and its durable authorization lineage."""
+    raw_key = await promote_trial(
+        gateway, token, encode_trial_rows(rows), f"trial-{len(rows)}.csv"
+    )
     persisted = await eventually(
         lambda: read_trial_states(len(rows)),
         timeout_seconds=EMPIRICAL_STATE_TIMEOUT_SECONDS,

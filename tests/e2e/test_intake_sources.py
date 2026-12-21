@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -10,10 +11,11 @@ from clients import (
     PIPELINE_ID,
     TENANT_ID,
     assert_no_streaming_commands,
+    delivery_rejected,
     delivery_settled,
     notification_boundary,
 )
-from empirical_causal import materialize_trial
+from empirical_causal import materialize_trial, promote_trial
 from empirical_data import load_trial_rows
 from gateway_scenario import GatewayScenario, gateway_scenario
 from pipeline_definition import attachment_source, pipeline_fixture
@@ -29,14 +31,11 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def _attachment(scenario: GatewayScenario) -> None:
-    key = await upload_fixture_text(
-        scenario, b"independent evidence", "sample-north.txt"
-    )
+async def _without_publication(scenario: GatewayScenario, key: str) -> None:
     end = await eventually(
         lambda: notification_boundary(key, None),
         timeout_seconds=90.0,
-        description="Attachment arrived without a separate publication",
+        description="Notification arrived without a publication",
         abort_on=(AssertionError,),
     )
 
@@ -47,11 +46,29 @@ async def _attachment(scenario: GatewayScenario) -> None:
     await eventually(
         committed,
         timeout_seconds=90.0,
-        description="Attachment offset committed",
+        description="Non-publishing offset committed",
     )
     assert await notification_boundary(key, None) == end
     assert await delivery_settled(TENANT_ID, key) is None
     await assert_no_streaming_commands()
+
+
+async def _reject_csv(scenario: GatewayScenario) -> None:
+    """A valid table missing the required Avro content field must settle."""
+    environment = scenario.environment
+    candidate = os.environ["GALADRIL_E2E_INTAKE"] != "rust"
+    before = await environment.intake_checkpoint() if candidate else None
+    key = await promote_trial(
+        scenario.gateway,
+        scenario.uploader_token,
+        b"other,encoding\nmissing,utf-8\n",
+        "trial-205.csv",
+    )
+    await _without_publication(scenario, key)
+    assert await delivery_rejected(TENANT_ID, key)
+    if before is not None:
+        for outcome in (("prepare", "rejected"), ("reject", "success")):
+            await environment.require_intake_metrics(outcome, checkpoint=before)
 
 
 async def test_attachment_and_csv_have_distinct_delivery_contracts() -> None:
@@ -61,7 +78,11 @@ async def test_attachment_and_csv_have_distinct_delivery_contracts() -> None:
         _, csv = require_sequence(graph["sources"], "fixture inputs")
         graph["sources"] = [attachment_source(TENANT_ID, "E2EEntity"), csv]
         await start_streaming_pipeline(scenario, definition=graph)
-        await _attachment(scenario)
+        attachment = await upload_fixture_text(
+            scenario, b"independent evidence", "sample-north.txt"
+        )
+        await _without_publication(scenario, attachment)
+        await _reject_csv(scenario)
         rows = load_trial_rows()[:24]
         observed, _ = await materialize_trial(
             scenario.gateway, scenario.spicedb, scenario.uploader_token, rows

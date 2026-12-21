@@ -50,6 +50,32 @@ also carry the binary CloudEvents headers. The legacy oracle omits them.
 The [broker probe](clients.py) checks transport shape. Vision verifies the
 MAC and reads the Avro datum before the command can appear.
 
+The [signal verifier](intake_telemetry.py) follows that record's W3C
+parent through the stored Tempo spans. It checks the existing test
+Collector's bounded Intake file for resource identity, instrument kind,
+unit and allowed dimensions. The Rust broker scope is the sole source of
+messaging points in all three modes. For the candidates, save cumulative
+counts before each incident and require a new observation after the
+foreign copy and revocation. A repeated export at the same count proves
+no new work. The test-only metric file rotates independently of the
+protected admission journal.
+
+Exercise the normal OTLP pipeline separately on BuildBuddy.
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  //services/intake-kotlin/runtime/observability:jvm_test \
+  //services/intake-kotlin/runtime/observability:native_test
+```
+
+The [isolated fixture](../../services/intake-kotlin/runtime/observability/hooks.sh)
+uses the provisioned Galadril images and configuration on an internal
+Docker network. It stops the assigned consumer, commits an S3 absence
+on its successor, stops the Collector, requires offset progress, then
+restarts collection and queries the [dashboard](../../docs/src/operations/intake_dashboard.md).
+The fixture raises ordinary trace sampling for its small synthetic
+cohort. It makes no claim of lossless telemetry or production retention.
+
 After four additional warmups, each engine uploads 32 synthetic text objects
 sequentially. Compare the three `intake-<engine>.json` test outputs only after
 every assertion passes. The producer timestamp difference spans notification
@@ -84,6 +110,10 @@ bazel test --config=ci --config=ci-test --nocache_test_results \
 
 The [source comparison](test_intake_sources.py) requires a committed
 attachment notification without a raw delivery or a Vision command.
+A structurally valid CSV without the required Avro `content` column must
+end in the journal as `rejected` with reason `invalid_records`. The two
+Camel images must emit fresh `prepare/rejected` and `reject/success`
+observations. The raw and command offsets must stay fixed.
 A subsequent 24-row CSV must materialize every expected value with distinct
 event identities and authorization links back to the promoted file.
 The [lifecycle test](test_pipeline_lifecycle.py) pauses Vision, requires
