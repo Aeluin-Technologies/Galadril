@@ -9,8 +9,17 @@ use async_trait::async_trait;
 use reqwest::{Client, StatusCode, Url};
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::domain::permits::{DeliveryPermit, IngestionPermit, PermitRequest};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundPermit<B> {
+    permit: DeliveryPermit,
+    binding: B,
+}
 
 /// The endpoint and workload identity are supplied only by the operator.
 pub struct GatewayPermits {
@@ -66,6 +75,30 @@ impl IngestionPermit for GatewayPermits {
         &self,
         request: &PermitRequest<'_>,
     ) -> Result<Option<DeliveryPermit>> {
+        self.request(request, false).await
+    }
+}
+
+impl GatewayPermits {
+    /// Request the journal projection alongside the grant. Callers must
+    /// validate the returned binding against the tenant and original read.
+    ///
+    /// # Errors
+    /// Rejects unavailable admission, invalid projections and legacy grants.
+    pub async fn authorize_bound<B: DeserializeOwned>(
+        &self,
+        request: &PermitRequest<'_>,
+    ) -> Result<Option<(DeliveryPermit, B)>> {
+        let reply: Option<BoundPermit<B>> =
+            self.request(request, true).await?;
+        Ok(reply.map(|reply| (reply.permit, reply.binding)))
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        request: &PermitRequest<'_>,
+        project: bool,
+    ) -> Result<Option<T>> {
         // An S3 copy can notify us before Gateway commits its audit record.
         // Retry only explicit conflicts with the same attempt, never an
         // ambiguous failure after a possibly successful journal write.
@@ -75,16 +108,17 @@ impl IngestionPermit for GatewayPermits {
         ]
         .into_iter();
         let mut response = loop {
-            let response = self
+            let mut post = self
                 .client
                 .post(self.endpoint.clone())
                 .bearer_auth(self.secret.expose_secret())
-                .json(request)
-                .send()
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("Ingestion admission unavailable")
-                })?;
+                .json(request);
+            if project {
+                post = post.header("x-galadril-ingestion-contract", "2");
+            }
+            let response = post.send().await.map_err(|_| {
+                anyhow::anyhow!("Ingestion admission unavailable")
+            })?;
             match response.status() {
                 StatusCode::NO_CONTENT => return Ok(None),
                 StatusCode::OK => break response,
@@ -122,18 +156,45 @@ mod tests {
     use super::*;
     use crate::domain::permits::PermitPhase;
 
+    #[test]
+    fn bound_client_cannot_accept_a_legacy_or_partial_grant() {
+        let permit = serde_json::json!({
+            "pipeline_id":"pipeline",
+            "revision_id":"r7",
+            "source_id":"input",
+            "gol_admission":"renewed"
+        });
+        for value in [
+            permit.clone(),
+            serde_json::json!({"permit": permit}),
+            serde_json::json!({"permit": permit, "binding": null}),
+        ] {
+            assert!(
+                serde_json::from_value::<BoundPermit<String>>(value).is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn private_channel_preserves_evidence_and_never_treats_an_outage_as_denial()
     -> Result<()> {
-        for (status, body) in [
+        for (status, body, projected) in [
             (
                 "200 OK",
                 r#"{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"}"#,
+                false,
             ),
-            ("204 No Content", ""),
-            ("409 Conflict", ""),
-            ("503 Service Unavailable", ""),
-            ("200 OK", "{}"),
+            (
+                "200 OK",
+                r#"{"permit":{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"},"binding":"projection"}"#,
+                true,
+            ),
+            ("204 No Content", "", false),
+            ("204 No Content", "", true),
+            ("409 Conflict", "", false),
+            ("503 Service Unavailable", "", false),
+            ("200 OK", "{}", false),
+            ("200 OK", "{}", true),
         ] {
             let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let endpoint = Url::parse(&format!(
@@ -187,6 +248,14 @@ mod tests {
                 assert!(headers.lines().any(|line| {
                     line.eq_ignore_ascii_case("authorization: Bearer fixture")
                 }));
+                assert_eq!(
+                    headers.lines().any(|line| {
+                        line.eq_ignore_ascii_case(
+                            "x-galadril-ingestion-contract: 2",
+                        )
+                    }),
+                    projected
+                );
                 let evidence: serde_json::Value =
                     serde_json::from_str(payload)?;
                 assert_eq!(
@@ -212,23 +281,33 @@ mod tests {
                 client.write_all(response.as_bytes()).await?;
                 Ok::<_, anyhow::Error>(())
             });
-            let result = service
-                .authorize(&PermitRequest {
-                    tenant: "tenant",
-                    object_key: "tenant/raw/g/item",
-                    etag: "\"etag\"",
-                    size: 4,
-                    media_type: "text/plain",
-                    owner: "alice",
-                    issuer: "fixture-issuer",
-                    viewers: &["user:bob".to_owned()],
-                    delegation_id: "delegation",
-                    gol_admission: "initial",
-                    sha256: &"a".repeat(64),
-                    attempt_id: uuid::Uuid::new_v4().to_string(),
-                    phase: PermitPhase::Read,
-                })
-                .await;
+            let request = PermitRequest {
+                tenant: "tenant",
+                object_key: "tenant/raw/g/item",
+                etag: "\"etag\"",
+                size: 4,
+                media_type: "text/plain",
+                owner: "alice",
+                issuer: "fixture-issuer",
+                viewers: &["user:bob".to_owned()],
+                delegation_id: "delegation",
+                gol_admission: "initial",
+                sha256: &"a".repeat(64),
+                attempt_id: uuid::Uuid::new_v4().to_string(),
+                phase: PermitPhase::Read,
+            };
+            let result = if projected {
+                service.authorize_bound::<String>(&request).await.map(
+                    |reply| {
+                        reply.map(|(permit, binding)| {
+                            assert_eq!(binding, "projection");
+                            permit
+                        })
+                    },
+                )
+            } else {
+                service.authorize(&request).await
+            };
             server.await??;
             match (status, body) {
                 ("200 OK", "{}") => assert!(result.is_err()),

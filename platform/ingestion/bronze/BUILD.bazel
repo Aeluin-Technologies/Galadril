@@ -1,0 +1,29 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("//build/quality:rust.bzl", "engineering_rust_docs")
+
+rust_library(
+    name = "bronze",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    crate_name = "galadril_ingestion_bronze",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = [
+        "//services/intake:__pkg__",
+        "//services/intake-kotlin/bindings:__pkg__",
+    ],
+    deps = all_crate_deps(normal = True) + [
+        "//platform/ingestion/structured",
+        "//platform/registry",
+        "//platform/telemetry",
+    ],
+)
+
+rust_test(
+    name = "bronze_test",
+    crate = ":bronze",
+    data = ["//schemas:avro_schema"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+engineering_rust_docs(["bronze"])

@@ -8,7 +8,7 @@ rust_library(
     crate_root = "lib.rs",
     visibility = [
         "//services/gateway/inspection:__pkg__",
-        "//services/intake:__pkg__",
+        "//platform/ingestion/bronze:__pkg__",
     ],
     deps = all_crate_deps(normal = True),
 )

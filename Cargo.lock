@@ -2961,6 +2961,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "galadril-ingestion-bronze"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "apache-avro",
+ "async-trait",
+ "aws-config",
+ "aws-sdk-s3",
+ "bytes",
+ "chrono",
+ "config",
+ "csv",
+ "galadril-registry",
+ "galadril-structured-ingestion",
+ "galadril-telemetry",
+ "moka",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "rdkafka",
+ "regex",
+ "reqwest 0.13.5",
+ "sanitize-filename",
+ "schema_registry_converter",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tonic 0.14.7",
+ "tracing",
+ "tracing-opentelemetry",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
 name = "galadril-ingestion-delivery"
 version = "0.1.0"
 dependencies = [
@@ -4174,35 +4210,24 @@ dependencies = [
  "anyhow",
  "apache-avro",
  "async-trait",
- "aws-config",
- "aws-sdk-s3",
  "bytes",
  "chrono",
- "config",
- "csv",
+ "galadril-ingestion-bronze",
  "galadril-ingestion-delivery",
  "galadril-registry",
- "galadril-structured-ingestion",
  "galadril-telemetry",
  "mimalloc",
  "mockall",
- "moka",
  "opentelemetry",
  "opentelemetry_sdk",
  "rdkafka",
- "regex",
- "reqwest 0.13.5",
- "sanitize-filename",
  "schema_registry_converter",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
- "tonic 0.14.7",
  "tracing",
  "tracing-opentelemetry",
- "urlencoding",
  "uuid",
 ]
 

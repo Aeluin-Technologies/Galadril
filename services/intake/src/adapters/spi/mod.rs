@@ -1,7 +1,7 @@
-//! Galadril service provider interface.
+//! Rust broker transport and shared workload adapters.
 
 pub mod kafka;
-pub mod storage;
 
-pub mod permits;
-pub mod pipelines;
+pub use galadril_ingestion_bronze::adapters::spi::{
+    permits, pipelines, storage,
+};

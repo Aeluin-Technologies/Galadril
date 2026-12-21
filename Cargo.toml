@@ -5,6 +5,7 @@ members = [
     "platform/execution/protocol",
     "services/execution",
     "platform/telemetry",
+    "platform/ingestion/bronze",
     "platform/ingestion/structured",
     "platform/ingestion/delivery",
     "platform/ontology/rust",
