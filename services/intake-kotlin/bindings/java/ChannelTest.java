@@ -279,6 +279,7 @@ public final class ChannelTest {
                 "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc",
                 "DEPLOYMENT_ENVIRONMENT", "test",
                 "HOSTNAME", "intake-candidate-2",
+                "RUST_LOG", "off,intake_bindings=info,galadril_ingestion_bronze=warn",
                 "AWS_EC2_METADATA_DISABLED", "true");
         var actual = new HashMap<>(allowed);
         actual.put("AWS_EC2_METADATA_DISABLED", "false");
@@ -286,6 +287,7 @@ public final class ChannelTest {
         actual.put("LD_PRELOAD", "/untrusted.so");
         actual.put("OTEL_EXPORTER_OTLP_HEADERS", "unsafe");
         actual.put("OTEL_RESOURCE_ATTRIBUTES", "untrusted=1");
+        actual.put("RUST_LOG", "trace");
         Pipe.restrict(actual);
         verify(actual.equals(allowed));
         actual.put("INTAKE_BOOTSTRAP_PATH", "/connectors.yaml");
@@ -296,7 +298,7 @@ public final class ChannelTest {
         Pipe.restrict(actual);
         verify(actual.size() == allowed.size());
         for (String key : allowed.keySet()) {
-            if (key.equals("AWS_EC2_METADATA_DISABLED")) continue;
+            if (key.equals("AWS_EC2_METADATA_DISABLED") || key.equals("RUST_LOG")) continue;
             var bad = new HashMap<>(actual);
             bad.put(key, actual.get(key) + ".invalid");
             try {

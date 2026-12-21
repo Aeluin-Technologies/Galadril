@@ -55,6 +55,9 @@ final class Pipe implements Channel {
         }
         environment.put("DEPLOYMENT_ENVIRONMENT", deployment.environment());
         environment.put("HOSTNAME", deployment.instance());
+        // The shared subscriber applies this filter before building either
+        // spans or log records. Transport instrumentation can include S3 keys.
+        environment.put("RUST_LOG", "off,intake_bindings=info,galadril_ingestion_bronze=warn");
         environment.put("AWS_EC2_METADATA_DISABLED", "true");
     }
 
