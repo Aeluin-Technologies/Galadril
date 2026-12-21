@@ -4664,3 +4664,142 @@ the named Rust contracts. Rust remains the only deployed publisher.
 
 These measurements do not establish deployment parity, native Rust ABI
 compatibility, multi-node failover or recovery after a partial publication.
+
+## Camel Intake qualification
+
+The [candidate](../../services/intake-kotlin/README.md) consumes on one
+blocking lane and retains the [Rust oracle](../../services/intake/MIGRATION.md)
+until Goal 4. Every comparison uses separate services and storage. The
+BuildBuddy runs below use Linux x86-64, a patch based on `abe930bcb`,
+the pinned Bazel toolchains and isolated test identities. Benchmark
+runs add `--config=release`. They do not measure production capacity.
+
+### Admission, delivery and regression checks
+
+- The [first signed candidate](https://app.buildbuddy.io/invocation/a5988723-a9cf-4de8-b435-a4c33c69fe0b) at tree
+  `936323111c08fbf20850af1d24f94bc065dd8c2d` passed 31 uncached tests
+  before the managed telemetry changes. JaCoCo mapped 110 Kotlin
+  methods with zero missed method lines, two missed branches and a
+  maximum CRAP of 9. PIT killed 281 of 281 mutations.
+- [Rust checks](https://app.buildbuddy.io/invocation/2c445357-2735-4f22-bb70-5144ba6eb2e7) cover the extracted Bronze library,
+  permit projection and private protocol. [Source scenarios](https://app.buildbuddy.io/invocation/cfcbc857-444d-4adf-b348-65b62d7dd3e6)
+  passed for Rust and JVM. Native failed on the compressed relay.
+  [The regression fixture](https://app.buildbuddy.io/invocation/e08b3e71-6281-44e1-8941-98bffea379ef) reproduced that issue.
+  [Isolated codec checks](https://app.buildbuddy.io/invocation/ff1675e1-e903-4186-9f95-1e55ed7cc92d) and the
+  [Native source and lifecycle rerun](https://app.buildbuddy.io/invocation/c878ccf8-7703-45ea-b4dd-909462b8ccb4) passed after enabling
+  Snappy and isolating the executable temporary directory.
+- Independent review led to additional checks for changed publication
+  pins, late reservations, shutdown after the final response and losing
+  the active partition owner. The [failed drain test](https://app.buildbuddy.io/invocation/875e6804-36cb-4c27-ad9c-076cad33ad44)
+  and [successful rerun](https://app.buildbuddy.io/invocation/c38d4778-c020-41de-849b-525ee7ef64e0) cover a child exiting with an
+  error after acknowledging its last frame.
+
+### Telemetry controls
+
+- [Negative convention checks](https://app.buildbuddy.io/invocation/b1a47118-d7b7-4f48-8b62-6d7088a6d1fd) preceded the
+  [five passing Weaver checks](https://app.buildbuddy.io/invocation/cdbaa2a8-0445-4889-acc1-3d44ebf79051). The
+  [augmentation check](https://app.buildbuddy.io/invocation/d29a500e-89e0-4eaa-8805-ec98fb5536e1) verified new deployment jars
+  against Maven Central. Runtime and deployment locks remain enforced.
+- The [fast-jar inventory](https://app.buildbuddy.io/invocation/b8c89269-988d-4cfc-93b5-d7824e40f642) found an identical trace SDK
+  under both the SDK and JCTools names. The
+  [class-loading control](https://app.buildbuddy.io/invocation/79eb11ba-fa7c-4d2b-81f0-328c23335432) still failed after restoring only
+  the library. Rebuilding the Quarkus package index is essential.
+- The isolated [Grafana diagnostic](https://app.buildbuddy.io/invocation/3f6f4089-9ff9-485c-af36-3914b21c35d5) returned a missing
+  plugin despite successful dashboard provisioning. The
+  [standard image diagnostic](https://app.buildbuddy.io/invocation/9b919c9d-7c3b-49ac-86c5-51eda05f8a83) returned HTTP 200 on
+  Mimir and Tempo via Grafana and a real query result. These two
+  diagnostic commands deliberately stop the fixture before ingestion.
+  Use the live tests below for application evidence.
+- Review identified a stale cumulative export that could pass the replay
+  check, duplicate span identities, loss of the original failure category
+  and untrusted W3C vendor state. The corrected checks compare counts
+  within each instance and start time, require an unambiguous chain
+  and test redaction with a canary. The offset decision remains
+  independent of observation success.
+- The [negative privacy probe](https://app.buildbuddy.io/invocation/ef74963d-04f9-4c21-9169-a3c8b4f74b5e) found the synthetic S3
+  path in four library span events. The binding now discards inherited
+  log filters and selects its own spans and shared Bronze warnings.
+  The [instrument inventory](https://app.buildbuddy.io/invocation/1295f034-7729-4bff-a1d6-56ad413455ff) also revealed five unexpected
+  series across the replicas. The trace and log processor scopes created
+  `queueSize_ratio` and `processedSpans_total` in Mimir. They have no
+  Intake contract. SDK views remove these instruments at the source.
+- The [sparse counter check](https://app.buildbuddy.io/invocation/cf4f2ff7-58ea-40fa-adf1-b256609821ba) reproduces the single-export
+  problem in the old queries. Denials and retries now show cumulative
+  values. A consumer that restarts may supply only one sample.
+
+### Focused verification
+
+The [final targeted run](https://app.buildbuddy.io/invocation/f180568d-ebc6-4fe4-90a5-ab5d08ace104) passed all 43 uncached Bazel targets,
+including both image tests, the production Collector configuration,
+Weaver checks, the Gateway, Rust Bronze, Vision, the Kotlin gates and
+the E2E support unit tests. The compiler rejection probes and skill
+package validation passed in the same invocation. The Kotlin campaign
+mapped 113 methods and covered 447 of 447 method lines and 257 of 259
+branches. Maximum CRAP was 9. PIT killed all 290 mutations. Dryer saw
+15 Kotlin files, 48 eligible functions and no duplicate candidates.
+These figures describe the Kotlin campaign. Java adapters have separate
+behavior tests. The [Python CI and architecture checks](https://app.buildbuddy.io/invocation/c8ae5832-a4e5-4da4-a622-15b452439006) passed with
+122 BasedPyright warnings under the existing CI policy.
+
+The following totals are accepted OTLP points and spans since Collector
+startup. Stopping the Collector resets its counters. They measure receipts
+across the two SDKs, including cumulative exports. They cannot establish
+a delivery count or guarantee lossless recovery.
+
+| Engine | Points before stop | Spans before stop | Points after restart | Spans after restart |
+| --- | ---: | ---: | ---: | ---: |
+| JVM | 35 | 5 | 53 | 15 |
+| Native | 35 | 5 | 62 | 15 |
+
+Both images committed an offset while the Collector was stopped. Both
+then reported six inspections in total, passed the full metric name and
+label checks, rejected an inbound connection on port 8080 and preserved
+the producer, Camel, consumer and object span chain in Tempo. Neither
+canary appeared in the Grafana responses. Queries on the existing
+dashboard returned positive values for panels 13, 16, 25–28, 35, 37 and
+38. The missing-object fixture produced empty vectors for 30–33 and 36
+as expected. Admission and frame metrics were observed independently
+in the real Vision workload. Positive Grafana values for those five
+panels remain unverified.
+
+### Release comparison
+
+The first set predates the managed bridge. The second set uses tree
+`874fc80feb284efc51aaf97ee97cc7804220f9ea` after the transport privacy
+fix and before the SDK processor series were removed. All six
+[isolated comparisons](../../tests/e2e/README.md#bronze-comparison) passed.
+Each includes four warmups and 32 measured sequential uploads. Columns
+show notification to raw Kafka timestamp differences, upload to observed
+Vision command times, and CPU and sampled memory for the entire Intake
+container, including the Rust child in both Camel images.
+
+| Run | Kafka p50 / p95 / p99 (ms) | Command p50 / p95 / p99 (s) | CPU (s) | Sampled peak (MiB) |
+| --- | --- | --- | ---: | ---: |
+| [Rust baseline](https://app.buildbuddy.io/invocation/969e9286-e99a-43a2-bd3b-7b94683f8881) | 171 / 199 / 215 | 5.038 / 5.116 / 5.170 | 1.854 | 52.4 |
+| [JVM baseline](https://app.buildbuddy.io/invocation/586fd7a9-3241-4fa7-be6f-ae5929a9156a) | 182 / 436 / 981 | 5.027 / 5.529 / 6.452 | 1.987 | 231.7 |
+| [Native baseline](https://app.buildbuddy.io/invocation/d86444a9-baba-4670-93ad-1fa72e6deaf2) | 154 / 189 / 308 | 5.044 / 5.099 / 6.081 | 0.696 | 110.7 |
+| [Rust oracle](https://app.buildbuddy.io/invocation/114ec7c9-35d3-4bce-b68d-c394eef74d1a) | 169 / 197 / 218 | 5.029 / 5.152 / 5.159 | 1.857 | 46.8 |
+| [JVM bridge](https://app.buildbuddy.io/invocation/4cb00365-9cda-467a-afb9-c9b7ee56b6e4) | 187 / 224 / 251 | 5.032 / 5.102 / 5.210 | 3.474 | 262.8 |
+| [Native bridge](https://app.buildbuddy.io/invocation/247b33fd-bf19-44f7-ad34-323c3cdc24ba) | 161 / 187 / 209 | 5.039 / 5.117 / 5.154 | 0.842 | 145.5 |
+
+All runs verified about 0.198 objects per second at concurrency one.
+The client includes upload, inspection, Kafka consumer setup and command
+observation. JVM used the most CPU and sampled memory in the second
+set. Native used less CPU than Rust and more memory. The slowest of
+32 observations determines p99. Runner variation, export cadence and
+the small cohort preclude attributing changes to instrumentation alone.
+
+### Remaining qualification limits
+
+- The [extended Native CSV scenario](https://app.buildbuddy.io/invocation/7041b4eb-23e8-41f4-a1ff-8e475253dc6c) passed rejection,
+  receipt, quiescence and the subsequent 24 Vision projections. The
+  [extended Rust scenario](https://app.buildbuddy.io/invocation/d6c1cd6f-a6c8-4a48-b95d-d86bdced008e) reached the subsequent valid
+  batch and reported `access_denied` in Vision at `empirical_resolve`.
+  Its cause remains unresolved. The retry and the JVM extension were
+  stopped when validation narrowed to focused tests.
+- The [earlier repository run](https://app.buildbuddy.io/invocation/f13cc7d1-ae8a-45fa-82aa-32b50b17c729) hit the runner's one-hour
+  limit. The [later run](https://app.buildbuddy.io/invocation/8c73de34-6962-4a30-aa1c-d2ff75bab083) detected the two SDK inventory
+  failures before the targeted correction. Remaining E2E work and
+  [workspace coverage](https://app.buildbuddy.io/invocation/ccb91bf9-0a26-4a10-9537-472812738bc1) were stopped. The passing focused
+  checks establish neither global regression success nor readiness
+  to remove Rust or deploy to production.
