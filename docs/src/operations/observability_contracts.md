@@ -39,9 +39,12 @@ artifacts.
 ## Bronze ingestion
 
 The [Intake registry](../../../platform/telemetry/contracts/registry/intake.yaml)
-defines two duration histograms in seconds and two managed heap gauges in
-bytes. The Cartesian upper bound per engine and resource is 72 operation
-series, six route series and two heap series before histogram expansion.
+defines Bronze operation and route histograms in seconds and two managed
+heap gauges in bytes. Before histogram expansion, each engine and resource
+can have at most 72 operation series, six route series and two heap series.
+The acquisition worker has its own duration histogram, event counter and
+route gauge. Seven families, six outcomes, eight events and four route
+states bound these to 42 duration, 56 event and four route series respectively.
 Only applicable combinations appear. Compute rates from cumulative
 counts across successive exports of the same instance and start time.
 Do not count exports as attempts. A rejection receipt, an authorization
@@ -123,9 +126,9 @@ admission or state acquisition. A new execution failure has its own occurrence.
 
 | Boundary | Existing behavior and migration status |
 | --- | --- |
-| Rust SDK, Gateway and Intake | `platform/telemetry/src/lib.rs` owns the OTLP bridge and W3C propagation. Gateway authorization checks formerly included principal and resource identifiers and a duplicate service field. The migrated event carries decision and optional structured failure. HTTP Intake metrics and other Rust error calls still need a convention-by-convention pass. |
+| Rust SDK, Gateway and Intake | The Rust binding owns messaging metrics and object spans through `platform/telemetry/src/lib.rs`. Camel OpenTelemetry2 traces dispatch. Quarkus exports the reviewed Micrometer instruments over OTLP with no HTTP metrics listener. Gateway reports the decision and optional structured failure. |
 | Registry and GOL | Registry uses hand-authored tracing around compilation and publication in `platform/registry/src/gol_service.rs` and `composition.rs`. Private GOL HTTP responses previously dropped occurrence identity. The private adapter now returns an explicit code and UUID. Public GraphQL administration and pipeline adapters still classify some legacy errors by message. |
-| Vision, Kafka and Ray | FastStream extracts context and dispatch injects it into Ray. Actor status and logs previously attached raw exception text and dispatcher errors lost the identity. Actor, dispatcher and dead letter now carry structured failures. Workflow-configured names were removed from the migrated metric labels. |
+| Vision, Kafka and Ray | Vision ingress receives the signed frame and W3C carrier. Command dispatch propagates context to scientific workers. Actor, dispatcher and dead letter carry structured failures. Keep workflow-configured names out of metric labels. |
 | IFC, LI-ESKG, Amarth and Scribe | The registry defines initial operation names. The database, causal and agent instrumentation has independent names today. Scribe uses both business spans and provider-specific metrics in `machine-learning/scribe/python/galadril_scribe`. Exact IFC classification and the wider adapter migration remain separate work. |
 | Plugins | `platform/plugin_runtime/src/galadril_plugin_runtime/telemetry.py` has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters. |
 | TypeScript Studio | The server intentionally exports opt-in aggregate metrics. Generated operation/outcome values and the Collector allowlist remain bounded. Browser traces and identities stay outside that export. |

@@ -5,14 +5,13 @@ use std::io::Read;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use async_trait::async_trait;
 use reqwest::{Client, StatusCode, Url};
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::permits::{DeliveryPermit, IngestionPermit, PermitRequest};
+use crate::domain::permits::{DeliveryPermit, PermitRequest};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,19 +76,7 @@ impl GatewayPermits {
                 .build()?,
         })
     }
-}
 
-#[async_trait]
-impl IngestionPermit for GatewayPermits {
-    async fn authorize(
-        &self,
-        request: &PermitRequest<'_>,
-    ) -> Result<Option<DeliveryPermit>> {
-        self.request(request, false).await
-    }
-}
-
-impl GatewayPermits {
     /// Request the journal projection alongside the grant. Callers must
     /// validate the returned binding against the tenant and original read.
     ///
@@ -99,16 +86,6 @@ impl GatewayPermits {
         &self,
         request: &PermitRequest<'_>,
     ) -> Result<Option<(DeliveryPermit, B)>> {
-        let reply: Option<BoundPermit<B>> =
-            self.request(request, true).await?;
-        Ok(reply.map(|reply| (reply.permit, reply.binding)))
-    }
-
-    async fn request<T: DeserializeOwned>(
-        &self,
-        request: &PermitRequest<'_>,
-        project: bool,
-    ) -> Result<Option<T>> {
         // An S3 copy can notify us before Gateway commits its audit record.
         // Retry only explicit conflicts with the same attempt, never an
         // ambiguous failure after a possibly successful journal write.
@@ -118,14 +95,12 @@ impl GatewayPermits {
         ]
         .into_iter();
         let mut response = loop {
-            let mut post = self
+            let post = self
                 .client
                 .post(self.endpoint.clone())
                 .bearer_auth(self.secret.expose_secret())
+                .header("x-galadril-ingestion-contract", "2")
                 .json(request);
-            if project {
-                post = post.header("x-galadril-ingestion-contract", "2");
-            }
             let response = post.send().await.map_err(|_| {
                 anyhow::anyhow!("Ingestion admission unavailable")
             })?;
@@ -153,9 +128,9 @@ impl GatewayPermits {
             );
             data.extend_from_slice(&chunk);
         }
-        Ok(Some(serde_json::from_slice(&data).map_err(|_| {
-            anyhow::anyhow!("Invalid ingestion permit")
-        })?))
+        let reply: BoundPermit<B> = serde_json::from_slice(&data)
+            .map_err(|_| anyhow::anyhow!("Invalid ingestion permit"))?;
+        Ok(Some((reply.permit, reply.binding)))
     }
 }
 
@@ -206,23 +181,15 @@ mod tests {
     #[tokio::test]
     async fn private_channel_preserves_evidence_and_never_treats_an_outage_as_denial()
     -> Result<()> {
-        for (status, body, projected) in [
-            (
-                "200 OK",
-                r#"{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"}"#,
-                false,
-            ),
-            (
-                "200 OK",
-                r#"{"permit":{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"},"binding":"projection"}"#,
-                true,
-            ),
-            ("204 No Content", "", false),
-            ("204 No Content", "", true),
-            ("409 Conflict", "", false),
-            ("503 Service Unavailable", "", false),
-            ("200 OK", "{}", false),
-            ("200 OK", "{}", true),
+        const GRANT: &str = r#"{"permit":{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"},"binding":"projection"}"#;
+        const UNBOUND: &str = r#"{"pipeline_id":"pipeline","revision_id":"r7","source_id":"input","gol_admission":"renewed"}"#;
+        for (status, body) in [
+            ("200 OK", GRANT),
+            ("200 OK", UNBOUND),
+            ("204 No Content", ""),
+            ("409 Conflict", ""),
+            ("503 Service Unavailable", ""),
+            ("200 OK", "{}"),
         ] {
             let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let endpoint = Url::parse(&format!(
@@ -238,7 +205,7 @@ mod tests {
                 secret: SecretString::from("fixture"),
             };
             let server = tokio::spawn(async move {
-                if status == "200 OK" && body != "{}" {
+                if body == GRANT {
                     let (mut client, _) = socket.accept().await?;
                     let mut data = Vec::new();
                     let mut bytes = [0; 512];
@@ -276,14 +243,13 @@ mod tests {
                 assert!(headers.lines().any(|line| {
                     line.eq_ignore_ascii_case("authorization: Bearer fixture")
                 }));
-                assert_eq!(
-                    headers.lines().any(|line| {
-                        line.eq_ignore_ascii_case(
-                            "x-galadril-ingestion-contract: 2",
-                        )
-                    }),
-                    projected
-                );
+                let mut contracts = headers.lines().filter_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("x-galadril-ingestion-contract")
+                        .then(|| value.trim())
+                });
+                assert_eq!(contracts.next(), Some("2"));
+                assert!(contracts.next().is_none());
                 let evidence: serde_json::Value =
                     serde_json::from_str(payload)?;
                 assert_eq!(
@@ -324,25 +290,15 @@ mod tests {
                 attempt_id: uuid::Uuid::new_v4().to_string(),
                 phase: PermitPhase::Read,
             };
-            let result = if projected {
-                service.authorize_bound::<String>(&request).await.map(
-                    |reply| {
-                        reply.map(|(permit, binding)| {
-                            assert_eq!(binding, "projection");
-                            permit
-                        })
-                    },
-                )
-            } else {
-                service.authorize(&request).await
-            };
+            let result = service.authorize_bound::<String>(&request).await;
             server.await??;
             match (status, body) {
-                ("200 OK", "{}") => assert!(result.is_err()),
-                ("200 OK", _) => assert_eq!(
-                    result?.context("missing permit")?.gol_admission,
-                    "renewed"
-                ),
+                ("200 OK", GRANT) => {
+                    let (permit, binding) =
+                        result?.context("missing grant")?;
+                    assert_eq!(binding, "projection");
+                    assert_eq!(permit.gol_admission, "renewed");
+                },
                 ("204 No Content", _) => assert!(result?.is_none()),
                 _ => assert!(result.is_err()),
             }

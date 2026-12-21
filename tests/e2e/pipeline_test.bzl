@@ -4,11 +4,13 @@ load("@rules_oci//oci:defs.bzl", "oci_load")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
-def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}, vision_database = False, intake_engine = "rust"):
+def pipeline_e2e_test(name, src, deps, data = [], intake = False, scribe = False, vision = False, tags = [], extra_images = [], environment = {}, vision_database = False, intake_engine = "jvm"):
     """Declares only the images the scenario can start."""
     images = ["gateway", "registry", "studio", "execution"]
     if intake:
-        images.append("intake" if intake_engine == "rust" else "intake_" + intake_engine)
+        if intake_engine not in ["jvm", "native"]:
+            fail("Unsupported Intake image profile")
+        images.append("intake_" + intake_engine)
     if vision:
         images += ["vision_native_ingress", "vision_native_local_fixture", "vision_authz_relay"]
     if vision or vision_database:

@@ -240,6 +240,13 @@ fn legacy_contract(
     }))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    Draft,
+    ReleaseBindings,
+    Destinations,
+}
+
 impl PublishedIngestion {
     /// Return the immutable projections of upload-capable sources in this
     /// root. Older declarations without a transfer selector require
@@ -247,7 +254,8 @@ impl PublishedIngestion {
     /// file.
     ///
     /// # Errors
-    /// Rejects inconsistent explicit declarations and ambiguous attachments.
+    /// Rejects missing writer references, inconsistent explicit declarations
+    /// and ambiguous attachments.
     pub fn from_pipeline(
         pipeline_id: &str,
         revision_id: &str,
@@ -257,18 +265,25 @@ impl PublishedIngestion {
             name(pipeline_id) && valid_revision(revision_id),
             "Invalid ingestion publication"
         );
-        Self::project(pipeline_id, revision_id, definition, false)
+        Self::project(
+            pipeline_id,
+            revision_id,
+            definition,
+            Projection::Destinations,
+        )
     }
 
-    pub(crate) fn explicit(definition: &Value) -> Result<Vec<Self>> {
-        Self::project("", "", definition, true)
+    /// Check all upload writers but return only explicitly declared GOL
+    /// bindings. Legacy destinations resolve their symbols at admission.
+    pub(crate) fn release_bindings(definition: &Value) -> Result<Vec<Self>> {
+        Self::project("", "", definition, Projection::ReleaseBindings)
     }
 
     fn project(
         pipeline_id: &str,
         revision_id: &str,
         definition: &Value,
-        only_declared: bool,
+        projection: Projection,
     ) -> Result<Vec<Self>> {
         let sources = definition
             .get("sources")
@@ -281,7 +296,10 @@ impl PublishedIngestion {
         let mut routes = Vec::new();
         for source in sources {
             let explicit = declared(source);
-            if only_declared && !explicit {
+            if !explicit &&
+                (projection == Projection::Draft ||
+                    text(source, "match_pattern").is_none())
+            {
                 continue;
             }
             let Some(step) = selected_step(source, steps) else {
@@ -305,6 +323,16 @@ impl PublishedIngestion {
                 ensure!(!explicit, "Missing source matcher");
                 continue;
             };
+            if projection != Projection::Draft {
+                ensure!(
+                    text(source, "schema_path")
+                        .is_some_and(|path| !path.trim().is_empty()),
+                    "Missing ingestion writer schema path"
+                );
+            }
+            if projection == Projection::ReleaseBindings && !explicit {
+                continue;
+            }
             matcher(pattern)?;
             let primary = Self {
                 contract,
@@ -388,5 +416,6 @@ impl PublishedIngestion {
 }
 
 pub(crate) fn validate_declarations(definition: &Value) -> Result<()> {
-    PublishedIngestion::explicit(definition).map(drop)
+    PublishedIngestion::project("", "", definition, Projection::Draft)
+        .map(drop)
 }

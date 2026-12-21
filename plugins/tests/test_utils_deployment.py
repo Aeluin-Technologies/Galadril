@@ -16,6 +16,7 @@ from plugins.tests.json_assertions import json_at
 
 _DOCUMENT = TypeAdapter(dict[str, JsonValue])
 _LIST = TypeAdapter(list[JsonValue])
+_INCLUDE_PATH = TypeAdapter(str | list[str])
 
 
 def _read_manifest(path: Path) -> dict[str, JsonValue]:
@@ -121,10 +122,12 @@ class Deployment(unittest.TestCase):
         includes = config["include"]
         if not isinstance(includes, list):
             self.fail("Compose includes must be a list")
-        self.assertNotIn(
-            "utils-email.yaml",
-            [json_at(item, "path", expected=str) for item in includes],
-        )
+        for item in includes:
+            paths = _INCLUDE_PATH.validate_python(
+                json_at(item, "path"), strict=True
+            )
+            for path in [paths] if isinstance(paths, str) else paths:
+                self.assertNotEqual(Path(path).name, "utils-email.yaml")
 
     def test_only_the_plugin_overlay_includes_the_worker_and_key_patches(
         self,

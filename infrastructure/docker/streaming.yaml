@@ -62,8 +62,17 @@ services:
     stop_grace_period: 30s
 
   intake:
-    image: ${GALADRIL_INTAKE_IMAGE:-ghcr.io/aeluin-technologies/galadril-intake:latest}
+    image: ${GALADRIL_INTAKE_IMAGE:-ghcr.io/aeluin-technologies/galadril-intake-jvm:latest}
     container_name: intake
+    user: "${GALADRIL_INTAKE_UID:-65532}:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 2
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m
+      - /run/intake-runtime:rw,nosuid,nodev,exec,size=4m,mode=0700,uid=${GALADRIL_INTAKE_UID:-65532},gid=65532
     network_mode: service:api-proxy
     restart: unless-stopped
     init: true
@@ -86,16 +95,9 @@ services:
       GALADRIL_INGESTION_KEY_FILE: /run/ingestion-secrets/intake-key
       GALADRIL_INGESTION_GATEWAY_URL: http://127.0.0.1:8081
       INTAKE_BOOTSTRAP_PATH: /connectors.yaml
-      KAFKA_CONSUMER_GROUP: intake-service
-      KAFKA_TOPIC_NOTIFICATIONS: s3-notification
-      SCHEMA_REGISTRY: http://redpanda:8081
-      AWS_ACCESS_KEY_ID: minioadmin
-      AWS_SECRET_ACCESS_KEY: minioadmin
-      AWS_REGION: us-east-1
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
       OTEL_TRACES_SAMPLER: always_on
-      OTEL_SERVICE_VERSION: "0.1.1"
       DEPLOYMENT_ENVIRONMENT: development
     volumes:
       - type: bind
@@ -110,8 +112,16 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro
-      - ../../schemas:/schemas:ro
+      - type: bind
+        source: ${GALADRIL_INTAKE_CONNECTORS_PATH:-./intake.yaml}
+        target: /connectors.yaml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../../schemas/avro
+        target: /schemas/avro
+        read_only: true
+        bind: {create_host_path: false}
     stop_grace_period: 30s
 
 

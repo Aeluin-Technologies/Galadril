@@ -75,7 +75,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
       - name: intake
-        image: registry.example.invalid/galadril-intake:replace-with-approved-digest
+        image: registry.example.invalid/galadril-intake-jvm:replace-with-approved-digest
         args: ["--acquire"]
         env:
         - name: OTEL_EXPORTER_OTLP_ENDPOINT

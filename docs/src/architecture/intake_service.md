@@ -5,21 +5,36 @@ owns the upload journal and Registry owns the published source contract.
 See [File admission and recovery](secure_uploads.md) for deployment settings
 and [Published ingestion contracts](ingestion_contracts.md) for authoring.
 
-## Migration boundary
+## Workload boundary
 
-The deployed Rust service remains the comparison oracle. The Kotlin
-candidate starts Camel Kafka inside Quarkus with no public listener. A
+Kotlin starts Camel Kafka inside Quarkus with no public listener. A
 single poll thread owns the input, publication and synchronous offset
 commit. Its private Rust child holds storage evidence and signing keys and
-uses the same Bronze library as the oracle. Both processes run under one
+uses the shared Bronze library. Both processes run under one
 workload identity. Gateway and Loth retain authority over every transfer.
-The two engines run in separate qualification environments.
+The JVM image is the default. Native is an alternative for explicitly
+qualified readers on Linux amd64. One group owns the notification stream.
+The JVM and Native entrypoints use the same application and delivery contract.
 
-Provision the input topic before starting the candidate. Limit the workload
+The repository migration is complete. Production rollout remains on hold
+until the selected readers and deployment pass current admission, recovery
+and durable Vision effect checks. The historical Rust CSV refusal cannot
+be attributed from the retained evidence. It sets no policy precedent.
+
+Provision the input topic before starting the service. Limit the workload
 to consuming that topic with the provisioned group and producing to the
 approved source topics. Deny administration and command-topic access.
 The local test broker does not demonstrate production network or ACL policy.
-See `services/intake-kotlin/README.md` for operating limits.
+See `services/intake/README.md` for operating limits and
+`services/intake/MIGRATION.md` for the required drain procedure.
+
+The optional acquisition worker uses the same image with `--acquire` and
+separate mounts per tenant and credential domain. It checks out a one-use
+lease and returns a bounded capture to Gateway. A connector entry, a poll
+response and a successful probe each convey different information. None
+authorizes direct publication. Gateway independently verifies the current
+generation, owner grant and destination before accepting a capture.
+Consult `platform/ingestion/catalog/README.md` for the reader matrix.
 
 ## Event processing
 
@@ -35,8 +50,9 @@ See `services/intake-kotlin/README.md` for operating limits.
    schema before sending any observations. A deterministic failure closes the
    attempt through the rejected phase.
 4. Renew the grant during delivery. Send each observation with tenant, pipeline
-   and revision headers and a MAC over its exact envelope. Vision verifies the
-   envelope and reopens the GOL authority for the first block. Authentication
+   and revision headers. The MAC covers those fields, topic, key and exact
+   value. Vision checks the binary CloudEvents profile separately and
+   reopens the GOL authority for the first block. Authentication
    and authorization are repeated before execution and delivery.
 5. Acknowledge the delivery in Gateway after the broker confirms publication.
    An interruption can replay a prefix of the batch. Maintain stable identifiers

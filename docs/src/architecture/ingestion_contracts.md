@@ -102,10 +102,11 @@ new projection's permissions.
 
 ## Delivery and revocation
 
-The Camel candidate requests version 2 of the private Gateway permit.
+Intake requires version 2 of the private Gateway permit. Gateway rejects
+missing, duplicate or unsupported versions before acting on the journal.
 It retains the tenant, source revision, generation, symbol, block and
 deployment fingerprint across renewals. A missing projection or changed pin
-prevents settlement. Vision accepts the original authenticated record and
+prevents settlement. Vision requires an authenticated record with
 the binary CloudEvents 1.0 profile in `platform/vision/rust/CLOUDEVENTS.md`.
 The event ID must match the authenticated key. Neither trace context nor any
 CloudEvents attribute confers authority.
@@ -154,7 +155,9 @@ ledger and obtain fresh authorization before releasing a stored result.
 All Gateway replicas must use the same GOL signing key. Drain partial sends
 and outstanding deliveries before rotating that key. A new key changes the
 locator produced by a retried read. Drain or re-admit unsigned deliveries
-during rollout.
+during rollout. Drain earlier headerless records through their original
+receiver before replacing Vision. Verify each partition's committed position
+and the downstream ledger. A rejected record can also advance an offset.
 The operational key mounts and rotation procedure are in
 `services/intake/README.md`.
 

@@ -99,6 +99,44 @@ def model(
 
 
 class ComposeRenderingTest(unittest.TestCase):
+    def test_bronze_has_one_hardened_runtime_and_one_group(self) -> None:
+        path = "infrastructure/docker/docker-compose.yaml"
+        repository = "ghcr.io/aeluin-technologies/galadril-intake"
+        for variant in ("jvm", "native"):
+            image = f"{repository}-{variant}:latest"
+            environment: dict[str, str] = (
+                {"GALADRIL_INTAKE_IMAGE": image} if variant == "native" else {}
+            )
+            services = model(path, environment=environment)
+            self.assertEqual(
+                [name for name in services if name.startswith("intake")],
+                ["intake"],
+            )
+            worker = services["intake"]
+            self.assertEqual(worker["image"], image)
+            self.assertNotIn("platform", worker)
+            self.assertTrue(worker["read_only"])
+            self.assertEqual(worker["user"], "65532:65532")
+            self.assertEqual(worker["cap_drop"], ["ALL"])
+            self.assertIn(
+                "/run/intake-runtime:rw,nosuid,nodev,exec,size=4m,"
+                "mode=0700,uid=65532,gid=65532",
+                strings(worker["tmpfs"]),
+            )
+            self.assertIsNone(worker.get("command"))
+            env = mapping(worker["environment"])
+            self.assertNotIn("KAFKA_CONSUMER_GROUP", env)
+            self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
+            self.assertEqual(env["INTAKE_BOOTSTRAP_PATH"], "/connectors.yaml")
+            relay = mapping(services["s3-notifications"]["depends_on"])
+            self.assertEqual(
+                mapping(relay["notification-topic"])["condition"],
+                "service_completed_successfully",
+            )
+            command = strings(services["notification-topic"]["command"])
+            self.assertIn("s3-notification", command)
+            self.assertIn("--if-not-exists", command)
+
     def test_model_does_not_inherit_ambient_credentials_or_discover_dotenv(
         self,
     ) -> None:

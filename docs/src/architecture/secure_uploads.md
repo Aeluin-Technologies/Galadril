@@ -39,10 +39,12 @@ authorize a read, ingestion or inference.
 4. Restrict `POST /internal/ingestion/permit` on port 8081 to Intake. Protect
    this internal channel with workload identity and mesh transport security
    across pods. Compose uses loopback inside the shared proxy network namespace.
-   Configure Vision ingress with `attest_native_inputs`. Only ingress receives
-   the handoff issuer key. Drain pending deliveries before rotating keys or
-   switching an unsigned producer over to authenticated delivery. Rotate both
-   endpoints together, restart them, then resume admissions.
+   The permit request requires one `x-galadril-ingestion-contract: 2` header.
+   Every grant must carry the immutable binding. Configure Vision ingress with
+   `attest_native_inputs`. Of the Vision processes, only ingress receives
+   the handoff issuer key. Drain pending notifications and raw records before
+   rotating keys or enforcing the binary CloudEvents profile on a live group.
+   Rotate both endpoints together, restart them, then resume admissions.
 5. Serve the staging path through the same HTTPS origin as Studio. Strip
    cookies and authentication headers at the object-store route and exclude
    query strings from logging. If storage uses a separate host, set

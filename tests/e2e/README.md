@@ -28,14 +28,19 @@ Production expiration and authentication limits are unchanged.
 | `pengolo.py` | Draft/idempotency boundaries, project hierarchy and role changes, immutable upload/download and revocation, optional private-graph warning without model evidence, temporary storage/expiry and cancellation. Role revocation precedes browser isolation checks. |
 | `dashboard/live.spec.ts` | Real authenticated cookies and catalog response, compatible default selected in the DOM, upload and graph selection, detached inference across reload, terminal completion, mobile layout, shared project/file access, live role grant/revoke and closing a now-forbidden preview. |
 
-## Bronze comparison
+## Camel Bronze qualification
 
-Use one Linux x86-64 BuildBuddy run for these targets. Each test loads a single
-engine as the same Compose service and uses a separate broker and journal.
+The default Intake image runs Camel Quarkus on the JVM. Native runs the
+same Bronze route and Rust bindings. Each Linux x86-64 BuildBuddy action
+loads exactly one image as the Intake service and uses its own broker
+and journal. The fixture creates the notification topic before startup,
+preserves the `galadril-e2e` consumer group and mounts a dedicated read-only
+[bootstrap](fixtures/intake.yaml) with the Avro schemas. PostgreSQL and SpiceDB
+credentials stay outside the Intake volumes.
 
 ```sh
 bazel test --config=ci --config=ci-test --config=release --nocache_test_results \
-  //tests/e2e:e2e_support_test //tests/e2e:intake_vision_rust_test \
+  //tests/e2e:e2e_support_test \
   //tests/e2e:intake_vision_jvm_test //tests/e2e:intake_vision_native_test
 ```
 
@@ -45,8 +50,8 @@ a deterministic CPU fixture. The first upload checks idempotent retry and
 content conflict. Every release must match its S3-derived UUID, authenticated
 publication and exact storage path in the Vision command. The receiver probe
 also checks the original content, SHA-256, byte count, source and lineage.
-A live admission marker in the released record fails the test. Candidates must
-also carry the binary CloudEvents headers. The legacy oracle omits them.
+A live admission marker in the released record fails the test. Each frame
+must carry the binary CloudEvents headers.
 The [broker probe](clients.py) checks transport shape. Vision verifies the
 MAC and reads the Avro datum before the command can appear.
 
@@ -54,8 +59,8 @@ The [signal verifier](intake_telemetry.py) follows that record's W3C
 parent through the stored Tempo spans. It checks the existing test
 Collector's bounded Intake file for resource identity, instrument kind,
 unit and allowed dimensions. The Rust broker scope is the sole source of
-messaging points in all three modes. For the candidates, save cumulative
-counts before each incident and require a new observation after the
+messaging points for both images. The fixture saves cumulative counts
+before each incident and requires a new observation after the
 foreign copy and revocation. A repeated export at the same count proves
 no new work. The test-only metric file rotates independently of the
 protected admission journal.
@@ -64,11 +69,11 @@ Exercise the normal OTLP pipeline separately on BuildBuddy.
 
 ```sh
 bazel test --config=ci --config=ci-test --nocache_test_results \
-  //services/intake-kotlin/runtime/observability:jvm_test \
-  //services/intake-kotlin/runtime/observability:native_test
+  //services/intake/runtime/observability:jvm_test \
+  //services/intake/runtime/observability:native_test
 ```
 
-The [isolated fixture](../../services/intake-kotlin/runtime/observability/hooks.sh)
+The [isolated fixture](../../services/intake/runtime/observability/hooks.sh)
 uses the provisioned Galadril images and configuration on an internal
 Docker network. It stops the assigned consumer, commits an S3 absence
 on its successor, stops the Collector, requires offset progress, then
@@ -77,7 +82,7 @@ The fixture raises ordinary trace sampling for its small synthetic
 cohort. It makes no claim of lossless telemetry or production retention.
 
 After four additional warmups, each engine uploads 32 synthetic text objects
-sequentially. Compare the three `intake-<engine>.json` test outputs only after
+sequentially. Compare the two `intake-<engine>.json` test outputs only after
 every assertion passes. The producer timestamp difference spans notification
 to raw record creation on a common VM clock. The client elapsed time includes
 upload, S3 inspection, Kafka consumer setup and command observation.
@@ -97,15 +102,15 @@ tenant paths must stop processing before commit. Deleting the foreign copy
 allows recovery through confirmed absence. Another outage holds a promoted
 upload during live SpiceDB revocation. Progress past that notification must
 leave both output logs unchanged. The manual `intake_vision_smoke` runs the
-initial Rust proof alone.
+initial JVM proof alone.
 
 Run the structured and lifecycle scenarios on the same isolated infrastructure.
 
 ```sh
 bazel test --config=ci --config=ci-test --nocache_test_results \
-  //tests/e2e:intake_sources_{rust,jvm,native}_test \
+  //tests/e2e:intake_sources_{jvm,native}_test \
   //tests/e2e:pipeline_lifecycle_test \
-  //tests/e2e:pipeline_lifecycle_{jvm,native}_test
+  //tests/e2e:pipeline_lifecycle_native_test
 ```
 
 The [source comparison](test_intake_sources.py) requires a committed
@@ -116,6 +121,14 @@ Camel images must emit fresh `prepare/rejected` and `reject/success`
 observations. The raw and command offsets must stay fixed.
 A subsequent 24-row CSV must materialize every expected value with distinct
 event identities and authorization links back to the promoted file.
+On a terminal access denial, inspect `diagnostics.trial_decision` in
+`integration-performance.json`. The scenario waits up to 12 seconds for
+Gateway evidence. The report recomputes attribution from the final copy
+of the Collector log. A unique occurrence, trace and span establish the
+Gateway response. Only matching phases and known reasons can add detail.
+Missing or conflicting evidence can leave this field absent or limited to
+`gateway`. Never classify an absent event as an allow or a local denial.
+
 The [lifecycle test](test_pipeline_lifecycle.py) pauses Vision, requires
 publication in the Gateway journal, restarts Gateway and checks the durable
 sink, access decisions, lineage, telemetry and failure handling.

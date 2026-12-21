@@ -11,7 +11,10 @@ load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 rust_test(
     name = "source_policy_test",
     srcs = ["src/domain/source_policy.rs", "tests/source_policy.rs"],
-    compile_data = ["//platform/ingestion/catalog:catalog.json"],
+    compile_data = [
+        "//platform/ingestion/catalog:catalog.json",
+        "//platform/ingestion/catalog:readers.tsv",
+    ],
     crate_root = "tests/source_policy.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = ["//platform/registry"] + crate_deps(["anyhow", "serde", "serde_json", "sha2"]),

@@ -1695,6 +1695,12 @@ def test_causal_observations_propagate_durable_failure(
     with pytest.raises(e2e_clients.PipelineExecutionError) as failure:
         asyncio.run(exercise())
     assert str(failure.value) == f"Vision pipeline execution failed: {expected}"
+    if "access_denied" in expected:
+        assert failure.value.diagnostic is not None
+        assert failure.value.diagnostic.code is ErrorCode.ACCESS_DENIED
+        assert failure.value.diagnostic.phase is VisionPhase.HANDLER
+    else:
+        assert failure.value.diagnostic is None
 
 
 def test_tempo_service_names_read_otlp_resource_attributes() -> None:
@@ -1861,33 +1867,34 @@ def test_intake_trace_requires_connected_w3c_handoffs() -> None:
             },
         ]
     }
-    require_intake_trace(trace, "native", trace_id, "cd" * 8)
+    require_intake_trace(trace, trace_id, "cd" * 8)
     for identity in ("01", "cd", "05"):
         routes.append({**route, "spanId": identity * 8})
         with pytest.raises(AssertionError, match="Duplicate|Camel"):
-            require_intake_trace(trace, "native", trace_id, "cd" * 8)
+            require_intake_trace(trace, trace_id, "cd" * 8)
         routes.pop()
     with pytest.raises(AssertionError):
-        require_intake_trace(trace, "native", trace_id, "ef" * 8)
+        require_intake_trace(trace, trace_id, "ef" * 8)
     for link in (message, observation, ingress):
         original = link["parentSpanId"]
         link["parentSpanId"] = "ee" * 8
         with pytest.raises(AssertionError):
-            require_intake_trace(trace, "native", trace_id)
+            require_intake_trace(trace, trace_id)
         link["parentSpanId"] = original
     message["parentSpanId"] = ""
-    require_intake_trace(trace, "rust", trace_id)
+    with pytest.raises(AssertionError, match="Camel route parent"):
+        require_intake_trace(trace, trace_id)
     message["parentSpanId"] = base64.b64encode(bytes.fromhex("01" * 8)).decode()
-    require_intake_trace(trace, "jvm", trace_id)
+    require_intake_trace(trace, trace_id)
     for field in ("attributes", "events", "links"):
         route[field] = _attributes({"private": "secret"})
         with pytest.raises(AssertionError, match="Camel") as violation:
-            require_intake_trace(trace, "jvm", trace_id)
+            require_intake_trace(trace, trace_id)
         assert "secret" not in str(violation.value)
         del route[field]
     route["traceId"] = "ab" * 15 + "ac"
     with pytest.raises(AssertionError):
-        require_intake_trace(trace, "native", trace_id)
+        require_intake_trace(trace, trace_id)
 
 
 def test_intake_metrics_accept_reexports_and_reject_unbounded_tags() -> None:
@@ -1946,44 +1953,48 @@ def test_intake_metrics_accept_reexports_and_reject_unbounded_tags() -> None:
     assert not signals()
 
 
+def _operation_export(
+    end: int,
+    count: int,
+    *,
+    instance: str = "fixture",
+    start: int = 10,
+    outcome: str = "retry",
+    operation: str = "inspect",
+) -> str:
+    point = {
+        "attributes": _attributes(
+            {
+                "galadril.intake.engine": "native",
+                "galadril.intake.operation": operation,
+                "galadril.intake.outcome": outcome,
+            }
+        ),
+        "startTimeUnixNano": str(start),
+        "timeUnixNano": str(end),
+        "count": str(count),
+        "sum": count * 0.1,
+        "bucketCounts": [str(count)],
+    }
+    metric = {
+        "name": "galadril.intake.operation.duration",
+        "unit": "s",
+        "histogram": {"dataPoints": [point]},
+    }
+    batch = {
+        "resource": _resource("java", instance),
+        "scopeMetrics": [{"metrics": [metric]}],
+    }
+    return json.dumps({"resourceMetrics": [batch]})
+
+
 def test_only_new_attempts_prove_recovery_even_across_rotation() -> None:
     """Compare cumulative counts per process, series start and dimension set."""
     from intake_telemetry import IntakeCheckpoint, intake_signals
 
-    def export(
-        end: int,
-        count: int,
-        *,
-        instance: str = "fixture",
-        start: int = 10,
-        outcome: str = "retry",
-    ) -> str:
-        point = {
-            "attributes": _attributes(
-                {
-                    "galadril.intake.engine": "native",
-                    "galadril.intake.operation": "inspect",
-                    "galadril.intake.outcome": outcome,
-                }
-            ),
-            "startTimeUnixNano": str(start),
-            "timeUnixNano": str(end),
-            "count": str(count),
-            "sum": count * 0.1,
-            "bucketCounts": [str(count)],
-        }
-        metric = {
-            "name": "galadril.intake.operation.duration",
-            "unit": "s",
-            "histogram": {"dataPoints": [point]},
-        }
-        batch = {
-            "resource": _resource("java", instance),
-            "scopeMetrics": [{"metrics": [metric]}],
-        }
-        return json.dumps({"resourceMetrics": [batch]})
-
-    before, repeated, increase = export(80, 1), export(110, 1), export(120, 2)
+    before = _operation_export(80, 1)
+    repeated = _operation_export(110, 1)
+    increase = _operation_export(120, 2)
     assert not intake_signals([repeated, before], "native", 100)
     checkpoint = IntakeCheckpoint.capture([before], "native")
     baseline = checkpoint.counts
@@ -1992,11 +2003,15 @@ def test_only_new_attempts_prove_recovery_even_across_rotation() -> None:
         return intake_signals(lines, "native", 100, baseline=baseline)
 
     assert not fresh(repeated)
-    assert not fresh(export(90, 2), increase)
+    assert not fresh(_operation_export(90, 2), increase)
     assert fresh(increase, repeated) == {("inspect", "retry")}
-    assert fresh(export(110, 1, start=101)) == {("inspect", "retry")}
-    assert fresh(export(110, 1, instance="other")) == {("inspect", "retry")}
-    assert fresh(export(110, 1, outcome="absent")) == {("inspect", "absent")}
+    assert fresh(_operation_export(110, 1, start=101)) == {("inspect", "retry")}
+    assert fresh(_operation_export(110, 1, instance="other")) == {
+        ("inspect", "retry")
+    }
+    assert fresh(_operation_export(110, 1, outcome="absent")) == {
+        ("inspect", "absent")
+    }
 
 
 def test_only_rust_owns_broker_metrics_in_every_runtime() -> None:
@@ -2037,11 +2052,15 @@ def test_only_rust_owns_broker_metrics_in_every_runtime() -> None:
         line = json.dumps({"resourceMetrics": [batch]})
         return intake_signals([line], engine)
 
-    for engine in ("rust", "jvm", "native"):
-        assert signals(engine) == expected_signals("rust")
+    for engine in ("jvm", "native"):
+        assert signals(engine) == {
+            ("messaging.process.count", "success"),
+            ("messaging.process.duration", "success"),
+        }
+        assert signals(engine) < expected_signals()
     counter["asInt"] = "0"
     with pytest.raises(AssertionError):
-        signals("rust")
+        signals("jvm")
     counter["asInt"] = "1"
     owner["name"] = "duplicate"
     with pytest.raises(AssertionError):
@@ -2096,8 +2115,8 @@ def test_native_heap_gauges_and_route_histogram_are_distinct() -> None:
         ("heap.committed", "sample"),
         ("route", "success"),
     }
-    assert signals("native") < expected_signals("native")
-    for engine in ("jvm", "rust"):
+    assert signals("native") < expected_signals()
+    for engine in ("jvm", "unknown"):
         with pytest.raises(AssertionError):
             signals(engine)
     for value in (0, -1, True, "123"):
@@ -2256,7 +2275,7 @@ def test_application_image_loads_have_a_dedicated_deadline(
 
     monkeypatch.setenv(
         "GALADRIL_E2E_IMAGES",
-        "gateway intake registry vision scribe mcp chat_model studio",
+        "gateway intake_jvm registry vision scribe mcp chat_model studio",
     )
 
     async def exercise() -> None:
@@ -2307,8 +2326,51 @@ def test_control_plane_imports_and_starts_only_declared_application_services(
     assert commands[-1][-4:] == ("gateway", "hydra", "kratos", "studio")
 
 
+def test_pipeline_uses_one_camel_image_and_defaults_to_jvm() -> None:
+    """All declaring scenarios select the same two supported image profiles."""
+    macro = runfile("tests/e2e/pipeline_test.bzl").read_text()
+    assert 'intake_engine = "jvm"' in macro
+    assert 'images.append("intake_" + intake_engine)' in macro
+    build = runfile("tests/e2e/BUILD.bazel").read_text()
+    assert build.count('repo_tags = ["local/galadril-intake:e2e"]') == 1
+
+
+def test_camel_bootstrap_and_avro_are_isolated_from_other_workloads() -> None:
+    """The non-root Bronze owner can read only its dedicated fixture volumes."""
+    compose = E2E_COMPOSE.read_text()
+    intake = compose.split("\n  intake:\n", 1)[1].split(
+        "\n  vision-cpu-ingress:", 1
+    )[0]
+    assert "volumes: !override" in intake
+    assert "source: e2e-application" not in intake
+    assert "AWS_SECRET_ACCESS_KEY" not in intake
+    assert intake.count("source: e2e-intake-config") == 2
+    for target in (
+        "/run/ingestion-secrets",
+        "/run/ingestion-delivery",
+        "/e2e",
+        "/schemas",
+    ):
+        assert f"target: {target}\n        read_only: true" in intake
+    with tarfile.open(fileobj=io.BytesIO(configuration_archive())) as bundle:
+        bootstrap = bundle.extractfile("intake-config/connectors.yaml")
+        assert bootstrap is not None
+        settings = bootstrap.read()
+        assert b"galadril-e2e" in settings
+        assert b"s3-notification" in settings
+        assert b"postgres:" not in settings
+        assert b"spicedb:" not in settings
+        for path in (
+            "intake-config/connectors.yaml",
+            "intake-config/avro/text.avsc",
+            "ingestion-secrets/intake-key",
+            "ingestion-delivery/kafka-key",
+        ):
+            assert bundle.getmember(path).mode & 0o004
+
+
 @pytest.mark.parametrize("engine", ["jvm", "native"])
-def test_candidate_replaces_the_only_intake_loader(
+def test_intake_engine_provisions_one_notification_group(
     monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
     """Consumer group and Compose service stay fixed across binaries."""
@@ -2320,6 +2382,7 @@ def test_candidate_replaces_the_only_intake_loader(
 
     monkeypatch.setattr(e2e_environment, "_run", record_run)
     monkeypatch.setattr(e2e_environment, "runfile", Path)
+    monkeypatch.setenv("GALADRIL_E2E_INTAKE", engine)
     monkeypatch.setenv("GALADRIL_E2E_IMAGES", f"intake_{engine}")
 
     async def exercise() -> None:
@@ -2335,8 +2398,11 @@ def test_candidate_replaces_the_only_intake_loader(
     assert "s3-notification" in commands[-2]
     assert "create" in commands[-2]
     assert commands[-3][-1] == "redpanda"
-    monkeypatch.setenv("GALADRIL_E2E_IMAGES", f"intake intake_{engine}")
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", "intake_jvm intake_native")
     with pytest.raises(ValueError, match="one Intake"):
+        ComposeEnvironment()
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", "intake_debug")
+    with pytest.raises(ValueError, match="Intake image"):
         ComposeEnvironment()
 
 
@@ -2401,15 +2467,10 @@ def test_failure_artifact_keeps_pipeline_progress_without_payloads(
     ) -> object:
         return progress if name == "pipeline" else {}
 
-    async def empty_failures(_environment: ComposeEnvironment) -> list[object]:
-        return []
-
     monkeypatch.setattr(
         ComposeEnvironment, "_postgres_diagnostics", diagnostics
     )
-    monkeypatch.setattr(
-        ComposeEnvironment, "pipeline_failure_events", empty_failures
-    )
+    _stub_collector_log(monkeypatch, [])
     monkeypatch.setattr(e2e_environment, "runfile", Path)
 
     artifact = asyncio.run(ComposeEnvironment().failure_artifact())
@@ -2545,7 +2606,15 @@ class _BrokerRecord:
         return self.observation
 
     def headers(self) -> list[tuple[str, bytes]]:
-        return [*_DELIVERY_HEADERS, ("traceparent", _TRACE_PARENT.encode())]
+        return [
+            *_DELIVERY_HEADERS,
+            ("ce_specversion", b"1.0"),
+            ("ce_id", self.observation or b""),
+            ("ce_source", b"urn:galadril:intake"),
+            ("ce_type", b"io.galadril.ingestion.observation.v1"),
+            ("content-type", b"application/avro"),
+            ("traceparent", _TRACE_PARENT.encode()),
+        ]
 
 
 class _PartitionProbe:
@@ -2737,7 +2806,7 @@ def test_ingress_proof_requires_the_original_bytes_and_lineage(
     monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
     monkeypatch.setattr(e2e_clients, "read_s3_object", head)
     operation = e2e_clients.consume_cpu_ingress(
-        pipeline, _PROMOTED_KEY, body, cloud_events=False, previous=_PREVIOUS
+        pipeline, _PROMOTED_KEY, body, previous=_PREVIOUS
     )
     if changed:
         with pytest.raises(
@@ -2761,33 +2830,22 @@ def test_bronze_wire_requires_exact_binary_cloud_event() -> None:
     identity = "debug_tenant/e2e_pipeline/revision"
     key = b"39a9b829-1662-5e55-b21c-23228a28f553"
     value = b"\0\0\0\0\x01\xff"
-    legacy = list(_DELIVERY_HEADERS)
-    headers = [
-        *legacy,
-        ("ce_specversion", b"1.0"),
-        ("ce_id", key),
-        ("ce_source", b"urn:galadril:intake"),
-        ("ce_type", b"io.galadril.ingestion.observation.v1"),
-        ("content-type", b"application/avro"),
-    ]
+    headers = _BrokerRecord(0, value, "e2e.raw", observation=key).headers()
+    headers = [header for header in headers if header[0] != "traceparent"]
 
     def validate(
         entries: list[tuple[str, bytes]], payload: bytes = value
     ) -> int:
         return e2e_clients.require_bronze_frame(
-            identity, key, key, payload, entries, cloud_events=True
+            identity, key, key, payload, entries
         )
 
     assert validate(headers) == 1
-    assert (
-        e2e_clients.require_bronze_frame(
-            identity, key, key, value, legacy, cloud_events=False
-        )
-        == 1
-    )
+    with pytest.raises(e2e_clients.PipelineExecutionError):
+        validate(list(_DELIVERY_HEADERS))
     with pytest.raises(e2e_clients.PipelineExecutionError):
         e2e_clients.require_bronze_frame(
-            identity, key, key, value, dict(headers), cloud_events=True
+            identity, key, key, value, dict(headers)
         )
     for index, (name, data) in enumerate(headers):
         before, after = headers[:index], headers[index + 1 :]
@@ -2805,7 +2863,7 @@ def test_bronze_wire_requires_exact_binary_cloud_event() -> None:
         validate([*headers, ("ce_other", b"untrusted")])
     with pytest.raises(e2e_clients.PipelineExecutionError):
         e2e_clients.require_bronze_frame(
-            identity, key, b"foreign", value, headers, cloud_events=True
+            identity, key, b"foreign", value, headers
         )
 
 
@@ -2840,22 +2898,37 @@ def test_cpu_intake_group_progress_limits_fields() -> None:
     }
 
 
-def test_cpu_intake_failure_reasons_drop_log_text_and_object_identifiers() -> (
-    None
-):
-    """Keep the known failing phase and nested cause names from scoped logs."""
-    lines = [
-        "Error: Failed to process Kafka notification",
-        "0: Batch processing failures: [Broker publication failure for pipeline internal/pipeline/revision]",
-        "1: kafka transfer failure: opaque broker payload",
-        "0: Failed to retrieve authz hints for s3://lake/private-key",
-        "1: unexpected message with protected metadata",
-    ]
-    assert e2e_environment.intake_error_stages(lines) == {
-        "broker_publication": 1,
-        "broker_transfer": 1,
-        "source_head": 1,
+def test_cpu_intake_failure_reasons_drop_payload_and_instance_ids() -> None:
+    """Only vetted metric dimensions survive, once per cumulative series."""
+    from intake_telemetry import IntakeCheckpoint
+
+    def export(operation: str, outcome: str, count: int) -> str:
+        return _operation_export(
+            20,
+            count,
+            instance="private-host",
+            operation=operation,
+            outcome=outcome,
+        )
+
+    checkpoint = IntakeCheckpoint.capture(
+        [
+            export("publish", "error", 1),
+            export("publish", "error", 2),
+            export("inspect", "retry", 1),
+            export("read", "denied", 1),
+            export("transfer", "success", 3),
+        ],
+        "native",
+    )
+    assert checkpoint.failure_stages() == {
+        "publish.error": 2,
+        "inspect.retry": 1,
+        "read.denied": 1,
     }
+    with pytest.raises(AssertionError) as failure:
+        IntakeCheckpoint.capture([export("private-key", "error", 1)], "native")
+    assert "private-key" not in str(failure.value)
 
 
 @pytest.mark.parametrize("state", ["restarting 1", "exited 0", "running 1"])
@@ -3016,6 +3089,126 @@ def _stub_collector_log(
         return ""
 
     monkeypatch.setattr(e2e_environment, "_run", copy_log)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("policy", "gateway pinned_policy Transfer Relationship"),
+        ("wrong-span", "gateway pinned_policy"),
+        ("wrong-trace", "gateway pinned_policy"),
+        ("wrong-occurrence", None),
+        ("wrong-service", None),
+        ("unknown", "gateway pinned_policy"),
+        ("conflict", "gateway pinned_policy"),
+        ("dependency", "gateway dependencies Relationship"),
+        ("invariant", "gateway write_invariant Relationship"),
+        ("read-snapshot", "gateway relationship_revision"),
+        ("unknown-stage", "gateway"),
+        ("foreign-stage", "gateway write_invariant"),
+        ("late-policy", "gateway pinned_policy Transfer Relationship"),
+        ("late-owner", None),
+    ],
+)
+def test_trial_denial_requires_exact_gateway_evidence(
+    monkeypatch: pytest.MonkeyPatch, case: str, expected: str | None
+) -> None:
+    """Parallel resolved rows must never borrow another command's denial."""
+    failure = Failure(code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER)
+    span = "01" * 8
+    identity = uuid4() if case == "wrong-occurrence" else failure.occurrence_id
+
+    def event(
+        name: str, parent: str, fields: dict[str, str]
+    ) -> dict[str, object]:
+        return {
+            "traceId": "ab" * 16,
+            "spanId": parent,
+            "eventName": name,
+            "attributes": _attributes(fields),
+        }
+
+    policy = {
+        "event.name": "gol.worker.policy.denied",
+        "operation": "Transfer",
+        "reason": "private actor" if case == "unknown" else "Relationship",
+        "archive": "pinned",
+    }
+    phase = {
+        "dependency": "dependencies",
+        "invariant": "write_invariant",
+        "read-snapshot": "relationship_revision",
+        "unknown-stage": "private stage",
+        "foreign-stage": "write_invariant",
+    }.get(case, "pinned_policy")
+    if case in {"dependency", "invariant"}:
+        policy = {
+            "event.name": f"gol.worker.{case}.denied",
+            "reason": "Relationship",
+        }
+    entries = [
+        event("", "02" * 8 if case == "wrong-span" else span, policy),
+        event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": phase,
+            },
+        ),
+        event(
+            "galadril.gol.worker.failed",
+            span,
+            {
+                "galadril.error.code": "access_denied",
+                "galadril.error.occurrence_id": str(identity),
+            },
+        ),
+    ]
+    if case == "wrong-trace":
+        entries[0]["traceId"] = "cd" * 16
+    if case == "conflict":
+        entries.append(event("", span, {**policy, "reason": "Cedar"}))
+    service = (
+        "galadril-vision" if case == "wrong-service" else "galadril-gateway"
+    )
+    batch = {
+        "resource": {"attributes": _attributes({"service.name": service})},
+        "scopeLogs": [{"logRecords": entries}],
+    }
+
+    async def diagnostics(
+        _environment: ComposeEnvironment, _name: str
+    ) -> object:
+        return {}
+
+    monkeypatch.setattr(
+        ComposeEnvironment, "_postgres_diagnostics", diagnostics
+    )
+    initial = batch
+    if case == "late-policy":
+        initial = {
+            **batch,
+            "scopeLogs": [{"logRecords": entries[-1:]}],
+        }
+    _stub_collector_log(monkeypatch, [json.dumps({"resourceLogs": [initial]})])
+    environment = ComposeEnvironment()
+    first = asyncio.run(environment.trial_denial(failure))
+    if case == "late-policy":
+        assert first == "gateway"
+    elif case == "late-owner":
+        assert first == "gateway pinned_policy Transfer Relationship"
+        entries.append({**entries[-1], "spanId": "03" * 8})
+    else:
+        assert first == expected
+    _stub_collector_log(monkeypatch, [json.dumps({"resourceLogs": [batch]})])
+    artifact = asyncio.run(environment.failure_artifact())
+    assert artifact.get("trial_decision") == expected
+    if expected is not None:
+        _stub_collector_log(monkeypatch, [])
+        cleared = asyncio.run(environment.failure_artifact())
+        assert "trial_decision" not in cleared
+        assert asyncio.run(environment.trial_denial(failure)) is None
 
 
 def test_pipeline_diagnostics_retain_only_structured_failure_details(

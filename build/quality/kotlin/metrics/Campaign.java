@@ -47,7 +47,7 @@ public final class Campaign {
       inventory.checkCoverage(loader.getExecutionDataStore());
     } else if (args[0].equals("mutation")) {
       run("-cp", classpath, "org.pitest.mutationtest.commandline.MutationCoverageReport",
-          "--reportDir", output.toString(), "--sourceDirs", "services/intake-kotlin/src/main/kotlin",
+          "--reportDir", output.toString(), "--sourceDirs", "services/intake/src/main/kotlin",
           "--targetClasses", "galadril.intake.*", "--mutableCodePaths", main.toString(),
           "--targetTests", "galadril.*", "--threads", "1", "--outputFormats", "XML",
           "--jvmPath", javaBinary(), "--failWhenNoMutations", "true");

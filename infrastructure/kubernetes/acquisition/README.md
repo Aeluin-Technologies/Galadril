@@ -18,7 +18,7 @@ No cluster deployment, live certificate, provider access or working CNI is
 asserted by this example.
 
 The worker alone mounts a dedicated 4 MiB memory-backed `emptyDir` for
-[Snappy extraction](../../../services/intake-kotlin/README.md#operating-limits)
+[Snappy extraction](../../../services/intake/README.md#operating-limits)
 at `/run/intake-runtime`. Keep it separate from `/tmp` and every other
 replica. The worker runs as UID and GID 65532 with the same `fsGroup`.
 Kubernetes `emptyDir` does not express a directory mode or mount flags.

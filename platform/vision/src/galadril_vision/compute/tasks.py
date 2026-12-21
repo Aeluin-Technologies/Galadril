@@ -21,7 +21,7 @@ from typing import (
 )
 
 import orjson
-from galadril_ontology import GolDenied, GolEffect
+from galadril_ontology import GolDenied, GolEffect, GolError
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from pydantic import (
@@ -191,6 +191,8 @@ async def _resolve_and_confirm_identity(
     was acquired, so inference must have no durable side effects.
 
     Raises:
+        GolError: Preserve the authority decision and occurrence for the worker.
+        TimeoutError: The candidate search exceeded its deadline.
         IdentityResolutionError: Discovery failed or the catalogue never
             stabilized within the confirmation limit.
     """
@@ -208,13 +210,13 @@ async def _resolve_and_confirm_identity(
                 ),
                 timeout=timeout_seconds,
             )
+        except GolError:
+            raise
         except TimeoutError:
             logger.warning(
                 "identity.candidate_search.failed", reason="deadline"
             )
-            raise IdentityResolutionError(
-                "candidate discovery timed out"
-            ) from None
+            raise
         except Exception:
             logger.warning("identity.candidate_search.failed", reason="backend")
             raise IdentityResolutionError(
@@ -352,14 +354,13 @@ async def _resolve_item(
                 ),
                 timeout=vector_search_timeout_seconds(postgres_config),
             )
+        except GolError:
+            raise
         except TimeoutError:
             logger.warning(
                 "identity.candidate_search.failed", reason="deadline"
             )
-            raise IdentityResolutionError(
-                "candidate search timed out; refusing to create an "
-                "identity from an unverified empty domain"
-            ) from None
+            raise
         except Exception:
             logger.warning("identity.candidate_search.failed", reason="backend")
             raise IdentityResolutionError(

@@ -157,6 +157,15 @@ class ComposeContractTest(unittest.TestCase):
                     all(port.startswith("127.0.0.1:") for port in ports)
                 )
 
+    def test_local_broker_ports_stay_on_loopback(self) -> None:
+        broker = services("broker.yaml")
+        for service in ("redpanda", "redpanda-console"):
+            ports = strings(mapping(broker[service])["ports"])
+            self.assertTrue(ports)
+            self.assertTrue(
+                all(port.startswith("127.0.0.1:") for port in ports)
+            )
+
     def test_gol_workload_key_is_private_to_gateway_and_vision(self) -> None:
         gateway = mapping(services("dashboard.yaml")["gateway"])
         vision = services("streaming.yaml")
@@ -348,10 +357,10 @@ class ComposeContractTest(unittest.TestCase):
             "/data/.rustfs.sys/notification-queue",
         )
 
-    def test_local_images_select_the_host_architecture(self) -> None:
+    def test_default_images_select_the_host_architecture(self) -> None:
         for filename, name in (
-            ("streaming.yaml", "registry"),
             ("streaming.yaml", "intake"),
+            ("streaming.yaml", "registry"),
             ("dashboard.yaml", "gateway"),
         ):
             self.assertNotIn("platform", mapping(services(filename)[name]))
@@ -499,15 +508,42 @@ class ComposeContractTest(unittest.TestCase):
         self.assertNotIn("VISION_TENANT_IDS", environment)
 
     def test_services_mount_one_trusted_connector_file(self) -> None:
-        for filename, service in (
-            ("streaming.yaml", "intake"),
-            ("dashboard.yaml", "gateway"),
-        ):
-            volumes = sequence(mapping(services(filename)[service])["volumes"])
-            self.assertIn(
-                "${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro",
-                volumes,
-            )
+        gateway = mapping(services("dashboard.yaml")["gateway"])
+        self.assertIn(
+            "${GALADRIL_CONNECTORS_PATH:-./connectors.yaml}:/connectors.yaml:ro",
+            sequence(gateway["volumes"]),
+        )
+        intake = mapping(services("streaming.yaml")["intake"])
+        mounts = records(intake["volumes"])
+        self.assertEqual(
+            {entry["target"] for entry in mounts},
+            {
+                "/run/ingestion-secrets/intake-key",
+                "/run/ingestion-delivery/kafka-key",
+                "/connectors.yaml",
+                "/schemas/avro",
+            },
+        )
+        for mount in mounts:
+            self.assertTrue(mount["read_only"])
+            self.assertFalse(mapping(mount["bind"])["create_host_path"])
+            if mount["target"] == "/connectors.yaml":
+                self.assertEqual(
+                    mount["source"],
+                    "${GALADRIL_INTAKE_CONNECTORS_PATH:-./intake.yaml}",
+                )
+        profile = load_yaml(ROOT / "intake.yaml")
+        self.assertEqual(set(profile), {"registry", "connectors"})
+        settings = mapping(profile["connectors"])
+        self.assertEqual(set(settings), {"s3", "kafka"})
+        shared = mapping(load_yaml(ROOT / "connectors.yaml")["connectors"])
+        self.assertEqual(settings["kafka"], shared["kafka"])
+        self.assertEqual(
+            mapping(settings["kafka"])["consumer_group"], "galadril-pipeline"
+        )
+        self.assertEqual(
+            mapping(settings["s3"])["bucket_notifications"], "s3-notification"
+        )
 
 
 if __name__ == "__main__":

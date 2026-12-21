@@ -1,0 +1,17 @@
+# Only the Bronze destinations in this isolated Compose project.
+registry:
+  endpoint: "http://127.0.0.1:50054"
+
+connectors:
+  kafka:
+    brokers: ["redpanda:9092"]
+    schema_registry: "http://redpanda:8081"
+    consumer_group: "galadril-e2e"
+
+  s3:
+    endpoint: "http://rustfs:9000"
+    access_key: "minioadmin"
+    secret_key: "minioadmin"
+    region: "us-east-1"
+    bucket: "lake"
+    bucket_notifications: "s3-notification"

@@ -2,7 +2,7 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 # gazelle:ignore
 
-exports_files(["catalog.json"])
+exports_files(["catalog.json", "jvm.txt", "native.txt", "readers.tsv"])
 
 py_library(
     name = "projection",
@@ -25,6 +25,43 @@ py_test(
     size = "small",
     srcs = ["catalog_test.py"],
     data = ["catalog.json"],
+    deps = [
+        ":projection",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "inventory",
+    srcs = ["inventory.py"],
+    deps = [
+        ":projection",
+        "@pip//pydantic",
+    ],
+)
+
+genrule(
+    name = "catalog_names",
+    srcs = ["catalog.json"],
+    outs = ["CatalogNames.java"],
+    cmd = "$(execpath :inventory) $(location catalog.json) $@",
+    visibility = ["//services/intake/acquisition/camel:__pkg__"],
+    tools = [":inventory"],
+)
+
+py_test(
+    name = "matrix_test",
+    size = "small",
+    srcs = [
+        "inventory.py",
+        "matrix_test.py",
+    ],
+    data = [
+        "catalog.json",
+        "jvm.txt",
+        "native.txt",
+        "readers.tsv",
+    ],
     deps = [
         ":projection",
         "@pip//pydantic",

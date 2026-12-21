@@ -7,16 +7,19 @@ from contextlib import asynccontextmanager, nullcontext
 from types import MappingProxyType
 from typing import Literal, Never, cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from galadril_ontology import (
     GolBlockContract,
     GolDenied,
     GolEffect,
+    GolError,
     GolLease,
     GolRequest,
     GolRuntimeManager,
     GolSymbolKind,
+    GolUnavailable,
     active_gol_source_object_id,
 )
 from galadril_vision.common.config import PostgresConnectorConfig
@@ -541,10 +544,22 @@ class TestTasksDatabasePipelines:
     @pytest.mark.parametrize("native", [False, True])
     @pytest.mark.parametrize(
         ("failure", "reason"),
-        [(TimeoutError(), "deadline"), (OSError(), "backend")],
+        [
+            (TimeoutError(), "deadline"),
+            (OSError(), "backend"),
+            (
+                GolDenied(
+                    "read refused",
+                    diagnostic_code="access_denied",
+                    occurrence_id=uuid4(),
+                ),
+                None,
+            ),
+            (GolUnavailable("no decision", occurrence_id=uuid4()), None),
+        ],
     )
     async def test_candidate_search_failure_cannot_create_identity(
-        self, failure: Exception, reason: str, native: bool
+        self, failure: Exception, reason: str | None, native: bool
     ) -> None:
         """A failed candidate lookup cannot be mistaken for an empty domain."""
         lookup = AsyncMock(side_effect=failure)
@@ -559,16 +574,18 @@ class TestTasksDatabasePipelines:
         resolver = MagicMock(resolve=infer) if native else None
         warning = MagicMock()
 
+        expected = (
+            type(failure)
+            if isinstance(failure, (GolError, TimeoutError))
+            else IdentityResolutionError
+        )
         with (
             patch(
                 "galadril_vision.compute.tasks.get_pg_stores",
                 return_value=(MagicMock(), vector_store, MagicMock()),
             ),
             patch("galadril_vision.compute.tasks.logger.warning", new=warning),
-            pytest.raises(
-                IdentityResolutionError,
-                match="candidate discovery" if native else "refusing to create",
-            ),
+            pytest.raises(expected) as caught,
         ):
             await resolve_entities_batch(
                 state=PostgresRuntimeState(),
@@ -589,9 +606,17 @@ class TestTasksDatabasePipelines:
             )
 
         lookup.assert_awaited_once()
-        warning.assert_called_once_with(
-            "identity.candidate_search.failed", reason=reason
-        )
+        if isinstance(failure, (GolError, TimeoutError)):
+            assert caught.value is failure
+        else:
+            message = "candidate discovery" if native else "refusing to create"
+            assert message in str(caught.value)
+        if reason is None:
+            warning.assert_not_called()
+        else:
+            warning.assert_called_once_with(
+                "identity.candidate_search.failed", reason=reason
+            )
         infer.assert_not_awaited()
         publish.assert_not_awaited()
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from time import time_ns
@@ -35,7 +36,7 @@ _SUCCESS = frozenset(
 _OUTCOMES = {"success", "denied", "rejected", "absent", "retry", "error"}
 _MESSAGING = {"messaging.process.count", "messaging.process.duration"}
 _GAUGES = {"heap.used", "heap.committed"}
-_CANDIDATE = {
+_CAMEL_METRICS = {
     _PREFIX + name
     for name in _GAUGES | {"operation.duration", "route.duration"}
 }
@@ -63,6 +64,14 @@ class IntakeCheckpoint:
             raise AssertionError("Missing baseline Intake operation metrics")
         return cls(time_ns(), counts)
 
+    def failure_stages(self) -> dict[str, int]:
+        """Aggregate validated non-success counts without exposing identities."""
+        stages: Counter[str] = Counter()
+        for (_, _, _, (operation, outcome)), count in self.counts.items():
+            if outcome not in ("success", "absent"):
+                stages[f"{operation}.{outcome}"] += count
+        return dict(stages)
+
 
 @dataclass(frozen=True, repr=False)
 class _Sample:
@@ -76,12 +85,11 @@ class _Sample:
             counts[self.series] = max(counts.get(self.series, 0), self.count)
 
 
-def expected_signals(engine: str) -> set[Signal]:
+def expected_signals() -> set[Signal]:
     """Require each success once, independent of cumulative re-exports."""
     signals = {(name, "success") for name in _MESSAGING}
-    if engine != "rust":
-        signals.update((name, "success") for name in _SUCCESS | {"route"})
-        signals.update((name, "sample") for name in _GAUGES)
+    signals.update((name, "success") for name in _SUCCESS | {"route"})
+    signals.update((name, "sample") for name in _GAUGES)
     return signals
 
 
@@ -246,7 +254,7 @@ def _instrument(
             if owner.get("name") != "galadril.intake.kafka":
                 raise AssertionError("Unexpected messaging producer")
             return name, instance
-        if name in _CANDIDATE and engine in {"jvm", "native"}:
+        if name in _CAMEL_METRICS and engine in {"jvm", "native"}:
             instance = _require_resource(resource, "java")
             return name.removeprefix(_PREFIX), instance
     raise AssertionError("Unexpected Intake metric")
@@ -362,18 +370,16 @@ def _links(
 
 
 def require_intake_trace(
-    trace: Mapping[str, object], engine: str, trace_id: str, parent: str = ""
+    trace: Mapping[str, object], trace_id: str, parent: str = ""
 ) -> None:
     """Join the Bronze parent on the wire to the exact Vision ingress span."""
     links = _links(trace, trace_id)
     required = _SPANS | {"vision.ingress.kafka"}
-    if engine == "rust":
-        required.discard(_ROUTE)
     if missing := required - links.keys():
         raise AssertionError(f"Missing Intake trace spans {sorted(missing)}")
     candidates = set(links["vision.ingress.kafka"].values())
     if parent:
-        if engine != "rust" and len(links[_ROUTE]) != 1:
+        if len(links[_ROUTE]) != 1:
             raise AssertionError("Expected one Camel span for the Bronze frame")
         candidates.intersection_update({parent})
         if not candidates:
@@ -386,5 +392,5 @@ def require_intake_trace(
         }
         if not candidates:
             raise AssertionError(f"Disconnected Intake trace at {name}")
-    if engine != "rust" and candidates.isdisjoint(links[_ROUTE]):
+    if candidates.isdisjoint(links[_ROUTE]):
         raise AssertionError("Kafka consumer lost the Camel route parent")

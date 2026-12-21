@@ -101,9 +101,7 @@ async def _measure(
                 request_id=uuid4(),
             )
         ).key
-        proof = await consume_cpu_ingress(
-            pipeline, key, content, cloud_events=engine != "rust", previous=last
-        )
+        proof = await consume_cpu_ingress(pipeline, key, content, previous=last)
         elapsed = monotonic() - before
         assert proof.raw_offset == last.raw_offset + 1
         assert proof.raw_schema_id == last.raw_schema_id
@@ -204,7 +202,7 @@ async def _publication_race(
 
 
 async def _require_telemetry(
-    scenario: GatewayScenario, proof: CpuIngressEvidence, engine: str
+    scenario: GatewayScenario, proof: CpuIngressEvidence
 ) -> None:
     _, trace_id, parent, _ = proof.traceparent.split("-")
 
@@ -212,7 +210,7 @@ async def _require_telemetry(
         trace = await read_tempo_trace(trace_id)
         if trace is None:
             return False
-        require_intake_trace(trace, engine, trace_id, parent)
+        require_intake_trace(trace, trace_id, parent)
         return True
 
     await eventually(
@@ -230,8 +228,7 @@ async def _isolation_and_recovery(
 ) -> None:
     """Poison one offset, repair storage and revoke before queued work resumes."""
     environment = scenario.environment
-    candidate = os.environ["GALADRIL_E2E_INTAKE"] != "rust"
-    poisoned = await environment.intake_checkpoint() if candidate else None
+    poisoned = await environment.intake_checkpoint()
     async with foreign_object_copy(source_key) as foreign:
         boundary = await eventually(
             lambda: notification_boundary(foreign, proof),
@@ -257,10 +254,9 @@ async def _isolation_and_recovery(
         await notification_boundary(foreign, proof)
 
     await _committed(scenario, boundary)
-    if poisoned is not None:
-        await environment.require_intake_metrics(
-            ("inspect", "retry"), checkpoint=poisoned
-        )
+    await environment.require_intake_metrics(
+        ("inspect", "retry"), checkpoint=poisoned
+    )
     await environment.set_intake_running(running=False)
     payload = b'{"customer_id":1042,"source_row":999}'
     queued = await upload_fixture_text(
@@ -286,14 +282,13 @@ async def _isolation_and_recovery(
             permission="ingest",
             user_id=UPLOADER_ID,
         )
-    revoked = await environment.intake_checkpoint() if candidate else None
+    revoked = await environment.intake_checkpoint()
     await environment.set_intake_running(running=True)
     await _committed(scenario, pending)
     assert await delivery_settled(TENANT_ID, queued) is None
-    if revoked is not None:
-        await environment.require_intake_metrics(
-            ("read", "denied"), checkpoint=revoked
-        )
+    await environment.require_intake_metrics(
+        ("read", "denied"), checkpoint=revoked
+    )
     await notification_boundary(queued, proof)
     print("Intake isolation, offset recovery and revocation passed", flush=True)
 
@@ -301,7 +296,7 @@ async def _isolation_and_recovery(
 async def test_promoted_source_admits_one_vision_command() -> None:
     """Verify live Gateway promotion, Intake acknowledgement and GOL admission."""
     engine = os.environ["GALADRIL_E2E_INTAKE"]
-    assert engine in ("rust", "native", "jvm")
+    assert engine in ("jvm", "native")
     qualify = os.environ["GALADRIL_E2E_INTAKE_PROFILE"] == "qualification"
     async with gateway_scenario(
         tenant_aliases=("isolated_e2e_tenant",) if qualify else ()
@@ -360,9 +355,7 @@ async def test_promoted_source_admits_one_vision_command() -> None:
                 with pytest.raises(IngestionError):
                     await submit(payload + b" ")
                 pipeline = f"{TENANT_ID}/{PIPELINE_ID}/{publication.revision}"
-                proof = await consume_cpu_ingress(
-                    pipeline, source_key, payload, cloud_events=engine != "rust"
-                )
+                proof = await consume_cpu_ingress(pipeline, source_key, payload)
                 if qualify:
                     proof, source_key = await _measure(
                         scenario, client, engine, pipeline, proof
@@ -377,7 +370,7 @@ async def test_promoted_source_admits_one_vision_command() -> None:
                     "oom_killed": False,
                 }
                 await scenario.environment.assert_cpu_vision_stable()
-                await _require_telemetry(scenario, proof, engine)
+                await _require_telemetry(scenario, proof)
                 print(
                     f"Intake to Vision proof for {engine} "
                     f"notification_offset={proof.notification_offset}, "

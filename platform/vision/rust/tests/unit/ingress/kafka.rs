@@ -163,6 +163,13 @@ fn operator_mounted_plugin_avro_is_available_to_its_published_source()
         std::fs::write(mount.join("finance.avsc"), schema)?;
         std::fs::write(mount.join("nullable.avsc"), br#"["null","long"]"#)?;
         let schemas = TrustedSchemas::packaged(mount)?;
+        assert_eq!(
+            schemas
+                .records
+                .get("avro/finance.avsc")
+                .map(|schema| schema.name.as_str()),
+            Some("plugin.finance.Entry")
+        );
         let artifact = json!({
             "sources":[{"id":"finance","topic":"raw.finance","schema_path":"schemas/avro/finance.avsc"}],
             "pipeline":[{"step":"store","type":"sink","input_from":["finance"]}]
@@ -531,8 +538,9 @@ fn accepted(key: &[u8], fields: &[WireHeader<'_>], authentic: bool) -> bool {
 }
 
 #[test]
-fn binary_delivery_preserves_signed_legacy_and_requires_a_single_valid_mac() {
-    assert!(accepted(b"legacy", &[], true));
+fn binary_delivery_requires_the_profile_and_a_single_valid_mac() {
+    assert!(!accepted(OBSERVATION, &[], true));
+    assert!(!accepted(b"legacy", &[], true));
     assert!(!accepted(b"legacy", &[], false));
     let mut fields = BINARY.to_vec();
     fields.reverse();
@@ -588,4 +596,184 @@ fn binary_delivery_rejects_extensions_and_requires_a_signed_observation_key() {
         }
         assert!(!accepted(malformed, &fields, true));
     }
+}
+
+const SNAPSHOT_TOPIC: &str = "lab.raw.samples";
+const SNAPSHOT_ROWS: i64 = 82;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn snapshot_catalogue() -> Result<PublicationCatalog, Box<dyn Error>> {
+    let identity = PublicationId::new(
+        "lab",
+        "daily",
+        "0123456789abcdef0123456789abcdef",
+    )?;
+    let definition = json!({
+        "sources": [{
+            "id": "samples",
+            "topic": SNAPSHOT_TOPIC,
+            "parser": "csv",
+            "match_pattern": r"^lab/raw/default/item-[0-9]+\.csv$",
+            "group_id": "default",
+            "content_types": ["text/csv"],
+            "schema_path": "text.avsc"
+        }],
+        "pipeline": [{"step":"work","type":"forward","input_from":["samples"]}]
+    });
+    let pipeline = Publication::from_runtime_definition(
+        identity,
+        definition.to_string().as_bytes(),
+    )?;
+    Ok(PublicationCatalog::new([pipeline])?)
+}
+
+fn expected_rows() -> HashMap<String, (u32, &'static str)> {
+    let mut rows = HashMap::new();
+    for slot in (0..40).chain([44]) {
+        rows.insert(format!("item-{slot}-a"), (slot, "alpha"));
+        rows.insert(format!("item-{slot}-b"), (slot, "beta"));
+    }
+    rows
+}
+
+#[test]
+fn snapshot_pins_only_successful_rows_and_the_recovered_attempt()
+-> Result<(), Box<dyn Error>> {
+    let catalogue = snapshot_catalogue()?;
+    assert_eq!(catalogue.publications().count(), 1);
+    let rows = expected_rows();
+    assert_eq!(i64::try_from(rows.len())?, SNAPSHOT_ROWS);
+    assert_eq!(rows.get("item-44-b"), Some(&(44, "beta")));
+    for slot in [40, 41, 42, 43, 45] {
+        assert!(!rows.contains_key(&format!("item-{slot}-a")));
+    }
+    Ok(())
+}
+
+fn inspect_row(
+    command: &PipelineCommand,
+    key: &[u8],
+    remaining: &mut HashMap<String, (u32, &'static str)>,
+) -> Result<(), Box<dyn Error>> {
+    use sha2::{Digest, Sha256};
+
+    let record = command.payload().get("record").ok_or("missing record")?;
+    let raw = record.get("raw_payload").ok_or("missing raw payload")?;
+    let id = raw.get("id").and_then(Value::as_str).ok_or("missing id")?;
+    let (slot, content) = remaining.remove(id).ok_or("duplicate or denied")?;
+    let uri = format!("s3://lake/lab/raw/default/item-{slot}.csv");
+    let handle = format!("renewed-{slot}");
+    let csv = format!("id,content\nitem-{slot}-a,alpha\nitem-{slot}-b,beta\n");
+    let hash = hex::encode(Sha256::digest(csv.as_bytes()));
+    let object = record
+        .pointer("/lineage/correlation_id")
+        .and_then(Value::as_str)
+        .ok_or("missing source identity")?;
+    let observation = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("observation:{object}:{id}").as_bytes(),
+    )
+    .to_string();
+    let delegation = format!("delegation-{slot}");
+    let expected = [
+        ("/raw_payload/content", content),
+        ("/raw_payload/authz/initiating_actor", "alex"),
+        ("/raw_payload/authz/authentication_provenance", "issuer"),
+        ("/raw_payload/authz/delegation_id", delegation.as_str()),
+        ("/source", "samples"),
+        ("/payload_ref/content_hash", hash.as_str()),
+        ("/lineage/idempotency_key", observation.as_str()),
+    ];
+    for (path, value) in expected {
+        if record.pointer(path).and_then(Value::as_str) != Some(value) {
+            return Err("snapshot projection mismatch".into());
+        }
+    }
+    if command.admission() != Some(handle.as_str()) ||
+        command.storage_path() != Some(uri.as_str()) ||
+        command.entity_id() != Some(observation.as_str()) ||
+        key != observation.as_bytes() ||
+        raw.pointer("/authz/gol_admission").is_some()
+    {
+        return Err("snapshot evidence mismatch".into());
+    }
+    Ok(())
+}
+
+fn verify_watermarks(consumer: &StreamConsumer) -> Result<(), Box<dyn Error>> {
+    let offsets =
+        consumer.fetch_watermarks(SNAPSHOT_TOPIC, 0, SNAPSHOT_TIMEOUT)?;
+    if offsets != (0, SNAPSHOT_ROWS) {
+        return Err("unexpected delivery count".into());
+    }
+    Ok(())
+}
+
+/// The isolated Intake OCI targets supply a dedicated broker and temporary
+/// signing key. Run the real decoder without any release or offset commit.
+#[tokio::test]
+#[ignore = "requires the isolated Intake observability network"]
+async fn signed_broker_snapshot() -> Result<(), Box<dyn Error>> {
+    let consumer: StreamConsumer = ClientConfig::new()
+        .set("bootstrap.servers", "redpanda:9092")
+        .set("group.id", "vision-snapshot")
+        .set("enable.auto.commit", "false")
+        .set("enable.auto.offset.store", "false")
+        .set("allow.auto.create.topics", "false")
+        .create()?;
+    let metadata =
+        consumer.fetch_metadata(Some(SNAPSHOT_TOPIC), SNAPSHOT_TIMEOUT)?;
+    let [topic] = metadata.topics() else {
+        return Err("unexpected topic inventory".into());
+    };
+    if topic.name() != SNAPSHOT_TOPIC || topic.partitions().len() != 1 {
+        return Err("unexpected topic topology".into());
+    }
+    verify_watermarks(&consumer)?;
+    let mut assignment = TopicPartitionList::new();
+    assignment.add_partition_offset(
+        SNAPSHOT_TOPIC,
+        0,
+        rdkafka::Offset::Beginning,
+    )?;
+    consumer.assign(&assignment)?;
+
+    let catalogue = snapshot_catalogue()?;
+    let decoder = IngressDecoder {
+        delivery: galadril_ingestion_delivery::DeliveryKey::load()?,
+        schema_registry: SrSettings::new_builder(
+            "http://redpanda:8081".to_owned(),
+        )
+        .set_timeout(SCHEMA_TIMEOUT)
+        .build()?,
+        schemas: TrustedSchemas::packaged(Path::new("/schemas"))?,
+        cache: Cache::new(1),
+    };
+    let mut remaining = expected_rows();
+    let mut keys = BTreeSet::new();
+    for offset in 0..SNAPSHOT_ROWS {
+        let message =
+            tokio::time::timeout(SNAPSHOT_TIMEOUT, consumer.recv()).await??;
+        if message.offset() != offset ||
+            !wire_headers(&message).any(|(name, _)| name == "ce_id")
+        {
+            return Err("missing binary CloudEvent".into());
+        }
+        let key = message.key().ok_or("missing observation key")?;
+        let commands =
+            decoder.commands(&catalogue, &message, Utc::now()).await?;
+        let [command] = commands.as_slice() else {
+            return Err("unexpected entry command count".into());
+        };
+        inspect_row(command, key, &mut remaining)?;
+        if !keys.insert(key.to_vec()) {
+            return Err("duplicate observation".into());
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("incomplete observations".into());
+    }
+    verify_watermarks(&consumer)?;
+    println!("\nVerified {SNAPSHOT_ROWS} signed Vision observations");
+    Ok(())
 }

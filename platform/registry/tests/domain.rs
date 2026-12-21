@@ -904,6 +904,61 @@ async fn runtime_expands_pinned_transfers_without_following_new_heads()
 }
 
 #[tokio::test]
+async fn ingestion_drafts_need_a_writer_path_only_at_publication() -> Result<()>
+{
+    for path in [
+        None,
+        Some(json!(null)),
+        Some(json!("  ")),
+        Some(json!(7)),
+        Some(json!("reports.avsc")),
+    ] {
+        let registry = Registry::new(MemoryStore::default());
+        let mut graph = definition("Reports");
+        let source = graph
+            .pointer_mut("/sources/0")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("missing source")?;
+        source.insert("parser".into(), json!("csv"));
+        source.insert("topic".into(), json!("raw"));
+        source.insert("match_pattern".into(), json!("^tenant_a/raw/"));
+        if let Some(value) = &path {
+            source.insert("schema_path".into(), value.clone());
+        }
+        let draft = registry
+            .put_pipeline(PutPipeline {
+                tenant_id: "tenant_a",
+                pipeline_id: "reports",
+                name: "Reports",
+                owner_id: "owner",
+                definition: graph,
+                author: "owner",
+                message: "Create reports",
+                expected_revision_id: None,
+                create_only: true,
+            })
+            .await?;
+        let revision = &draft.head_revision_id;
+        let result = registry
+            .publish_pipeline("tenant_a", "reports", revision)
+            .await;
+        if path == Some(json!("reports.avsc")) {
+            result?;
+            registry
+                .runtime_pipeline("tenant_a", "reports", revision)
+                .await?;
+        } else {
+            assert!(result.is_err(), "unexpected publication for {path:?}");
+            let current =
+                registry.current_pipeline("tenant_a", "reports").await?;
+            assert_eq!(current.head_revision_id, *revision);
+            assert!(current.record.published_revision_id.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn publication_pins_an_immutable_pipeline_revision_per_tenant()
 -> Result<()> {
     let registry = Registry::new(MemoryStore::default());

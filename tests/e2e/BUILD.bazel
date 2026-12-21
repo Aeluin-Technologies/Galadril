@@ -177,18 +177,6 @@ platform_transition_filegroup(
 )
 
 platform_transition_filegroup(
-    name = "intake_image_amd64",
-    srcs = ["//services/intake:linux"],
-    target_platform = "//:linux_amd64",
-)
-
-platform_transition_filegroup(
-    name = "intake_image_arm64",
-    srcs = ["//services/intake:linux"],
-    target_platform = "//:linux_arm64",
-)
-
-platform_transition_filegroup(
     name = "registry_image_amd64",
     srcs = ["//services/registry:linux"],
     target_platform = "//:linux_amd64",
@@ -281,16 +269,6 @@ oci_load(
         "//conditions:default": ":gateway_image_amd64",
     }),
     repo_tags = ["local/galadril-gateway:e2e"],
-)
-
-oci_load(
-    name = "load_intake",
-    image = select({
-        "@platforms//cpu:arm64": ":intake_image_arm64",
-        "@platforms//cpu:x86_64": ":intake_image_amd64",
-        "//conditions:default": ":intake_image_amd64",
-    }),
-    repo_tags = ["local/galadril-intake:e2e"],
 )
 
 oci_load(
@@ -504,6 +482,7 @@ py_library(
     srcs = ["empirical_data.py"],
     data = ["//tests/e2e/fixtures:empirical_data"],
     imports = ["."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
 )
 
 py_library(
@@ -697,6 +676,7 @@ py_library(
     name = "pipeline_definition",
     srcs = ["pipeline_definition.py"],
     imports = ["."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
 )
 
 py_library(
@@ -839,7 +819,7 @@ vision_cpu_e2e_tests()
 [
     oci_load(
         name = "load_intake_" + engine,
-        image = "//services/intake-kotlin/runtime:" + target,
+        image = "//services/intake/runtime:" + target,
         repo_tags = ["local/galadril-intake:e2e"],
         testonly = True,
     )
@@ -871,7 +851,7 @@ vision_cpu_e2e_tests()
             "@pip//httpx",
         ],
     )
-    for engine, smoke in [("rust", True), ("rust", False), ("jvm", False), ("native", False)]
+    for engine, smoke in [("jvm", True), ("jvm", False), ("native", False)]
 ]
 
 py_test(
@@ -1124,17 +1104,14 @@ pipeline_e2e_test(
     deps = [":e2e_clients", ":gateway_scenario", ":pipeline_ingestion", ":pipeline_publication"],
 )
 
-[
-    pipeline_e2e_test(
-        name = "pipeline_lifecycle_" + engine + "_test",
-        src = "test_pipeline_lifecycle.py",
-        intake = True,
-        intake_engine = engine,
-        vision = True,
-        deps = [":e2e_clients", ":gateway_scenario", ":pipeline_ingestion", ":pipeline_publication"],
-    )
-    for engine in ["jvm", "native"]
-]
+pipeline_e2e_test(
+    name = "pipeline_lifecycle_native_test",
+    src = "test_pipeline_lifecycle.py",
+    intake = True,
+    intake_engine = "native",
+    vision = True,
+    deps = [":e2e_clients", ":gateway_scenario", ":pipeline_ingestion", ":pipeline_publication"],
+)
 
 [
     pipeline_e2e_test(
@@ -1152,9 +1129,10 @@ pipeline_e2e_test(
             ":pipeline_definition",
             ":pipeline_ingestion",
             ":pipeline_publication",
+            "//platform/pipeline/src/galadril_pipeline",
         ],
     )
-    for engine in ["rust", "jvm", "native"]
+    for engine in ["jvm", "native"]
 ]
 
 pipeline_e2e_test(

@@ -1,0 +1,81 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
+
+exports_files(["hooks.sh"], visibility = ["//services/intake/runtime/acquisition:__pkg__"])
+
+py_binary(
+    name = "probe",
+    testonly = True,
+    srcs = ["probe.py"],
+    visibility = ["//services/intake/runtime/acquisition:__pkg__"],
+    deps = ["@pip//pydantic"],
+)
+
+py_binary(
+    name = "report",
+    testonly = True,
+    srcs = ["report.py"],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "probe_test",
+    size = "small",
+    srcs = [
+        "probe.py",
+        "probe_test.py",
+    ],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+py_test(
+    name = "report_test",
+    size = "small",
+    srcs = [
+        "report.py",
+        "report_test.py",
+    ],
+    imports = ["."],
+    deps = ["@pip//pydantic"],
+)
+
+[
+    sh_test(
+        name = engine + "_test",
+        size = "large",
+        timeout = "eternal",
+        srcs = ["//services/intake/runtime:image.sh"],
+        args = [
+            "$(rootpath //services/intake/runtime:load_%s)" % image,
+            "local/intake-layout:" + image,
+            "$(rootpath :hooks.sh)",
+            "$(rootpath //services/intake/runtime/observability/authority:peer)",
+            "$(rootpath //services/intake/runtime/observability/delivery:verify)",
+            "$(rootpath :admission.sh)",
+        ],
+        data = [
+            "admission.sh",
+            "hooks.sh",
+            "sampler.py",
+            ":probe",
+            ":report",
+            "//infrastructure/docker:compose_configuration",
+            "//infrastructure/observability:collector_configuration",
+            "//schemas:avro_schema",
+            "//services/intake/runtime:load_" + image,
+            "//services/intake/runtime/observability/authority:peer",
+            "//services/intake/runtime/observability/delivery:verify",
+        ],
+        exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
+        tags = [
+            "integration",
+            "no-cache",
+            "no-sandbox",
+            "requires-docker",
+        ],
+    )
+    for engine, image in [("native", "linux"), ("jvm", "linux_jvm")]
+]

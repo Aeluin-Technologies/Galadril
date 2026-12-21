@@ -852,6 +852,17 @@ fn shared_ingestion_contracts_intersect_storage_media_and_published_filters()
     let compile = |value: &serde_json::Value| {
         PublishedIngestion::from_pipeline("ingest", &"a".repeat(40), value)
     };
+    let mut versioned = definition.clone();
+    let writer = versioned
+        .pointer_mut("/sources/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .context("missing writer")?;
+    writer.insert(
+        "source_schema".into(),
+        json!({"fullname":"demo.Report", "sha256":"a".repeat(64)}),
+    );
+    writer.remove("schema_path");
+    assert!(compile(&versioned).is_err());
     let entries = compile(&definition)?;
     let route = entries.first().context("missing route")?;
     for schedule in [
@@ -910,6 +921,8 @@ fn shared_ingestion_contracts_intersect_storage_media_and_published_filters()
             "/sources/0/ingestion/effects",
             json!(["store", "read", "unbound"]),
         ),
+        ("/sources/0/schema_path", json!(" ")),
+        ("/sources/0/schema_path", json!(null)),
         ("/sources/0/match_pattern", json!("[")),
         ("/sources/0/group_id", json!("../other")),
     ] {

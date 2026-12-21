@@ -19,7 +19,7 @@ done
 
 output="$TEST_UNDECLARED_OUTPUTS_DIR/dokka"
 mkdir -p "$output"
-"$dokka" -moduleName intake-kotlin -offlineMode -failOnWarning -suppressInheritedMembers \
+"$dokka" -moduleName intake -offlineMode -failOnWarning -suppressInheritedMembers \
     -pluginsClasspath "$plugins" -outputDir "$output" \
     -sourceSet "-src $sources -classpath $classpath -noStdlibLink -noJdkLink -documentedVisibilities PUBLIC -reportUndocumented"
 

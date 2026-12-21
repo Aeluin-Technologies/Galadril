@@ -54,3 +54,76 @@ terms, then review the per-entry diff. Update version pins, generated data,
 the expected counts and digest in the regression test and any affected
 deployment pins together. Increase the projection revision when the output
 changes independently of the Apache releases.
+
+## Runtime inventory and qualification
+
+The [reader matrix](readers.tsv) lists all 38 built-in operations and the
+generic plugin snapshot adapter. Interpret each column independently.
+
+| Field | Meaning |
+| --- | --- |
+| `catalog_id_match` | `scheme` means an identical Camel scheme exists in the pinned catalog. A dash means no exact name match. Neither identifies the transport implementation. |
+| `jvm`, `native` | The packaged worker allows this reader in its local profile. See [reader boundaries](../../../services/intake/ACQUISITION.md#reader-boundaries) for the actual operation. |
+| `simulator` | `both` denotes the specific loopback snapshot exercised in the two [worker fixtures](../../../services/intake/runtime/acquisition/README.md). A plugin snapshot exercises only the generic adapter. |
+| `real` | No source has a recorded qualification against a real provider or device. A protocol unit test or a successful one-shot read does not change this field. |
+
+Authorization varies by tenant, operator grant, current owner, selection
+and published destination. The matrix cannot grant access. A plugin needs
+an approved manifest and adapter, with its own qualification evidence.
+Registry membership and discovery alone do not install it.
+
+The [JVM](jvm.txt) and [Native](native.txt) manifests list the exact Camel
+components expected to resolve from the catalog in each packaged image.
+An isolated command asks the running Camel context about every scheme
+without starting new source clients. The command also installs the private
+acquisition templates and rejects any of the 94 catalog source templates
+already registered in that model. It never loads an upstream route.
+For example, the worker can read an HTTP snapshot using a Java transport
+even when the Camel HTTP component is absent. Conversely, resolving the
+SFTP component in an image does not admit a Native SFTP profile.
+
+Run these focused targets together on BuildBuddy after changing a reader,
+catalog, augmentation dependency or image. Keep the two manifests separate
+even when their contents agree. Investigate every difference before updating
+a pin. Image inspection verifies availability only. Run the signed worker
+fixtures separately to renew simulator evidence.
+
+```sh
+bazel test --config=ci --config=ci-test --nocache_test_results \
+  //platform/ingestion/catalog:catalog_test \
+  //platform/ingestion/catalog:matrix_test \
+  //services/gateway:source_policy_test \
+  //services/intake:foundation_test \
+  //services/intake/runtime/acquisition:simulator_test \
+  //services/intake/runtime/acquisition:jvm_catalog_test \
+  //services/intake/runtime/acquisition:native_catalog_test
+```
+
+### Recorded image inspection
+
+[BuildBuddy run 65ddb06a](https://app.buildbuddy.io/invocation/65ddb06a-e339-42f2-98a9-0821bc13d43b)
+passed both offline OCI inventory targets, the matrix, profile, Gateway
+policy and foundation tests. Its separate Kotlin lint target failed on
+test complexity in `KafkaLaneTest.kt`. This receipt covers these image
+checks only.
+
+| OCI image | Camel | Resolved schemes out of 393 | Registered upstream sources out of 94 | Accepted profiles |
+| --- | --- | --- | --- | --- |
+| JVM | 4.18.5 | 8 | 0 | 38 built-ins plus the plugin adapter |
+| Native | 4.18.5 | 8 | 0 | 6 built-ins plus the plugin adapter |
+
+Both resolved `direct`, `file`, `ftp`, `ftps`, `kafka`, `kamelet`,
+`paho-mqtt5` and `sftp`. Both installed the private reader Kamelet and
+slot route template. The Native profile gate remains narrower than the
+set of transport components present in that image.
+
+The [fixture consistency follow-up](https://app.buildbuddy.io/invocation/dcbe9340-2f4d-409e-b59f-afe601eeebe0)
+passed the expanded matrix test and the simulator contract test. The latter
+compares the signed schedule's seven driver and family pairs with the
+simulator column. It does not rerun the worker workload.
+
+After the package move, [both image inventories and OCI checks](https://app.buildbuddy.io/invocation/28bc4874-9034-4a19-851c-a9a58bf3aaa3)
+and [Kotlin quality gates](https://app.buildbuddy.io/invocation/aeebabc3-07d4-4d23-a093-d5f1a9c2694e)
+passed. The [packaged acquisition tests](https://app.buildbuddy.io/invocation/48e8ba35-145e-4c11-a261-82f10b4f43e5)
+used signed local assignments and simulated observations. The real-provider
+column remains empty of qualifications.

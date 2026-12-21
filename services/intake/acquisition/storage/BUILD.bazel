@@ -1,0 +1,60 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+_DEPS = [
+    "//services/intake/acquisition/api",
+    "//services/intake/acquisition/profile",
+]
+
+java_library(
+    name = "storage",
+    srcs = ["DirectSockets.java", "Postgres.java", "Sftp.java", "SftpAccess.java", "Storage.java"],
+    visibility = ["//services/intake:__subpackages__"],
+    deps = _DEPS + [
+        "//services/intake/acquisition/web",
+        "@maven//:com_github_mwiede_jsch",
+        "@maven//:org_postgresql_postgresql",
+    ],
+)
+
+java_test(
+    name = "access_test",
+    size = "small",
+    srcs = ["SftpAccessTest.java"],
+    main_class = "galadril.acquisition.SftpAccessTest",
+    use_testrunner = False,
+    deps = [":storage"],
+)
+
+java_test(
+    name = "storage_test",
+    size = "small",
+    srcs = ["StorageTest.java"],
+    main_class = "galadril.acquisition.StorageTest",
+    use_testrunner = False,
+    deps = _DEPS + [":storage"],
+)
+
+java_binary(
+    name = "clients",
+    testonly = True,
+    srcs = ["Clients.java"],
+    main_class = "galadril.acquisition.Clients",
+    deps = _DEPS + [":storage"],
+)
+
+sh_test(
+    name = "servers_test",
+    size = "large",
+    srcs = ["servers.sh"],
+    args = ["$(rootpath :clients)"],
+    data = [":clients"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+)

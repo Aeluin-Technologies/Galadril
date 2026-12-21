@@ -16,7 +16,7 @@ metadata in a dedicated update and review the resulting lockfile diff.
 | Rustdoc and doctests | `bazel build //build/quality:rust_docs` and the normal Bazel tests |
 | Intentional Rust violations | `bash build/quality/fixtures/verify-rust.sh` |
 | Kotlin compiler diagnostics and source ownership | `bash build/quality/kotlin/verify.sh --config=ci --config=ci-test` |
-| [Kotlin analysis, measurements and Camel Quarkus](kotlin/README.md) | `bazel test --config=ci --config=ci-test //build/quality/kotlin/... //services/intake-kotlin/...` |
+| [Kotlin analysis, measurements and Camel Quarkus](kotlin/README.md) | `bazel test --config=ci --config=ci-test //build/quality/kotlin/... //services/intake/...` |
 | Intentional Python, coverage and architecture violations | `bazel test //build/quality:check_test` |
 | Intentional TypeScript and Vue TSC violations | `bazel test //front/dashboard:ui_policy_test` |
 

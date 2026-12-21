@@ -42,6 +42,18 @@ exports_files([
 ], visibility = ["//platform/vision/scientific_worker:__pkg__"])
 
 py_library(
+    name = "trial_inference",
+    testonly = True,
+    srcs = ["e2e_inference_model.py"],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
+    deps = [
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models",
+        "@pip//pydantic",
+    ],
+)
+
+py_library(
     name = "vision_native_siglip_fixture",
     testonly = True,
     srcs = [
@@ -95,6 +107,7 @@ filegroup(
         "executable-capabilities.json",
         "gol-authorities.json",
         "gol-runtime.json",
+        "intake.yaml",
         "otel-collector.yaml",
     ],
     visibility = ["//tests/e2e:__pkg__"],

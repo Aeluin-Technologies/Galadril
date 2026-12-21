@@ -34,13 +34,52 @@ class Manifest(BaseModel):
     layers: tuple[Descriptor, ...] = Field(min_length=1)
 
 
+class Entrypoint(BaseModel):
+    """Security-sensitive OCI runtime settings."""
+
+    user: str = Field(alias="User")
+    command: tuple[str, ...] = Field(alias="Entrypoint")
+
+
+class Runtime(BaseModel):
+    """Check that the advertised CPU matches the actual workload."""
+
+    architecture: str
+    config: Entrypoint
+
+    def bronze(self, profile: str, machine: str) -> set[str]:
+        """Return the executables required for this image."""
+        assert self.architecture == machine
+        assert self.config.user == "65532:65532"
+        scratch = "-Djava.io.tmpdir=/run/intake-runtime"
+        launch = {
+            "jvm": (
+                "/jdk/bin/java",
+                scratch,
+                "-jar",
+                "/quarkus-app/quarkus-run.jar",
+            ),
+            "native": ("/intake_native", scratch),
+        }[profile]
+        assert self.config.command == launch
+        return {launch[0][1:], "intake-bindings"}
+
+
 def inspect_image(layout: Path, expected: str) -> None:
     """Check core absence and positive controls on the independently built plugins."""
     (entry,) = Index.model_validate_json(
         (layout / "index.json").read_bytes()
     ).manifests
     manifest = Manifest.model_validate_json(entry.verify(layout).read_bytes())
-    manifest.config.verify(layout)
+    config = manifest.config.verify(layout)
+    required: set[str] = set()
+    bronze = expected.startswith("bronze-")
+    machine = ""
+    if bronze:
+        _, profile, machine = expected.split("-")
+        runtime = Runtime.model_validate_json(config.read_bytes())
+        required = runtime.bronze(profile, machine)
+        expected = "core"
     found: set[str] = set()
     studio = expected == "studio"
     plugin = expected.removesuffix("_proposal")
@@ -51,6 +90,23 @@ def inspect_image(layout: Path, expected: str) -> None:
         with tarfile.open(layer.verify(layout), mode="r|*") as archive:
             for member in archive:
                 path = PurePosixPath(member.name)
+                if bronze:
+                    assert str(path) != "intake"
+                    if str(path) in required:
+                        assert member.isfile() and member.mode & 0o111
+                        binary = archive.extractfile(member)
+                        assert binary is not None
+                        with binary:
+                            elf = binary.read(20)
+                        assert elf[:6] == b"\x7fELF\x02\x01"
+                        assert (
+                            int.from_bytes(elf[18:20], "little")
+                            == {
+                                "amd64": 62,
+                                "arm64": 183,
+                            }[machine]
+                        ), path
+                        required.remove(str(path))
                 if (
                     studio
                     and member.isfile()
@@ -103,6 +159,7 @@ def inspect_image(layout: Path, expected: str) -> None:
                         "mail.gol",
                         "delivery.gol",
                     }, path
+    assert not required, required
     if studio:
         assert chunks > 0
     elif expected.endswith("_proposal"):

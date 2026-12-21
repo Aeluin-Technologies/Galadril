@@ -13,7 +13,7 @@ connectors:
   kafka:
     brokers: ["redpanda:9092"]
     schema_registry: "http://redpanda:8081"
-    consumer_group: "intake-service"
+    consumer_group: "galadril-pipeline"
 
   # Storage for processed raw documents.
   s3:
@@ -22,7 +22,7 @@ connectors:
     secret_key: "minioadmin"
     region: "us-east-1"
     bucket: "lake"
-    bucket_notifications: "s3-bucket-notifications"
+    bucket_notifications: "s3-notification"
 
   # Persistent storage.
   postgres:
@@ -32,7 +32,13 @@ connectors:
     password: "postgres"
 ```
 
-This example targets the supplied Docker Compose deployment. Its
+This example shows the shared development settings. Intake uses a dedicated
+profile with only Registry, Kafka and S3. Exclude PostgreSQL and other
+workload credentials from its mounts. See `infrastructure/docker/intake.yaml`
+and `infrastructure/docker/INTAKE.md` for the approved endpoint combinations,
+scoped mounts and cluster Secret. Preserve the existing consumer group.
+
+The supplied Docker Compose deployment's
 `registry.endpoint` is the application's local Envoy egress listener, not the
 Registry container or the Docker host. All local application services use
 `network_mode: service:api-proxy` to share the single Envoy's network namespace,

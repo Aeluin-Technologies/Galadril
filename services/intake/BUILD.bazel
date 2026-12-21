@@ -1,130 +1,194 @@
-load("//build/quality:rust.bzl", "engineering_rust_docs")
-load("@bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
-load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
-load("@rules_pkg//:pkg.bzl", "pkg_tar")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//build:oci_test.bzl", "multiarch_index_test")
-load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+load("@rules_java//java:defs.bzl", "java_import", "java_test")
+load("//build/kotlin:defs.bzl", "kt_jvm_library", "original_jars", "worker_jars")
+load(":runfiles.bzl", "binding_fixture")
 
-rust_library(
-    name = "intake_lib",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/main.rs"]),
-    aliases = aliases(),
-    compile_data = [
-        "//schemas:avro_schema",
-    ],
-    crate_name = "intake",
-    proc_macro_deps = all_crate_deps(
-        proc_macro = True,
-    ),
-    deps = all_crate_deps(
-        normal = True,
-    ) + [
-        "//platform/ingestion/delivery",
-        "//platform/registry",
-        "//platform/ingestion/bronze",
-        "//platform/telemetry",
-    ],
+package(default_visibility = ["//visibility:private"])
+
+_MAIN = "src/main/kotlin/galadril/intake/"
+
+_GATES = ["//build:__subpackages__"]
+
+_ACQUISITION = [
+    "//services/intake/acquisition/api",
+    "//services/intake/acquisition/camel:routes",
+    "//services/intake/acquisition/profile",
+]
+
+filegroup(
+    name = "production_sources",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    visibility = _GATES,
 )
 
-rust_binary(
-    name = "intake",
-    srcs = ["src/main.rs"],
-    aliases = aliases(),
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    rustc_env = {
-        "CARGO_PKG_VERSION": "{STABLE_VERSION}",
-    },
-    visibility = ["//visibility:public"],
-    deps = all_crate_deps(normal = True) + [
-        ":intake_lib",
-        "//platform/registry",
-        "//platform/telemetry",
-    ],
+alias(
+    name = "srcs",
+    actual = ":production_sources",
+    visibility = _GATES,
 )
 
-rust_test(
-    name = "intake_test",
-    crate = ":intake_lib",
-    compile_data = ["tests/fixtures/signalprobe_reading.avsc", "//plugins:utils_schema"],
-    data = ["//schemas:avro_schema"],
-    deps = all_crate_deps(normal_dev = True),
+filegroup(
+    name = "test_sources",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    visibility = _GATES,
 )
 
-rust_test(
-    name = "pipeline_integration_test",
-    srcs = ["tests/pipeline_integration_tests.rs"],
-    aliases = aliases(),
-    compile_data = ["tests/fixtures/signalprobe_reading.avsc"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [
-        ":intake_lib",
-        "//platform/registry",
+kt_jvm_library(
+    name = "domain",
+    srcs = glob([_MAIN + "domain/*.kt"]),
+    visibility = _GATES,
+)
+
+kt_jvm_library(
+    name = "application",
+    srcs = glob([_MAIN + "application/*.kt"]),
+    visibility = _GATES,
+    deps = [":domain"],
+)
+
+kt_jvm_library(
+    name = "adapter",
+    srcs = glob([_MAIN + "adapter/*.kt"]),
+    visibility = _GATES,
+    deps = _ACQUISITION + [
+        ":application",
+        ":domain",
+        "//services/intake/bindings/java:channel",
+        "//services/intake/telemetry:signals",
+        "@maven//:org_apache_camel_camel_api",
+        "@maven//:org_apache_camel_camel_core_model",
+        "@maven//:org_apache_camel_camel_kafka",
+        "@maven//:org_apache_camel_camel_support",
+        "@maven//:org_apache_kafka_kafka_clients",
     ],
 )
 
-pkg_tar(
-    name = "layer",
-    srcs = [":intake"],
-)
-
-oci_image(
-    name = "linux",
-    base = "@distroless_cc",
-    entrypoint = ["/intake"],
-    tars = [":layer"],
-    visibility = ["//tests/e2e:__pkg__", "//tests/architecture:__pkg__"],
-)
-
-platform_transition_filegroup(
-    name = "image_amd64",
-    srcs = [":linux"],
-    target_platform = "//:linux_amd64",
-)
-
-platform_transition_filegroup(
-    name = "image_arm64",
-    srcs = [":linux"],
-    target_platform = "//:linux_arm64",
-)
-
-oci_image_index(
-    name = "images",
-    images = [
-        ":image_amd64",
-        ":image_arm64",
+kt_jvm_library(
+    name = "composition",
+    srcs = glob([_MAIN + "composition/*.kt"]),
+    runtime_deps = [
+        "@maven//:io_quarkus_quarkus_micrometer_opentelemetry",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_direct",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_kafka",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_kamelet",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_opentelemetry2",
+    ],
+    visibility = _GATES + ["//services/intake:__subpackages__"],
+    deps = _ACQUISITION + [
+        "//services/intake/acquisition/worker",
+        ":adapter",
+        ":application",
+        "//services/intake/bindings/java:channel",
+        "//services/intake/telemetry:signals",
+        "@maven//:io_micrometer_micrometer_core",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
+        "@maven//:io_quarkus_quarkus_core",
+        "@maven//:jakarta_enterprise_jakarta_enterprise_cdi_api",
+        "@maven//:jakarta_inject_jakarta_inject_api",
+        "@maven//:org_apache_camel_camel_api",
+        "@maven//:org_apache_camel_camel_core_model",
     ],
 )
 
-oci_push(
-    name = "push",
-    image = ":images",
-    remote_tags = "//:stamped_tags",
-    repository = "ghcr.io/aeluin-technologies/galadril-intake",
-    visibility = ["//visibility:public"],
+original_jars(
+    name = "production_jars",
+    srcs = [
+        ":domain.jar",
+        ":application.jar",
+        ":adapter.jar",
+        ":composition.jar",
+    ],
+    visibility = _GATES,
 )
 
-multiarch_index_test(
-    name = "multiarch_index_test",
-    target_under_test = ":images",
+worker_jars(
+    name = "worker_jars",
+    roots = [
+        "//services/intake/acquisition/camel:routes",
+        "//services/intake/acquisition/worker",
+    ],
+    visibility = _GATES,
 )
 
-engineering_rust_docs(["intake", "intake_lib"])
+original_jars(
+    name = "binding_jar",
+    srcs = [
+        ":worker_jars",
+        "//services/intake/bindings/java:channel",
+        "//services/intake/telemetry:signals",
+    ],
+)
 
-sh_test(
-    name = "redpanda_test",
-    size = "large",
-    srcs = ["tests/redpanda.sh"],
-    args = ["$(rootpath :intake_test)"],
-    data = [":intake_test"],
-    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
-    tags = [
-        "exclusive-if-local",
-        "integration",
-        "no-cache",
-        "no-sandbox",
-        "requires-docker",
+java_import(
+    name = "packaged_classes",
+    jars = [":production_jars", ":binding_jar"],
+    visibility = ["//services/intake/runtime:__pkg__"],
+)
+
+kt_jvm_library(
+    name = "foundation_test_lib",
+    testonly = True,
+    srcs = [":test_sources"],
+    runtime_deps = [
+        "@maven//:org_apache_camel_camel_kamelet",
+        "@maven//:org_apache_camel_camel_core_languages",
+        "@maven//:org_apache_camel_camel_direct",
+    ],
+    visibility = _GATES,
+    deps = _ACQUISITION + [
+        "//services/intake/acquisition/worker",
+        ":adapter",
+        ":application",
+        ":composition",
+        ":domain",
+        "//services/intake/bindings/java:channel",
+        "//services/intake/telemetry:signals",
+        "@maven//:com_tngtech_archunit_archunit",
+        "@maven//:io_micrometer_micrometer_core",
+        "@maven//:io_kotest_kotest_common_jvm",
+        "@maven//:io_kotest_kotest_property_jvm",
+        "@maven//:io_opentelemetry_opentelemetry_api",
+        "@maven//:io_opentelemetry_opentelemetry_context",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_trace",
+        "@maven//:org_apache_camel_camel_opentelemetry2",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
+        "@maven//:io_quarkus_quarkus_core",
+        "@maven//:org_apache_camel_camel_api",
+        "@maven//:org_apache_camel_camel_base_engine",
+        "@maven//:org_apache_camel_camel_core_engine",
+        "@maven//:org_apache_camel_camel_core_model",
+        "@maven//:org_apache_camel_camel_kafka",
+        "@maven//:org_apache_camel_camel_support",
+        "@maven//:org_apache_kafka_kafka_clients",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_api",
+    ],
+)
+
+binding_fixture(
+    name = "binding_fixture",
+    testonly = True,
+    executable = "//services/intake/bindings:intake-bindings",
+    visibility = _GATES,
+)
+
+java_test(
+    name = "foundation_test",
+    size = "small",
+    args = [
+        "execute",
+        "--fail-if-no-tests",
+        "--include-classname=.*",
+        "--scan-classpath=$(rootpath :foundation_test_lib.jar)",
+    ],
+    data = [":foundation_test_lib.jar", ":production_jars", ":binding_fixture"],
+    env = {"INTAKE_ARCHIVE_PATHS": "$(rootpaths :production_jars)"},
+    jvm_flags = ["-Djava.util.logging.manager=org.jboss.logmanager.LogManager"],
+    main_class = "org.junit.platform.console.ConsoleLauncher",
+    use_testrunner = False,
+    runtime_deps = [
+        ":foundation_test_lib",
+        "@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_engine",
+        "@kotlin_test_maven//:org_junit_platform_junit_platform_console",
     ],
 )

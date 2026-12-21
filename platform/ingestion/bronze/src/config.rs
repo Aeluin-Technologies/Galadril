@@ -104,7 +104,6 @@ impl AppConfig {
             .unwrap_or_else(|_| "/etc/galadril/connectors.yaml".to_string());
 
         let builder = Config::builder()
-            .set_default("connectors.kafka.consumer_group", "intake-service")?
             .add_source(
                 File::from(PathBuf::from(&bootstrap_path))
                     .format(FileFormat::Yaml),

@@ -201,6 +201,10 @@ impl TrustedSchemas {
                 .and_then(OsStr::to_str)
                 .ok_or(IngressError::Configuration)?;
             schemas.insert_schema(filename, Arc::clone(&schema))?;
+            schemas.insert_schema(
+                &format!("avro/{filename}"),
+                Arc::clone(&schema),
+            )?;
             schemas
                 .insert_schema(&format!("schemas/avro/{filename}"), schema)?;
         }
@@ -487,7 +491,7 @@ where
     validate_binary_profile(frame.key, headers())
 }
 
-/// The MAC authenticates the key and frame. The optional profile can only
+/// The MAC authenticates the key and frame. The required profile can only
 /// repeat the verified key and fixed constants. It conveys no authority.
 fn validate_binary_profile<'a>(
     key: &[u8],
@@ -500,12 +504,10 @@ fn validate_binary_profile<'a>(
         ("ce_type", Some(b"io.galadril.ingestion.observation.v1")),
         ("content-type", Some(b"application/avro")),
     ];
-    let mut binary = false;
     for (name, value) in headers {
         if !is_profile_header(name) {
             continue;
         }
-        binary = true;
         let (_, expected) = required
             .iter_mut()
             .find(|(field, _)| *field == name)
@@ -515,9 +517,8 @@ fn validate_binary_profile<'a>(
         }
     }
 
-    if binary &&
-        (required.iter().any(|(_, field)| field.is_some()) ||
-            !is_observation_key(key))
+    if required.iter().any(|(_, field)| field.is_some()) ||
+        !is_observation_key(key)
     {
         return Err(AdmissionError::InvalidHeaders);
     }

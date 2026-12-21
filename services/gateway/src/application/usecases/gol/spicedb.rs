@@ -24,6 +24,7 @@ use tonic::transport::{Channel, Endpoint};
 
 use self::decision::{ReadSnapshot, outcome, snapshot_consistency};
 use super::relationship_retry::resilient_structural_check;
+use super::runtime::RuntimeError;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -201,7 +202,22 @@ impl SpiceDb {
             {
                 Ok(())
             },
-            Err(_) => anyhow::bail!("GOL instance provisioning unavailable"),
+            // Match the transient authority codes used for structural reads.
+            // Do not retry the write here or change its preconditions.
+            Err(status)
+                if matches!(
+                    status.code(),
+                    tonic::Code::Cancelled |
+                        tonic::Code::Internal |
+                        tonic::Code::Unavailable |
+                        tonic::Code::DeadlineExceeded |
+                        tonic::Code::ResourceExhausted |
+                        tonic::Code::Aborted
+                ) =>
+            {
+                Err(RuntimeError::Unavailable.into())
+            },
+            Err(_) => Err(RuntimeError::Denied.into()),
         }
     }
 }

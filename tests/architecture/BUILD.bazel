@@ -76,13 +76,15 @@ vision_plugin_closure_test(
 vision_plugin_closure_test(
     name = "intake_plugin_closure_test",
     scientific = False,
-    target_under_test = "//services/intake:intake",
+    target_under_test = "//services/intake/runtime:jvm",
 )
 
 _INVENTORY_IMAGES = [
     ("studio", "//front/dashboard:image_amd64", "studio"),
     ("gateway", "//services/gateway:linux", "core"),
-    ("intake", "//services/intake:linux", "core"),
+    ("intake", "//services/intake/runtime:jvm_amd64", "bronze-jvm-amd64"),
+    ("intake_arm64", "//services/intake/runtime:jvm_arm64", "bronze-jvm-arm64"),
+    ("intake_native", "//services/intake/runtime:native_amd64", "bronze-native-amd64"),
     ("registry", "//services/registry:linux", "core"),
     ("mcp", "//services/mcp:service_linux", "core"),
     ("scribe", "//machine-learning/scribe/python/galadril_scribe:linux", "core"),

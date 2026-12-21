@@ -4635,10 +4635,10 @@ in 823 seconds with `--lockfile_mode=error` and test result reuse disabled.
 
 ## Kotlin Intake preparation
 
-The [migration baseline](../../services/intake/MIGRATION.md) audits Rust
+The migration audit preserved at `551822412:services/intake/MIGRATION.md` covers Rust
 at `53cba3239`. The following BuildBuddy runs use that revision plus the
 preparation changes. They qualify the isolated Linux x86-64 preview and
-the named Rust contracts. Rust remains the only deployed publisher.
+the named Rust contracts. Rust was the only deployed publisher at this checkpoint.
 
 - [Uncached targeted run](https://app.buildbuddy.io/invocation/4543ee93-bfc8-41a1-ac88-dccbff748f52)
   passed all 17 targets, including both Quarkus binaries, nine foundation
@@ -4667,9 +4667,8 @@ compatibility, multi-node failover or recovery after a partial publication.
 
 ## Camel Intake qualification
 
-The [candidate](../../services/intake-kotlin/README.md) consumes on one
-blocking lane and retains the [Rust oracle](../../services/intake/MIGRATION.md)
-until Goal 4. Every comparison uses separate services and storage. The
+At this checkpoint the [Camel worker](../../services/intake/README.md) consumed on one
+blocking lane and retained the Rust oracle for comparison. Every comparison uses separate services and storage. The
 BuildBuddy runs below use Linux x86-64, a patch based on `abe930bcb`,
 the pinned Bazel toolchains and isolated test identities. Benchmark
 runs add `--config=release`. They do not measure production capacity.
@@ -4767,7 +4766,7 @@ panels remain unverified.
 The first set predates the managed bridge. The second set uses tree
 `874fc80feb284efc51aaf97ee97cc7804220f9ea` after the transport privacy
 fix and before the SDK processor series were removed. All six
-[isolated comparisons](../../tests/e2e/README.md#bronze-comparison) passed.
+[isolated comparisons](../../tests/e2e/README.md#camel-bronze-qualification) passed.
 Each includes four warmups and 32 measured sequential uploads. Columns
 show notification to raw Kafka timestamp differences, upload to observed
 Vision command times, and CPU and sampled memory for the entire Intake
@@ -4795,18 +4794,20 @@ the small cohort preclude attributing changes to instrumentation alone.
   receipt, quiescence and the subsequent 24 Vision projections. The
   [extended Rust scenario](https://app.buildbuddy.io/invocation/d6c1cd6f-a6c8-4a48-b95d-d86bdced008e) reached the subsequent valid
   batch and reported `access_denied` in Vision at `empirical_resolve`.
-  Its cause remains unresolved. The retry and the JVM extension were
-  stopped when validation narrowed to focused tests.
+  The retry and the JVM extension stopped when validation narrowed
+  to focused tests. See the [final assessment](#csv-authority-and-evidence)
+  for the limits of the historical evidence.
 - The [earlier repository run](https://app.buildbuddy.io/invocation/f13cc7d1-ae8a-45fa-82aa-32b50b17c729) hit the runner's one-hour
   limit. The [later run](https://app.buildbuddy.io/invocation/8c73de34-6962-4a30-aa1c-d2ff75bab083) detected the two SDK inventory
   failures before the targeted correction. Remaining E2E work and
   [workspace coverage](https://app.buildbuddy.io/invocation/ccb91bf9-0a26-4a10-9537-472812738bc1) were stopped. The passing focused
-  checks establish neither global regression success nor readiness
-  to remove Rust or deploy to production.
+  checks did not establish global regression success or production readiness.
+  The [cutover review](#bronze-cutover-review) records the later decision
+  to retire the Rust executable.
 
 ## Governed source acquisition
 
-The [worker and operator contract](../../services/intake-kotlin/ACQUISITION.md)
+The [worker and operator contract](../../services/intake/ACQUISITION.md)
 covers the changes from `3b74288c9` through `4fea6e064`. The BuildBuddy
 runs here use scoped patches on that base, pinned Linux tools and synthetic
 credentials. The following checks qualify individual boundaries. They do
@@ -4874,7 +4875,7 @@ fixtures ran the actual non-root entry point against a signed simulator
 and seven families of HTTP snapshots. Both filled 32 route slots, replaced
 generations, withdrew routes and recovered after errors. Each run verified
 70 leases, 65 confirmed captures, 70 traces in Tempo and eight provisioned
-Grafana panels. The [fixture contract](../../services/intake-kotlin/runtime/acquisition/README.md)
+Grafana panels. The [fixture contract](../../services/intake/runtime/acquisition/README.md)
 specifies the exact drivers and negative cases.
 
 | Engine | First lease (ms) | Receipt p50 / p95 / p99 (ms) | Leases/s | Largest memory sample (MiB) | Collector points / spans at first check |
@@ -4898,15 +4899,351 @@ workload. The change in tail latency cannot be attributed to its cleanup.
 cover the Rust oracle, Redpanda rebalances, shared Bronze preparation,
 authenticated delivery, GOL, bindings and Vision. [Four image tests](https://app.buildbuddy.io/invocation/9a514a32-b73d-46dd-a662-70ead73fe5aa)
 check compressed input, offset progress during Collector loss and renewed
-telemetry in both modes. Panels 30–33 and 36 remain empty in that
-missing-object fixture. A positive Grafana result for real permits,
-rejection receipts and frame transfer still needs an admitted object.
+telemetry in both modes. Panels 30–33 and 36 were empty in that
+missing-object fixture. The [later paired run](#measured-delivery-and-observability)
+exercised admitted transfers, rejection receipts and retries with a
+simulated authority.
 
-The extended Rust CSV failure at `empirical_resolve` above remains open.
+The extended Rust CSV failure occurred at `empirical_resolve`.
 [Five targeted checks](https://app.buildbuddy.io/invocation/312c7e1b-d5c8-45a6-93a6-753a443c29e6)
 validate sanitized phase and authorization diagnostics. Vision refused
 the handler after GOL admission opened. The checks do not establish the
 cause of the denial. No long E2E comparison or workspace suite was
 restarted. The path from Studio through Gateway, storage and Kafka to
-Vision was checked in parts. Retain the Rust oracle and one Bronze writer
-per installation.
+Vision was checked in parts. The [cutover review](#bronze-cutover-review) supersedes these release instructions.
+
+## Bronze cutover review
+
+**Goal 4 closes the architectural migration.** At `dd24e8e5` Camel Quarkus
+and Kotlin became the [sole Bronze implementation](../../services/intake/README.md)
+under `services/intake`. The former Rust consumer and its adapters were
+removed. Shared Rust libraries and the private binding still validate
+evidence and prepare authenticated frames. They cannot start another
+consumer. The [six earlier comparisons](#release-comparison) establish
+agreement up to a Vision command for their inputs. The paired image
+checks below establish signed delivery and decoding on the canonical path.
+
+**Operational qualification is incomplete. Keep production on hold.**
+The paired runs used simulated Gateway and Registry peers. They cannot
+establish live policy decisions or durable Vision effects for the current
+installation. Require [current path qualification](../../services/intake/MIGRATION.md#evidence-required-before-a-production-switch)
+before a production drain. No deployment, image publication, offset reset,
+migration of stored state or dual run took place.
+
+### CSV authority and evidence
+
+**Historical attribution closed as indeterminate.** The surviving evidence
+identifies the failing step and phase. It cannot identify the rejecting
+authority or exact rule. Revisit this incident only if new evidence ties
+a decision to the original occurrence. A new failure belongs to its own
+run. Historical attribution is not a condition for architectural closure
+or for qualifying the current paths.
+
+The [fixture](../../tests/e2e/pipeline_definition.py) assigns
+`empirical_resolve` to the admitted pipeline revision, with state symbol
+`e2e.lifecycle::IdentityPrototype` and modality `e2e`. The current actor
+must still have access to the original raw data and execution rights.
+[Gateway](../../services/gateway/src/application/usecases/gol/host.rs)
+owns the live worker lease, dependency and publication checks, the pinned
+and active policy decisions and settlement. [Vision](../../platform/vision/src/galadril_vision/application/execution.py)
+binds the admitted command and can also reject invalid local evidence.
+
+- The [fixture authorities](../../tests/e2e/fixtures/gol-authorities.json)
+  and [GOL grants](../../tests/e2e/gol_authoring.py) require the matching
+  SpiceDB relationship and Cedar action. The fixture Cedar condition
+  permits hours 0 through 23 UTC. The public input floor fits the internal
+  Restricted clearances for purpose `identity_resolution`. Live identity,
+  source, generation, provenance, compartment, flow and effect constraints
+  still apply. The fixture owner with valid current evidence should proceed.
+  An earlier successful row confers no authority on the next row.
+- [Candidate discovery](../../platform/vision/src/galadril_vision/connectors/postgres/vector.py)
+  selects visible prototypes using read permission on `identity_state`.
+  [Scientific computation](../../platform/vision/src/galadril_vision/identity/licorne.py)
+  uses transfer permission to `identity_compute`. A new prototype requires
+  a write to `identity_state` and reauthorization of the staged proposal
+  under the execution fence at commit. A transfer can have a null receipt.
+  Two authorized writes alone prove neither two prototypes nor a commit.
+- The [original Rust run](https://app.buildbuddy.io/invocation/d6c1cd6f-a6c8-4a48-b95d-d86bdced008e)
+  recorded one completed resolve and one `access_denied` during `handler`
+  after runtime admission. The report had no sink, no authorization outbox
+  entry and an empty failure-event list. The interval did not cross an
+  hour boundary or exhaust the 900-second admission window. The archived
+  [Bazel action](https://app.buildbuddy.io/invocation/2b994def-1495-4c95-8071-c476506f15f6)
+  for `//tests/e2e:intake_sources_rust_test` exposed four files. Both
+  `test.log` and `test.xml` retain the failure occurrence without a
+  Gateway decision, policy reason or trace/span pair. The output manifest
+  lists only `integration-performance.json`. Its `diagnostics.failure_events`
+  array is empty. The trial harness at `3b74288c` wrote this structured
+  report when Bazel supplied the outputs directory, then requested
+  Compose teardown with volume removal. No Collector file was archived.
+  Both the [Gateway response](../../services/gateway/src/adapters/inbound/gol.rs)
+  and [local failure](../../platform/pipeline/src/galadril_pipeline/events.py)
+  can carry a random UUID. Its shape cannot identify an authority.
+- The [single instrumented repeat](https://app.buildbuddy.io/invocation/008c9d9c-9ea7-468e-a4f9-a898ca981aa9)
+  used the historical Rust scenario at `3b74288c` with diagnostics only
+  and finished in 435 seconds under a 15-minute limit. One resolve
+  completed, another returned `internal` during `execute`, and the
+  projection remained at 0/24. Seven effect openings and seven completions
+  were allowed, including one identity transfer and two write openings.
+  No identity read or Gateway denial was observed. This is a distinct
+  failure. The [earlier Native pass](https://app.buildbuddy.io/invocation/7041b4eb-23e8-41f4-a1ff-8e475253dc6c)
+  reached 24/24 but cannot explain either historical failure.
+
+#### Confirmed defects and corrections
+
+| Defect reproduced | Guarantee after correction |
+| --- | --- |
+| Vision wrapped [GOL lookup errors](https://app.buildbuddy.io/invocation/d0c2e251-bbb2-4614-9263-b890816013d6) and [timeouts](https://app.buildbuddy.io/invocation/775823e2-e4ac-4fd8-a1c4-d6d0d399ed81) in a generic identity error. | [Candidate lookup](https://app.buildbuddy.io/invocation/5caa535e-80bd-4df7-8079-22854a5cfccc) preserves GOL errors, upstream occurrences and deadlines. A failed search cannot be treated as an empty catalogue permitting creation. |
+| Gateway [misclassified dependency outages](https://app.buildbuddy.io/invocation/d91e71e3-df10-487f-ad7e-4a2799056d91) during storage metadata checks and SpiceDB provisioning. | [Gateway tests](https://app.buildbuddy.io/invocation/d2e7fa88-7bf3-4dc9-b830-b6c068f6ba1c) distinguish unavailable dependencies from confirmed absence and explicit denial. None of these failures grants access. |
+| The trial report could [miss late events](https://app.buildbuddy.io/invocation/24bab841-2a24-432d-849d-980fc64dcf2d) or [retain stale attribution](https://app.buildbuddy.io/invocation/39dc7b9c-3dbc-4b58-93eb-1d0515ef75f2). | [Five focused targets](https://app.buildbuddy.io/invocation/4032164e-ebc4-48e1-a15f-81319f3fa741) cover a single final Collector snapshot, conflicting spans, missing evidence, unknown values and dependency or invariant failures using synthetic records. |
+
+These regressions establish defects in classification and reporting.
+None proves which decision produced the original failure. No grant,
+fallback authorization or policy exception was added.
+
+#### Distinguishing worker failures
+
+The [component test](../../platform/vision/scientific_worker/tests/test_resolution_authority.py)
+binds the published resolver to the trial DAG, the deterministic inference
+fixture and two distinct rows from the first treatment arm. It uses the
+native LI-ESKG resolver, the pinned trial PostgreSQL image and the GOL
+client. A test transport supplies permits and injects one fault per case.
+The controller claims are synthetic. Record keys, timestamps, admission
+handles and actor state from the original run are unavailable. These
+checks characterize failure handling without replaying the full pipeline.
+
+The [historical run](https://app.buildbuddy.io/invocation/1287e5b0-2d96-469d-9c77-fac5f17f135a)
+restored the `3b74288c` version of `compute/tasks.py` on the runner
+and verified its Git blob before testing. Four assertions failed and
+eight passed. The first row committed in every case. The table shows
+the second row's worker result and the number of journal entries left
+across both rows.
+
+| Injected fault | Historical worker result | Journal entries |
+| --- | --- | ---: |
+| Read refused at opening or completion | `internal/execute` | 1 |
+| Read unavailable or timed out | `internal/execute` | 1 |
+| Transfer refused at opening or completion | `access_denied/handler` | 1 |
+| Staged write refused at opening or completion | `access_denied/handler` | 1 |
+| Missing write receipt rejected locally | `access_denied/handler` | 1 |
+| Exact staged write refused at commit authorization | `access_denied/handler` | 1 |
+| Settlement refused after database commit | `access_denied/handler` | 2 |
+| Concurrent tenant owner | `concurrent_conflict/handler` | 1 |
+
+[All 12 cases passed with the correction](https://app.buildbuddy.io/invocation/a099ebd3-0860-487e-8c0e-f52762842f07).
+Vision preserved the upstream occurrence for both read refusals and
+the unavailable dependency. The injected timeout became
+`deadline_exceeded/execute`. Vision assigned a local occurrence when
+the client rejected a response missing a required write receipt.
+[Eight related targets](https://app.buildbuddy.io/invocation/3796813c-f761-4d99-896a-0060021593f4)
+covered command execution, candidate resolution, database ownership,
+the worker, controller and trial fixtures. An [earlier component run](https://app.buildbuddy.io/invocation/8ebdd634-aee2-404b-9e20-42fa72fa2277)
+timed out during setup under a 155-second test limit. The successful
+run spent 217 seconds in database setup and finished the test in 219
+seconds. This timing is unrelated to the pipeline's runtime deadlines.
+The [final run](https://app.buildbuddy.io/invocation/fbff26f4-8090-44b0-b8d0-10ea6ff5a163)
+passed all 12 cases again after qualifying the fixture imports for
+static analysis.
+
+The [Rust controller tests](https://app.buildbuddy.io/invocation/fc8ff006-9fd1-4a4f-b371-c613a94a9159)
+exercised the other side of the worker protocol separately. They passed
+122 cases, with three broker-dependent cases ignored, and passed the
+targeted Rust engineering build. The [controller](../../platform/vision/rust/src/application/worker/service.rs)
+defers an uncommitted ownership conflict. A matching committed identity
+result takes precedence over a later settlement failure.
+
+#### Interpretation of the original denial
+
+- **Excluded as direct explanations under the tested contracts.** The
+  recorded phase follows runtime admission. The interval excludes an
+  hour rollover and exhaustion of the 900-second admission window.
+  It does not exclude expiry of an individual effect permit. Historical
+  discovery failures surfaced as `internal/execute`. Tenant lock contention
+  led to deferral. A settlement refusal alone cannot explain a persisted
+  denial when the matching committed journal entry is available.
+- **Still compatible.** Gateway could have refused the opening or
+  completion of a computation transfer or staged write, or the fresh
+  authorization of that exact write before commit. Vision could also
+  have rejected missing write evidence locally. All yielded the same
+  worker code and phase. The archive cannot select among these paths,
+  distinguish a dependency failure from a policy decision, or implicate
+  Cedar, SpiceDB, a particular GOL rule or the former Intake engine.
+- **Limits of the comparison.** The instrumented repeat returned a
+  different code and phase. Its allowed operations do not reconstruct
+  the initial request. The earlier Native success establishes only that
+  run's outcome. Neither result changes the requirement for a fresh
+  authorization on every protected operation.
+
+For current runs the [trial diagnostic](../../tests/e2e/environment.py)
+requires a unique matching Gateway occurrence and trace/span pair before
+reporting a bounded phase or policy reason. Never infer a decision from
+a nearby request. No raw identifiers, policy inputs or exception bodies
+belong in this report. The two Camel
+CSV targets were [analyzed without execution](https://app.buildbuddy.io/invocation/d5ccc11f-6ca6-4de0-b889-b2c4006bbf35).
+
+### Admission, isolation and deployment
+
+The [reader matrix](../../platform/ingestion/catalog/README.md) separates
+catalog discovery, installation, tenant authorization and simulator or
+provider qualification. [Both OCI inventories](https://app.buildbuddy.io/invocation/28bc4874-9034-4a19-851c-a9a58bf3aaa3)
+resolved eight of 393 schemes and registered zero of 94 upstream source
+templates. Only the two private templates are enabled by this check.
+JVM permits 38 built-ins plus the plugin adapter, Native six plus the
+adapter. Seven simulated snapshot families ran on both. No real provider,
+device or plugin deployment is qualified.
+
+- [Two failing multitenant cases](https://app.buildbuddy.io/invocation/c1071946-542c-4453-97be-1cbc347c9aa2)
+  exposed mutable upload authority and lost source fences.
+  [PostgreSQL regressions](https://app.buildbuddy.io/invocation/5441060f-fcfc-4710-8704-cf11e8a4c63a)
+  cover immutable authority across retries, the last quota slot, concurrent
+  revocation during finalization, generation watermarks on rejected
+  receipts, expiry, restart and replica replay.
+- [Worker and policy tests](https://app.buildbuddy.io/invocation/dcbe9340-2f4d-409e-b59f-afe601eeebe0)
+  exercise separate worker sessions, overlapping aliases, exact leases,
+  response loss, control origin substitution, configuration injection and
+  reflected credentials. The [worker boundary](../../services/intake/acquisition/worker/README.md)
+  still requires independent egress controls on DNS results and broker
+  advertisements. A fixture cannot certify secret erasure from a JVM heap.
+- [Permit tests](https://app.buildbuddy.io/invocation/7515e3aa-075e-4199-8839-fea277c8fccb)
+  require exactly one v2 header. [Publication and binding tests](https://app.buildbuddy.io/invocation/7c7e65a4-a469-41fb-9773-2c3357ad92a1)
+  and [projected schema checks](https://app.buildbuddy.io/invocation/525121c7-9334-4aca-aa5f-0e95348cfa27)
+  cover the writer requirement, scoped profiles and Kubernetes-style
+  symlinks on disk. A [review regression](https://app.buildbuddy.io/invocation/8bcd5bdb-dc6d-4a41-be0a-af4b6dd87d68)
+  caught divergent Avro path aliases, a missing before-restart comparison
+  and a peer block inconsistent with its publication. All [six regression
+  checks](https://app.buildbuddy.io/invocation/de8eef25-c348-4157-81b4-8f67f8e21570)
+  passed. The [25-target rerun](https://app.buildbuddy.io/invocation/7a7e4326-efb4-4355-9c0e-713ba4150855)
+  includes Gateway, SDK, Bronze, Redpanda, Vision security, SpiceDB contracts
+  and fixture tests.
+- [Image checks](https://app.buildbuddy.io/invocation/c30e0b8a-4c1c-4cda-802b-5c49d6d10663)
+  cover JVM amd64 and arm64 layouts and Native amd64. Execution was on
+  Linux amd64. [CI publication targets](https://app.buildbuddy.io/invocation/974b56eb-df7c-4c0a-bce8-8f8f581c8ad9)
+  were built or analyzed without pushing. The [deployment checklist](../../infrastructure/docker/INTAKE.md)
+  requires production credentials, ACLs, mount and network verification.
+  The generated disposable profile reuses RustFS administrator credentials.
+  No live cluster isolation or hardware result is implied.
+
+### Measured delivery and observability
+
+The [final paired run](https://app.buildbuddy.io/invocation/5709497e-0e04-4d85-a74c-18628ecb7498)
+used non-root images, RustFS, Snappy notifications, Redpanda, a synthetic
+Gateway and Registry, and the production Vision decoder. Both verified
+82 signed observations. The peer validates evidence and exercises the
+real permit client. It cannot certify live decisions or durable effects.
+The [workload definition](../../services/intake/runtime/observability/README.md)
+specifies CPU and RSS sampling, sampling gaps and exact receipt checks.
+
+| Engine | Launch to assignment (ms) | Queued | Burst (ms) | Frames/s | CPU (s) | Peak sampled RSS (bytes) | Read to receipt p50 / p95 / p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| JVM | 3858 | 38 | 4426 | 17.17 | 1.200 | 269361152 | 63 / 69 / 71 |
+| Native | 451 | 38 | 4048 | 18.77 | 0.690 | 142151680 | 57 / 62 / 63 |
+
+The burst includes 76 frames and a 1.5-second stall on the first read.
+The latency cohort has 37 ordinary objects and excludes queueing, the
+stall and offset commit. CPU and sampled RSS include the Rust child.
+Shared pages may be counted twice. An [earlier paired run](https://app.buildbuddy.io/invocation/d48f9728-1c20-4be6-a083-2d0c81da1a8d)
+measured 17.39 and 18.40 frames/s respectively. These finite backlogs
+and the 32 occupied route slots below do not establish sustainable
+capacity, a saturation threshold or a production latency objective.
+
+| Engine | Collector points / spans before stop | After restart | Worker first lease (ms) | Worker receipt p50 / p95 / p99 (ms) | Leases/s |
+| --- | --- | --- | ---: | --- | ---: |
+| JVM | 35 / 5 | 53 / 15 | 3404 | 12.62 / 39.94 / 135.83 | 2.48 |
+| Native | 30 / 5 | 53 / 15 | 384 | 4.85 / 8.34 / 18.96 | 2.57 |
+
+Collector totals above are Bronze samples on either side of a counter
+reset. Export timing and repeated cumulative points prevent using them
+as delivery counts. The separate [packaged acquisition runs](https://app.buildbuddy.io/invocation/48e8ba35-145e-4c11-a261-82f10b4f43e5)
+verified 32 occupied routes, replacement and retirement, 70 signed leases,
+65 confirmed captures, 70 distinct traces and eight acquisition panels
+per image. Throughput includes idle and recovery intervals.
+
+- [Weaver and contract checks](https://app.buildbuddy.io/invocation/f19fea9e-9279-4ee5-b16f-bedff5e95a82)
+  passed. Grafana queried the provisioned Mimir panels 30–33 and 36
+  with positive read, reservation, rejection, retry and frame activity.
+  The [probe](../../services/intake/runtime/observability/probe.py)
+  rejects duplicate operation/outcome series. Before replay it verified
+  42 successful reads, 40 completions, 80 transfers and publishes each,
+  two malformed batches with confirmed rejections, one retry and 44
+  commits for the measured instance. The last two frames arrived on replay.
+- Tempo preserved the upstream W3C parent and the dispatch, messaging
+  and object chain for admitted, denied and malformed inputs. Private
+  canaries were checked in the complete responses. The offset advanced
+  during Collector loss and during suspension of Mimir, Tempo and Grafana.
+  A separate Loki interruption did not prevent processing. Grafana found
+  the unsettled notification warning in Loki after recovery. No claim
+  of lossless telemetry follows from offset progress.
+- A Gateway 503 forced exit with offset 51 uncommitted despite a denied
+  sibling. The before/after journal shows both objects on each attempt.
+  A fresh consumer obtained a new grant, settled the notification and
+  committed offset 52. This validates replay under the simulated authority.
+
+Keep JVM as the default for reader and architecture coverage. Native
+showed lower CPU, RSS and startup time for these inputs. Select Native
+only for a verified amd64 workload whose complete reader set is admitted.
+Managed heap gauges do not measure RSS. A denied grant, rejected object,
+unsettled attempt and confirmed publication are different outcomes.
+See the [Grafana guide](../../docs/src/operations/intake_dashboard.md).
+
+### Engineering evidence and exclusions
+
+The BuildBuddy runs use scoped patches on `3b74288c` including the
+intervening source acquisition changes. Results describe the indicated
+target sets at the time of each check. They are not independent counts
+of unique tests or a single full presubmit.
+
+- The [first canonical batch](https://app.buildbuddy.io/invocation/c733420f-183b-4e4e-85e2-8d3ec49b9d15)
+  passed 49 targets with one Kotlin style failure. The [13-target
+  correction](https://app.buildbuddy.io/invocation/aeebabc3-07d4-4d23-a093-d5f1a9c2694e)
+  passed ktlint, Detekt, Dokka, Dryer, negative controls, coverage and
+  PIT. The foundation suite passed 74 tests. PIT killed all 462 generated
+  mutations. JaCoCo mapped 169 methods with maximum CRAP 9 and zero
+  misses in 703 method-line counts. Counts can overlap. This campaign
+  covers the four Kotlin libraries described by the [measurement
+  rules](kotlin/metrics/README.md), excluding separate Java reader bodies.
+- Seven of 427 branches remain uncovered. [IntakeMain](../../services/intake/src/main/kotlin/galadril/intake/composition/IntakeMain.kt)
+  accounts for two at command selection and one at the VM shutdown guard.
+  [AcquisitionAdapter](../../services/intake/src/main/kotlin/galadril/intake/adapter/AcquisitionAdapter.kt)
+  has two nullable ID/token guards on validated Java jobs and one each
+  for a null poll list or observation from non-null Java contracts.
+  [Entrypoint tests](../../services/intake/src/test/kotlin/galadril/intake/IntakeMainTest.kt)
+  and [adapter tests](../../services/intake/src/test/kotlin/galadril/intake/adapter/AcquisitionAdapterTest.kt)
+  exercise invalid arguments, missing control, shutdown, cancellation,
+  transport failures, foreign leases and replay. No production guard or
+  coverage threshold was removed to increase the percentage.
+- [Compiler and source ownership](https://app.buildbuddy.io/invocation/6cd6044c-424a-41d0-aa32-f7626486772e)
+  ran after staging both sides of the move on the ephemeral runner.
+  [Architecture](https://app.buildbuddy.io/invocation/5f533cbd-f47b-44d2-a1c2-dc8c191f8d55)
+  and [24 contract and integration targets](https://app.buildbuddy.io/invocation/de8e2285-de74-4013-8f33-814424329031)
+  passed. The [binding trace check](https://app.buildbuddy.io/invocation/d8ebafe4-8962-477d-85f1-bb4fbd98f171)
+  lost events in two of 16 concurrent test runs. After serializing test
+  subscriber setup, [40 repetitions](https://app.buildbuddy.io/invocation/ea0e6151-274b-45a3-9606-2f2f299daa37)
+  passed.
+- [Dependency locks](https://app.buildbuddy.io/invocation/9d47e1a6-abf3-4711-b0a8-82a0580db290),
+  [targeted Rustfmt and Clippy](https://app.buildbuddy.io/invocation/7ac652e6-d03f-4257-997d-8d5401e59f6f),
+  [fixture formatting](https://app.buildbuddy.io/invocation/827de1af-f1be-4407-9d6e-2a7b91468713)
+  and [five Rustdoc targets](https://app.buildbuddy.io/invocation/1b838e18-827b-4ee0-b05e-ef711bc84b57)
+  passed. [Rust negative controls and quality gate tests](https://app.buildbuddy.io/invocation/a90772fa-301d-4058-8f6a-94ede7aba355)
+  verified expected diagnostics. The [cutover Python CI run](https://app.buildbuddy.io/invocation/f0a032ed-9b13-43d3-9345-e0470f38b81a)
+  and [worker follow-up](https://app.buildbuddy.io/invocation/49d94c10-429e-48bd-b2cb-faedb581eaa8)
+  passed Ruff and each reported 122 BasedPyright warnings under the CI policy.
+  None named a Python file changed in this review.
+  [Skill validation](https://app.buildbuddy.io/invocation/147de418-e67d-4a47-ace1-393712b71fad)
+  checked 21 skills and 32 evaluation definitions without executing those
+  scenarios. A [relative-link check](https://app.buildbuddy.io/invocation/e63fb79f-8e0d-48fb-8faa-166c2193a0e8)
+  found no missing path in 378 references across 55 changed documents.
+  The [worker report check](https://app.buildbuddy.io/invocation/96e713b0-3f37-4fe8-8f7b-3e97cc6aa353)
+  resolved all 30 local links in the reviewed Intake sections at that revision.
+  The [integration documentation check](https://app.buildbuddy.io/invocation/a889fa2c-29a9-4f44-a1e6-a858cfae9809)
+  resolved 354 relative references across 50 documents, including the
+  updated release criteria.
+
+Independent reviews covered the wire and restart contracts, Gateway,
+Vision, deployment, build gates and telemetry. Follow-up review found
+no remaining issue in the specific alias, peer, replay, availability and
+deadline corrections. The resulting evidence supports integration of the
+single implementation. Production activation remains on hold.
+The targeted campaign included one authorized CSV repeat. It excluded
+further long E2E runs, the workspace suite, global LCOV and CRAP,
+repository-wide duplication and Rust mutation campaigns. Automatic PR
+checks report their results independently.

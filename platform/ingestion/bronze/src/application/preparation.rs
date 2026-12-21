@@ -1,5 +1,8 @@
 //! Integrity checks and bounded observation materialization.
 
+#[cfg(test)]
+mod contracts;
+
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -7,9 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::router::ResolvedRoute;
 use super::{Evidence, layers, parser};
-use crate::domain::ports::{
-    AuthzHints, BlobStorage, EventProducer, InvalidRecord,
-};
+use crate::domain::ports::{AuthzHints, BlobStorage, InvalidRecord};
 
 fn canonical_subject(
     value: &str,
@@ -129,36 +130,6 @@ pub trait FrameEncoder: Sync {
         key: &str,
         record: &Value,
     ) -> Result<Vec<u8>>;
-}
-
-#[async_trait]
-impl FrameEncoder for dyn EventProducer + '_ {
-    async fn frame(
-        &self,
-        route: &ResolvedRoute,
-        key: &str,
-        record: &Value,
-    ) -> Result<Vec<u8>> {
-        if let Some(schema) = &route.published_schema {
-            self.encode_versioned(
-                &route.topic,
-                schema,
-                key,
-                record,
-                &route.identity,
-            )
-            .await
-        } else {
-            self.encode(
-                &route.topic,
-                route.schema_path.as_deref(),
-                key,
-                record,
-                &route.identity,
-            )
-            .await
-        }
-    }
 }
 
 /// Read the admitted version and prepare every record before any publication.

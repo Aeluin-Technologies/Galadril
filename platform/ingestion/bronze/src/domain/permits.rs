@@ -1,8 +1,6 @@
 //! An object notification carries no delivery authority. Every attempt must
 //! obtain the current decision from the owner of the admission ledger.
 
-use anyhow::Result;
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 /// Stages in a single attempt. Only the final stage acknowledges broker
@@ -76,15 +74,4 @@ impl DeliveryPermit {
             self.revision_id == other.revision_id &&
             self.source_id == other.source_id
     }
-}
-
-/// Gateway authorization boundary for every new delivery attempt.
-#[async_trait]
-pub trait IngestionPermit: Send + Sync {
-    /// A terminal non-delivery is None. A dependency failure or in-progress
-    /// promotion must fail the attempt without committing its Kafka offset.
-    async fn authorize(
-        &self,
-        request: &PermitRequest<'_>,
-    ) -> Result<Option<DeliveryPermit>>;
 }

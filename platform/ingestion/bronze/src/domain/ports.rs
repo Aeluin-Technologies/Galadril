@@ -182,13 +182,6 @@ pub trait PipelineCatalog: Send + Sync {
     }
 }
 
-/// Driving endpoint for underlying background consumers.
-#[async_trait]
-pub trait IngestionServicePort: Send + Sync {
-    /// Ingests storage records into broker streams.
-    async fn process(&self, event: FileEvent) -> Result<()>;
-}
-
 /// Exact Avro writer contract bound to a tenant's published source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedAvro {
@@ -242,39 +235,6 @@ impl std::fmt::Display for InvalidRecord {
     }
 }
 impl std::error::Error for InvalidRecord {}
-
-/// Prepare the exact wire bytes of a complete object before any send.
-#[async_trait]
-pub trait EventProducer: Send + Sync {
-    /// Resolve a mounted writer and encode one record without publishing.
-    async fn encode(
-        &self,
-        topic: &str,
-        schema_path: Option<&str>,
-        key: &str,
-        payload: &serde_json::Value,
-        identity: &PipelineIdentity,
-    ) -> Result<Vec<u8>>;
-
-    /// Verify the immutable plugin writer and encode one record.
-    async fn encode_versioned(
-        &self,
-        topic: &str,
-        schema: &PublishedAvro,
-        key: &str,
-        payload: &serde_json::Value,
-        identity: &PipelineIdentity,
-    ) -> Result<Vec<u8>>;
-
-    /// Send only the prepared frame under its admitted release identity.
-    async fn deliver(
-        &self,
-        topic: &str,
-        key: &str,
-        encoded: &[u8],
-        identity: &PipelineIdentity,
-    ) -> Result<()>;
-}
 
 /// Multi-tenant tenancy boundaries.
 #[derive(Clone, PartialEq, Eq)]
