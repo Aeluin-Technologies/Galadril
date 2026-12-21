@@ -3,9 +3,8 @@
 from pathlib import Path
 from unittest import TestCase, main
 
-from pydantic import ValidationError
-
 from galadril_plugin_sdk import PluginManifest
+from pydantic import ValidationError
 
 FIXTURE = Path(__file__).parent / "examples/acquisition/plugin.json"
 
@@ -18,7 +17,8 @@ class AcquisitionTest(TestCase):
         (source,) = manifest.acquisition_sources
         self.assertEqual(source.id, "sample_feed")
         self.assertEqual(
-            manifest, PluginManifest.model_validate_json(manifest.model_dump_json())
+            manifest,
+            PluginManifest.model_validate_json(manifest.model_dump_json()),
         )
 
     def test_legacy_manifest_stays_sparse(self) -> None:
@@ -31,8 +31,9 @@ class AcquisitionTest(TestCase):
         text = FIXTURE.read_text(encoding="utf-8")
         for value in ("sample_reader", "sample_feed", "kafka-source", "kafka"):
             for bad in ("http://host", "${body}", "a?b", "A", "a" * 64):
-                with self.subTest(value=value, bad=bad), self.assertRaises(
-                    ValidationError
+                with (
+                    self.subTest(value=value, bad=bad),
+                    self.assertRaises(ValidationError),
                 ):
                     PluginManifest.model_validate_json(text.replace(value, bad))
 
@@ -49,16 +50,21 @@ class AcquisitionTest(TestCase):
         ):
             item = {**source.model_dump(), field: value}
             with self.subTest(field=field), self.assertRaises(ValidationError):
-                PluginManifest.model_validate({**data, "acquisition_sources": [item]})
+                PluginManifest.model_validate(
+                    {**data, "acquisition_sources": [item]}
+                )
         with self.assertRaises(ValidationError):
             PluginManifest.model_validate(
                 {**data, "acquisition_sources": [source, source]}
             )
         entries = [
-            {**source.model_dump(), "id": f"feed_{index}"} for index in range(33)
+            {**source.model_dump(), "id": f"feed_{index}"}
+            for index in range(33)
         ]
         with self.assertRaises(ValidationError):
-            PluginManifest.model_validate({**data, "acquisition_sources": entries})
+            PluginManifest.model_validate(
+                {**data, "acquisition_sources": entries}
+            )
 
 
 if __name__ == "__main__":

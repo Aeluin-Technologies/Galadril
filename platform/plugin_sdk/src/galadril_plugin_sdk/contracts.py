@@ -210,7 +210,9 @@ class SourceContribution(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     id: SourceReference
-    title: str = Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,94}[A-Za-z0-9])?$")
+    title: str = Field(
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,94}[A-Za-z0-9])?$"
+    )
     component: SourceReference
     kamelet: SourceReference | None = None
     adapter: SourceReference

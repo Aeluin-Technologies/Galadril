@@ -209,7 +209,9 @@ class ContractPolicyTest(unittest.TestCase):
                     if member.value is not None:
                         self.assertEqual(member.id, member.value)
 
-    def test_intake_metrics_have_exact_instruments_units_and_dimensions(self) -> None:
+    def test_intake_metrics_have_exact_instruments_units_and_dimensions(
+        self,
+    ) -> None:
         engine = "galadril.intake.engine"
         family = "galadril.intake.family"
         operation = "galadril.intake.operation"
