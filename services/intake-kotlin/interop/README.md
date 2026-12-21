@@ -26,14 +26,20 @@ Registry projections pinned to tenant, module, version, revision,
 generation and symbol identity. Gateway admission and live effect checks
 remain required.
 
-## Native qualification still required
+## Runtime qualification
 
-The probe provides no JNI, FFM or in-process ABI evidence. Before adopting
-a native interface, fix the ABI version, length and encoding checks,
-allocation and release ownership, thread confinement, cancellation and
-panic containment. Exercise malformed input, repeated calls, concurrent
-teardown and leak checks against the packaged libraries on every target
-architecture. For a Quarkus native executable also verify reachability
-metadata and library loading in the final image. Run JVM and native
-parity tests through BuildBuddy with the same fixtures, then qualify
-authorization, replay, resource bounds and failure recovery separately.
+The [Bronze binding](../bindings/README.md) runs in a private child of
+both JVM and Native Intake. It consumes Gateway's journal projection,
+retains the original grant and checks subsequent replies with canonical
+Rust GOL types. It never accepts a module for compilation. The compiler
+fixture above stays test-only.
+
+The [packaged probes](../runtime/smoke.sh) run concurrent sessions and
+exercise repeated projection acceptance and rejection. The [image
+tests](../runtime/image.sh) check the executable, connector startup and
+consumer handover. Use the [integration tests](../../../tests/e2e/README.md#bronze-comparison)
+for actual permits, publication and Vision delivery. These results cover
+the GOL process protocol on Linux x86-64. No JNI or FFM ABI connects
+Intake to GOL. The Kafka client's [Snappy library](../README.md#operating-limits)
+is a separate native dependency. Cross-architecture parity and leak
+freedom over an unbounded lifetime remain unverified.

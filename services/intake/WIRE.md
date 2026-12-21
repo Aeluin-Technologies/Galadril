@@ -1,5 +1,49 @@
 # Intake delivery compatibility reference
 
+## Goal 2 wire changes
+
+Use the [current ownership map](MIGRATION.md#goal-2-ownership) for moved
+paths. The historical byte derivations below remain the baseline.
+
+**Gateway.** The Rust reference calls the legacy permit operation. The
+[shared client](../../platform/ingestion/bronze/src/adapters/spi/permits.rs)
+also exposes `authorize_bound`. The Kotlin candidate's Rust binding requests
+`x-galadril-ingestion-contract: 2` on the same endpoint, with the original
+request body. A 200 must supply both `permit` and `binding`. The latter
+contains `tenant`, `ontology_id`, `symbol_key`, `generation`,
+`source_revision`, `block_id` and `fingerprint`. The
+[Rust projection decoder](../intake-kotlin/bindings/src/gol.rs) validates
+the tenant and qualified symbol, parses canonical identities and compares
+subsequent projections to the read projection. A missing, foreign, malformed
+or changed projection leaves the offset unsettled. There is no downgrade
+to a bare grant. A 204 still ends the attempt without a grant. Projection
+equality cannot replace Gateway's live authorization.
+
+**Kafka.** The candidate builds a fresh exchange for each signed frame.
+[CloudPublisher](../intake-kotlin/src/main/kotlin/galadril/intake/adapter/KafkaLane.kt)
+sets `ce_specversion` to `1.0`, `ce_id` to the observation key,
+`ce_source` to `urn:galadril:intake` and `ce_type` to
+`io.galadril.ingestion.observation.v1`. The value stays binary and unchanged.
+`content-type` is `application/avro` for the Confluent frame or
+`application/json` for the schema-less object path. Only the Avro path
+matches [Vision's binary profile](../../platform/vision/rust/CLOUDEVENTS.md).
+
+Delivery v1 still authenticates topic, key, tenant, pipeline, revision and
+complete value. The CloudEvents headers are outside the MAC. Vision checks
+`ce_id` against the authenticated key and requires the complete fixed profile
+when any profile field appears. Removing all five leaves a possible legacy
+representation. Neither representation identifies a trusted producer by
+its headers alone.
+
+The Kotlin [publication](../intake-kotlin/src/main/kotlin/galadril/intake/domain/Publication.kt)
+and [delivery](../intake-kotlin/src/main/kotlin/galadril/intake/domain/Delivery.kt)
+types additionally check source syntax and UTF-8 length, destination topic
+syntax, lowercase UUIDv5 key, 32-byte MAC length and bounded frame shape.
+These structural checks do not decode Avro or verify a signature. The Rust
+session signs only retained prepared bytes. Vision verifies the received bytes.
+
+## Goal 1 audit (2026-12-21)
+
 This source audit covers Rust revision `53cba3239`. Paths beginning with
 `src/` and `tests/` are relative to `services/intake/`. Other paths start
 at the repository root. The test inventory records available evidence only.

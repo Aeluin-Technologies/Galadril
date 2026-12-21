@@ -1,5 +1,59 @@
 # Replacing Rust Intake as the Bronze engine
 
+## Goal 2 ownership
+
+The [shared Bronze library](../../platform/ingestion/bronze/README.md)
+extracts operations from the Rust service. The [Rust reference](src/application/service.rs)
+and [Kotlin use case](../intake-kotlin/src/main/kotlin/galadril/intake/application/Ingest.kt)
+still sequence those operations independently. The proposed allocation in
+the dated audit below describes the starting point. The current split is as
+follows.
+
+| Goal 1 responsibility | Current implementation |
+| --- | --- |
+| Domain, connector config, telemetry and source matching | `platform/ingestion/bronze/src/{domain,config.rs,telemetry.rs}` and `application/{pipeline,router}.rs` under that source root. The Rust service re-exports shared modules. |
+| Notification and Kafka administration | Both use `adapters/spi/kafka/notification.rs`. Only the oracle calls the admin client. An operator provisions the candidate's topics separately. Each executable supplies its own consumer and broker sends. |
+| HEAD, conditional read, Gateway and Registry | Shared `adapters/spi/{storage/s3,permits,pipelines}.rs`. Shared `application/evidence.rs` binds authoritative facts, attempt identity and runtime authorization. |
+| Hash, parse, project, prepare and encode | Shared `application/{preparation,parser,layers}.rs` and `adapters/spi/kafka/schema.rs` with `schema/source_writer.rs`. Schema Registry I/O stays in Rust. |
+| Runtime supervision | Rust keeps `src/main.rs`, `src/application/service.rs` and `src/adapters/spi/kafka/{consumer,producer}.rs`. The candidate uses [IntakeMain](../intake-kotlin/src/main/kotlin/galadril/intake/composition/IntakeMain.kt), [KafkaLane](../intake-kotlin/src/main/kotlin/galadril/intake/adapter/KafkaLane.kt) and [Acquisition](../intake-kotlin/src/main/kotlin/galadril/intake/application/Acquisition.kt). |
+
+With no arguments, the Quarkus entry point opens a private local
+[child process channel](../intake-kotlin/bindings/java/Pipe.java) to
+`./intake-bindings`. The fixed preview and GOL probe modes exercise different
+paths. The child is part of the same workload and trust boundary. It has no
+independent subscription or admission journal. A single worker handles one
+pipe exchange at a time with a 330-second service deadline per exchange.
+The use case checks a separate 50-minute budget before each inspection,
+send and final settlement. A blocking call can outlast the remaining
+budget. The Kafka polling interval allows ten minutes of headroom.
+
+The [Rust session](../intake-kotlin/bindings/src/ports.rs) retains evidence,
+projected GOL state, prepared bytes and the signing key. The [attempt](../intake-kotlin/bindings/src/ports/attempt.rs)
+restricts phase order and rejects output to the notification topic. Each
+[reservation](../intake-kotlin/bindings/src/ports/batch.rs) releases at most
+32 signatures over successive prepared frames. Kotlin rejects a reservation
+request taking 30 seconds or longer, rechecks the one-second window after
+the blocking frame transfer and waits for each broker send before completion. Frame
+exhaustion in the child alone cannot prove broker acknowledgement.
+
+Camel starts the producer before the consumer, polls one record at a time
+with automatic commit disabled and uses a manual commit handle. Kotlin
+continues after typed sibling failures. An exception can stop processing
+earlier. The processor blocks further settlement until a successful commit
+clears its failure flag. An unsettled exchange requests shutdown. Test lost
+responses, group reassignment during blocked calls, process termination and
+replay with the actual Kafka client before drawing conclusions about parity.
+
+The candidate limits non-null input to 1 byte through 1 MiB. Every eligible
+slot, including an invalid path, retains its place. Prepared batches contain
+1–50,000 records. Out-of-range inputs require retry. The historical Rust loop
+has no corresponding explicit notification count or byte gate. See the
+[wire changes](WIRE.md#goal-2-wire-changes) and
+[integration constraints](CONSUMERS.md#goal-2-integration) before comparing
+outcomes.
+
+## Goal 1 audit (2026-12-21)
+
 This is a source audit of revision `53cba3239`. The current executable is
 Rust. The Camel Quarkus allocation below is a design proposal. See
 [wire and trust boundaries](WIRE.md) for message formats and

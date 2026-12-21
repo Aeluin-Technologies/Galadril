@@ -1,5 +1,36 @@
 # Intake integration contracts
 
+## Goal 2 integration
+
+The [Camel candidate](../intake-kotlin/README.md) depends on the same
+authorities and raw store as the reference. Consult the
+[shared source map](MIGRATION.md#goal-2-ownership) and
+[wire changes](WIRE.md#goal-2-wire-changes) alongside the dated audit.
+
+- [Gateway](../gateway/src/adapters/inbound/graphql/permit.rs) must support
+  contract 2 for the candidate. Legacy Rust still requests the original
+  receipt. Neither producer can infer permission from Registry publication,
+  storage presence or the GOL projection.
+- [Connector validation](../intake-kotlin/bindings/src/ports/destinations.rs)
+  accepts specific paired Registry and Gateway endpoints, one broker,
+  schema endpoint, bucket, region, storage endpoint and notification topic.
+  The local pair accepts `galadril-e2e` or `galadril-pipeline`. The cluster
+  pair requires `galadril-pipeline`. The Rust default `intake-service`
+  is outside this set. Confirm actual group and offset continuity before
+  any switch. A different group can replay the log independently.
+- [Vision ingress](../../platform/vision/rust/src/adapters/kafka/ingress.rs)
+  supports signed legacy Avro and the restricted binary CloudEvents Avro
+  profile. Schema-less JSON remains incompatible. Preserve downstream
+  authorization, writer resolution and effect idempotency for both formats.
+- [End-to-end targets](../../tests/e2e/BUILD.bazel) select an Intake image
+  per fixture via [pipeline_test.bzl](../../tests/e2e/pipeline_test.bzl).
+  Compare the Rust reference, JVM and native candidate in isolated runs.
+  Shared Rust parsing and encoding make independent malformed-input and
+  receiver tests necessary even when outputs agree. The presence of these
+  targets gives no result for a run or evidence of a production switch.
+
+## Goal 1 audit (2026-12-21)
+
 This audit follows the Rust executable at `53cba3239`. References are
 repository-relative paths and starting lines at that revision. They describe
 source and test assertions. They do not establish which images, permissions,

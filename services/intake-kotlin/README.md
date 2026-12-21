@@ -1,49 +1,120 @@
-# Kotlin Intake qualification preview
+# Intake on Camel Quarkus
 
-[Rust Intake](../intake/README.md) is the sole deployed Bronze engine.
-This package has no deployment target, broker consumer, HTTP listener,
-storage adapter or credentials. It does not interpret Registry or GOL data.
-[Migration baseline](../intake/MIGRATION.md) · [Wire contracts](../intake/WIRE.md) ·
-[Callers and consumers](../intake/CONSUMERS.md)
+The candidate consumes object notifications and publishes authenticated
+Bronze observations. [Rust Intake](../intake/README.md) remains the deployed
+service and comparison oracle until Goal 4. Run each engine against its
+own isolated installation. There is no dual writer, migration of production
+offsets or change to deployed images in this package.
 
-## Observable contract
+## Runtime and ownership
 
-A compiled Quarkus command runs one synthetic request and exits. It starts
-the injected Camel runtime with no arguments, sends the integer 33 to
-`direct:intake-preview`, requires a typed plan for two batches, logs
-`Intake preview passed` once and returns zero. Failure to acquire a producer
-or an unexpected outcome returns one. Framework exceptions propagate to
-Quarkus. The command closes its producer before stopping the runtime, including
-on failure. A custom Quarkus entry point owns startup in this version of
-[Camel Quarkus command mode](https://camel.apache.org/camel-quarkus/3.33.x/user-guide/command-mode.html).
+| Bazel library | Responsibility |
+| --- | --- |
+| [Domain](src/main/kotlin/galadril/intake/domain) | Validated tenant, pipeline, revision, source, observation key and delivery |
+| [Application](src/main/kotlin/galadril/intake/application) | Acquire every sibling, reconcile permits and exact routes, enforce windows, settle or replay |
+| [Adapter](src/main/kotlin/galadril/intake/adapter) | Map the private binding, transfer W3C carriers, consume with Camel Kafka and publish a fresh binary exchange per frame |
+| [Composition](src/main/kotlin/galadril/intake/composition) | Start Quarkus, own the Camel runtime, supervise one polling lane and shut down on uncertainty |
+| [Process binding](bindings/README.md) | Retain object evidence, live GOL coordinates, prepared frames and signing keys. Use the [shared Rust implementation](../../platform/ingestion/bronze/README.md) for all content and schema operations |
 
-The batch size of 32 is a fixture for integer boundary tests. It conveys no
-permit lifetime, delivery authorization or broker semantics. Tests exercise
-zero, negative and absent counts, strings that would be convertible to
-numbers, exact batch boundaries and the largest signed 32-bit count. The
-seeded property checks minimal sufficient capacity over 512 pairs of valid
-and invalid inputs. The result carries no exchange, headers or storage data.
+The [acquisition port](src/main/kotlin/galadril/intake/application/Acquisition.kt)
+defines an exclusive session, including inspection, admission, resolution,
+whole-batch preparation and release. A new connector must implement these
+operations and supply an equivalent authority and settlement contract.
+It cannot inject an exchange, endpoint URI, processor, credential or
+arbitrary bytes into the signing path. The current connector is S3.
+There is no public Camel listener or plugin route loader.
 
-| Bazel library | Responsibility | Allowed application edges |
-| --- | --- | --- |
-| `:domain` | Construct positive counts and compute the minimum batch count without overflow | None |
-| `:application` | Return a plan or typed rejection | Domain |
-| `:adapter` | Register the direct endpoint and validate the exchange body | Application |
-| `:composition` | Construct the use case, wire CDI, run the command and own resources | Application and adapter |
+The consumer uses the synchronous [Camel Kafka component](https://camel.apache.org/components/4.18.x/kafka-component.html)
+directly on the polling thread. A processor retains the commit handle.
+Each outgoing exchange starts empty and has one typed producer. This avoids
+copying inbound authority headers and keeps a broker acknowledgement paired
+with the exact reserved frame. Generic S3 polling and schema inference
+would bypass the journal's object version and pinned writer respectively.
+Use the private Rust client for the conditional GET and Schema Registry
+operations. Camel never reserializes the value.
 
-The domain and application have no Camel, Quarkus, Kafka, storage or
-compiler dependencies. The route has one local processor, performs no
-dynamic endpoint expansion and uses no input headers to select a resource.
-A direct endpoint provides no security isolation. Do not bind it to a
-caller-controlled URI, plugin script, external payload or ambient tenant.
+## Admission and recovery
+
+1. A notification is a hint. Decode its complete envelope, retain candidate
+   order and ignore the same scope markers as the oracle. Inspect the
+   configured bucket. A late missing object requires independent confirmation.
+2. Bind HEAD facts and a fresh attempt ID. Request a read permit from Gateway.
+   Require the [v2 GOL projection](../intake/WIRE.md#goal-2-wire-changes)
+   and the matching immutable Registry deployment. A changed tenant,
+   source, revision, generation or grant fails closed. Gateway and Loth
+   own live policy, semantic and IFC decisions. The binding uses canonical
+   Rust identities. Neither the child nor Camel is a security boundary.
+3. Fetch the exact object conditionally and verify the whole digest. Prepare
+   and encode every row before sending the first. Text and structured inputs
+   use the shared bounded parsers. Document and media references preserve
+   their storage identity. Attach-only evidence cannot initiate a new run.
+   Preserve provenance, object identity, ordinal, original delegation and
+   the runtime locator expected by Vision. A deterministic invalid batch
+   goes through Gateway's rejected phase.
+4. Reserve before the first observation, every 32 records and after one
+   second. Reject a reservation round trip of 30 seconds or longer. Check
+   the window again after transferring each signed frame. An expired
+   transfer abandons the attempt before sending. Wait for all broker
+   acknowledgments before the published phase.
+5. A terminal refusal ends the object without further sends. A dependency
+   failure, ambiguous receipt or offset error fences the lane. Continue
+   other siblings after a typed error within the processing budget. Commit
+   one offset synchronously only when all siblings have terminal outcomes.
+   On interruption restart with new checks and stable observation keys.
+   A broker send and Gateway's journal cannot commit atomically. A prefix
+   can repeat. Vision must authenticate and reauthorize before effects.
+
+The broker receives [binary CloudEvents](../../platform/vision/rust/CLOUDEVENTS.md).
+The exact Confluent Avro frame stays in the value. The delivery MAC covers
+topic, key, tenant, pipeline, revision and value. The envelope's event ID
+must match the signed key. Event type, source, content type and W3C fields
+confer no authority. The schema-less legacy JSON path is unsuitable for
+Vision. Keep schema identities, field aliases and versions immutable.
+
+## Operating limits
+
+- Use the provisioned [connector sets](bindings/src/ports/destinations.rs).
+  Mount `/schemas`, the read-only connector file and the two separate
+  [workload keys](../intake/README.md#operator-provisioning). Keep `/`
+  immutable. The image runs as UID and GID 65532. No consumer configuration
+  comes from object content or message headers.
+- The [S3 relay](../../infrastructure/docker/s3-notifications.yaml) uses
+  [Franz compression negotiation](https://warpstreamlabs.github.io/bento/docs/components/outputs/kafka_franz/#compression).
+  Keep [Snappy enabled during native compilation](https://quarkus.io/guides/kafka/).
+  Quarkus extracts the pinned Kafka codec under a fixed filename in
+  `java.io.tmpdir`. Mount a **private** `/run/intake-runtime` tmpfs for each
+  process with mode 0700, UID and GID 65532, executable mappings, `nosuid`
+  and `nodev`. The [image check](runtime/image.sh) limits it to 4 MiB
+  and keeps general `/tmp` non-executable. Never share the extraction
+  directory between replicas or trust a library provided by a plugin.
+- Precreate the notification and output topics. Grant the group's consumer
+  read access only to `s3-notification`, producer write access only to the
+  approved publication topics and the required metadata and idempotent
+  write permissions. Deny topic administration and access to control
+  streams. Enforce egress at the workload boundary. The private Docker
+  test broker uses plaintext and does not qualify a production ACL or TLS
+  installation. Deny plugins access to the child, filesystem and broker.
+- Non-null notifications are bounded to 1 MiB. Object admission is limited
+  to 32 MiB. Retain at most 50,000 records, 960 KiB per encoded frame and
+  128 MiB of encoded bytes per batch. These are payload limits, separate
+  from JVM, parser, broker and exporter memory. Use container quotas.
+- One notification per poll, one channel call at a time. Check a 50-minute
+  attempt budget before each inspection, send and final settlement against
+  a 60-minute maximum poll interval. A blocking call can cross a deadline.
+  Long broker stalls or a rebalance can still cause replay. A permanently
+  malformed notification requires operator repair without skipping a
+  pending offset. Trace and metric exporters use the common Rust OTLP
+  providers and close each notification even if the group becomes idle.
 
 ## Executable evidence
 
-Run the [Kotlin gates](../../build/quality/kotlin/README.md) in BuildBuddy.
-`//services/intake-kotlin/runtime:preview` and `:preview_native` are the
-packaged JVM and native binaries. The matching `:jvm_test` and `:native_test`
-launch the actual artifacts and check both exit status and the success event.
-The [Rust probe](interop/README.md) checks the JVM process boundary separately.
-Neither the preview nor that probe implements production admission, revocation,
-Avro signing, recovery or a native ABI. Keep the existing publisher as the
-only owner until the migration scenarios have independent evidence.
+Run the [mandatory gates](../../build/quality/kotlin/README.md) and
+[isolated comparisons](../../tests/e2e/README.md#bronze-comparison) on
+Linux x86-64 BuildBuddy. The runtime package builds `:intake` (fast jar),
+`:intake_native` (GraalVM) and `:linux_jvm` and `:linux` (OCI). No arguments
+starts the service. Unknown arguments fail closed. `--verify-gol` repeatedly
+checks accepted and foreign projections with a credential-free child.
+`--preview` retains the synthetic Direct request for 33 rows, verifies two
+batches and exits. Neither command connects to the ingestion authorities.
+The [compiler probe](interop/README.md) additionally checks syntax and
+semantics against canonical Rust GOL.

@@ -102,6 +102,14 @@ new projection's permissions.
 
 ## Delivery and revocation
 
+The Camel candidate requests version 2 of the private Gateway permit.
+It retains the tenant, source revision, generation, symbol, block and
+deployment fingerprint across renewals. A missing projection or changed pin
+prevents settlement. Vision accepts the original authenticated record and
+the binary CloudEvents 1.0 profile in `platform/vision/rust/CLOUDEVENTS.md`.
+The event ID must match the authenticated key. Neither trace context nor any
+CloudEvents attribute confers authority.
+
 1. Gateway binds the inspected content to the principal, context, logical
    destination, publication and object version. A staging upload or S3 copy
    alone grants no right to process that content.

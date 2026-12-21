@@ -1,5 +1,19 @@
 # Intake delivery
 
+The [Rust service](src/application/service.rs) remains the reference for
+comparison with the [Camel Quarkus candidate](../intake-kotlin/README.md).
+Both use [shared Rust Bronze primitives](../../platform/ingestion/bronze/README.md).
+Each runtime owns its own Kafka loop and settlement decisions. Use separate
+fixtures for comparisons and keep a single publisher on a live stream.
+
+The Goal 1 audits preserve paths at revision `53cba3239`. Their Goal 2
+addenda describe the [current source ownership](MIGRATION.md#goal-2-ownership),
+[permit and Kafka changes](WIRE.md#goal-2-wire-changes) and
+[consumer compatibility](CONSUMERS.md#goal-2-integration). These are source
+contracts. They do not establish deployment or runtime equivalence.
+
+## Shared delivery rules
+
 Gateway owns the admission journal. A storage notification only identifies a
 candidate. Intake reads authoritative HEAD metadata, validates the tenant and
 delegation, and calls the internal permit endpoint before downloading any
@@ -11,8 +25,9 @@ local GOL admission. Permit calls always present the original storage marker.
 
 Intake resolves a fresh deployment, downloads with the quoted storage ETag
 as a precondition and verifies the approved SHA-256 before parsing. It
-renews the publication reservation before each batch of at most 32 records
-and at least every second while emitting records. Each observation carries
+checks the publication reservation before the first record, at each multiple
+of 32 and before the next record if a second has elapsed since renewal.
+A slow in-flight send does not trigger a background renewal. Each observation carries
 the verified whole-object digest, URI, size and media type. A terminal 204
 means no further delivery, including secondary attachments. A 409 means
 the promotion or another reservation is in progress. Dependency failures
@@ -74,8 +89,8 @@ permission.
 
 Rust remains the deployed Bronze service. The [migration baseline](MIGRATION.md),
 [wire contracts](WIRE.md) and [cross-service checks](CONSUMERS.md) describe
-the behavior to preserve. The [Kotlin preview](../intake-kotlin/README.md)
-has no live input or publication capability.
+the behavior to preserve. The [Kotlin candidate](../intake-kotlin/README.md)
+consumes live notifications in isolated qualification environments.
 
 Run `bazel test --config=ci --config=ci-test //services/intake:redpanda_test`
 on BuildBuddy to exercise both loopback-only broker contracts. The
