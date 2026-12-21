@@ -3103,6 +3103,13 @@ def _stub_collector_log(
         ("conflict", "gateway pinned_policy"),
         ("dependency", "gateway dependencies Relationship"),
         ("invariant", "gateway write_invariant Relationship"),
+        (
+            "write-down",
+            "gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation",
+        ),
+        ("foreign-write", "gateway write_invariant Flow"),
+        ("conflict-write", "gateway write_invariant Flow"),
+        ("unknown-write", "gateway write_invariant Flow"),
         ("read-snapshot", "gateway relationship_revision"),
         ("unknown-stage", "gateway"),
         ("foreign-stage", "gateway write_invariant"),
@@ -3165,6 +3172,39 @@ def test_trial_denial_requires_exact_gateway_evidence(
             },
         ),
     ]
+    if case == "write-down" or case.endswith("-write"):
+        entries[0] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.invariant.denied",
+                "reason": "Flow",
+                "write_scope": "identity_state",
+                "input_receipt": "fresh",
+                "reader": "same_generation",
+            },
+        )
+        entries[1] = event(
+            "",
+            span,
+            {
+                "event.name": "gol.worker.effect.denied",
+                "phase": "write_invariant",
+            },
+        )
+        detail = {
+            "event.name": "gol.authorization.write.denied",
+            "reason": "private name"
+            if case == "unknown-write"
+            else "WriteDown",
+            "operation": "Write",
+            "target_kind": "symbol",
+        }
+        entries.append(
+            event("", "02" * 8 if case == "foreign-write" else span, detail)
+        )
+        if case == "conflict-write":
+            entries.append(event("", span, {**detail, "reason": "Restriction"}))
     if case == "wrong-trace":
         entries[0]["traceId"] = "cd" * 16
     if case == "conflict":

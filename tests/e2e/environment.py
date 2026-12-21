@@ -283,6 +283,7 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
     owners: set[tuple[str, str]] = set()
     phases: dict[tuple[str, str], set[str]] = {}
     policies: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+    writes: dict[tuple[str, str], list[dict[str, str]]] = {}
     for line in lines:
         for record in _collector_log_records(line, gateway_only=True):
             trace = telemetry_id(record.get("traceId"), 16)
@@ -298,6 +299,11 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
             ):
                 owners.add(key)
             name = fields.get("event.name")
+            if name in {
+                "gol.authorization.write.denied",
+                "gol.worker.invariant.denied",
+            }:
+                writes.setdefault(key, []).append(fields)
             if name == "gol.worker.effect.denied":
                 phases.setdefault(key, set()).add(fields.get("phase", ""))
             elif name == "gol.worker.policy.denied":
@@ -318,9 +324,46 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
     if len(owners) != 1:
         return None
     owner = owners.pop()
-    return _gateway_decision(
+    decision = _gateway_decision(
         phases.get(owner, set()), policies.get(owner, set())
     )
+    if decision == "gateway write_invariant Flow":
+        return decision + _write_evidence(writes.get(owner, []))
+    return decision
+
+
+def _write_evidence(records: list[dict[str, str]]) -> str:
+    """Require one kernel decision and its exact enclosing Gateway check."""
+    by_name = {record.get("event.name"): record for record in records}
+    rule = by_name.get("gol.authorization.write.denied", {})
+    gate = by_name.get("gol.worker.invariant.denied", {})
+    fields = (
+        rule.get("reason", ""),
+        rule.get("target_kind", ""),
+        gate.get("write_scope", ""),
+        gate.get("input_receipt", ""),
+        gate.get("reader", ""),
+    )
+    if (
+        len(records) != 2
+        or rule.get("operation") != "Write"
+        or fields[0]
+        not in {
+            "WriteDown",
+            "Restriction",
+            "Poisoned",
+            "Compound",
+            "Clearance",
+            "Binding",
+            "Busy",
+        }
+        or fields[1] not in {"symbol", "field"}
+        or fields[2] not in {"identity_state", "other"}
+        or fields[3] not in {"fresh", "verified"}
+        or fields[4] not in {"same_generation", "pinned"}
+    ):
+        return ""
+    return " " + " ".join(fields)
 
 
 def _gateway_decision(
