@@ -65,3 +65,40 @@ The reader has no fault-injection privileges and starts no services.
 It checks bounded ranges, denial, redaction, labels, timestamp mismatch,
 duplicate series, non-finite values and redirects. A real query and a
 comparison against independent workload evidence remain deployment checks.
+
+## Compare the two disposable schedules
+
+Retain the two original Bazel `test.log` files on the private coordinator.
+Verify each digest against the authenticated BuildBuddy action. Check the
+target, build revision, analysis window, test result and browser evidence
+separately before interpreting a pair. Always select the same window and
+volume. For example, compare the two pilot actions to one another.
+
+```sh
+umask 077
+PYTHONPATH="$PWD/benchmarks" uv run --offline --no-sync python -m science.operations.compare \
+  < "$work/local.log" 3< "$work/ray.log" > "$work/comparison.json"
+```
+
+The [reader](pair.py) consumes Local on standard input and managed Ray on
+descriptor 3. It requires the seven ordered resource windows, the expected
+eleven deliveries and matching generations, offsets, row counts, byte counts
+and transport digests by lane and phase. A malformed record, incomplete
+schedule or mismatch returns status 2. Timing runs through verified analytics.
+A later Studio failure leaves the timing evidence usable while failing the
+overall test. The reader cannot authenticate a log, prove an access decision,
+or identify the configured lookback from a transport digest.
+
+The mean, median and maximum pool eleven different workloads. Do not treat
+their maxima as tail estimates. The cgroup totals omit the restart window
+for every role. Missing deltas remain null. Sampled peaks can miss short
+spikes. The count outside the final quarter hour is null for old logs
+without the database comparison. A zero is meaningful only for the events
+actually selected in those runs. The private report drops source hashes,
+identifiers, unrelated log text and event content.
+
+For paired phases both activation-to-analytics intervals lie within the
+same monotonic resource window. Subtract its duration from the sum of the
+two intervals and clamp at zero. This bounds client overlap from below,
+including time spent awaiting results. A zero lower bound is inconclusive.
+Positive overlap does not imply simultaneous execution on the same core.

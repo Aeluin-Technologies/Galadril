@@ -5,6 +5,7 @@ py_library(
     srcs = [
         "__init__.py",
         "grafana.py",
+        "pair.py",
         "signals.py",
     ],
     imports = ["../.."],
@@ -29,4 +30,17 @@ py_test(
         ":operations",
         "@pip//httpx",
     ],
+)
+
+py_binary(
+    name = "compare",
+    srcs = ["compare.py"],
+    deps = [":operations"],
+)
+
+py_test(
+    name = "pair_test",
+    size = "small",
+    srcs = ["pair_test.py"],
+    deps = [":operations"],
 )
