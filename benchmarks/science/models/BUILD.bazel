@@ -1,0 +1,105 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+py_library(
+    name = "models",
+    srcs = [
+        "__init__.py",
+        "authoring.py",
+    ],
+    data = ["measurements.gol"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = ["//platform/pipeline/src/galadril_pipeline"],
+)
+
+py_binary(
+    name = "render",
+    srcs = ["render.py"],
+    deps = [":models"],
+)
+
+py_test(
+    name = "models_test",
+    size = "small",
+    srcs = ["models_test.py"],
+    deps = [
+        ":models",
+        "//platform/pipeline/src/galadril_pipeline",
+    ],
+)
+
+[
+    genrule(
+        name = "draft_" + dataset + "_" + kind,
+        testonly = True,
+        outs = [dataset + "." + kind],
+        cmd = "$(execpath :render) " + dataset + " tenant_a observer /models/v1 " + kind + " > $@",
+        tools = [":render"],
+    )
+    for dataset in ["causrca", "rivers"]
+    for kind in ["gol", "json"]
+]
+
+rust_test(
+    name = "publication_test",
+    srcs = ["publication_test.rs"],
+    data = [
+        ":draft_causrca_gol",
+        ":draft_causrca_json",
+        ":draft_rivers_gol",
+        ":draft_rivers_json",
+        "//infrastructure/gol:configuration",
+    ],
+    edition = "2024",
+    deps = [
+        "//platform/ontology/rust:ontology",
+        "//platform/registry",
+        "@crates//:anyhow",
+        "@crates//:serde_json",
+    ],
+)
+
+py_library(
+    name = "observer",
+    srcs = ["observer.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":models",
+        "//benchmarks/science:contracts",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/models:base",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "observer_test",
+    size = "small",
+    srcs = ["observer_test.py"],
+    deps = [
+        ":observer",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//machine-learning/galadril-inference/src/galadril_inference/core",
+        "//machine-learning/galadril-inference/src/galadril_inference/storage",
+    ],
+)
+
+py_library(
+    name = "publication",
+    srcs = ["publication.py"],
+    imports = ["../.."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":models",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "deployment_test",
+    size = "small",
+    srcs = ["deployment_test.py"],
+    deps = [":publication"],
+)
