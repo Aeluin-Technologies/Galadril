@@ -85,7 +85,9 @@ class ComposeContractTest(unittest.TestCase):
             for panel in records(board["panels"])
             if panel["type"] == "timeseries"
         }
-        for number in (25, 26, 27, 28, 30, 31, 32, 33, 35, 36, 37, 38):
+        bronze = (25, 26, 27, 28, 30, 31, 32, 33, 35, 36, 37, 38)
+        acquisition = (40, 41, 42, 43, 45, 46, 47, 48)
+        for number in (*bronze, *acquisition):
             with self.subTest(panel=number):
                 panel = series[number]
                 self.assertEqual(mapping(panel["datasource"])["uid"], "mimir")
@@ -98,11 +100,40 @@ class ComposeContractTest(unittest.TestCase):
                     self.assertIn('service_name="galadril-intake"', query)
                     self.assertIn('galadril_intake_engine=~"jvm|native"', query)
                     self.assertNotIn("vector(0)", query)
-                    if number in (32, 33, 35, 37):
+                    if number in (37, 40):
                         self.assertNotIn("$", query)
-                    if number in (32, 33, 35):
+                    if number in (32, 33, 35, 41, 45, 46, 47, 48):
                         self.assertEqual(defaults["unit"], "short")
+                        self.assertNotIn("$", query)
                         self.assertNotIn("rate(", query)
+
+    def test_acquisition_panels_group_only_by_closed_dimensions(self) -> None:
+        """Check connector families and lifecycle data without source IDs."""
+        board = load_json(
+            OBSERVABILITY_ROOT / "dashboards/services/intake.json"
+        )
+        panels = {p["id"]: p for p in records(board["panels"])}
+        expected = {
+            40: ("routes", "state", "sum by"),
+            41: ("duration_seconds_count", "family", "sum by"),
+            42: ("duration_seconds_count", "family", "rate("),
+            43: ("duration_seconds_bucket", "family", "histogram_quantile("),
+            45: ("duration_seconds_count", "family,outcome", "retry|error"),
+            46: ("events_total", "family,event", "reconnect|saturated"),
+            47: ("events_total", "family,event", "admitted|delivered|probe"),
+            48: ("events_total", "family,event", "denied|rejected|failed"),
+        }
+        for number, (metric, labels, condition) in expected.items():
+            with self.subTest(panel=number):
+                targets = records(panels[number]["targets"])
+                self.assertEqual(len(targets), 1)
+                query = text(targets[0]["expr"])
+                self.assertIn(f"galadril_intake_connector_{metric}{{", query)
+                self.assertIn(condition, query)
+                dimensions = ("engine", *labels.split(","))
+                grouping = ["le"] if number == 43 else []
+                grouping.extend(f"galadril_intake_{d}" for d in dimensions)
+                self.assertIn(f"sum by ({','.join(grouping)})", query)
 
     def test_expensive_profiling_is_opt_in_and_backends_are_local(self) -> None:
         telemetry = services("observability.yaml")

@@ -1,4 +1,4 @@
-# Diagnosing Bronze delivery in Grafana
+# Diagnosing source acquisition and Bronze delivery in Grafana
 
 Open **Galadril / Intake / Streaming** at `/d/galadril-intake`. The
 [provisioned dashboard](../../../infrastructure/observability/dashboards/services/intake.json)
@@ -7,7 +7,29 @@ Select the incident window first. Compare JVM and Native only across
 equivalent loads, cohorts and deployment environments. The service overview
 also covers installations of the Rust oracle.
 
-## What to check
+## From a source to Gateway
+
+Start with **Source acquisition** and **Source recovery and delivery**.
+These panels aggregate workers by engine and use only the closed
+[Weaver dimensions](../../../platform/telemetry/contracts/registry/intake.yaml).
+For an individual source, check its authorized status in Studio. The
+dashboard cannot identify a tenant, a connection or a provider.
+
+| Question | Panels | Interpretation and next check |
+| --- | --- | --- |
+| Are workers running the desired routes? | 40 | Compare active, pending, suspended and failed route counts across workers. A replica handover can change the total. Check the desired source state and worker leases before restarting a worker. |
+| Has a connector slowed down? | 41–43 | Compare cumulative timed attempts, attempts per second and estimated P95 by family. These include failed attempts. A single slow attempt can appear in the count before there are enough samples for a rate. |
+| Is recovery blocked? | 45–46 | Compare attempts requiring retry and errors with reconnect attempts and saturation events. Reconnection attempts do not establish recovery. Check worker capacity and subsequent Gateway acknowledgements. |
+| Did Gateway accept the capture? | 47–48 | Separate worker admission from a Gateway acknowledgement (`delivered`). A probe tests connectivity without ingestion. Inspect denials, rejections and failures alongside the protected journal. The same attempt can also contribute to panel 45. |
+
+Panel 40 sums `galadril.intake.connector.routes` gauges. Panels 41–43
+and 45 use the `galadril.intake.connector.duration` histogram. Panels
+46–48 split the `galadril.intake.connector.events` counter by event.
+An event can be absent until the first occurrence. Check which events
+the deployed adapter supports before interpreting a gap. A family label
+alone gives no evidence that a specific connector has been qualified.
+
+## From Gateway through Bronze to Vision
 
 | Question | Panels | Interpretation and next check |
 | --- | --- | --- |
@@ -37,10 +59,10 @@ tenants, credentials, object keys, endpoint URIs or individual processors.
   bucket rates by upper bound and the displayed dimensions before computing
   the quantile. Low traffic makes estimates imprecise. Percentiles from
   separate stages cannot be added or subtracted to recover another stage.
-- Panels 32, 33 and 35 display cumulative counts. A denial, a retry
+- Panels 32, 33, 35, 41 and 45–48 display cumulative counts. A denial, a retry
   just before shutdown or a handshake can have only one sample. A rate
   would miss that signal. Restarts and changes in visible replicas can
-  reset the totals. Panel 37 uses gauges. These panels can show data
+  reset the totals. Panels 37 and 40 use gauges. These panels can show data
   from a single export.
 - A blank series means insufficient evidence. A new counter may need
   another export for a rate, and an idle histogram has no defined P95.
