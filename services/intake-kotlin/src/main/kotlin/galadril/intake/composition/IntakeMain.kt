@@ -1,5 +1,6 @@
 package galadril.intake.composition
 
+import galadril.acquisition.Inventory
 import galadril.acquisition.Routes
 import galadril.acquisition.Worker
 import galadril.acquisition.Workload
@@ -83,7 +84,7 @@ public class IntakeMain
         private val meters = IntakeMeters(registry, ImageMode.current().isNativeImage)
 
         /**
-         * Selects the two fixed checks and the operator-provisioned service roles.
+         * Selects the fixed checks and the operator-provisioned service roles.
          *
          * Invariant: Arguments never reach Camel or determine network addresses.
          * Errors: Unknown arguments and channel failures yield a nonzero exit status.
@@ -95,11 +96,20 @@ public class IntakeMain
                     emptyList<String>() -> consume(Channel.start())
                     listOf("--acquire") -> acquire(Worker.open())
                     listOf("--preview") -> PreviewMain(runtime).run()
+                    listOf("--verify-catalog") -> inventory()
                     listOf("--verify-gol") -> probe(Channel.probe())
                     else -> 1
                 }
             } catch (_: IOException) {
                 1
+            }
+
+        private fun inventory(): Int =
+            try {
+                runtime.start()
+                Inventory.verify(runtime.camelContext, ImageMode.current().isNativeImage)
+            } finally {
+                runtime.stop()
             }
 
         /**

@@ -50,6 +50,24 @@ internal class IntakeMainTest {
     }
 
     @Test
+    fun catalogCheckOwnsAnIsolatedContextAndRejectsArguments() {
+        val missing = Runtime(null)
+        val app = IntakeMain(missing, SimpleMeterRegistry())
+        assertEquals(1, app.run("--verify-catalog", "http"))
+        assertTrue(missing.actions.isEmpty())
+        assertEquals(1, app.run("--verify-catalog"))
+        assertEquals(listOf("start", "stop"), missing.actions)
+        DefaultCamelContext().use { context ->
+            context.start()
+            val runtime = Runtime(context)
+            val check = IntakeMain(runtime, SimpleMeterRegistry())
+            assertEquals(0, check.run("--verify-catalog"))
+            assertNull(context.getRoute("galadril-bridge"))
+            assertEquals(listOf("start", "stop"), runtime.actions)
+        }
+    }
+
+    @Test
     fun requiresEveryPositiveAndNegativeProjection() {
         for (failAt in listOf(1, 2, 255, 256, 257)) {
             val link = NativeAcquisitionTest.Binding()

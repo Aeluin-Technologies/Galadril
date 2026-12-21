@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import re
 import unittest
+from pathlib import Path
 
 from simulator import Fixture, Violation
 
@@ -82,6 +83,16 @@ class SimulatorTest(unittest.TestCase):
         peer.post(_POLL, _headers(_POLL, 3), b"", _NOW)
         _, body, _ = peer.post(_POLL, _headers(_POLL, 4), b"", _NOW)
         self.assertEqual(body.count(b'"family":"infrastructure"'), 26)
+        matrix = Path("platform/ingestion/catalog/readers.tsv")
+        qualified: set[tuple[str, str]] = set()
+        for row in matrix.read_text().splitlines()[1:]:
+            driver, family, _, _, _, simulator, _ = row.split("\t")
+            if simulator == "both":
+                qualified.add((driver, family))
+        pattern = r'"driver":"([a-z0-9-]+)","family":"([a-z]+)"'
+        offered = [(m[1], m[2]) for m in re.finditer(pattern, body.decode())]
+        self.assertEqual(len(offered), 32)
+        self.assertEqual(set(offered), qualified)
         for driver, family in (
             ("opcua", "industrial"),
             ("camera", "edge"),

@@ -193,3 +193,32 @@ fn acquisition_plugin_needs_both_verified_references() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn discovery_and_installation_never_imply_a_grant() -> Result<()> {
+    let policy = load(&[])?;
+    let matrix = include_str!("../../../platform/ingestion/catalog/readers.tsv");
+    let mut remaining = policy.catalog.iter().filter(|item| item.installed).count();
+    for row in matrix.lines().skip(1) {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [id, family, _, jvm, native, simulator, real] = fields.as_slice()
+        else {
+            anyhow::bail!("Malformed reader matrix")
+        };
+        if *id == "plugin" {
+            assert!(policy.reader(id).is_err());
+            continue;
+        }
+        let item = policy.reader(id)?;
+        assert_eq!(item.family, *family);
+        assert_eq!(item.jvm, *jvm == "yes");
+        assert_eq!(item.native, *native == "yes");
+        assert_eq!(item.qualified, *simulator == "both");
+        assert_eq!(*real, "none");
+        remaining = remaining.checked_sub(1).context("Extra reader")?;
+    }
+    assert_eq!(remaining, 0);
+    assert!(policy.connections.is_empty());
+    assert!(policy.approve("north", &spec()).is_err());
+    Ok(())
+}

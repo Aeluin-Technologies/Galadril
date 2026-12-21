@@ -32,5 +32,6 @@ external enforcement points.
 `//services/intake-kotlin/acquisition/api:api_test` checks assignment bounds, redaction and snapshot
 ownership. `//services/intake-kotlin/acquisition/camel:routes_test` exercises the component on a JVM
 `DefaultCamelContext`, including a full slot pool, route loss, component-route restart, revision
-churn, cancellation and repeated teardown. These tests use a synthetic reader. Quarkus augmentation,
+churn, cancellation and repeated teardown. Two contexts reuse a slot and source ID
+with independent readers, profiles and route retirement. These tests use a synthetic reader. Quarkus augmentation,
 native-image execution, live providers and replica failover require separate qualification.

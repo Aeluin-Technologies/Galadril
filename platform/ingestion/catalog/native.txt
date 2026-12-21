@@ -1,0 +1,8 @@
+direct
+file
+ftp
+ftps
+kafka
+kamelet
+paho-mqtt5
+sftp

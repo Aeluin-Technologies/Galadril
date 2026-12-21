@@ -60,3 +60,15 @@ GOL decision, durable lease expiry, object storage, Kafka delivery or Vision
 admission are exercised. A synthetic HTTP 409 leaves the finish unconfirmed.
 The worker must report a retry and no authorization denial. Only the owning
 Gateway can establish lease validity.
+
+## Offline image inventory
+
+The separate `:jvm_catalog_test` and `:native_catalog_test` targets run
+`--verify-catalog` as the unprivileged OCI entrypoint with networking
+disabled and no operator mounts. Each compares the observed runtime mode,
+Camel version, resolved schemes, registered templates and accepted driver
+families against the [reviewed matrix](../../../../platform/ingestion/catalog/README.md#runtime-inventory-and-qualification).
+The probe accepts no additional arguments. It opens no deployment profile,
+broker consumer or upstream reader. Run it independently of the signed peer
+workload. An inventory match alone proves neither live authorization nor
+successful transport.

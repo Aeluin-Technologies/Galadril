@@ -9,13 +9,18 @@ _COMMON = [
 
 java_library(
     name = "routes",
-    srcs = ["Routes.java"],
+    srcs = [
+        "Inventory.java",
+        "Routes.java",
+        "//platform/ingestion/catalog:catalog_names",
+    ],
     visibility = ["//services/intake-kotlin:__subpackages__"],
     runtime_deps = [
         "@maven//:org_apache_camel_camel_direct",
         "@maven//:org_apache_camel_camel_kamelet",
     ],
     deps = _COMMON + [
+        "//services/intake-kotlin/acquisition/worker:profiles",
         "//services/intake-kotlin/telemetry:signals",
         "@maven//:org_jetbrains_annotations",
     ],
