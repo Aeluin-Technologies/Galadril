@@ -1,5 +1,6 @@
 //! GraphQL inbound adapter.
 
+mod acquisition;
 mod administration;
 pub mod auth;
 mod capabilities;
@@ -15,3 +16,4 @@ mod plugin_archive;
 mod plugin_vault;
 pub mod schema;
 pub mod server;
+pub(crate) mod sources;

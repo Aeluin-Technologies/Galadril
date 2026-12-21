@@ -11,6 +11,7 @@
 )]
 #![forbid(clippy::missing_safety_doc)]
 
+mod acquisition;
 mod adapters;
 mod application;
 mod authentication;
@@ -394,6 +395,7 @@ async fn connect_database(
 /// releasing the authorization service to independently owned consumers.
 async fn connect_authorization(
     database: &Database,
+    journal: Arc<dyn crate::application::ports::upload_journal::UploadJournal>,
     graph_name: &str,
     iam_store: &Arc<dyn IamStore>,
     endpoint: &str,
@@ -425,11 +427,7 @@ async fn connect_authorization(
         loth,
         GaladrilAuthContext,
         Arc::clone(iam_store),
-        Arc::new(
-            crate::adapters::outbound::database::upload_journal::PgUploads(
-                database.clone(),
-            ),
-        ),
+        journal,
     );
 
     if cfg!(debug_assertions) {
@@ -493,8 +491,20 @@ async fn build_services(
     let spicedb_token = startup.spicedb_token.expose_secret();
     let iam_store: Arc<dyn IamStore> =
         Arc::new(PgIamStore::new(database.clone()));
+    let upload_journal: Arc<
+        dyn crate::application::ports::upload_journal::UploadJournal,
+    > = Arc::new(
+        crate::adapters::outbound::database::upload_journal::PgUploads(
+            database.clone(),
+        ),
+    );
+    let guarded =
+        Arc::new(crate::application::usecases::uploads::GuardedJournal::new(
+            Arc::clone(&upload_journal),
+        ));
     let authorization = connect_authorization(
         &database,
+        Arc::clone(&guarded) as _,
         &config.database.graph_name,
         &iam_store,
         spicedb_endpoint,
@@ -561,13 +571,6 @@ async fn build_services(
     } else {
         None
     };
-    let upload_journal: Arc<
-        dyn crate::application::ports::upload_journal::UploadJournal,
-    > = Arc::new(
-        crate::adapters::outbound::database::upload_journal::PgUploads(
-            database.clone(),
-        ),
-    );
     let gol = Arc::new(
         crate::application::usecases::gol::GolService::from_environment(
             registry_client.clone(),
@@ -579,7 +582,7 @@ async fn build_services(
             spicedb_token,
         )
         .await?
-        .with_ingress_journal(Arc::clone(&upload_journal))
+        .with_ingress_journal(Arc::clone(&guarded) as _)
         .with_native_settlements(Arc::new(
             crate::adapters::outbound::database::gol_native_settlements::PgNativeSettlements::new(database.clone()),
         )),
@@ -633,6 +636,26 @@ async fn build_services(
         )
         .await?,
     );
+    let (source_policy, keys) = acquisition::load()?;
+    let status = Arc::new(
+        crate::adapters::outbound::database::source_status::PgSourceStatus(
+            database.clone(),
+        ),
+    );
+    let sources =
+        Arc::new(crate::application::usecases::sources::SourceService::new(
+            Arc::clone(&registry_store) as _,
+            Arc::clone(&gol),
+            Arc::clone(&authorization),
+            Arc::clone(&identity),
+            Arc::new(source_policy),
+            Arc::clone(&status) as _,
+            Arc::clone(&audit),
+        ));
+    let guard = Arc::new(crate::application::usecases::source_worker::Guard(
+        Arc::downgrade(&sources),
+    ));
+    guarded.bind(Arc::clone(&guard) as _)?;
     let uploads = Arc::new(UploadService::new(
         Arc::clone(&s3) as _,
         Arc::clone(&identity),
@@ -644,7 +667,15 @@ async fn build_services(
             >,
         Arc::clone(&upload_journal),
         Arc::clone(&gol) as _,
-    ));
+    ).with_source_guard(guard));
+    let acquisition = Arc::new(
+        crate::application::usecases::source_worker::Acquisition::new(
+            Arc::clone(&sources),
+            status,
+            Arc::clone(&uploads) as _,
+            keys,
+        )?,
+    );
 
     let pipeline_store = Arc::clone(&registry_store);
     let causal = Arc::new(crate::application::usecases::causal::CausalService::new(
@@ -788,7 +819,7 @@ async fn build_services(
         ConversationService::new(
             conversation_store,
             scribe,
-            Arc::new(s3.admitted_attachments(upload_journal)),
+            Arc::new(s3.admitted_attachments(guarded)),
             Arc::clone(&identity),
             Arc::clone(&authorization),
             Arc::clone(&audit),
@@ -797,6 +828,8 @@ async fn build_services(
     );
 
     let services = GatewayServices {
+        acquisition,
+        sources,
         ingestion_key: crate::adapters::inbound::graphql::permit::key()?,
         vault,
         gol: Arc::clone(&gol),

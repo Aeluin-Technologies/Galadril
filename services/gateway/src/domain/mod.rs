@@ -19,6 +19,7 @@ pub mod pengolo;
 pub(crate) mod plugin_vault;
 pub mod profiled_embedding;
 pub mod redaction;
+pub(crate) mod source_policy;
 pub mod sso;
 mod storage;
 mod tenant;

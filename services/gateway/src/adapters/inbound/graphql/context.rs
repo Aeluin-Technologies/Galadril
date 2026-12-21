@@ -37,6 +37,8 @@ pub struct AppContext {
         Option<Arc<crate::application::usecases::sso_admin::SsoAdminService>>,
     pub explore: Arc<ExploreService>,
     pub search: Arc<SearchService>,
+    pub(crate) sources:
+        Arc<crate::application::usecases::sources::SourceService>,
     pub uploads: Arc<UploadService>,
 }
 

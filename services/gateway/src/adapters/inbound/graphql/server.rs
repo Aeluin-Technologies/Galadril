@@ -79,6 +79,10 @@ static HTTP_METRICS: OnceLock<HttpMetrics> = OnceLock::new();
 
 /// Immutable service graph shared by every GraphQL request.
 pub struct GatewayServices {
+    pub(crate) acquisition:
+        Arc<crate::application::usecases::source_worker::Acquisition>,
+    pub(crate) sources:
+        Arc<crate::application::usecases::sources::SourceService>,
     pub(crate) ingestion_key: Option<ring::hmac::Key>,
     pub(crate) vault: Arc<crate::application::usecases::vault::Vault>,
     pub gol: Arc<crate::application::usecases::gol::GolService>,
@@ -200,6 +204,12 @@ pub fn create_router(
         .route("/pengolo/files/{id}", get(pengolo_file))
         .route(super::models::CREDENTIALS, post(super::models::owner))
         .route(super::permit::PATH, post(super::permit::issue))
+        .route(super::acquisition::POLL, post(super::acquisition::poll))
+        .route(
+            super::acquisition::FINISH,
+            post(super::acquisition::finish)
+                .layer(DefaultBodyLimit::max(8_388_608)),
+        )
         .route(super::models::EXECUTE, post(super::models::inference))
         .route(super::models::RESOLVE, post(super::models::inference))
         .route(super::plugin_vault::PATH, post(super::plugin_vault::owner))
@@ -225,6 +235,8 @@ fn request_body_limit(
     }
     match request.uri().path() {
         super::permit::PATH => 16 * 1024,
+        super::acquisition::POLL => 4096,
+        super::acquisition::FINISH => 8_388_608,
         super::models::EXECUTE => super::models::MAX_BYTES,
         super::models::CREDENTIALS | super::plugin_vault::PATH => {
             super::plugin_vault::MAX_BYTES
@@ -380,6 +392,7 @@ pub(super) fn request_context(
     let authz_context =
         policy_context(&claims, request_id, current_trace_id());
     AppContext {
+        sources: Arc::clone(&services.sources),
         gol: Arc::clone(&services.gol),
         extension: Arc::clone(&services.extension),
         user_id: claims.sub,

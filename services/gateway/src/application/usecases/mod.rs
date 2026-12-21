@@ -25,6 +25,8 @@ pub mod pengolo;
 pub mod pipelines;
 mod relationship_retry;
 pub mod search;
+pub(crate) mod source_worker;
+pub(crate) mod sources;
 pub mod sso_admin;
 pub mod uploads;
 

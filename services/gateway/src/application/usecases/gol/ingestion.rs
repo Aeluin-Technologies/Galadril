@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use galadril_ontology::authorization::{
     Access, Decision, Denial, ExecutionContext, Instance, Operation, Route,
 };
+use galadril_registry::domain::acquisition::SourceSpec;
 use galadril_registry::domain::ingestion::{
     DOCUMENT_ONTOLOGY, IngestionContract, PublishedIngestion,
 };
@@ -164,7 +165,62 @@ fn allowed(decision: Decision) -> Result<bool> {
     }
 }
 
+fn acquisition_roots(
+    mut page: Vec<Pipeline>,
+    pipeline: &str,
+    revision: &str,
+) -> Result<Vec<Pipeline>> {
+    let full = page.len() == PUBLICATION_LIMIT as usize;
+    page.retain(|entry| entry.pipeline_id == pipeline);
+    ensure!(
+        page.len() <= 1 && (!full || !page.is_empty()),
+        "Indeterminate acquisition publication"
+    );
+    page.retain(|entry| {
+        entry.head_revision_id == revision && entry.deleted_at_ms.is_none()
+    });
+    Ok(page)
+}
+
+fn permits_source(
+    floors: &BTreeMap<String, galadril_ontology::authorization::Flow>,
+    tenant: &str,
+    group: &str,
+    classification: &str,
+) -> bool {
+    use galadril_ontology::Classification;
+    use galadril_ontology::authorization::Flow;
+
+    let required = match classification {
+        "public" => Classification::Public,
+        "internal" => Classification::Internal,
+        "restricted" => Classification::Restricted,
+        _ => return false,
+    };
+    floors
+        .get(&format!("{tenant}/{group}"))
+        .is_some_and(|floor| floor.dominates(&Flow::new(required)))
+}
+
 impl GolService {
+    /// The deployed ingress floor must preserve the entire source label.
+    ///
+    /// # Errors
+    /// Fails if the GOL runtime is unavailable.
+    pub(crate) fn permits_source_classification(
+        &self,
+        tenant: &str,
+        group: &str,
+        classification: &str,
+    ) -> Result<bool> {
+        Ok(permits_source(
+            &self.backend()?.profile.ingress_floors,
+            tenant,
+            group,
+            classification,
+        ))
+    }
+
     async fn caller<'a>(
         &self,
         tenant: &'a str,
@@ -464,6 +520,7 @@ impl GolService {
         caller: &Caller<'_>,
         requested_group: Option<&str>,
         filter: Option<Selection<'_>>,
+        pin: Option<&SourceSpec>,
     ) -> Result<Vec<Destination>> {
         let lookup = Lookup::for_request(filter.as_ref().map(|f| f.declared))?;
         let publications = self
@@ -477,7 +534,15 @@ impl GolService {
             .into_inner()
             .pipelines;
         let mut results = Vec::new();
-        for root in lookup.checked(publications)? {
+        let mut roots = lookup.checked(publications)?;
+        if let Some(spec) = pin {
+            roots = acquisition_roots(
+                roots,
+                &spec.pipeline_id,
+                &spec.revision_id,
+            )?;
+        }
+        for root in roots {
             if !self
                 .auth
                 .is_authorized(
@@ -499,6 +564,9 @@ impl GolService {
                 &definition,
             )?;
             for source in sources {
+                if pin.is_some_and(|spec| source.source_id != spec.source_id) {
+                    continue;
+                }
                 if filter.is_none() && source.is_secondary() {
                     continue;
                 }
@@ -545,6 +613,23 @@ impl GolService {
         Ok(results)
     }
 
+    /// Match the exact publication before applying the discovery limit.
+    ///
+    /// # Errors
+    /// Missing entries on a full publication page are indeterminate.
+    pub(crate) async fn acquisition_destinations(
+        &self,
+        tenant: &str,
+        user: &str,
+        facts: &QueryContext,
+        spec: &SourceSpec,
+    ) -> Result<Vec<Destination>> {
+        let caller = self.caller(tenant, user, facts).await?;
+        sanitize_upload_group(Some(&spec.group))?;
+        self.pipelines_for_upload(&caller, Some(&spec.group), None, Some(spec))
+            .await
+    }
+
     /// Return only destinations available to this principal, with no protected
     /// source fields.
     ///
@@ -562,8 +647,9 @@ impl GolService {
         if let Some(id) = group {
             sanitize_upload_group(Some(id))?;
         }
-        let mut items =
-            self.pipelines_for_upload(&caller, group, None).await?;
+        let mut items = self
+            .pipelines_for_upload(&caller, group, None, None)
+            .await?;
         if group.is_none() {
             for (contract, _) in self
                 .document_contracts(&caller, None, Operation::Write)
@@ -601,7 +687,7 @@ impl UploadPolicy for GolService {
             key: raw_key,
         };
         let mut candidates = self
-            .pipelines_for_upload(&caller, Some(group), Some(selection))
+            .pipelines_for_upload(&caller, Some(group), Some(selection), None)
             .await?;
         ensure!(candidates.len() == 1, DestinationUnavailable);
         candidates
@@ -676,4 +762,56 @@ impl GolService {
         );
         Ok(pin)
     }
+}
+
+#[test]
+fn acquisition_requires_a_dominating_tenant_group_floor() {
+    use galadril_ontology::Classification;
+    use galadril_ontology::authorization::Flow;
+
+    let floors = BTreeMap::from([
+        ("north/open".into(), Flow::new(Classification::Public)),
+        ("north/team".into(), Flow::new(Classification::Internal)),
+        ("south/team".into(), Flow::new(Classification::Restricted)),
+    ]);
+    for (tenant, group, class, expected) in [
+        ("north", "open", "public", true),
+        ("north", "open", "internal", false),
+        ("north", "open", "restricted", false),
+        ("north", "team", "internal", true),
+        ("north", "team", "restricted", false),
+        ("south", "team", "restricted", true),
+        ("south", "team", "internal", true),
+        ("south", "team", "unknown", false),
+        ("south", "open", "public", false),
+    ] {
+        assert_eq!(
+            permits_source(&floors, tenant, group, class),
+            expected,
+            "{tenant}/{group}/{class}"
+        );
+    }
+}
+
+#[test]
+fn acquisition_missing_from_full_publication_page_remains_indeterminate() {
+    let mut page = vec![Pipeline::default(); PUBLICATION_LIMIT as usize];
+    assert!(acquisition_roots(page.clone(), "docs", "live").is_err());
+    let Some(entry) = page.last_mut() else {
+        return;
+    };
+    entry.pipeline_id = "docs".into();
+    entry.head_revision_id = "live".into();
+    assert!(
+        acquisition_roots(page.clone(), "docs", "live")
+            .is_ok_and(|rows| rows.len() == 1)
+    );
+    assert!(
+        acquisition_roots(page, "docs", "old")
+            .is_ok_and(|rows| rows.is_empty())
+    );
+    assert!(
+        acquisition_roots(Vec::new(), "docs", "live")
+            .is_ok_and(|rows| rows.is_empty())
+    );
 }
