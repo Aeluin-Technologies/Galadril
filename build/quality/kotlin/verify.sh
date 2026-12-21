@@ -46,11 +46,16 @@ done <<'REQUIRED'
 //services/intake-kotlin:foundation_test
 //services/intake-kotlin/bindings:bindings_test
 //services/intake-kotlin/bindings/java:channel_test
+//services/intake-kotlin/bindings/java:measured_channel_test
 //services/intake-kotlin/interop:gol_interop_test
 //services/intake-kotlin/runtime:jvm_test
 //services/intake-kotlin/runtime:linux_image_test
 //services/intake-kotlin/runtime:linux_jvm_image_test
 //services/intake-kotlin/runtime:native_test
+//services/intake-kotlin/runtime/observability:jvm_test
+//services/intake-kotlin/runtime/observability:native_test
+//services/intake-kotlin/telemetry:camel_trace_test
+//services/intake-kotlin/telemetry:intake_meters_test
 //tests/e2e:intake_vision_jvm_test
 //tests/e2e:intake_vision_native_test
 //tests/e2e:intake_vision_rust_test

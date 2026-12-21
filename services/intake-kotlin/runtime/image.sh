@@ -12,6 +12,10 @@ isolation=(--rm --pull=never --network=none "${mounts[@]}" --cap-drop=ALL --secu
 docker run "${isolation[@]}" --entrypoint /intake-bindings "$image" --probe
 docker run "${isolation[@]}" "$image" --preview 2>&1 | tee "$TEST_TMPDIR/startup.log"
 [[ "$(grep -cF 'Intake preview passed' "$TEST_TMPDIR/startup.log")" == 1 ]]
+if grep -Eq 'NoClassDefFoundError|ClassNotFoundException|Listening on: .+://' "$TEST_TMPDIR/startup.log"; then
+    echo "Unexpected missing runtime class or inbound socket" >&2
+    exit 1
+fi
 docker run "${isolation[@]}" "$image" --verify-gol
 
 # Two replicas contend for one partition. Confirm absence in S3 before
@@ -46,14 +50,16 @@ chmod 0555 "$work/schemas"
 chmod 0444 "$work/intake-key" "$work/kafka-key" "$work/connectors.yaml"
 network=$(docker network create --internal "bronze-${work##*/}")
 children=()
+observation_env=()
 cleanup() {
     local status=$?
     for child in "${children[@]}"; do
-        if ((status != 0)) && [[ "$child" != "$broker" && "$child" != "${storage:-}" ]]; then
+        if ((status != 0 && ${#observation_env[@]} == 0)) && [[ "$child" != "$broker" && "$child" != "${storage:-}" ]]; then
             docker logs --tail 40 "$child" >&2
         fi
         docker rm -fv "$child" > /dev/null
     done
+    if declare -F stop_observation >/dev/null; then stop_observation; fi
     docker network rm "$network" > /dev/null
 }
 trap cleanup EXIT
@@ -79,6 +85,10 @@ done
 docker run --rm --network "$network" -e RUSTFS_SECRET_KEY --entrypoint /bin/sh "$client_image" -ec \
     'mc alias set local http://rustfs:9000 fixture "$RUSTFS_SECRET_KEY" && mc mb local/lake'
 unset RUSTFS_SECRET_KEY
+if [[ $# == 3 ]]; then
+    source "$3"
+    start_observation
+fi
 for replica in 1 2; do
     child=$(docker run --init --detach --pull=never --network "$network" "${mounts[@]}" --cap-drop=ALL \
         --security-opt=no-new-privileges \
@@ -87,6 +97,7 @@ for replica in 1 2; do
         -e INTAKE_BOOTSTRAP_PATH=/e2e/connectors.yaml \
         -e OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
         -e OTEL_EXPORTER_OTLP_PROTOCOL=grpc \
+        "${observation_env[@]}" \
         -v "$work/intake-key:/run/ingestion-secrets/intake-key:ro" \
         -v "$work/kafka-key:/run/ingestion-delivery/kafka-key:ro" \
         -v "$work/connectors.yaml:/e2e/connectors.yaml:ro" -v "$work/schemas:/schemas:ro" "$image")
@@ -138,3 +149,4 @@ children=("$broker" "$storage" "$survivor")
 notify '{"Records":[{"eventName":"s3:ObjectCreated:Copy","s3":{"bucket":{"name":"lake"},"object":{"key":"lab/raw/default/retired.txt"}}}]}' snappy
 wait_for_group 1 2
 echo "Single-partition failover committed both notifications"
+if declare -F verify_observation >/dev/null; then verify_observation; fi
