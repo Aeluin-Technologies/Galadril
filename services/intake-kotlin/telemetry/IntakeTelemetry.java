@@ -29,13 +29,18 @@ public final class IntakeTelemetry implements AutoConfiguredOpenTelemetrySdkBuil
     @Override public void customize(AutoConfiguredOpenTelemetrySdkBuilder builder) {
         builder.addResourceCustomizer((previous, config) -> identity());
         builder.addMeterProviderCustomizer((provider, config) -> {
+            // Batch processors create generic queueSize and processedSpans
+            // instruments independently of the Micrometer binder settings.
+            var drop = View.builder().setAggregation(Aggregation.drop()).build();
+            for (String scope : List.of("io.opentelemetry.sdk.trace", "io.opentelemetry.sdk.logs")) {
+                provider.registerView(InstrumentSelector.builder().setMeterName(scope).build(), drop);
+            }
             for (String name : List.of(IntakeMeters.DURATION, IntakeMeters.ROUTE)) {
                 provider.registerView(InstrumentSelector.builder().setName(name)
                                 .setType(InstrumentType.HISTOGRAM).build(),
                         View.builder().setAggregation(Aggregation.explicitBucketHistogram(SECONDS)).build());
                 provider.registerView(InstrumentSelector.builder().setName(name + ".max")
-                                .setType(InstrumentType.OBSERVABLE_GAUGE).build(),
-                        View.builder().setAggregation(Aggregation.drop()).build());
+                                .setType(InstrumentType.OBSERVABLE_GAUGE).build(), drop);
             }
             return provider;
         });
