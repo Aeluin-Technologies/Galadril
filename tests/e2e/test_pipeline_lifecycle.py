@@ -41,6 +41,7 @@ async def test_gateway_upload_reaches_authorized_gateway_access() -> None:
         )
         await assert_analytical_access(scenario, state)
         await assert_ingestion_lineage(state)
+        await scenario.environment.require_intake_metrics()
         query = "query { administration { auditEvents(limit: 1) { action } } }"
         await scenario.gateway.execute(scenario.uploader_token, query)
         with pytest.raises(GraphQLOperationError) as denied:

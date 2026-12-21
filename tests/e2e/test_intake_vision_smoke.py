@@ -23,6 +23,7 @@ from clients import (
     foreign_object_copy,
     gateway_tls_context,
     notification_boundary,
+    read_tempo_trace,
     vision_runtime_ready,
 )
 from galadril_plugin_runtime.ingestion import (
@@ -36,6 +37,7 @@ from gateway_scenario import (
     gateway_scenario,
     revoke_fixture_admin,
 )
+from intake_telemetry import require_intake_trace
 from pipeline_ingestion import upload_fixture_text
 from pipeline_publication import (
     FixturePublication,
@@ -201,6 +203,26 @@ async def _publication_race(
     )
 
 
+async def _require_telemetry(
+    scenario: GatewayScenario, proof: CpuIngressEvidence, engine: str
+) -> None:
+    _, trace_id, parent, _ = proof.traceparent.split("-")
+
+    async def connected() -> bool:
+        trace = await read_tempo_trace(trace_id)
+        if trace is None:
+            return False
+        require_intake_trace(trace, engine, trace_id, parent)
+        return True
+
+    await eventually(
+        connected,
+        timeout_seconds=60.0,
+        description="Bronze Kafka handoff in Tempo",
+    )
+    await scenario.environment.require_intake_metrics()
+
+
 async def _isolation_and_recovery(
     scenario: GatewayScenario,
     proof: CpuIngressEvidence,
@@ -208,6 +230,8 @@ async def _isolation_and_recovery(
 ) -> None:
     """Poison one offset, repair storage and revoke before queued work resumes."""
     environment = scenario.environment
+    candidate = os.environ["GALADRIL_E2E_INTAKE"] != "rust"
+    poisoned = await environment.intake_checkpoint() if candidate else None
     async with foreign_object_copy(source_key) as foreign:
         boundary = await eventually(
             lambda: notification_boundary(foreign, proof),
@@ -233,6 +257,10 @@ async def _isolation_and_recovery(
         await notification_boundary(foreign, proof)
 
     await _committed(scenario, boundary)
+    if poisoned is not None:
+        await environment.require_intake_metrics(
+            ("inspect", "retry"), checkpoint=poisoned
+        )
     await environment.set_intake_running(running=False)
     payload = b'{"customer_id":1042,"source_row":999}'
     queued = await upload_fixture_text(
@@ -258,9 +286,14 @@ async def _isolation_and_recovery(
             permission="ingest",
             user_id=UPLOADER_ID,
         )
+    revoked = await environment.intake_checkpoint() if candidate else None
     await environment.set_intake_running(running=True)
     await _committed(scenario, pending)
     assert await delivery_settled(TENANT_ID, queued) is None
+    if revoked is not None:
+        await environment.require_intake_metrics(
+            ("read", "denied"), checkpoint=revoked
+        )
     await notification_boundary(queued, proof)
     print("Intake isolation, offset recovery and revocation passed", flush=True)
 
@@ -344,6 +377,7 @@ async def test_promoted_source_admits_one_vision_command() -> None:
                     "oom_killed": False,
                 }
                 await scenario.environment.assert_cpu_vision_stable()
+                await _require_telemetry(scenario, proof, engine)
                 print(
                     f"Intake to Vision proof for {engine} "
                     f"notification_offset={proof.notification_offset}, "

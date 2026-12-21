@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import re
 import ssl
 import time
 from collections.abc import (
@@ -624,6 +625,19 @@ async def prepare_ray_journal(
         POSTGRES_DSN, user=owner, password=password, dbname=database
     ) as connection:
         await connection.execute(schema, prepare=False)
+
+
+async def delivery_rejected(tenant: str, object_key: str) -> bool:
+    """Check that the Gateway recorded a terminal schema rejection."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """SELECT ticket->>'state', ticket->>'reason'
+               FROM ingestion_uploads WHERE tenant_id=%s AND object_key=%s""",
+            (tenant, object_key),
+        )
+        return await cursor.fetchone() == ("rejected", "invalid_records")
 
 
 async def delivery_settled(tenant: str, object_key: str) -> bool | None:
@@ -1787,13 +1801,14 @@ async def consume_cpu_result(
 
 @dataclass(frozen=True, slots=True)
 class CpuIngressEvidence:
-    """Numeric broker evidence from one real promoted object and Vision command."""
+    """Broker evidence and a private trace join key for a promoted object."""
 
     notification_offset: int
     raw_schema_id: int
     raw_offset: int
     command_offset: int
     broker_ms: int
+    traceparent: str = field(default="", compare=False, repr=False)
 
 
 def require_cpu_ingress_command(
@@ -1826,15 +1841,20 @@ class _TextObservation:
     def key(self) -> str:
         return str(uuid5(NAMESPACE_URL, f"observation:{self.source}:0"))
 
-    def verify(self, command: PipelineCommand) -> None:
+    def verify(self, command: PipelineCommand) -> str:
         """Check the released identity, lineage, bytes and absence of live grants."""
         record = require_mapping(command.payload.get("record"), "record")
         raw = require_mapping(record.get("raw_payload"), "raw payload")
         evidence = require_mapping(record.get("payload_ref"), "evidence")
         authz = require_mapping(raw.get("authz"), "authorization")
         lineage = require_mapping(record.get("lineage"), "lineage")
+        parent = lineage.get("traceparent")
         if (
-            record.get("record_id") != self.key
+            not isinstance(parent, str)
+            or not re.fullmatch("00-[a-f0-9]{32}-[a-f0-9]{16}-01", parent)
+            or parent[3:35] == "0" * 32
+            or parent[36:52] == "0" * 16
+            or record.get("record_id") != self.key
             or record.get("tenant_id") != TENANT_ID
             or record.get("source") != "e2e_text"
             or lineage.get("idempotency_key") != self.key
@@ -1847,6 +1867,7 @@ class _TextObservation:
             or evidence.get("size_bytes") != len(self.content)
         ):
             raise PipelineExecutionError("Vision changed the observation")
+        return parent
 
 
 def require_bronze_frame(
@@ -1914,6 +1935,8 @@ def _consume_cpu_ingress(
     )
     notification_offset: int | None = None
     raw_schema_id: int | None = None
+    parents: list[str | bytes | None] = []
+    lineage_parent = ""
     raw_offset: int | None = None
     notification_ms: int | None = None
     raw_ms: int | None = None
@@ -1954,20 +1977,27 @@ def _consume_cpu_ingress(
                         notification_offset = offset
                         notification_ms = record.timestamp()[1]
                 case "e2e.raw":
+                    headers = record.headers()
                     raw_schema_id = require_bronze_frame(
                         pipeline,
                         observation.key.encode("ascii"),
                         record.key(),
                         payload,
-                        record.headers(),
+                        headers,
                         cloud_events=cloud_events,
                     )
+                    if isinstance(headers, list):
+                        parents = [
+                            value
+                            for name, value in headers
+                            if name.lower() == "traceparent"
+                        ]
                     raw_offset = offset
                     raw_ms = record.timestamp()[1]
                 case "pipeline.commands.gpu.v1":
                     command = PipelineCommand.model_validate_json(payload)
                     require_cpu_ingress_command(command, pipeline, source_key)
-                    observation.verify(command)
+                    lineage_parent = observation.verify(command)
                     command_offset = offset
                 case _:
                     raise PipelineExecutionError(
@@ -1986,12 +2016,15 @@ def _consume_cpu_ingress(
                     or raw_ms <= 0
                 ):
                     raise PipelineExecutionError("Missing Kafka timestamps")
+                if parents != [lineage_parent.encode("ascii")]:
+                    raise PipelineExecutionError("Broken Bronze trace context")
                 return CpuIngressEvidence(
                     notification_offset,
                     raw_schema_id,
                     raw_offset,
                     command_offset,
                     raw_ms - notification_ms,
+                    lineage_parent,
                 )
         raise PipelineExecutionError(
             f"Incomplete CPU ingress proof: notification_offset={notification_offset}, "

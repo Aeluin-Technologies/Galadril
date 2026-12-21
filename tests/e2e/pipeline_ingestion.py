@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Sequence
 from datetime import datetime
 from time import perf_counter
@@ -53,6 +54,7 @@ from gateway_scenario import (
     GatewayScenario,
     require_nonempty_string_field,
 )
+from intake_telemetry import require_intake_trace
 
 _STEP_ORDER = ("infer", "resolve", "sink")
 _EXPECTED_STEPS = frozenset(_STEP_ORDER)
@@ -94,10 +96,13 @@ async def _tempo_trace_with_services(
     if trace is not None and (
         missing := required_services - tempo_service_names(trace)
     ):
-        raise AssertionError(f"Tempo trace {trace_id} lacks {sorted(missing)}")
+        raise AssertionError(f"Tempo trace lacks {sorted(missing)}")
     complete = complete_tempo_trace(trace, required_services)
     if complete is not None and required_commands:
         require_tempo_native_spans(complete, required_commands)
+        require_intake_trace(
+            complete, os.environ.get("GALADRIL_E2E_INTAKE", "rust"), trace_id
+        )
     return complete
 
 

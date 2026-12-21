@@ -15,6 +15,7 @@ import tarfile
 from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
+    Callable,
     Iterable,
     Iterator,
     Mapping,
@@ -28,7 +29,12 @@ from time import monotonic
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
-from assertions import is_json_object, iter_json_objects, require_mapping
+from assertions import (
+    eventually,
+    is_json_object,
+    iter_json_objects,
+    require_mapping,
+)
 from embedding_fixture import replay_profiles
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
@@ -40,6 +46,13 @@ from galadril_pipeline.telemetry_contract import (
     EVENT_VISION_STEP_FAILED,
     ErrorCode,
     VisionPhase,
+)
+from intake_telemetry import (
+    IntakeCheckpoint,
+    Signal,
+    expected_signals,
+    intake_signals,
+    telemetry_id,
 )
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 from vision_cpu_fixture import (
@@ -147,21 +160,6 @@ _PIPELINE_EXECUTION_PROGRESS = """
 
 class CommandFailure(RuntimeError):
     """Reports a failed environment command with its bounded output."""
-
-
-def _trace_id(value: object) -> str | None:
-    """Normalizes OTLP JSON trace identifiers without exporting arbitrary strings."""
-    if not isinstance(value, str):
-        return None
-    try:
-        raw = (
-            bytes.fromhex(value)
-            if len(value) == 32
-            else base64.b64decode(value, validate=True)
-        )
-    except ValueError:
-        return None
-    return raw.hex() if len(raw) == 16 and any(raw) else None
 
 
 class PipelineFailureEvent(TypedDict):
@@ -288,7 +286,7 @@ def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
                 UUID(_otlp_string(attributes.get(ATTR_ERROR_OCCURRENCE_ID, {})))
             ),
         )
-        trace_id = _trace_id(record.get("traceId"))
+        trace_id = telemetry_id(record.get("traceId"), 16)
         if trace_id is not None:
             details["trace_id"] = trace_id
         if event == EVENT_VISION_STEP_FAILED:
@@ -2093,12 +2091,66 @@ sys.stdout.buffer.write(response.read(100_000))
             f"\nIntake and Vision consumer offsets:\n{consumer_offsets}"
         )
 
-    async def _copy_collector_log(self, log_path: Path) -> bool:
+    async def _read_intake_metrics[T](
+        self, parse: Callable[[Iterable[str], str], T]
+    ) -> T:
+        engine = os.environ["GALADRIL_E2E_INTAKE"]
+
+        async def measured() -> T | None:
+            with TemporaryDirectory() as temporary:
+                path = Path(temporary) / "metrics.jsonl"
+                if not await self._copy_collector_log(path, intake=True):
+                    return None
+
+                def snapshot() -> T:
+                    with path.open(encoding="utf-8") as lines:
+                        return parse(lines, engine)
+
+                return await asyncio.to_thread(snapshot)
+
+        return await eventually(
+            measured,
+            timeout_seconds=60.0,
+            description="Intake OTLP metrics",
+        )
+
+    async def intake_checkpoint(self) -> IntakeCheckpoint:
+        """Save the current operation counts before inducing a failure."""
+        return await self._read_intake_metrics(IntakeCheckpoint.capture)
+
+    async def require_intake_metrics(
+        self,
+        signal: Signal | None = None,
+        *,
+        checkpoint: IntakeCheckpoint | None = None,
+    ) -> None:
+        """Wait for validated Intake samples from the real OTLP Collector."""
+
+        def measured(lines: Iterable[str], engine: str) -> bool:
+            required = {signal} if signal else expected_signals(engine)
+            observed = intake_signals(
+                lines,
+                engine,
+                checkpoint.since if checkpoint else 0,
+                baseline=checkpoint.counts if checkpoint else None,
+            )
+            if missing := required - observed:
+                raise AssertionError(
+                    f"Missing Intake metrics {sorted(missing)}"
+                )
+            return True
+
+        await self._read_intake_metrics(measured)
+
+    async def _copy_collector_log(
+        self, log_path: Path, *, intake: bool = False
+    ) -> bool:
+        stream = "intake" if intake else "logs"
         await _run(
             (
                 *self._command,
                 "cp",
-                "otel-collector:/tmp/galadril-e2e-logs.jsonl",
+                f"otel-collector:/tmp/galadril-e2e-{stream}.jsonl",
                 str(log_path),
             ),
             environment=self._environment,

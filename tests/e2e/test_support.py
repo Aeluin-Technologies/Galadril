@@ -1782,6 +1782,316 @@ def test_tempo_trace_requires_the_exact_dispatch_for_each_ray_execution() -> (
     require_tempo_ray_spans(trace, expected)
 
 
+def _attributes(values: Mapping[str, str]) -> list[dict[str, object]]:
+    return [
+        {"key": key, "value": {"stringValue": value}}
+        for key, value in values.items()
+    ]
+
+
+def _resource(language: str, instance: str = "fixture") -> dict[str, object]:
+    return {
+        "attributes": _attributes(
+            {
+                "service.name": "galadril-intake",
+                "service.version": "1",
+                "service.instance.id": instance,
+                "deployment.environment.name": "test",
+                "telemetry.sdk.language": language,
+            }
+        )
+    }
+
+
+def test_intake_trace_requires_connected_w3c_handoffs() -> None:
+    """A shared trace alone cannot prove a Camel to Bronze handoff."""
+    from intake_telemetry import require_intake_trace
+
+    trace_id = "ab" * 16
+
+    def span(name: str, identity: str, parent: str) -> dict[str, object]:
+        return {
+            "name": name,
+            "traceId": trace_id,
+            "spanId": identity * 8,
+            "parentSpanId": parent * 8,
+        }
+
+    route = span("galadril.intake.observation.ingest", "01", "")
+    route["kind"] = "SPAN_KIND_INTERNAL"
+    routes = [route]
+    message = span("kafka.message.process", "02", "01")
+    observation = span("intake.process_object", "cd", "02")
+    ingress = span("vision.ingress.kafka", "04", "cd")
+    trace = {
+        "batches": [
+            {
+                "resource": _resource("java"),
+                "scopeSpans": [{"spans": routes}],
+            },
+            {
+                "resource": _resource("rust"),
+                "scopeSpans": [{"spans": [message, observation]}],
+            },
+            {
+                "resource": {
+                    "attributes": _attributes(
+                        {"service.name": "galadril-vision"}
+                    )
+                },
+                "scopeSpans": [{"spans": [ingress, dict(route)]}],
+            },
+        ]
+    }
+    require_intake_trace(trace, "native", trace_id, "cd" * 8)
+    for identity in ("01", "cd", "05"):
+        routes.append({**route, "spanId": identity * 8})
+        with pytest.raises(AssertionError, match="Duplicate|Camel"):
+            require_intake_trace(trace, "native", trace_id, "cd" * 8)
+        routes.pop()
+    with pytest.raises(AssertionError):
+        require_intake_trace(trace, "native", trace_id, "ef" * 8)
+    for link in (message, observation, ingress):
+        original = link["parentSpanId"]
+        link["parentSpanId"] = "ee" * 8
+        with pytest.raises(AssertionError):
+            require_intake_trace(trace, "native", trace_id)
+        link["parentSpanId"] = original
+    message["parentSpanId"] = ""
+    require_intake_trace(trace, "rust", trace_id)
+    message["parentSpanId"] = base64.b64encode(bytes.fromhex("01" * 8)).decode()
+    require_intake_trace(trace, "jvm", trace_id)
+    for field in ("attributes", "events", "links"):
+        route[field] = _attributes({"private": "secret"})
+        with pytest.raises(AssertionError, match="Camel") as violation:
+            require_intake_trace(trace, "jvm", trace_id)
+        assert "secret" not in str(violation.value)
+        del route[field]
+    route["traceId"] = "ab" * 15 + "ac"
+    with pytest.raises(AssertionError):
+        require_intake_trace(trace, "native", trace_id)
+
+
+def test_intake_metrics_accept_reexports_and_reject_unbounded_tags() -> None:
+    """Prove the sampled histogram, owner, units and exact dimension set."""
+    from intake_telemetry import intake_signals
+
+    labels = {
+        "galadril.intake.engine": "jvm",
+        "galadril.intake.operation": "read",
+        "galadril.intake.outcome": "denied",
+    }
+    point: dict[str, object] = {
+        "attributes": _attributes(labels),
+        "startTimeUnixNano": "80",
+        "timeUnixNano": "100",
+        "count": "1",
+        "sum": 0.003,
+        "explicitBounds": [0.01],
+        "bucketCounts": ["1", "0"],
+    }
+    metric: dict[str, object] = {
+        "name": "galadril.intake.operation.duration",
+        "unit": "s",
+        "histogram": {"dataPoints": [point]},
+    }
+    scope = {"scope": {"name": "io.micrometer"}, "metrics": [metric]}
+    batch: dict[str, object] = {
+        "resource": _resource("java"),
+        "scopeMetrics": [scope],
+    }
+
+    def signals() -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line, line], "jvm", 90)
+
+    assert signals() == {("read", "denied")}
+    for key in (*labels, "tenant"):
+        point["attributes"] = _attributes({**labels, key: "secret"})
+        with pytest.raises(AssertionError) as failure:
+            signals()
+        assert "secret" not in str(failure.value)
+    point["attributes"] = _attributes(labels)
+    for record, field, invalid in (
+        (point, "count", "0"),
+        (point, "bucketCounts", ["2", "0"]),
+        (metric, "unit", "ms"),
+        (metric, "name", "messaging.process.duration"),
+        (batch, "resource", _resource("rust")),
+    ):
+        original = record[field]
+        record[field] = invalid
+        with pytest.raises(AssertionError):
+            signals()
+        record[field] = original
+    point["timeUnixNano"] = "89"
+    assert not signals()
+
+
+def test_only_new_attempts_prove_recovery_even_across_rotation() -> None:
+    """Compare cumulative counts per process, series start and dimension set."""
+    from intake_telemetry import IntakeCheckpoint, intake_signals
+
+    def export(
+        end: int,
+        count: int,
+        *,
+        instance: str = "fixture",
+        start: int = 10,
+        outcome: str = "retry",
+    ) -> str:
+        point = {
+            "attributes": _attributes(
+                {
+                    "galadril.intake.engine": "native",
+                    "galadril.intake.operation": "inspect",
+                    "galadril.intake.outcome": outcome,
+                }
+            ),
+            "startTimeUnixNano": str(start),
+            "timeUnixNano": str(end),
+            "count": str(count),
+            "sum": count * 0.1,
+            "bucketCounts": [str(count)],
+        }
+        metric = {
+            "name": "galadril.intake.operation.duration",
+            "unit": "s",
+            "histogram": {"dataPoints": [point]},
+        }
+        batch = {
+            "resource": _resource("java", instance),
+            "scopeMetrics": [{"metrics": [metric]}],
+        }
+        return json.dumps({"resourceMetrics": [batch]})
+
+    before, repeated, increase = export(80, 1), export(110, 1), export(120, 2)
+    assert not intake_signals([repeated, before], "native", 100)
+    checkpoint = IntakeCheckpoint.capture([before], "native")
+    baseline = checkpoint.counts
+
+    def fresh(*lines: str) -> set[tuple[str, str]]:
+        return intake_signals(lines, "native", 100, baseline=baseline)
+
+    assert not fresh(repeated)
+    assert not fresh(export(90, 2), increase)
+    assert fresh(increase, repeated) == {("inspect", "retry")}
+    assert fresh(export(110, 1, start=101)) == {("inspect", "retry")}
+    assert fresh(export(110, 1, instance="other")) == {("inspect", "retry")}
+    assert fresh(export(110, 1, outcome="absent")) == {("inspect", "absent")}
+
+
+def test_only_rust_owns_broker_metrics_in_every_runtime() -> None:
+    """The bridge must never emit a second messaging counter or duration."""
+    from intake_telemetry import expected_signals, intake_signals
+
+    labels = _attributes({"messaging.process.status": "success"})
+    counter: dict[str, object] = {
+        "attributes": labels,
+        "timeUnixNano": "100",
+        "asInt": "2",
+    }
+    duration = {
+        "attributes": labels,
+        "timeUnixNano": "100",
+        "count": "2",
+        "sum": 0.1,
+        "bucketCounts": ["2"],
+    }
+    owner = {"name": "galadril.intake.kafka"}
+    scope = {
+        "scope": owner,
+        "metrics": [
+            {
+                "name": "messaging.process.duration",
+                "unit": "s",
+                "histogram": {"dataPoints": [duration]},
+            },
+            {
+                "name": "messaging.process.count",
+                "sum": {"isMonotonic": True, "dataPoints": [counter]},
+            },
+        ],
+    }
+    batch = {"resource": _resource("rust"), "scopeMetrics": [scope]}
+
+    def signals(engine: str) -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line], engine)
+
+    for engine in ("rust", "jvm", "native"):
+        assert signals(engine) == expected_signals("rust")
+    counter["asInt"] = "0"
+    with pytest.raises(AssertionError):
+        signals("rust")
+    counter["asInt"] = "1"
+    owner["name"] = "duplicate"
+    with pytest.raises(AssertionError):
+        signals("native")
+
+
+def test_native_heap_gauges_and_route_histogram_are_distinct() -> None:
+    """Reject missing samples, engine substitutions and excess dimensions."""
+    from intake_telemetry import expected_signals, intake_signals
+
+    tags = {"galadril.intake.engine": "native"}
+    gauge: dict[str, object] = {
+        "attributes": _attributes(tags),
+        "timeUnixNano": "100",
+        "asDouble": 1024.0,
+    }
+    duration = {
+        "attributes": _attributes(
+            {**tags, "galadril.intake.outcome": "success"}
+        ),
+        "timeUnixNano": "100",
+        "count": "1",
+        "sum": 0.1,
+        "bucketCounts": ["1"],
+    }
+    metrics: list[dict[str, object]] = [
+        {
+            "name": "galadril.intake.heap." + name,
+            "unit": "By",
+            "gauge": {"dataPoints": [gauge]},
+        }
+        for name in ("used", "committed")
+    ]
+    metrics.append(
+        {
+            "name": "galadril.intake.route.duration",
+            "unit": "s",
+            "histogram": {"dataPoints": [duration]},
+        }
+    )
+    batch = {
+        "resource": _resource("java"),
+        "scopeMetrics": [{"metrics": metrics}],
+    }
+
+    def signals(engine: str) -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line], engine)
+
+    assert signals("native") == {
+        ("heap.used", "sample"),
+        ("heap.committed", "sample"),
+        ("route", "success"),
+    }
+    assert signals("native") < expected_signals("native")
+    for engine in ("jvm", "rust"):
+        with pytest.raises(AssertionError):
+            signals(engine)
+    for value in (0, -1, True, "123"):
+        gauge["asDouble"] = value
+        with pytest.raises(AssertionError):
+            signals("native")
+    gauge["asDouble"] = 1024
+    gauge["attributes"] = _attributes({**tags, "extra": "value"})
+    with pytest.raises(AssertionError):
+        signals("native")
+
+
 def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
     """Rejects missing, misplaced, and reordered native command relationships."""
     from assertions import require_tempo_native_spans
@@ -2179,6 +2489,7 @@ _PROMOTION = (
     b'{"bucket":{"name":"lake"},"object":'
     b'{"key":"debug_tenant%2Fraw%2Fdefault%2Fobservation.txt"}}}]}'
 )
+_TRACE_PARENT = "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"
 _PREVIOUS = e2e_clients.CpuIngressEvidence(50, 7, 9, 3, 35)
 _DELIVERY_HEADERS = (
     ("galadril-tenant-id", b"debug_tenant"),
@@ -2216,7 +2527,7 @@ class _BrokerRecord:
         return self.observation
 
     def headers(self) -> list[tuple[str, bytes]]:
-        return list(_DELIVERY_HEADERS)
+        return [*_DELIVERY_HEADERS, ("traceparent", _TRACE_PARENT.encode())]
 
 
 class _PartitionProbe:
@@ -2335,6 +2646,7 @@ def test_notification_boundary_rejects_changed_output_watermarks(
         "source",
         "lineage.idempotency_key",
         "lineage.correlation_id",
+        "lineage.traceparent",
         "raw_payload.content",
         "raw_payload.authz.gol_admission",
         "payload_ref.hash_algorithm",
@@ -2374,6 +2686,7 @@ def test_ingress_proof_requires_the_original_bytes_and_lineage(
                 "lineage": {
                     "idempotency_key": key,
                     "correlation_id": str(source),
+                    "traceparent": _TRACE_PARENT,
                 },
                 "payload_ref": {
                     "hash_algorithm": "SHA256",

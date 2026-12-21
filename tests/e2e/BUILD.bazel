@@ -306,7 +306,7 @@ oci_load(
 py_library(
     name = "e2e_assertions",
     testonly = True,
-    srcs = ["assertions.py"],
+    srcs = ["assertions.py", "intake_telemetry.py"],
     imports = ["."],
     deps = [
         "//platform/pipeline/src/galadril_pipeline",
