@@ -2,7 +2,7 @@ file_format: definition/1
 groups:
   - id: registry.galadril.intake
     type: attribute_group
-    brief: Bounded operational dimensions of the Camel Bronze consumer.
+    brief: Bounded operational dimensions of the Camel acquisition worker and Bronze consumer.
     stability: stable
     attributes:
       - id: galadril.intake.engine
@@ -11,6 +11,43 @@ groups:
             - {id: jvm, stability: stable, brief: Quarkus on the Java virtual machine.}
             - {id: native, stability: stable, brief: Quarkus compiled with GraalVM Native Image.}
         brief: Execution mode of the Camel workload.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+      - id: galadril.intake.family
+        type:
+          members:
+            - {id: infrastructure, stability: stable, brief: Storage or network infrastructure.}
+            - {id: industrial, stability: stable, brief: Industrial systems and connected devices.}
+            - {id: edge, stability: stable, brief: Media and edge observation.}
+            - {id: earth, stability: stable, brief: Earth observation and geospatial data.}
+            - {id: transport, stability: stable, brief: Transport and energy networks.}
+            - {id: finance, stability: stable, brief: Finance and information feeds.}
+            - {id: plugin, stability: stable, brief: Approved extension adapters.}
+        brief: Connector family without provider or source identity.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+      - id: galadril.intake.state
+        type:
+          members:
+            - {id: active, stability: stable, brief: The route is running.}
+            - {id: failed, stability: stable, brief: The route failed to operate.}
+            - {id: suspended, stability: stable, brief: The route is paused.}
+            - {id: pending, stability: stable, brief: The route awaits activation.}
+        brief: Current acquisition route state within one worker.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+      - id: galadril.intake.event
+        type:
+          members:
+            - {id: reconnect, stability: stable, brief: The worker attempted to reconnect.}
+            - {id: saturated, stability: stable, brief: The worker reached its capacity.}
+            - {id: admitted, stability: stable, brief: The worker admitted an acquisition.}
+            - {id: denied, stability: stable, brief: Authorization was refused.}
+            - {id: delivered, stability: stable, brief: Gateway acknowledged a capture.}
+            - {id: rejected, stability: stable, brief: An acquisition was rejected.}
+            - {id: failed, stability: stable, brief: An acquisition failed.}
+            - {id: probe, stability: stable, brief: The worker tested a connection without ingestion.}
+        brief: Discrete worker event independent of downstream Bronze publication.
         stability: stable
         annotations: {galadril.cardinality: bounded, galadril.classification: operational}
       - id: galadril.intake.operation
@@ -43,6 +80,38 @@ groups:
         brief: Result of the measured work independent of any later replay.
         stability: stable
         annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+  - id: metric.galadril.intake.connector.duration
+    type: metric
+    metric_name: galadril.intake.connector.duration
+    instrument: histogram
+    unit: s
+    brief: Elapsed time of one acquisition attempt on the worker.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+      - {ref: galadril.intake.family, requirement_level: required}
+      - {ref: galadril.intake.outcome, requirement_level: required}
+  - id: metric.galadril.intake.connector.routes
+    type: metric
+    metric_name: galadril.intake.connector.routes
+    instrument: gauge
+    unit: "{route}"
+    brief: Current acquisition route count by worker state.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+      - {ref: galadril.intake.state, requirement_level: required}
+  - id: metric.galadril.intake.connector.events
+    type: metric
+    metric_name: galadril.intake.connector.events
+    instrument: counter
+    unit: "{event}"
+    brief: Count of worker events across the acquisition lifecycle.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+      - {ref: galadril.intake.family, requirement_level: required}
+      - {ref: galadril.intake.event, requirement_level: required}
   - id: metric.galadril.intake.operation.duration
     type: metric
     metric_name: galadril.intake.operation.duration

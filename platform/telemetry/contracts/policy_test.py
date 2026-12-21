@@ -187,6 +187,11 @@ class ContractPolicyTest(unittest.TestCase):
     def test_intake_dimensions_have_closed_wire_values(self) -> None:
         expected = {
             "engine": "jvm native",
+            "family": "infrastructure industrial edge earth transport finance plugin",
+            "state": "active failed suspended pending",
+            "event": (
+                "reconnect saturated admitted denied delivered rejected failed probe"
+            ),
             "operation": (
                 "binding notification inspect read resolve prepare reserve "
                 "reject complete transfer publish commit"
@@ -204,11 +209,27 @@ class ContractPolicyTest(unittest.TestCase):
                     if member.value is not None:
                         self.assertEqual(member.id, member.value)
 
-    def test_intake_histograms_own_counts_and_heap_is_per_engine(self) -> None:
+    def test_intake_metrics_have_exact_instruments_units_and_dimensions(self) -> None:
         engine = "galadril.intake.engine"
+        family = "galadril.intake.family"
         operation = "galadril.intake.operation"
         outcome = "galadril.intake.outcome"
         expected = {
+            "galadril.intake.connector.duration": (
+                "histogram",
+                "s",
+                [engine, family, outcome],
+            ),
+            "galadril.intake.connector.routes": (
+                "gauge",
+                "{route}",
+                [engine, "galadril.intake.state"],
+            ),
+            "galadril.intake.connector.events": (
+                "counter",
+                "{event}",
+                [engine, family, "galadril.intake.event"],
+            ),
             "galadril.intake.operation.duration": (
                 "histogram",
                 "s",

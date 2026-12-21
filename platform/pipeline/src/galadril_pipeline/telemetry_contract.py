@@ -52,6 +52,27 @@ class IntakeEngine(StrEnum):
     NATIVE = "native"
 
 
+class IntakeEvent(StrEnum):
+    RECONNECT = "reconnect"
+    SATURATED = "saturated"
+    ADMITTED = "admitted"
+    DENIED = "denied"
+    DELIVERED = "delivered"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    PROBE = "probe"
+
+
+class IntakeFamily(StrEnum):
+    INFRASTRUCTURE = "infrastructure"
+    INDUSTRIAL = "industrial"
+    EDGE = "edge"
+    EARTH = "earth"
+    TRANSPORT = "transport"
+    FINANCE = "finance"
+    PLUGIN = "plugin"
+
+
 class IntakeOperation(StrEnum):
     BINDING = "binding"
     NOTIFICATION = "notification"
@@ -74,6 +95,13 @@ class IntakeOutcome(StrEnum):
     ABSENT = "absent"
     RETRY = "retry"
     ERROR = "error"
+
+
+class IntakeState(StrEnum):
+    ACTIVE = "active"
+    FAILED = "failed"
+    SUSPENDED = "suspended"
+    PENDING = "pending"
 
 
 class VisionOutcome(StrEnum):
@@ -117,8 +145,11 @@ ATTR_ERROR_OCCURRENCE_ID: Final = "galadril.error.occurrence_id"
 ATTR_GOL_REVISION_ID: Final = "galadril.gol.revision_id"
 ATTR_GOLC_VERSION: Final = "galadril.golc.version"
 ATTR_INTAKE_ENGINE: Final = "galadril.intake.engine"
+ATTR_INTAKE_EVENT: Final = "galadril.intake.event"
+ATTR_INTAKE_FAMILY: Final = "galadril.intake.family"
 ATTR_INTAKE_OPERATION: Final = "galadril.intake.operation"
 ATTR_INTAKE_OUTCOME: Final = "galadril.intake.outcome"
+ATTR_INTAKE_STATE: Final = "galadril.intake.state"
 ATTR_PIPELINE_ATTEMPT: Final = "galadril.pipeline.attempt"
 ATTR_PIPELINE_REVISION_ID: Final = "galadril.pipeline.revision_id"
 ATTR_VISION_OUTCOME: Final = "galadril.vision.outcome"
@@ -150,6 +181,12 @@ EVENT_GOL_WORKER_FAILED: Final = "galadril.gol.worker.failed"
 EVENT_VISION_STEP_FAILED: Final = "galadril.vision.step.failed"
 METRIC_AUTH_ATTEMPTS: Final = "galadril.auth.attempts"
 METRIC_AUTH_ATTEMPTS_UNIT: Final = "{attempt}"
+METRIC_INTAKE_CONNECTOR_DURATION: Final = "galadril.intake.connector.duration"
+METRIC_INTAKE_CONNECTOR_DURATION_UNIT: Final = "s"
+METRIC_INTAKE_CONNECTOR_EVENTS: Final = "galadril.intake.connector.events"
+METRIC_INTAKE_CONNECTOR_EVENTS_UNIT: Final = "{event}"
+METRIC_INTAKE_CONNECTOR_ROUTES: Final = "galadril.intake.connector.routes"
+METRIC_INTAKE_CONNECTOR_ROUTES_UNIT: Final = "{route}"
 METRIC_INTAKE_HEAP_COMMITTED: Final = "galadril.intake.heap.committed"
 METRIC_INTAKE_HEAP_COMMITTED_UNIT: Final = "By"
 METRIC_INTAKE_HEAP_USED: Final = "galadril.intake.heap.used"
@@ -381,6 +418,43 @@ def auth_attempts_attributes(
     return {
         "galadril.auth.operation": auth_operation,
         "galadril.auth.outcome": auth_outcome,
+    }
+
+
+def intake_connector_duration_attributes(
+    *,
+    intake_engine: IntakeEngine,
+    intake_family: IntakeFamily,
+    intake_outcome: IntakeOutcome,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+        "galadril.intake.family": intake_family,
+        "galadril.intake.outcome": intake_outcome,
+    }
+
+
+def intake_connector_events_attributes(
+    *,
+    intake_engine: IntakeEngine,
+    intake_event: IntakeEvent,
+    intake_family: IntakeFamily,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+        "galadril.intake.event": intake_event,
+        "galadril.intake.family": intake_family,
+    }
+
+
+def intake_connector_routes_attributes(
+    *,
+    intake_engine: IntakeEngine,
+    intake_state: IntakeState,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+        "galadril.intake.state": intake_state,
     }
 
 
