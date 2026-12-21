@@ -1619,24 +1619,43 @@ def test_causal_result_requires_the_same_command_and_analysis(
 
 
 @pytest.mark.parametrize(
-    ("probe", "rows", "step"),
+    ("probe", "rows", "expected"),
     [
         (
             e2e_clients.read_causal_cohort,
             [("sink", "failed", "effect denied")],
-            "sink",
+            "sink: effect denied",
         ),
         (
             lambda: e2e_clients.read_causal_state(
                 "entity_one", correlation_id=str(uuid4())
             ),
             [("causal", "failed", "effect denied", None)],
-            "causal",
+            "causal: effect denied",
         ),
         (
             lambda: e2e_clients.read_trial_states(24),
             [(0,), ("empirical_resolve", "failed", "effect denied")],
-            "empirical_resolve",
+            "empirical_resolve: effect denied states=0/24 authz_outbox=0",
+        ),
+        (
+            lambda: e2e_clients.read_trial_states(24),
+            [
+                (3,),
+                (
+                    "empirical_resolve",
+                    "failed",
+                    Failure(
+                        code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER
+                    ).model_dump_json(),
+                ),
+            ],
+            "empirical_resolve: access_denied phase=handler states=0/24 authz_outbox=3",
+        ),
+        (
+            lambda: e2e_clients.read_trial_states(24),
+            [(0,), ("empirical_resolve", "failed", '{"private":"sentinel"}')],
+            "empirical_resolve: invalid failure diagnostic states=0/24 authz_outbox=0",
         ),
     ],
 )
@@ -1644,7 +1663,7 @@ def test_causal_observations_propagate_durable_failure(
     monkeypatch: pytest.MonkeyPatch,
     probe: Callable[[], Awaitable[object]],
     rows: list[tuple[object, ...] | None],
-    step: str,
+    expected: str,
 ) -> None:
     """Separates a failed command from an incomplete causal observation."""
     responses = iter(rows)
@@ -1673,10 +1692,9 @@ def test_causal_observations_propagate_durable_failure(
     async def exercise() -> object:
         return await probe()
 
-    with pytest.raises(
-        e2e_clients.PipelineExecutionError, match=f"{step}: effect denied"
-    ):
+    with pytest.raises(e2e_clients.PipelineExecutionError) as failure:
         asyncio.run(exercise())
+    assert str(failure.value) == f"Vision pipeline execution failed: {expected}"
 
 
 def test_tempo_service_names_read_otlp_resource_attributes() -> None:
