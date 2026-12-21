@@ -3255,18 +3255,101 @@ mod tests {
         session.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
         let mut request = runtime_request(&locator);
         request.metadata_target = Some("input".into());
+        let matches = |s: &Session, r: &RuntimeRequest| {
+            delivery::locator(r).is_some_and(|locator| locator.matches(s))
+        };
         for state in [State::Publishing, State::Published] {
             session.state = state;
-            assert!(delivery::matches(&session, &request));
+            assert!(matches(&session, &request));
         }
         session.state = State::Cancelled;
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
         session.state = State::Published;
         request.pipeline_revision_id = "foreign".into();
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
         request.pipeline_revision_id = REVISION.into();
         request.admission = Uuid::new_v4().simple().to_string();
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revoked_acquisition_retires_only_an_authenticated_delivery()
+    -> Result<()> {
+        use crate::application::ports::upload_journal::fixture::Journal;
+        use crate::application::usecases::uploads::{
+            GuardedJournal, SourceGuard,
+        };
+        use crate::domain::upload::{Session, State};
+
+        struct Revoked;
+        #[async_trait::async_trait]
+        impl SourceGuard for Revoked {
+            async fn active(&self, _: &Session) -> Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, local, _) = runtime_fixture(Arc::clone(&directory))?;
+        let journal = Arc::new(Journal::default());
+        let readers = Arc::new(GuardedJournal::new(Arc::clone(&journal) as _));
+        let service = service.with_ingress_journal(Arc::clone(&readers) as _);
+        let locator = Uuid::new_v4().simple().to_string();
+        let request = || {
+            let mut request = runtime_request(&locator);
+            request.metadata_target = Some("input".into());
+            request
+        };
+        let facts = QueryContext::default();
+        let mut row = Session::fixture();
+        row.tenant = TENANT.into();
+        row.owner = "reader".into();
+        row.issuer = "acquisition:weather:3".into();
+        row.object = "tenant_a/input".into();
+        row.object_etag = "version".into();
+        row.route.pipeline_id = PIPELINE.into();
+        row.route.revision_id = REVISION.into();
+        row.route.block_id = BLOCK.into();
+        row.route.symbol_key = "input".into();
+        row.state = State::Published;
+        row.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
+        row.context_hash =
+            crate::application::ports::upload_policy::context_hash(&facts)?;
+        journal.reserve(&row, &facts).await?;
+
+        assert!(matches!(
+            service.runtime_open(request()).await,
+            Err(RuntimeError::Unavailable)
+        ));
+        readers.bind(Arc::new(Revoked))?;
+        assert!(!readers.is_admitted(TENANT, &row.object).await?);
+        for change in [
+            |r: &mut RuntimeRequest| r.admission = "0".repeat(32),
+            |r: &mut RuntimeRequest| r.source_object_id.push('x'),
+            |r: &mut RuntimeRequest| r.block_id.push('x'),
+            |r: &mut RuntimeRequest| r.pipeline_revision_id.push('x'),
+            |r: &mut RuntimeRequest| r.metadata_target = Some("other".into()),
+        ] {
+            let mut invalid = request();
+            change(&mut invalid);
+            assert!(matches!(
+                service.runtime_open(invalid).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        let retired = service.runtime_open(request()).await?;
+        assert_eq!(
+            serde_json::to_value(retired)?,
+            serde_json::json!({"deliveryRetired": true})
+        );
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        let mut next = runtime_request(&local);
+        next.metadata_target = Some("input".into());
+        assert!(matches!(
+            service.restore_delivery(&next).await?,
+            delivery::Resolution::Ordinary
+        ));
         Ok(())
     }
 

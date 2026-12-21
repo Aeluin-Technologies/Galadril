@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use anyhow::{Context, ensure};
 use chrono::Timelike as _;
-use sha2::{Digest, Sha256};
 
 use super::{
     GolService, QueryContext, RuntimeError, RuntimeRequest, UploadJournal,
 };
+use crate::application::ports::upload_journal::{Delivery, DeliveryLocator};
 use crate::application::ports::upload_policy::{
     DestinationUnavailable, UploadPolicy, context_hash,
 };
@@ -25,19 +25,18 @@ pub(super) enum Resolution {
 
 /// Only the entry block can redeem a journal locator. Downstream blocks
 /// continue to require their own signed lineage.
-pub(super) fn matches(session: &Session, request: &RuntimeRequest) -> bool {
-    matches!(session.state, State::Publishing | State::Published) &&
-        !session.route.attach_only &&
-        !session.object_etag.is_empty() &&
-        request.tenant_id == session.tenant &&
-        request.source_object_id.strip_prefix("raw:") ==
-            Some(session.object.as_str()) &&
-        request.pipeline_id == session.route.pipeline_id &&
-        request.pipeline_revision_id == session.route.revision_id &&
-        request.block_id == session.route.block_id &&
-        request.metadata_target.as_ref() == Some(&session.route.symbol_key) &&
-        session.delivery_hash.as_slice() ==
-            &Sha256::digest(request.admission.as_bytes())[..]
+pub(super) fn locator(
+    request: &RuntimeRequest,
+) -> Option<DeliveryLocator<'_>> {
+    Some(DeliveryLocator {
+        tenant: &request.tenant_id,
+        object: request.source_object_id.strip_prefix("raw:")?,
+        pipeline: &request.pipeline_id,
+        revision: &request.pipeline_revision_id,
+        block: &request.block_id,
+        target: request.metadata_target.as_deref()?,
+        admission: &request.admission,
+    })
 }
 
 /// Only immutable context may cross a durable handoff. Interactive proof
@@ -111,43 +110,33 @@ impl GolService {
         let Some(journal) = &self.workers.journal else {
             return Ok(Resolution::Ordinary);
         };
-        let Some(object) = request.source_object_id.strip_prefix("raw:")
-        else {
+        let Some(locator) = locator(request) else {
             return Ok(Resolution::Ordinary);
         };
-        if request.metadata_target.is_none() ||
-            self.admissions
-                .resolve(
-                    &request.admission,
-                    &request.tenant_id,
-                    &request.source_object_id,
-                    Instant::now(),
-                )
-                .map_err(|_| RuntimeError::Unavailable)?
-                .is_some()
+        if self
+            .admissions
+            .resolve(
+                &request.admission,
+                &request.tenant_id,
+                &request.source_object_id,
+                Instant::now(),
+            )
+            .map_err(|_| RuntimeError::Unavailable)?
+            .is_some()
         {
             return Ok(Resolution::Ordinary);
         }
 
-        let Some((session, facts)) = journal
-            .by_object(&request.tenant_id, object)
+        let (session, facts) = match journal
+            .delivery(locator)
             .await
             .map_err(|_| RuntimeError::Unavailable)?
-        else {
-            return Err(RuntimeError::Denied);
-        };
-        if session.delivery_hash.as_slice() !=
-            &Sha256::digest(request.admission.as_bytes())[..]
         {
-            return Err(RuntimeError::Denied);
-        }
-        // A retry can briefly hold the read lease between publishing attempts.
-        if session.state == State::Admitted {
-            return Err(RuntimeError::Unavailable);
-        }
-        if !matches(&session, request) {
-            return Ok(Resolution::Retired);
-        }
+            Delivery::Denied => return Err(RuntimeError::Denied),
+            Delivery::Pending(_) => return Err(RuntimeError::Unavailable),
+            Delivery::Retired => return Ok(Resolution::Retired),
+            Delivery::Current(ticket) => *ticket,
+        };
         let facts = background_context(&session, facts)?;
         if !self.current_delivery(&session, &facts).await? {
             return Ok(Resolution::Retired);

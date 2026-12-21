@@ -254,19 +254,29 @@ impl S3Uploader {
 #[async_trait::async_trait]
 impl UploadStore for S3Uploader {
     async fn stage_control(&self, key: &str, control: String) -> Result<()> {
+        self.stage_bytes(key, "text/plain", control.into_bytes())
+            .await
+    }
+
+    async fn stage_bytes(
+        &self,
+        key: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
         use base64::Engine as _;
         use sha2::Digest as _;
         let checksum = base64::engine::general_purpose::STANDARD
-            .encode(sha2::Sha256::digest(control.as_bytes()));
+            .encode(sha2::Sha256::digest(&bytes));
         let staged = self
             .client
             .put_object()
             .bucket(&self.staging_bucket)
             .key(key)
             .if_none_match("*")
-            .content_type("text/plain")
+            .content_type(mime)
             .checksum_sha256(&checksum)
-            .body(control.into_bytes().into())
+            .body(bytes.into())
             .send()
             .await;
         if staged.is_err() {
@@ -278,11 +288,11 @@ impl UploadStore for S3Uploader {
                 .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
                 .send()
                 .await
-                .context("Failed to stage partition control")?;
+                .context("Failed to stage quarantined object")?;
             anyhow::ensure!(
                 existing.checksum_sha256() == Some(checksum.as_str()) &&
-                    existing.content_type() == Some("text/plain"),
-                "Scenario staging conflict"
+                    existing.content_type() == Some(mime),
+                "Quarantine staging conflict"
             );
         }
         Ok(())

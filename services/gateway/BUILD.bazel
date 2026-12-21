@@ -9,10 +9,20 @@ load("//build:oci_test.bzl", "multiarch_index_test")
 load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 
 rust_test(
+    name = "source_policy_test",
+    srcs = ["src/domain/source_policy.rs", "tests/source_policy.rs"],
+    compile_data = ["//platform/ingestion/catalog:catalog.json"],
+    crate_root = "tests/source_policy.rs",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = ["//platform/registry"] + crate_deps(["anyhow", "serde", "serde_json", "sha2"]),
+)
+
+rust_test(
     name = "gol_upload_test",
     srcs = [
         "tests/gol_upload_test.rs",
         "tests/support/gol_upload.rs",
+        "tests/support/source_upload.rs",
         "src/application/ports/upload_store.rs",
         "src/application/ports/upload_policy.rs",
         "src/application/ports/upload_journal.rs",
@@ -28,7 +38,7 @@ rust_test(
     ],
     crate_root = "tests/gol_upload_test.rs",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = crate_deps(["anyhow", "base64", "sha2", "sanitize-filename", "serde", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
+    deps = ["//platform/registry"] + crate_deps(["anyhow", "base64", "sha2", "sanitize-filename", "serde", "serde_json", "tokio", "tracing", "urlencoding", "uuid"]),
 )
 
 rust_test(
@@ -221,6 +231,7 @@ rust_binary(
     aliases = aliases(),
     compile_data = [
         "//schemas:postgres_migrations",
+        "//platform/ingestion/catalog:catalog.json",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",
     ],
@@ -251,6 +262,7 @@ rust_test(
     name = "gateway_test",
     size = "large",
     compile_data = glob(["tests/support/**/*.rs"]) + [
+        "//platform/ingestion/catalog:catalog.json",
         "//platform/pipeline/tests:fixtures/embedding_profile.json",
         "//front/dashboard:navigation_catalog",
         "//platform/pipeline/src/galadril_pipeline:builtin_capabilities.json",

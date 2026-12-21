@@ -35,6 +35,17 @@ pub enum UploadAudience {
 /// S3-compatible operations used by the upload application service.
 #[async_trait::async_trait]
 pub trait UploadStore: Send + Sync {
+    /// Stage a server-side observation in quarantine, accepting an existing
+    /// object only when its checksum and declared media type match.
+    async fn stage_bytes(
+        &self,
+        _key: &str,
+        _mime: &str,
+        _bytes: Vec<u8>,
+    ) -> Result<()> {
+        anyhow::bail!("Source staging unavailable")
+    }
+
     /// Writes a validated control at a fresh server-generated staging key.
     async fn stage_control(&self, key: &str, control: String) -> Result<()>;
 
