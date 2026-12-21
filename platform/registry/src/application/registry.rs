@@ -15,6 +15,7 @@ use crate::domain::embedding::{EmbeddingCatalog, EmbeddingProfile};
 use crate::domain::identity::{
     valid_revision, valid_tenant, validate_identity,
 };
+use crate::domain::ingestion::PublishedIngestion;
 use crate::domain::resource_capability::RESOURCE_RESOLVER_FIELD;
 use crate::domain::semantics::{
     PipelineBinding, validate_pipeline, validate_pipeline_structure,
@@ -869,9 +870,7 @@ where
         validation: PipelineValidation,
     ) -> Result<()> {
         validate_pipeline(definition, &bindings_for(state, pipeline_id))?;
-        for route in
-            crate::domain::ingestion::PublishedIngestion::explicit(definition)?
-        {
+        for route in PublishedIngestion::release_bindings(definition)? {
             let key = TenantState::binding_key(pipeline_id, &route.block_id);
             ensure!(
                 state.bindings.get(&key).is_some_and(|pin| {

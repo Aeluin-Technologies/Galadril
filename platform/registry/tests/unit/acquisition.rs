@@ -137,6 +137,7 @@ fn source_requires_exact_pipeline_symbol_group_filename_and_media() -> Result<()
         &spec.revision_id,
         &json!({
             "sources":[{"id":"reports","parser":"csv","group_id":"team",
+                "schema_path":"reports.avsc",
                 "match_pattern":"^a/raw/team/","content_types":["text/csv"]}],
             "pipeline":[{"step":"decode","type":"algorithm","input_from":["reports"]}]
         }),
