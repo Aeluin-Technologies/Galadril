@@ -27,3 +27,5 @@ py_test(
     main = "ingestion.py",
     deps = _INGESTION_DEPS,
 )
+
+exports_files(["acquisition/plugin.json"], visibility = ["//platform/plugin_sdk:__pkg__"])

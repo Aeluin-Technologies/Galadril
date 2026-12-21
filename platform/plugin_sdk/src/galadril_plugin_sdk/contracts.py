@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from operator import not_
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from urllib.parse import urlsplit
 
 from galadril_pipeline.capabilities import (
@@ -202,6 +202,21 @@ class IngestionRequirement(BaseModel):
     source_id: IngestionName
 
 
+type SourceReference = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
+
+
+class SourceContribution(BaseModel):
+    """Reference a reviewed acquisition bundle without configuring its runtime."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    id: SourceReference
+    title: str = Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,94}[A-Za-z0-9])?$")
+    component: SourceReference
+    kamelet: SourceReference | None = None
+    adapter: SourceReference
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class PluginManifest(BaseModel):
     """Rejects a partially executable inventory before constructing any clients."""
 
@@ -216,6 +231,9 @@ class PluginManifest(BaseModel):
         default_factory=dict, max_length=32
     )
     ingestion_requirements: tuple[IngestionRequirement, ...] = Field(
+        default=(), max_length=32, exclude_if=not_
+    )
+    acquisition_sources: tuple[SourceContribution, ...] = Field(
         default=(), max_length=32, exclude_if=not_
     )
     model_requirements: tuple[ModelRequirement, ...] = Field(
@@ -267,6 +285,10 @@ class PluginManifest(BaseModel):
 
     @model_validator(mode="after")
     def coherent(self) -> PluginManifest:
+        if len({item.id for item in self.acquisition_sources}) != len(
+            self.acquisition_sources
+        ):
+            raise ValueError("Repeated acquisition source")
         if len({item.slot for item in self.ingestion_requirements}) != len(
             self.ingestion_requirements
         ):
