@@ -47,6 +47,35 @@ class ErrorCode(StrEnum):
     INTERNAL = "internal"
 
 
+class IntakeEngine(StrEnum):
+    JVM = "jvm"
+    NATIVE = "native"
+
+
+class IntakeOperation(StrEnum):
+    BINDING = "binding"
+    NOTIFICATION = "notification"
+    INSPECT = "inspect"
+    READ = "read"
+    RESOLVE = "resolve"
+    PREPARE = "prepare"
+    RESERVE = "reserve"
+    REJECT = "reject"
+    COMPLETE = "complete"
+    TRANSFER = "transfer"
+    PUBLISH = "publish"
+    COMMIT = "commit"
+
+
+class IntakeOutcome(StrEnum):
+    SUCCESS = "success"
+    DENIED = "denied"
+    REJECTED = "rejected"
+    ABSENT = "absent"
+    RETRY = "retry"
+    ERROR = "error"
+
+
 class VisionOutcome(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
@@ -87,6 +116,9 @@ ATTR_ERROR_CODE: Final = "galadril.error.code"
 ATTR_ERROR_OCCURRENCE_ID: Final = "galadril.error.occurrence_id"
 ATTR_GOL_REVISION_ID: Final = "galadril.gol.revision_id"
 ATTR_GOLC_VERSION: Final = "galadril.golc.version"
+ATTR_INTAKE_ENGINE: Final = "galadril.intake.engine"
+ATTR_INTAKE_OPERATION: Final = "galadril.intake.operation"
+ATTR_INTAKE_OUTCOME: Final = "galadril.intake.outcome"
 ATTR_PIPELINE_ATTEMPT: Final = "galadril.pipeline.attempt"
 ATTR_PIPELINE_REVISION_ID: Final = "galadril.pipeline.revision_id"
 ATTR_VISION_OUTCOME: Final = "galadril.vision.outcome"
@@ -118,6 +150,14 @@ EVENT_GOL_WORKER_FAILED: Final = "galadril.gol.worker.failed"
 EVENT_VISION_STEP_FAILED: Final = "galadril.vision.step.failed"
 METRIC_AUTH_ATTEMPTS: Final = "galadril.auth.attempts"
 METRIC_AUTH_ATTEMPTS_UNIT: Final = "{attempt}"
+METRIC_INTAKE_HEAP_COMMITTED: Final = "galadril.intake.heap.committed"
+METRIC_INTAKE_HEAP_COMMITTED_UNIT: Final = "By"
+METRIC_INTAKE_HEAP_USED: Final = "galadril.intake.heap.used"
+METRIC_INTAKE_HEAP_USED_UNIT: Final = "By"
+METRIC_INTAKE_OPERATION_DURATION: Final = "galadril.intake.operation.duration"
+METRIC_INTAKE_OPERATION_DURATION_UNIT: Final = "s"
+METRIC_INTAKE_ROUTE_DURATION: Final = "galadril.intake.route.duration"
+METRIC_INTAKE_ROUTE_DURATION_UNIT: Final = "s"
 METRIC_VISION_PHASE_DURATION: Final = "galadril.vision.phase.duration"
 METRIC_VISION_PHASE_DURATION_UNIT: Final = "s"
 METRIC_VISION_STEP_DURATION: Final = "galadril.vision.step.duration"
@@ -341,6 +381,48 @@ def auth_attempts_attributes(
     return {
         "galadril.auth.operation": auth_operation,
         "galadril.auth.outcome": auth_outcome,
+    }
+
+
+def intake_heap_committed_attributes(
+    *,
+    intake_engine: IntakeEngine,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+    }
+
+
+def intake_heap_used_attributes(
+    *,
+    intake_engine: IntakeEngine,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+    }
+
+
+def intake_operation_duration_attributes(
+    *,
+    intake_engine: IntakeEngine,
+    intake_operation: IntakeOperation,
+    intake_outcome: IntakeOutcome,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+        "galadril.intake.operation": intake_operation,
+        "galadril.intake.outcome": intake_outcome,
+    }
+
+
+def intake_route_duration_attributes(
+    *,
+    intake_engine: IntakeEngine,
+    intake_outcome: IntakeOutcome,
+) -> dict[str, Attribute]:
+    return {
+        "galadril.intake.engine": intake_engine,
+        "galadril.intake.outcome": intake_outcome,
     }
 
 

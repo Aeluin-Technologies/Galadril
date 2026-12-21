@@ -154,6 +154,105 @@ impl ErrorCode {
     }
 }
 
+/// Execution mode of the Camel workload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeEngine {
+    /// Quarkus on the Java virtual machine.
+    Jvm,
+    /// Quarkus compiled with GraalVM Native Image.
+    Native,
+}
+
+impl IntakeEngine {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Jvm => "jvm",
+            Self::Native => "native",
+        }
+    }
+}
+
+/// Fixed operation at the connector or process boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeOperation {
+    /// Establish the private Rust session.
+    Binding,
+    /// Decode an object notification.
+    Notification,
+    /// Inspect S3 object metadata and confirm any absence.
+    Inspect,
+    /// Request a read permit from Gateway.
+    Read,
+    /// Resolve the immutable Registry publication.
+    Resolve,
+    /// Fetch the pinned object and prepare the entire batch.
+    Prepare,
+    /// Acquire or renew a publication reservation.
+    Reserve,
+    /// Request a rejection receipt from Gateway.
+    Reject,
+    /// Request a publication receipt from Gateway.
+    Complete,
+    /// Transfer a signed frame from the Rust session.
+    Transfer,
+    /// Await a broker acknowledgement from Camel Kafka.
+    Publish,
+    /// Commit the notification offset synchronously.
+    Commit,
+}
+
+impl IntakeOperation {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Binding => "binding",
+            Self::Notification => "notification",
+            Self::Inspect => "inspect",
+            Self::Read => "read",
+            Self::Resolve => "resolve",
+            Self::Prepare => "prepare",
+            Self::Reserve => "reserve",
+            Self::Reject => "reject",
+            Self::Complete => "complete",
+            Self::Transfer => "transfer",
+            Self::Publish => "publish",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+/// Result of the measured work independent of any later replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeOutcome {
+    /// The measured work completed successfully.
+    Success,
+    /// Gateway explicitly refused the request.
+    Denied,
+    /// The batch was deterministically invalid.
+    Rejected,
+    /// The object was confirmed absent.
+    Absent,
+    /// An unsettled attempt requires replay.
+    Retry,
+    /// An unexpected failure interrupted the work.
+    Error,
+}
+
+impl IntakeOutcome {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Denied => "denied",
+            Self::Rejected => "rejected",
+            Self::Absent => "absent",
+            Self::Retry => "retry",
+            Self::Error => "error",
+        }
+    }
+}
+
 /// Terminal result of a processing attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisionOutcome {
@@ -281,6 +380,12 @@ pub const ATTR_ERROR_OCCURRENCE_ID: &str = "galadril.error.occurrence_id";
 pub const ATTR_GOL_REVISION_ID: &str = "galadril.gol.revision_id";
 /// Version of the compiler used for the ontology artifact.
 pub const ATTR_GOLC_VERSION: &str = "galadril.golc.version";
+/// Execution mode of the Camel workload.
+pub const ATTR_INTAKE_ENGINE: &str = "galadril.intake.engine";
+/// Fixed operation at the connector or process boundary.
+pub const ATTR_INTAKE_OPERATION: &str = "galadril.intake.operation";
+/// Result of the measured work independent of any later replay.
+pub const ATTR_INTAKE_OUTCOME: &str = "galadril.intake.outcome";
 /// Zero-based attempt number from the command envelope.
 pub const ATTR_PIPELINE_ATTEMPT: &str = "galadril.pipeline.attempt";
 /// Immutable registry revision of the admitted pipeline.
@@ -341,6 +446,25 @@ pub const EVENT_VISION_STEP_FAILED: &str = "galadril.vision.step.failed";
 pub const METRIC_AUTH_ATTEMPTS: &str = "galadril.auth.attempts";
 /// Unit of measurement.
 pub const METRIC_AUTH_ATTEMPTS_UNIT: &str = "{attempt}";
+/// Managed heap bytes committed to the Camel process at collection time.
+pub const METRIC_INTAKE_HEAP_COMMITTED: &str =
+    "galadril.intake.heap.committed";
+/// Unit of measurement.
+pub const METRIC_INTAKE_HEAP_COMMITTED_UNIT: &str = "By";
+/// Managed heap bytes in use by the Camel process at collection time.
+pub const METRIC_INTAKE_HEAP_USED: &str = "galadril.intake.heap.used";
+/// Unit of measurement.
+pub const METRIC_INTAKE_HEAP_USED_UNIT: &str = "By";
+/// Elapsed time of one operation including synchronous boundary waits.
+pub const METRIC_INTAKE_OPERATION_DURATION: &str =
+    "galadril.intake.operation.duration";
+/// Unit of measurement.
+pub const METRIC_INTAKE_OPERATION_DURATION_UNIT: &str = "s";
+/// Bronze route processing time per notification before offset commit.
+pub const METRIC_INTAKE_ROUTE_DURATION: &str =
+    "galadril.intake.route.duration";
+/// Unit of measurement.
+pub const METRIC_INTAKE_ROUTE_DURATION_UNIT: &str = "s";
 /// Wall time spent in a fixed Vision boundary. Ray round trip includes
 /// execution.
 pub const METRIC_VISION_PHASE_DURATION: &str =
