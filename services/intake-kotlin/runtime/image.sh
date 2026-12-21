@@ -99,7 +99,8 @@ wait_for_group() {
             [[ $(docker inspect --format '{{.State.Running}}' "$child") == true ]] || return 1
         done
         state=$(docker exec "$broker" rpk group describe galadril-e2e --format json) || state=""
-        if grep -Eq "\"members\":[[:space:]]*$size([,}]|$)" <<< "$state" &&
+        if grep -Eq '"state":[[:space:]]*"Stable"' <<< "$state" &&
+            grep -Eq "\"members\":[[:space:]]*$size([,}]|$)" <<< "$state" &&
             grep -Eq "\"current_offset\":[[:space:]]*$offset([,}]|$)" <<< "$state"; then
             return 0
         fi
@@ -115,9 +116,25 @@ notify() {
 }
 notify '{"Records":[]}' none
 wait_for_group 2 1
-docker stop --time 30 "${children[2]}"
-docker rm -v "${children[2]}"
-children=("$broker" "$storage" "${children[3]}")
+# Only the partition owner's departure exercises a transfer. The members
+# inventory also includes the idle consumer, so inspect the assignment alone.
+group=$(docker exec "$broker" rpk group describe galadril-e2e --format json)
+assignment=${group%%\"members_details\"*}
+owner=
+survivor=
+for child in "${children[@]:2}"; do
+    address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$child")
+    [[ -n "$address" ]]
+    if [[ $assignment == *"\"host\":\"$address\""* ]]; then
+        owner=$child
+    else
+        survivor=$child
+    fi
+done
+[[ -n "$owner" && -n "$survivor" ]]
+docker stop --time 30 "$owner"
+docker rm -v "$owner"
+children=("$broker" "$storage" "$survivor")
 notify '{"Records":[{"eventName":"s3:ObjectCreated:Copy","s3":{"bucket":{"name":"lake"},"object":{"key":"lab/raw/default/retired.txt"}}}]}' snappy
 wait_for_group 1 2
 echo "Single-partition failover committed both notifications"
