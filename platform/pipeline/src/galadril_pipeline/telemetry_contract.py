@@ -164,6 +164,7 @@ SPAN_GATEWAY_AUTHORIZATION_EVALUATE: Final = (
 SPAN_GOL_PACKAGE_INSTALL: Final = "galadril.gol.package.install"
 SPAN_GOL_RUNTIME_BIND: Final = "galadril.gol.runtime.bind"
 SPAN_IFC_FLOW_EVALUATE: Final = "galadril.ifc.flow.evaluate"
+SPAN_INTAKE_CONNECTOR_ACQUIRE: Final = "galadril.intake.connector.acquire"
 SPAN_INTAKE_OBSERVATION_INGEST: Final = "galadril.intake.observation.ingest"
 SPAN_LI_ESKG_OBSERVATION_PERSIST: Final = "galadril.li_eskg.observation.persist"
 SPAN_PLUGIN_CAPABILITY_INVOKE: Final = "galadril.plugin.capability.invoke"
@@ -260,6 +261,16 @@ def ifc_flow_evaluate_attributes(
     return {
         "galadril.authorization.decision": authorization_decision,
     }
+
+
+def intake_connector_acquire_attributes(
+    *,
+    error_code: ErrorCode | None = None,
+) -> dict[str, Attribute]:
+    attributes: dict[str, Attribute] = {}
+    if error_code is not None:
+        attributes["galadril.error.code"] = error_code
+    return attributes
 
 
 def intake_observation_ingest_attributes(

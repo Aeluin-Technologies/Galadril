@@ -48,6 +48,14 @@ groups:
     attributes:
       - ref: galadril.error.code
         requirement_level: {conditionally_required: If the operation failed.}
+  - id: span.galadril.intake.connector.acquire
+    type: span
+    span_kind: internal
+    brief: Dispatches one leased acquisition to an approved reader and checks its result.
+    stability: development
+    attributes:
+      - ref: galadril.error.code
+        requirement_level: {conditionally_required: If the operation failed.}
   - id: span.galadril.intake.observation.ingest
     type: span
     span_kind: internal

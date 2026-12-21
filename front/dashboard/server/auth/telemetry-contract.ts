@@ -172,6 +172,8 @@ export const SPAN_GATEWAY_AUTHORIZATION_EVALUATE =
 export const SPAN_GOL_PACKAGE_INSTALL = "galadril.gol.package.install";
 export const SPAN_GOL_RUNTIME_BIND = "galadril.gol.runtime.bind";
 export const SPAN_IFC_FLOW_EVALUATE = "galadril.ifc.flow.evaluate";
+export const SPAN_INTAKE_CONNECTOR_ACQUIRE =
+  "galadril.intake.connector.acquire";
 export const SPAN_INTAKE_OBSERVATION_INGEST =
   "galadril.intake.observation.ingest";
 export const SPAN_LI_ESKG_OBSERVATION_PERSIST =
@@ -261,6 +263,14 @@ export type IfcFlowEvaluateAttributes = {
 
 export const ifcFlowEvaluateAttributeKeys = [
   "galadril.authorization.decision",
+] as const;
+
+export type IntakeConnectorAcquireAttributes = {
+  "galadril.error.code"?: ErrorCode;
+};
+
+export const intakeConnectorAcquireAttributeKeys = [
+  "galadril.error.code",
 ] as const;
 
 export type IntakeObservationIngestAttributes = {

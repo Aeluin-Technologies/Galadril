@@ -515,6 +515,10 @@ pub const SPAN_GOL_PACKAGE_INSTALL: &str = "galadril.gol.package.install";
 pub const SPAN_GOL_RUNTIME_BIND: &str = "galadril.gol.runtime.bind";
 /// Evaluates a proposed information flow under the active policy.
 pub const SPAN_IFC_FLOW_EVALUATE: &str = "galadril.ifc.flow.evaluate";
+/// Dispatches one leased acquisition to an approved reader and checks its
+/// result.
+pub const SPAN_INTAKE_CONNECTOR_ACQUIRE: &str =
+    "galadril.intake.connector.acquire";
 /// Admits and normalizes a source observation before broker publication.
 pub const SPAN_INTAKE_OBSERVATION_INGEST: &str =
     "galadril.intake.observation.ingest";

@@ -13,11 +13,12 @@ import org.apache.camel.telemetry.propagation.CamelHeadersSpanContextPropagation
 import org.jetbrains.annotations.NotNull;
 
 /**
- * One synchronous notification scope. The poll thread owns this object through close.
- * Only W3C carriers cross the boundary. Tracing never observes Kafka exchanges or exceptions.
+ * One synchronous dispatch scope, owned by its calling thread through close.
+ * Only W3C carriers cross the boundary. Tracing never observes exchanges or exceptions.
  */
 public final class CamelTrace implements AutoCloseable {
-    private static final String NAME = "galadril.intake.observation.ingest";
+    private static final String INGEST = "galadril.intake.observation.ingest";
+    private static final String ACQUIRE = "galadril.intake.connector.acquire";
     private static final String PARENT = "traceparent";
     private static final String STATE = "tracestate";
 
@@ -48,13 +49,27 @@ public final class CamelTrace implements AutoCloseable {
      * @throws CancellationException if instrumentation signals cancellation
      */
     public CamelTrace(CamelContext context, String parent, String state) {
+        this(context, INGEST, parent, state);
+    }
+
+    /**
+     * Starts one root span for a leased dispatch. No caller context, lease or source is trusted
+     * as a propagation carrier. The caller must close the scope on its dispatch thread.
+     *
+     * @throws CancellationException if instrumentation signals cancellation
+     */
+    public static @NotNull CamelTrace acquisition(@NotNull CamelContext context) {
+        return new CamelTrace(context, ACQUIRE, "", "");
+    }
+
+    private CamelTrace(CamelContext context, String name, String parent, String state) {
         fields = TraceFields.accept(parent, state);
         boolean ready = false;
         try {
             var tracer = context.hasService(OpenTelemetryTracer.class);
             if (tracer != null && tracer.getSpanLifecycleManager() != null) {
                 try (var scope = Context.root().makeCurrent()) {
-                    begin(tracer.getSpanLifecycleManager());
+                    begin(tracer.getSpanLifecycleManager(), name);
                 }
             }
             ready = true;
@@ -67,12 +82,13 @@ public final class CamelTrace implements AutoCloseable {
         }
     }
 
-    private void begin(SpanLifecycleManager lifecycle) {
+    private void begin(SpanLifecycleManager lifecycle, String name) {
         manager = lifecycle;
         var input = fields.parent().isEmpty()
                 ? Map.<String, Object>of()
                 : Map.<String, Object>of(PARENT, fields.parent(), STATE, fields.state());
-        span = manager.create(NAME, "INTERNAL", null, new CamelHeadersSpanContextPropagationExtractor(input));
+        span = manager.create(name, "INTERNAL", null, new CamelHeadersSpanContextPropagationExtractor(input));
+        if (ACQUIRE.equals(name)) return;
         // OpenTelemetry2 injects the explicit span. Activating it would additionally
         // put Camel's private baggage in the polling thread's ambient context.
         var output = new HashMap<String, String>();
@@ -97,6 +113,11 @@ public final class CamelTrace implements AutoCloseable {
 
     String state() {
         return fields.state();
+    }
+
+    /** Ends a completed dispatch, including an empty poll, without error attributes. */
+    public void complete() {
+        finish(true, Failure.INTERNAL);
     }
 
     /**
