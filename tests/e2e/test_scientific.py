@@ -22,6 +22,7 @@ from science.contracts import Observation, csv_bytes
 from science.transport import Chunk
 from scientific.acquire import Workers, deployment
 from scientific.gateway import Controller
+from scientific.live import Volume
 from scientific.outcomes import (
     Outcome,
     SinkFailure,
@@ -259,7 +260,7 @@ async def _pair(
     right: _Capture,
     offset: int,
     count: int,
-    right_count: int = 16,
+    right_count: int,
 ) -> tuple[Chunk, Chunk]:
     run = uuid4().hex
     async with asyncio.TaskGroup() as group:
@@ -331,9 +332,15 @@ async def _compare(
 
 
 async def _challenge(
-    scenario: GatewayScenario, workers: Workers, left: _Capture, right: _Capture
+    scenario: GatewayScenario,
+    workers: Workers,
+    left: _Capture,
+    right: _Capture,
+    volume: Volume,
 ) -> None:
-    a, b = await _pair(scenario, workers, left, right, 42, 16)
+    a, b = await _pair(
+        scenario, workers, left, right, 42, *volume.pair(asymmetric=False)
+    )
     # The operator's shared connection budget applies to probes and captures.
     await asyncio.sleep(31)
     async with monitor(scenario.environment, workers, "solo_left"):
@@ -351,7 +358,9 @@ async def _challenge(
     ):
         await asyncio.sleep(31)
         if phase == "recovery":
-            solo = await right.prepare(scenario, workers, uuid4().hex, 150, 16)
+            solo = await right.prepare(
+                scenario, workers, uuid4().hex, 150, volume.rows
+            )
             await asyncio.sleep(31)
             async with monitor(scenario.environment, workers, "restart"):
                 await workers.stop(left.lane.tenant)
@@ -371,7 +380,7 @@ async def _challenge(
             left,
             right,
             offset,
-            32 if phase == "asymmetric" else 16,
+            *volume.pair(asymmetric=phase == "asymmetric"),
         )
         await asyncio.sleep(31)
         async with monitor(scenario.environment, workers, phase):
@@ -436,7 +445,8 @@ async def test_scientific() -> None:
                 scenario, workers, left, right, denial=mode == "denial"
             )
         elif mode in ("local", "ray"):
-            await _challenge(scenario, workers, left, right)
+            volume = Volume(os.environ["GALADRIL_E2E_SCIENTIFIC_VOLUME"])
+            await _challenge(scenario, workers, left, right, volume)
         else:
             raise ValueError("Unknown science scenario")
 

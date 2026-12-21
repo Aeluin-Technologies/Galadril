@@ -166,9 +166,10 @@ def vision_kafka_smoke_tests():
 
 def scientific_tests():
     """Opt-in shared stack qualifications with pinned public projections."""
-    for mode in ["local", "ray", "compare", "single", "denial"]:
+    for variant in ["local", "ray", "compare", "single", "denial", "pilot_local", "pilot_ray"]:
+        mode = variant.removeprefix("pilot_")
         pipeline_e2e_test(
-            name = "scientific_" + mode,
+            name = "scientific_" + variant,
             src = "test_scientific.py",
             intake = True,
             vision = True,
@@ -185,6 +186,7 @@ def scientific_tests():
             environment = {
                 "GALADRIL_E2E_SCIENTIFIC": "1",
                 "GALADRIL_E2E_SCIENTIFIC_SCENARIO": mode,
+                "GALADRIL_E2E_SCIENTIFIC_VOLUME": "pilot" if variant.startswith("pilot_") else "standard",
                 "GALADRIL_E2E_VISION_CPU_MODE": "rust-ray-managed" if mode == "ray" else "rust-local",
             },
             deps = [

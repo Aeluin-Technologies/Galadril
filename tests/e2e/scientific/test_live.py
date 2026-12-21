@@ -11,7 +11,7 @@ from science.transport import Chunk, Endpoint
 
 from scientific.evidence import Batch, Proof, Stage, settle
 from scientific.gateway import Controller, Deployment, policy
-from scientific.live import LiveTenant, worker_profile
+from scientific.live import LiveTenant, Volume, worker_profile
 
 
 def deployment(tenant: str, worker: str) -> Deployment:
@@ -33,6 +33,16 @@ def deployment(tenant: str, worker: str) -> Deployment:
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_only_the_disclosed_batch_sizes_are_available(self) -> None:
+        for name, count in (("pilot", 2), ("standard", 16)):
+            volume = Volume(name)
+            self.assertEqual(volume.rows, count)
+            self.assertEqual(volume.pair(asymmetric=False), (count, count))
+            self.assertEqual(volume.pair(asymmetric=True), (count * 2, count))
+        for name in ("", "1", "tiny", "16"):
+            with self.assertRaises(ValueError):
+                Volume(name)
+
     def test_worker_profile_is_private(self) -> None:
         pin = deployment("left", "one")
         credential = secrets.token_urlsafe(32)

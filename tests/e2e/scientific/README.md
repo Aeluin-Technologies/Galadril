@@ -104,6 +104,13 @@ row contains numeric x59. The first 32 machine rows are categorical, and x0
 has no finite value in the first 128 machine rows. The river target is x0.
 This availability-driven choice applies only to the operational fixture.
 
+The additional manual targets `//tests/e2e:scientific_pilot_local` and
+`//tests/e2e:scientific_pilot_ray` follow the same schedule with two rows
+per batch and four for the asymmetric machine batch. They retain the same
+absolute offsets, admission, live controls, interruptions and browser checks.
+They measure small-volume behavior. They cannot qualify standard-volume
+performance or count as successful retries of an interrupted standard run.
+
 Use the same local source ID in each paired phase. The first two original
 rows at the same absolute index have distinct coordinates and content and
 serve as natural sentinels. The harness compares every scalar, identity

@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Protocol
 
 from pydantic import SecretStr
@@ -12,6 +13,22 @@ from science.transport import Chunk, Endpoint
 
 from scientific.evidence import Batch, Proof, settle
 from scientific.gateway import Controller, Deployment
+
+
+class Volume(StrEnum):
+    """Fixed capture sizes for the same two-tenant schedule."""
+
+    PILOT = "pilot"
+    STANDARD = "standard"
+
+    @property
+    def rows(self) -> int:
+        """Number of original observations in one baseline capture."""
+        return 2 if self is Volume.PILOT else 16
+
+    def pair(self, *, asymmetric: bool) -> tuple[int, int]:
+        """Double only the machine lane in the contention phase."""
+        return (2 * self.rows if asymmetric else self.rows, self.rows)
 
 
 def worker_profile(pin: Deployment, feed: Endpoint, gateway: str) -> SecretStr:
