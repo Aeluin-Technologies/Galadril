@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from science.operations.pair import compare
+from science.operations.pair import compare, workflow_report
 
 
 def trial(engine: str, size: int = 2) -> list[str]:
@@ -79,6 +79,23 @@ def trial(engine: str, size: int = 2) -> list[str]:
 
 
 class PairTest(unittest.TestCase):
+    def test_workflow_reports_only_verified_progress(self) -> None:
+        log = trial("rust-local", 16)
+        result = workflow_report(log, "local", True)
+        self.assertIn("192 / 192", result)
+        self.assertIn("Studio", result)
+        self.assertNotIn("sensitive", result)
+        self.assertNotIn("sha256", result)
+        partial = workflow_report(log[:3], "local", False)
+        self.assertIn("16 / 192", partial)
+        self.assertIn("FAILED", partial)
+        with self.assertRaises(ValueError):
+            workflow_report(log[:3], "local", True)
+        with self.assertRaises(ValueError):
+            workflow_report(log, "ray", True)
+        with self.assertRaises(ValueError):
+            workflow_report(trial("rust-local"), "local", True)
+
     def test_paired_aggregates(self) -> None:
         for size in (2, 16):
             pair = compare(

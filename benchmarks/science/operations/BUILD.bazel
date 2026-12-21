@@ -44,3 +44,9 @@ py_test(
     srcs = ["pair_test.py"],
     deps = [":operations"],
 )
+
+py_binary(
+    name = "console",
+    srcs = ["console.py"],
+    deps = [":operations"],
+)

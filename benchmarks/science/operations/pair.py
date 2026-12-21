@@ -253,3 +253,61 @@ def compare(local: Iterable[str], ray: Iterable[str]) -> Comparison:
         local=left.summary(),
         ray=right.summary(),
     )
+
+
+def workflow_report(lines: Iterable[str], engine: str, passed: bool) -> str:
+    """Render bounded capture counts. Only Bazel success confirms Studio and teardown."""
+    runtime = {"local": "rust-local", "ray": "rust-ray-managed"}[engine]
+    records: list[str] = []
+    skipped = False
+    for line in lines:
+        if "Amarth causal run did not succeed: skipped" in line:
+            skipped = True
+        if line.startswith(("SCIENCE_CAPTURE ", "SCIENCE_RESOURCES ")):
+            if len(records) >= 18 or len(line) > 16384:
+                raise ValueError("Unexpected schedule evidence")
+            records.append(line)
+    captures: dict[tuple[str, str], _Capture] = {}
+    if passed:
+        captures = _trial(records, runtime).batches
+    else:
+        for record in records:
+            if record.startswith("SCIENCE_CAPTURE "):
+                capture = _Capture.model_validate_json(record.partition(" ")[2])
+                key = capture.phase, capture.side
+                if key in captures:
+                    raise ValueError("Duplicate batch")
+                captures[key] = capture
+    table = [
+        f"### {'✅ PASSED' if passed else '❌ FAILED'} · {engine.upper()} · causRCA + CausalRivers",
+        "",
+        "| Phase        | causRCA rows | CausalRivers rows |",
+        "| :----------- | -----------: | ----------------: |",
+    ]
+    total = 0
+    for phase, offset, sides in _SCHEDULE:
+        counts: dict[str, str] = {}
+        for side in sides:
+            expected = 32 if (phase, side) == ("asymmetric", "left") else 16
+            row = captures.pop((phase, side), None)
+            if row is not None:
+                if row.offset != offset or row.rows != expected:
+                    raise ValueError("Unexpected standard batch")
+                total += row.rows
+            counts[side] = f"{row.rows if row else 0} / {expected}"
+        table.append(
+            f"| {phase:<12} | {counts.get('left', '—'):>12} | {counts.get('right', '—'):>17} |"
+        )
+    if captures:
+        raise ValueError("Unexpected lane")
+    table.extend(
+        [
+            "",
+            f"**Rows verified through analytics** {total} / 192  ",
+            "**Studio and teardown** "
+            + ("passed" if passed else "unconfirmed"),
+        ]
+    )
+    if skipped:
+        table.append("\nAmarth returned a skipped causal run.")
+    return "\n".join(table)
