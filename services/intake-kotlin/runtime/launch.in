@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Use the identical augmented app and private process channel under bazel run.
+set -euo pipefail
+root="${RUNFILES_DIR:-$0.runfiles}/_main"
+root=$(cd "$root" && pwd)
+java=@java@
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/galadril-intake.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+ln -s "$root/@child@" "$scratch/intake-bindings"
+cd "$scratch"
+"$root/../${java#external/}" "-Djava.io.tmpdir=$scratch" -jar "$root/@jar@/quarkus-app/quarkus-run.jar" "$@"
