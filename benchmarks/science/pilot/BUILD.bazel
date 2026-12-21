@@ -64,3 +64,20 @@ py_test(
     srcs = ["trial_test.py"],
     deps = [":design", "//benchmarks/science:contracts"],
 )
+
+py_test(
+    name = "coordinator_test",
+    size = "small",
+    srcs = ["coordinator.py", "coordinator_test.py", "windows.py"],
+    main = "coordinator_test.py",
+    deps = [
+        ":design",
+        ":release",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/causrca",
+        "//benchmarks/science/causrca_eval",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/river_eval",
+        "//benchmarks/science/rivers",
+    ],
+)
