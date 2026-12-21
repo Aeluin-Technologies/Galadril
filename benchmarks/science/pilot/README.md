@@ -48,8 +48,9 @@ inputs. The harness freezes all outputs before grading and recomputes requests
 to reject swaps. This protection assumes a trusted operator, OS and runtime.
 Keep copies of the archives out of all readable paths. File modes cannot
 protect against the owner substituting a manifest. Compare the independently
-versioned [digests](results/SHA256SUMS). Two runs agreed byte-for-byte on the
-recorded host. Floating-point libraries can change the last digits elsewhere.
+versioned [digests](results/SHA256SUMS). Three runs agreed byte-for-byte on the
+recorded host. The last run also reproduced the 13 frozen CausalRivers
+projection, preprocessing and VAR hashes independently. Floating-point libraries can change the last digits elsewhere.
 
 ## Machine discovery
 
