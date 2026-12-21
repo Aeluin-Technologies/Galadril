@@ -153,12 +153,28 @@ impl UploadJournal for PgUploads {
             .generation
             .checked_add(1)
             .context("Upload version exhausted")?;
-        let updated=sqlx::query(
-            "UPDATE ingestion_uploads SET generation=$4,ticket=jsonb_set($5::jsonb,'{generation}',to_jsonb($4::bigint))
-             WHERE tenant_id=$1 AND staging_key=$2 AND generation=$3
-             AND ticket->'file'=$5::jsonb->'file' AND ticket->'route'=$5::jsonb->'route'"
-        ).bind(&s.tenant).bind(&s.staging).bind(s.generation).bind(next)
-            .bind(serde_json::to_value(&*s)?).execute(&mut *tx).await?;
+        // The issuer determines whether later reads require a live source
+        // guard. A retry may advance delivery, never rewrite its authority.
+        let updated = sqlx::query(
+            "UPDATE ingestion_uploads
+             SET generation = $4,
+                 ticket = jsonb_set($5::jsonb,'{generation}',to_jsonb($4::bigint))
+             WHERE tenant_id = $1 AND staging_key = $2 AND generation = $3
+               AND ticket->'file' = $5::jsonb->'file'
+               AND ticket->'route' = $5::jsonb->'route'
+               AND ticket->'issuer' = $5::jsonb->'issuer'
+               AND ticket->'extension' = $5::jsonb->'extension'
+               AND ticket->'group' = $5::jsonb->'group'
+               AND ticket->'context_hash' = $5::jsonb->'context_hash'
+               AND ticket->'delegation' = $5::jsonb->'delegation'",
+        )
+        .bind(&s.tenant)
+        .bind(&s.staging)
+        .bind(s.generation)
+        .bind(next)
+        .bind(serde_json::to_value(&*s)?)
+        .execute(&mut *tx)
+        .await?;
         ensure!(updated.rows_affected() == 1, "Concurrent upload change");
         use crate::domain::upload::State;
         if s.state == State::Promoting {
@@ -178,8 +194,8 @@ impl UploadJournal for PgUploads {
 #[cfg(test)]
 mod tests {
     use testcontainers_modules::postgres::Postgres;
-    use testcontainers_modules::testcontainers::ImageExt;
     use testcontainers_modules::testcontainers::runners::AsyncRunner;
+    use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 
     use super::*;
     use crate::domain::upload::{MAX_UPLOAD_BYTES, State};
@@ -193,9 +209,7 @@ mod tests {
         s
     }
 
-    #[tokio::test]
-    async fn reservations_and_terminal_decisions_are_serialized_across_replicas()
-    -> Result<()> {
+    async fn database() -> Result<(ContainerAsync<Postgres>, Database)> {
         let container=Postgres::default().with_init_sql(b"CREATE ROLE galadril_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'galadril_app'; GRANT USAGE, CREATE ON SCHEMA public TO galadril_app;".to_vec()).with_tag("18.6-alpine").start().await?;
         let database = Database::connect(&format!(
             "postgres://galadril_app:galadril_app@{}:{}/postgres",
@@ -203,6 +217,91 @@ mod tests {
             container.get_host_port_ipv4(5432).await?
         ))
         .await?;
+        database.verify_security().await?;
+        Ok((container, database))
+    }
+
+    #[tokio::test]
+    async fn multitenant_journal_preserves_source_authority() -> Result<()> {
+        let (_container, database) = database().await?;
+        let journal = PgUploads(database);
+        let facts = QueryContext::default();
+        let mut original = session(1);
+        original.issuer = "acquisition:weather:3".into();
+        original.delegation = "first".into();
+        original.context_hash =
+            crate::application::ports::upload_policy::context_hash(&facts)?;
+        journal.reserve(&original, &facts).await?;
+
+        let mutations: [fn(&mut Session); 5] = [
+            |s| s.issuer.clear(),
+            |s| s.group = "other".into(),
+            |s| s.extension = true,
+            |s| s.context_hash.clear(),
+            |s| s.delegation = "replacement".into(),
+        ];
+        for change in mutations {
+            let mut candidate = original.clone();
+            change(&mut candidate);
+            candidate.state = State::Promoting;
+            assert!(journal.save(&mut candidate).await.is_err());
+        }
+        let current = journal
+            .find(&original.tenant, &original.staging)
+            .await?
+            .context("Lost upload")?;
+        assert!(current.same_request(&original));
+        assert_eq!(current.generation, 0);
+        assert_eq!(current.delegation, original.delegation);
+        assert_eq!(current.state, State::Reserved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multitenant_quota_serializes_the_last_shared_slot() -> Result<()> {
+        let (_container, database) = database().await?;
+        let mut tx = database.tenant("tenant_a").await?;
+        // Document charges and acquisition reservations share a 4 GiB cap.
+        // Leave exactly one full upload across all owners in this tenant.
+        sqlx::query(
+            "INSERT INTO document_upload_charges
+                 (tenant_id, owner_id, reservation_id, bytes, expires_ms)
+             SELECT 'tenant_a', 'user' || (i % 4)::text, i::text, $1, $2
+             FROM generate_series(1,127) AS i",
+        )
+        .bind(MAX_UPLOAD_BYTES)
+        .bind(i64::MAX)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let journal = PgUploads(database);
+        let facts = QueryContext::default();
+        let mut first = session(1);
+        first.issuer = "acquisition:weather:3".into();
+        let second = session(2);
+        let mut other = first.clone();
+        other.tenant = "tenant_b".into();
+        other.staging = other.staging.replace("tenant_a", "tenant_b");
+        other.object = other.object.replace("tenant_a", "tenant_b");
+        let (a, b, foreign) = tokio::join!(
+            journal.reserve(&first, &facts),
+            journal.reserve(&second, &facts),
+            journal.reserve(&other, &facts),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let winner = a.or(b)?;
+        assert!(foreign?.same_request(&other));
+        assert!(journal.reserve(&winner, &facts).await?.same_request(&winner));
+        assert!(journal.reserve(&session(3), &facts).await.is_err());
+        assert!(journal.by_object("tenant_b", &winner.object).await?.is_none());
+        assert!(journal.find("tenant_a", &other.staging).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reservations_and_terminal_decisions_are_serialized_across_replicas()
+    -> Result<()> {
+        let (_container, database) = database().await?;
         let journal = PgUploads(database.clone());
         let replica = PgUploads(database);
         let facts = QueryContext::default();

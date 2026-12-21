@@ -473,3 +473,109 @@ async fn replenish(store: &PgSourceStatus, tenant: &str) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn multitenant_rejected_receipts_preserve_generation_watermarks()
+-> Result<()> {
+    let (_postgres, url) = database().await?;
+    let store = PgSourceStatus(Database::connect(&url).await?);
+    let active = source(3, SourceState::Active);
+    let revoked = source(4, SourceState::Revoked);
+    let next = source(5, SourceState::Active);
+    let a = store
+        .claim(TENANT, &active, "worker", "a", MINIMUM)
+        .await?
+        .context("Missing first tenant lease")?;
+    let b = store
+        .claim(OTHER, &active, "worker", "a", MINIMUM)
+        .await?
+        .context("Missing second tenant lease")?;
+    store.check(OTHER, &active, "worker", "a", &b.token).await?;
+
+    let rejected = store
+        .check(TENANT, &revoked, "worker", "a", &a.token)
+        .await;
+    assert!(rejected.is_err());
+    let rejected = store
+        .finish(OTHER, &next, "worker", "a", &b.token, "success")
+        .await;
+    assert!(rejected.is_err());
+    drop(store);
+
+    let restarted = PgSourceStatus(Database::connect(&url).await?);
+    for tenant in [TENANT, OTHER] {
+        assert_eq!(restarted.status(tenant, &active).await?, "unavailable");
+    }
+    let old = restarted
+        .check(TENANT, &active, "worker", "a", &a.token)
+        .await;
+    assert!(old.is_err());
+    let old = restarted
+        .finish(OTHER, &active, "worker", "a", &b.token, "success")
+        .await;
+    assert!(old.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn multitenant_revocation_fences_a_waiting_finalizer() -> Result<()> {
+    use std::time::Duration;
+
+    let (_postgres, url) = database().await?;
+    let store = PgSourceStatus(Database::connect_with_limit(&url, 3).await?);
+    let active = source(3, SourceState::Active);
+    let revoked = source(4, SourceState::Revoked);
+    let lease = store
+        .claim(TENANT, &active, "worker", "a", MINIMUM)
+        .await?
+        .context("Missing active lease")?;
+    store
+        .check(TENANT, &active, "worker", "a", &lease.token)
+        .await?;
+
+    let mut tx = store.observe(TENANT, &revoked).await?;
+    let revoke = async {
+        // Wait for the competing transaction to reach the actual database
+        // lock. A fixed delay could pass without exercising the race.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                sqlx::query("SELECT pg_stat_clear_snapshot()")
+                    .execute(&mut *tx)
+                    .await?;
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                     WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                if waiting {
+                    return Ok::<(), sqlx::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        let independent = tokio::time::timeout(
+            Duration::from_secs(10),
+            store.claim(OTHER, &active, "worker", "a", MINIMUM),
+        )
+        .await??
+        .context("An unrelated tenant lost its lease")?;
+        tx.commit().await?;
+        Ok::<_, anyhow::Error>(independent)
+    };
+    let complete = store.finish(
+        TENANT, &active, "worker", "a", &lease.token, "success",
+    );
+    let (other, stale) = tokio::join!(revoke, complete);
+    let other = other?;
+    assert!(stale.is_err());
+    assert_eq!(store.status(TENANT, &active).await?, "unavailable");
+    assert_eq!(store.status(TENANT, &revoked).await?, "idle");
+    store.check(OTHER, &active, "worker", "a", &other.token).await?;
+    store
+        .finish(OTHER, &active, "worker", "a", &other.token, "success")
+        .await?;
+    assert_eq!(store.status(OTHER, &active).await?, "ready");
+    Ok(())
+}

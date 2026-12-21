@@ -1,6 +1,6 @@
 //! Durable one-shot probes and periodic acquisition on the PostgreSQL clock.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use galadril_registry::domain::acquisition::{Source, SourceState};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -103,6 +103,21 @@ impl PgSourceStatus {
         .execute(&mut *tx)
         .await?;
         Ok(tx)
+    }
+
+    /// The Registry snapshot and the worker proof are independent. Retain
+    /// the generation fence even if this receipt cannot be accepted.
+    async fn completion(
+        &self,
+        tenant: &str,
+        source: &Source,
+    ) -> Result<(Transaction<'static, Postgres>, bool)> {
+        let tx = self.observe(tenant, source).await?;
+        let Some(probe) = probe_only(source) else {
+            tx.commit().await?;
+            bail!("Inactive source");
+        };
+        Ok((tx, probe))
     }
 }
 
@@ -282,8 +297,8 @@ impl SourceStatusStore for PgSourceStatus {
         replica: &str,
         token: &str,
     ) -> Result<Lease> {
-        let probe = probe_only(source).context("Inactive source")?;
-        let mut tx = self.observe(tenant, source).await?;
+        let proof = capability(worker, replica, token)?;
+        let (mut tx, probe) = self.completion(tenant, source).await?;
         let updated = sqlx::query(
             "UPDATE acquisition_leases SET phase = 'checking'
              WHERE tenant_id = $1 AND source_id = $2 AND generation = $3
@@ -294,11 +309,11 @@ impl SourceStatusStore for PgSourceStatus {
         .bind(&source.id)
         .bind(generation(source)?)
         .bind(probe)
-        .bind(capability(worker, replica, token)?)
+        .bind(proof)
         .execute(&mut *tx)
         .await?;
-        ensure!(updated.rows_affected() == 1, "Invalid source lease");
         tx.commit().await?;
+        ensure!(updated.rows_affected() == 1, "Invalid source lease");
         Ok(Lease {
             token: token.to_owned(),
             probe,
@@ -314,13 +329,13 @@ impl SourceStatusStore for PgSourceStatus {
         token: &str,
         result: &str,
     ) -> Result<()> {
-        let probe = probe_only(source).context("Inactive source")?;
         let phase = match result {
             "success" | "absent" => "ready",
             "retry" | "rejected" | "error" => "error",
             _ => bail!("Unknown source outcome"),
         };
-        let mut tx = self.observe(tenant, source).await?;
+        let proof = capability(worker, replica, token)?;
+        let (mut tx, probe) = self.completion(tenant, source).await?;
         let updated = sqlx::query(
             "UPDATE acquisition_leases SET phase = $6, capability = NULL,
                  probe = FALSE, expires_at = NULL,
@@ -333,13 +348,13 @@ impl SourceStatusStore for PgSourceStatus {
         .bind(&source.id)
         .bind(generation(source)?)
         .bind(probe)
-        .bind(capability(worker, replica, token)?)
+        .bind(proof)
         .bind(phase)
         .bind(f64::from(source.spec.interval_seconds))
         .execute(&mut *tx)
         .await?;
-        ensure!(updated.rows_affected() == 1, "Lost source lease");
         tx.commit().await?;
+        ensure!(updated.rows_affected() == 1, "Lost source lease");
         Ok(())
     }
 }
