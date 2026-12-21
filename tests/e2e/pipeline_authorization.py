@@ -47,6 +47,7 @@ def _text_field(data: Mapping[str, object], name: str) -> str:
 
 _QUERY_FIELDS = frozenset(
     {
+        "acquisitionSources",
         "administration",
         "conversation",
         "conversations",
@@ -93,6 +94,7 @@ _QUERY_FIELDS = frozenset(
 _MUTATION_FIELDS = frozenset(
     {
         "administration",
+        "changeAcquisitionSource",
         "completeUpload",
         "cancelUpload",
         "commitPluginInstance",
