@@ -387,6 +387,21 @@ async fn live_service(
     endpoint: &str,
     registry_endpoint: &str,
 ) -> Result<GolService> {
+    service_with_storage(
+        storage.client.clone(),
+        authority,
+        endpoint,
+        registry_endpoint,
+    )
+    .await
+}
+
+async fn service_with_storage(
+    client: aws_sdk_s3::Client,
+    authority: GolAuthorityConfig,
+    endpoint: &str,
+    registry_endpoint: &str,
+) -> Result<GolService> {
     Ok(GolService {
         partition_readers: std::sync::OnceLock::new(),
         analytics_causal: std::sync::OnceLock::new(),
@@ -424,7 +439,7 @@ async fn live_service(
                 ingress_floors: BTreeMap::new(),
                 related_resource_bindings: BTreeMap::new(),
             },
-            client: storage.client.clone(),
+            client,
             bucket: BUCKET.into(),
             raw_bucket: BUCKET.into(),
             worker_key: None,
@@ -478,4 +493,5 @@ mod analytics;
 mod attachments;
 mod models;
 mod revocation;
+mod source_availability;
 mod transfer;

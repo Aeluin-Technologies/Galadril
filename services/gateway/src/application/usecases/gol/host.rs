@@ -256,6 +256,32 @@ fn worker_runtime_failure(error: &anyhow::Error) -> RuntimeError {
     }
 }
 
+/// Retry only confirmed storage outages. A missing object, an explicit
+/// refusal or an invalid request cannot establish source authority.
+fn source_head_failure(
+    error: &aws_sdk_s3::error::SdkError<
+        aws_sdk_s3::operation::head_object::HeadObjectError,
+    >,
+) -> RuntimeError {
+    use aws_sdk_s3::error::SdkError;
+
+    match error {
+        SdkError::TimeoutError(_) => RuntimeError::Unavailable,
+        SdkError::DispatchFailure(cause)
+            if cause.is_io() || cause.is_timeout() =>
+        {
+            RuntimeError::Unavailable
+        },
+        _ if error.raw_response().is_some_and(|response| {
+            (500..600).contains(&response.status().as_u16())
+        }) =>
+        {
+            RuntimeError::Unavailable
+        },
+        _ => RuntimeError::Denied,
+    }
+}
+
 fn policy_failure(reason: Denial) -> RuntimeError {
     if reason == Denial::Unavailable {
         RuntimeError::Unavailable
@@ -1381,7 +1407,7 @@ impl GolService {
             .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
             .send()
             .await
-            .map_err(|_| anyhow::anyhow!("GOL input unavailable"))?;
+            .map_err(|error| source_head_failure(&error))?;
         let metadata = head.metadata().context("GOL input unavailable")?;
         let (session, facts) = self
             .verify_journal_source(tenant, source, &input.revision, metadata)
@@ -1669,7 +1695,7 @@ impl GolService {
                 .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
                 .send()
                 .await
-                .map_err(|_| RuntimeError::Unavailable)?;
+                .map_err(|error| source_head_failure(&error))?;
             let metadata = head.metadata().context(RuntimeError::Denied)?;
             self.verify_journal_source(
                 &actor.tenant,
