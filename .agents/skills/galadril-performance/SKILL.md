@@ -17,7 +17,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Repeat under equivalent conditions with uncached correctness checks. Report variance and workload caveats; identify regressions, cold/warm differences and resource ceilings. A missing profiler/benchmark is a blocker, not a gain.
 6. Deliver before/after, commands, attribution, correctness evidence and rollback criteria. Use observability for operational signals rather than pretending instrumentation proves performance.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), separate Quarkus startup, JVM warm-up and steady state. Measure allocation rate, GC pauses and queue depth under slow sinks. Check event-loop blocking and cancellation.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), compare isolated Rust, JVM and Native runs only after matching outputs, admission and settlement. Include binding process memory and CPU. Separate startup, JVM warm-up, GC and steady-state throughput. Test slow sinks and cancellation.
 
 ## Load on demand
 

@@ -9,6 +9,40 @@
   ],
   "cases": [
     {
+      "id": "K03",
+      "task": "Review a Kotlin Intake replay after a broker acknowledgment and a lost Gateway completion response.",
+      "expected_lead": "galadril-code-review",
+      "acceptance": [
+        "fence uncertain settlement and prevent later commits",
+        "reauthorize the pinned route and expect duplicate stable IDs",
+        "check independent receiver evidence beyond the shared Rust library",
+        "retain the Rust oracle until Goal 4 without dual live delivery"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "K04",
+      "task": "Assess an attempted tenant override via Kafka CloudEvents and trace headers on an otherwise valid Intake frame.",
+      "expected_lead": "galadril-security",
+      "acceptance": [
+        "enumerate the exact MAC inputs",
+        "reject metadata as authority and verify Vision admission separately",
+        "exercise altered signed bytes, revocation and wrong tenant"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "K05",
+      "task": "Compare Rust Intake with Kotlin JVM and Native using only preview and projection smoke results.",
+      "expected_lead": "galadril-performance",
+      "acceptance": [
+        "withhold parity and performance conclusions",
+        "require isolated equivalent end-to-end workloads on BuildBuddy",
+        "include the binding process and match admission and settlement guarantees"
+      ],
+      "status": "not_run"
+    },
+    {
       "id": "K01",
       "task": "Prepare the Kotlin Camel Quarkus Intake boundary without migrating delivery.",
       "expected_lead": "galadril-engineering",

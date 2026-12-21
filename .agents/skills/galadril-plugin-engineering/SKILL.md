@@ -17,7 +17,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. For future frontend contributions define typed capabilities, slots/widgets/actions and presentation contracts; use `@galadril/ui` Carbon direction and avoid importing application stores into shared UI. Require explicit contract support before adding renderer.
 6. Test plugin absent/present, version mismatch, denied execution, wrong tenant, registration, GOL projection, routing and UI fallback. Run real Bazel architecture and integration gates; report contracts, migration, residual core coupling and gaps.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), treat Camel components as adapter dependencies. Verify host admission and capability allowlists before binding connectors. Reject arbitrary route DSL, endpoint URIs and plugin-defined GOL interpretation.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), implement connectors behind the acquisition port. Verify operator-owned configuration, host admission and least-privilege destinations. Reject plugin-supplied route DSL, arbitrary endpoint URIs, raw credentials and plugin-defined GOL interpretation.
 
 ## Load on demand
 

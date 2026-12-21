@@ -31,7 +31,8 @@ Root and scoped `AGENTS.md`, approved architectural/design contracts and actual 
 
 | Example | Lead | Specialist when needed |
 |---|---|---|
-| [Kotlin Intake](../services/intake-kotlin/AGENTS.md) scaffolding and KDoc | engineering | code-quality or property-tests |
+| [Kotlin Intake](../services/intake-kotlin/AGENTS.md) acquisition ports and Rust bindings | engineering | code-quality or property-tests |
+| Intake delivery MAC and Vision admission | security | distributed-pipelines |
 | Camel Quarkus delivery semantics | distributed-pipelines | security or plugin-engineering |
 | JVM throughput or GC investigation | performance | observability |
 | New shared Carbon control | design-system | frontend-engineering |
