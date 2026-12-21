@@ -13,6 +13,7 @@ from pydantic import AliasChoices, BaseModel, Field, ValidationError
 
 _ENGINE = "galadril_intake_engine"
 _OPERATION = "galadril_intake_operation"
+_OPERATION_COUNT = "galadril_intake_operation_duration_seconds_count"
 _OUTCOME = "galadril_intake_outcome"
 _FAMILY = "galadril_intake_family"
 _STATE = "galadril_intake_state"
@@ -88,6 +89,20 @@ class _Vector(BaseModel):
 class _Response(BaseModel):
     status: Literal["success"]
     data: _Vector
+
+
+class _Stream(BaseModel):
+    values: tuple[tuple[str, str], ...]
+
+
+class _Streams(BaseModel):
+    resultType: Literal["streams"]
+    result: tuple[_Stream, ...]
+
+
+class _Logs(BaseModel):
+    status: Literal["success"]
+    data: _Streams
 
 
 class _Span(BaseModel):
@@ -175,6 +190,8 @@ def _get(path: str) -> bytes:
             b"private-source-",
             b"private-feed-canary",
             b"x-acquisition-proof",
+            b"lab/raw/default/",
+            b"delegation-",
         )
     ):
         raise SystemExit("Private acquisition input in telemetry")
@@ -187,7 +204,9 @@ def _query(expression: str) -> tuple[_Sample, ...]:
     return _Response.model_validate_json(data).data.result
 
 
-def _check_panels(engine: str, *, acquire: bool = False) -> None:
+def _check_panels(
+    engine: str, *, acquire: bool = False, admitted: bool = False
+) -> None:
     data = _get("dashboards/uid/galadril-intake")
     dashboard = _Provisioned.model_validate_json(data).dashboard
     messaging = {13, 16}
@@ -199,6 +218,9 @@ def _check_panels(engine: str, *, acquire: bool = False) -> None:
         if acquire
         else messaging | {25, 26, 27, 28, 35, 37, 38}
     ) | idle
+    if admitted:
+        required = {30, 31, 32, 33, 36}
+        idle = set[int]()
     for panel in dashboard.panels:
         if panel.id not in required:
             continue
@@ -211,6 +233,8 @@ def _check_panels(engine: str, *, acquire: bool = False) -> None:
             ):
                 raise SystemExit(f"Invalid panel target {panel.id}")
             samples = _query(target.expr)
+            if admitted:
+                _permit_panel(panel.id, engine, samples)
             if acquire and panel.id in {41, 42, 43, 47}:
                 families = {
                     item.metric.get(_FAMILY)
@@ -244,7 +268,32 @@ def _check_panels(engine: str, *, acquire: bool = False) -> None:
         raise SystemExit(f"Missing provisioned panels {sorted(required)}")
 
 
-def _series(engine: str, *, acquire: bool) -> tuple[_Sample, ...]:
+def _permit_panel(
+    panel: int, engine: str, samples: tuple[_Sample, ...]
+) -> None:
+    positive = [
+        row.metric
+        for row in samples
+        if row.metric.get(_ENGINE) == engine
+        and math.isfinite(row.value[1])
+        and row.value[1] > 0
+    ]
+    permits = {"read", "reserve", "complete", "reject"}
+    if panel in (30, 31) and not permits <= {
+        row.get(_OPERATION) for row in positive
+    }:
+        raise TimeoutError(f"waiting for permit operations on panel {panel}")
+    outcomes = {(r.get(_OPERATION), r.get(_OUTCOME)) for r in positive}
+    refusals = {("read", "denied"), ("prepare", "rejected")}
+    if panel == 32 and not refusals <= outcomes:
+        raise TimeoutError("waiting for denied and malformed objects")
+    if panel == 33 and ("read", "retry") not in outcomes:
+        raise TimeoutError("waiting for unconfirmed permit")
+
+
+def _series(
+    engine: str, *, acquire: bool, replicas: int = 2
+) -> tuple[_Sample, ...]:
     instruments = _CONNECTORS if acquire else _INSTRUMENTS
     allowed = (
         (_LABELS - {_OPERATION}) | {_STATE, _FAMILY, _EVENT}
@@ -273,9 +322,45 @@ def _series(engine: str, *, acquire: bool) -> tuple[_Sample, ...]:
         ):
             raise SystemExit("Invalid Intake resource or engine")
         instances.add(labels["service_instance_id"])
-    if len(instances) > (1 if acquire else 2):
+    if len(instances) > (1 if acquire else replicas):
         raise SystemExit("Excess Intake instances")
     return samples
+
+
+def _check_admitted(engine: str) -> None:
+    counts = {
+        (row.metric.get(_OPERATION), row.metric.get(_OUTCOME)): row.value[1]
+        for row in _series(engine, acquire=False, replicas=3)
+        if row.metric.get("service_instance_id") == "bronze-load"
+        and row.metric["__name__"] == _OPERATION_COUNT
+    }
+    expected = {
+        ("read", "success"): 42,
+        ("read", "retry"): 1,
+        ("prepare", "rejected"): 2,
+        ("reject", "success"): 2,
+        ("complete", "success"): 40,
+        ("transfer", "success"): 80,
+        ("publish", "success"): 80,
+        ("commit", "success"): 44,
+    }
+    for key, value in expected.items():
+        if counts.get(key) != value:
+            raise TimeoutError(f"waiting for {value} {key[0]} {key[1]} samples")
+    _check_panels(engine, admitted=True)
+    query = (
+        '{service_name="galadril-intake",deployment_environment_name="test"}'
+        ' |= "Intake notification unsettled"'
+    )
+    params = urlencode({"query": query, "limit": 10})
+    data = _get(f"datasources/proxy/uid/loki/loki/api/v1/query_range?{params}")
+    logs = _Logs.model_validate_json(data)
+    if not any(
+        "Intake notification unsettled" in body
+        for stream in logs.data.result
+        for _, body in stream.values
+    ):
+        raise TimeoutError("waiting for the unsettled notification in Loki")
 
 
 def _check_series(engine: str, inspections: int) -> None:
@@ -291,8 +376,7 @@ def _check_series(engine: str, inspections: int) -> None:
         if labels.get(_OUTCOME) not in {None, "success", "absent"}:
             raise SystemExit("Unexpected outcome")
         if (
-            labels["__name__"]
-            == "galadril_intake_operation_duration_seconds_count"
+            labels["__name__"] == _OPERATION_COUNT
             and operation == "inspect"
             and labels.get(_OUTCOME) == "absent"
         ):
@@ -463,6 +547,8 @@ def _main() -> None:
                 _check_connectors(engine)
                 _check_panels(engine, acquire=True)
                 _check_worker_traces()
+            elif phase == "admitted":
+                _check_admitted(engine)
             else:
                 _check_series(engine, 1 if phase == "before" else 6)
             if phase == "after":

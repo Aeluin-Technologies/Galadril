@@ -1,0 +1,31 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "peer",
+    testonly = True,
+    srcs = glob(["*.rs"]),
+    crate_root = "main.rs",
+    edition = "2024",
+    visibility = ["//services/intake-kotlin/runtime/observability:__pkg__"],
+    deps = [
+        "//platform/registry",
+        "@crates//:anyhow",
+        "@crates//:aws-config",
+        "@crates//:aws-sdk-s3",
+        "@crates//:axum",
+        "@crates//:config",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:subtle",
+        "@crates//:tokio",
+        "@crates//:tonic",
+        "@crates//:tonic-prost",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "peer_test",
+    crate = ":peer",
+)

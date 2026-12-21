@@ -55,9 +55,11 @@ cleanup() {
     local status=$?
     for child in "${children[@]}"; do
         if ((status != 0 && ${#observation_env[@]} == 0)) && [[ "$child" != "$broker" && "$child" != "${storage:-}" ]]; then
-            docker logs --tail 40 "$child" >&2
+            docker logs --tail 40 "$child" >&2 || true
+        elif ((status != 0)); then
+            docker inspect --format 'running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$child" >&2 || true
         fi
-        docker rm -fv "$child" > /dev/null
+        docker rm -fv "$child" > /dev/null || echo "Replica cleanup failed" >&2
     done
     if declare -F stop_observation >/dev/null; then stop_observation; fi
     docker network rm "$network" > /dev/null
@@ -85,12 +87,12 @@ done
 docker run --rm --network "$network" -e RUSTFS_SECRET_KEY --entrypoint /bin/sh "$client_image" -ec \
     'mc alias set local http://rustfs:9000 fixture "$RUSTFS_SECRET_KEY" && mc mb local/lake'
 unset RUSTFS_SECRET_KEY
-if [[ $# == 3 ]]; then
+if [[ $# == 6 ]]; then
     source "$3"
     start_observation
 fi
-for replica in 1 2; do
-    child=$(docker run --init --detach --pull=never --network "$network" "${mounts[@]}" --cap-drop=ALL \
+launch_replica() {
+    child=$(docker run --init --detach --pull=never --network "$1" "${mounts[@]}" --cap-drop=ALL \
         --security-opt=no-new-privileges \
         -e GALADRIL_INGESTION_GATEWAY_URL=http://127.0.0.1:8081 \
         -e GALADRIL_INGESTION_KEY_FILE=/run/ingestion-secrets/intake-key \
@@ -102,6 +104,9 @@ for replica in 1 2; do
         -v "$work/kafka-key:/run/ingestion-delivery/kafka-key:ro" \
         -v "$work/connectors.yaml:/e2e/connectors.yaml:ro" -v "$work/schemas:/schemas:ro" "$image")
     children+=("$child")
+}
+for replica in 1 2; do
+    launch_replica "$network"
 done
 wait_for_group() {
     local size=$1 offset=$2 state deadline=$((SECONDS + 75))
@@ -117,7 +122,7 @@ wait_for_group() {
         fi
         sleep 1
     done
-    echo "$state" >&2
+    echo "Consumer group did not reach size $size and offset $offset" >&2
     return 1
 }
 notify() {
@@ -149,4 +154,8 @@ children=("$broker" "$storage" "$survivor")
 notify '{"Records":[{"eventName":"s3:ObjectCreated:Copy","s3":{"bucket":{"name":"lake"},"object":{"key":"lab/raw/default/retired.txt"}}}]}' snappy
 wait_for_group 1 2
 echo "Single-partition failover committed both notifications"
-if declare -F verify_observation >/dev/null; then verify_observation; fi
+if declare -F verify_observation >/dev/null; then
+    verify_observation
+    source "$6"
+    verify_admission "$4" "$5"
+fi

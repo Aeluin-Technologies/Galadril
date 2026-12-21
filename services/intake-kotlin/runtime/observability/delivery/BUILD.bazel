@@ -1,0 +1,16 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+alias(
+    name = "verify",
+    testonly = True,
+    actual = "//platform/vision/rust:vision_test",
+    visibility = ["//services/intake-kotlin/runtime/observability:__pkg__"],
+)
+
+sh_test(
+    name = "verifier_test",
+    size = "small",
+    srcs = ["verifier.sh"],
+    args = ["$(rootpath :verify)"],
+    data = [":verify"],
+)

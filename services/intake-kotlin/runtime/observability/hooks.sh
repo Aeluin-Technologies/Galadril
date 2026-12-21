@@ -57,13 +57,16 @@ start_observation() {
 
     obs_start mimir -config.file=/etc/mimir.yaml --tmpfs /data:rw,mode=1777,size=768m \
         -v "$work/mimir.yaml:/etc/mimir.yaml:ro"
+    obs_backends=("$obs_container")
     obs_start tempo -config.file=/etc/tempo.yaml --tmpfs /var/tempo:rw,mode=1777,size=768m \
         -v "$work/tempo.yaml:/etc/tempo.yaml:ro"
+    obs_backends+=("$obs_container")
     obs_password=$(head -c 24 /dev/urandom | base64)
     GF_SECURITY_ADMIN_PASSWORD="$obs_password" obs_start grafana '' -e GF_SECURITY_ADMIN_PASSWORD \
         -v "$work/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro" \
         -v "$work/grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/galadril.yaml:ro" \
         -v "$work/dashboards:/var/lib/grafana/dashboards:ro"
+    obs_backends+=("$obs_container")
     obs_wait mimir:9009/ready
     obs_wait tempo:3200/ready
     obs_wait grafana:3000/api/health
@@ -75,7 +78,7 @@ start_observation() {
 }
 
 verify_observation() {
-    local ip offset
+    local ip offset service
     local payload='{"Records":[{"eventName":"s3:ObjectCreated:Copy","s3":{"bucket":{"name":"lake"},"object":{"key":"lab/raw/default/retired.txt"}}}]}'
     ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${children[2]}")
     [[ -n "$ip" && -z "$(docker port "${children[2]}")" ]]
@@ -94,9 +97,24 @@ verify_observation() {
     docker start "$obs_collector" >/dev/null
     obs_wait otel-collector:8888/metrics
 
+    # Keep the Collector online but stall every query backend through a full
+    # export interval. The test trace is produced only after they recover.
+    docker pause "${obs_backends[@]}" >/dev/null
+    notify "$payload" snappy
+    wait_for_group 1 4
+    sleep 7
+    for service in "${obs_backends[@]}"; do
+        [[ $(docker inspect --format '{{.State.Paused}}' "$service") == true ]]
+    done
+    docker unpause "${obs_backends[@]}" >/dev/null
+    obs_wait mimir:9009/ready
+    obs_wait tempo:3200/ready
+    obs_wait grafana:3000/api/health
+    echo "Offset 4 committed with Mimir, Tempo and Grafana suspended"
+
     # Space observations across export periods so rate and quantile panels
     # must resolve changes on the surviving replica.
-    for offset in 4 5 6; do
+    for offset in 5 6; do
         sleep 7
         notify "$payload" snappy
         wait_for_group 1 "$offset"
