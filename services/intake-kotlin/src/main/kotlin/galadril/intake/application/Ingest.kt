@@ -28,31 +28,33 @@ public class Ingest(
      * Consume one notification, including all siblings after a typed failure.
      *
      * Invariant: A tombstone or empty candidate set has no effect.
-     * Errors: A failed object prevents settlement even when later siblings succeed.
+     * Errors: The first failed object determines the cause even if later siblings fail differently.
      * Safety: Unexpected failures and cancellation escape to the owner without acknowledgment.
      */
     public fun consume(payload: ByteArray?): Outcome =
         when {
             payload == null -> Outcome.SETTLED
-            payload.size !in 1..MAX_NOTIFICATION_BYTES -> Outcome.RETRY
+            payload.size !in 1..MAX_NOTIFICATION_BYTES -> Outcome.INVALID_INPUT
             else -> {
                 started = clock.nanos()
-                processObjects(source.open(payload))
+                val count = source.open(payload)
+                if (count == null) Outcome.RETRY else processObjects(count)
             }
         }
 
     private fun expired(): Boolean = clock.nanos() - started >= ATTEMPT_NANOS
 
-    private fun processObjects(count: Int?): Outcome {
+    private fun processObjects(count: Int): Outcome {
         // Even a malformed JSON array element occupies at least one byte.
-        if (count == null || count !in 0..MAX_NOTIFICATION_BYTES) return Outcome.RETRY
+        if (count !in 0..MAX_NOTIFICATION_BYTES) return Outcome.INVALID_RESULT
 
         var outcome = Outcome.SETTLED
         for (index in 0 until count) {
             if (expired()) break
-            if (attempt(source.inspect(index)) == Outcome.RETRY) outcome = Outcome.RETRY
+            val result = attempt(source.inspect(index))
+            if (outcome == Outcome.SETTLED) outcome = result
         }
-        return if (expired()) Outcome.RETRY else outcome
+        return if (outcome == Outcome.SETTLED && expired()) Outcome.DEADLINE_EXCEEDED else outcome
     }
 
     private fun attempt(inspection: Inspection): Outcome =
@@ -66,26 +68,30 @@ public class Ingest(
         when (val decision = source.permit(Phase.READ)) {
             Decision.Denied -> Outcome.SETTLED
             Decision.Unavailable -> Outcome.RETRY
-            is Decision.Granted -> prepare(tenant, decision.publication)
+            is Decision.Granted -> resolve(tenant, decision.publication)
         }
 
-    private fun prepare(
+    private fun resolve(
         tenant: Tenant,
         pin: Publication,
     ): Outcome {
-        if (tenant.value != pin.tenant.value || !resolved(pin)) return Outcome.RETRY
-
-        return when (val batch = source.prepare()) {
-            Preparation.Unavailable -> Outcome.RETRY
-            Preparation.Invalid -> confirm(pin, Phase.REJECTED) ?: Outcome.SETTLED
-            is Preparation.Ready -> if (batch.count in 1..MAX_RECORDS) deliver(pin, batch.count) else Outcome.RETRY
+        if (tenant.value != pin.tenant.value) return Outcome.INVALID_RESULT
+        val route = source.resolve()
+        return when {
+            route == null -> Outcome.RETRY
+            !pin.sameRoute(route) -> Outcome.INVALID_RESULT
+            else -> prepare(pin)
         }
     }
 
-    private fun resolved(pin: Publication): Boolean {
-        val route = source.resolve()
-        return route != null && pin.sameRoute(route)
-    }
+    private fun prepare(pin: Publication): Outcome =
+        when (val batch = source.prepare()) {
+            Preparation.Unavailable -> Outcome.RETRY
+            Preparation.Invalid -> confirm(pin, Phase.REJECTED) ?: Outcome.SETTLED
+            is Preparation.Ready -> {
+                if (batch.count in 1..MAX_RECORDS) deliver(pin, batch.count) else Outcome.INVALID_RESULT
+            }
+        }
 
     private fun deliver(
         pin: Publication,
@@ -99,11 +105,12 @@ public class Ingest(
                 interrupted = confirm(pin, Phase.PUBLISH)
                 checked = clock.nanos()
                 if (checked - requested >= GRANT_REQUEST_NANOS) {
-                    interrupted = Outcome.RETRY
+                    interrupted = Outcome.DEADLINE_EXCEEDED
                 }
                 if (interrupted != null) break
             }
-            if (!send(pin, checked)) return Outcome.RETRY
+            val sent = send(pin, checked)
+            if (sent != Outcome.SETTLED) return sent
         }
         return interrupted ?: confirm(pin, Phase.PUBLISHED) ?: Outcome.SETTLED
     }
@@ -111,12 +118,14 @@ public class Ingest(
     private fun send(
         pin: Publication,
         checked: Long,
-    ): Boolean {
-        val frame = source.next() ?: return false
-        return pin.sameRoute(frame.publication) &&
-            !expired() &&
-            clock.nanos() - checked < WINDOW_NANOS &&
-            publisher.publish(frame)
+    ): Outcome {
+        val frame = source.next() ?: return Outcome.RETRY
+        return when {
+            !pin.sameRoute(frame.publication) -> Outcome.INVALID_RESULT
+            expired() || clock.nanos() - checked >= WINDOW_NANOS -> Outcome.DEADLINE_EXCEEDED
+            publisher.publish(frame) -> Outcome.SETTLED
+            else -> Outcome.RETRY
+        }
     }
 
     /** Only an exact grant allows the current attempt to continue. */
@@ -127,6 +136,6 @@ public class Ingest(
         when (val grant = source.permit(phase)) {
             Decision.Denied -> Outcome.SETTLED
             Decision.Unavailable -> Outcome.RETRY
-            is Decision.Granted -> if (pin.sameRoute(grant.publication)) null else Outcome.RETRY
+            is Decision.Granted -> if (pin.sameRoute(grant.publication)) null else Outcome.INVALID_RESULT
         }
 }

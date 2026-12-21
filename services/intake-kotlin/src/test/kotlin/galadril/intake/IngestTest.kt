@@ -93,12 +93,12 @@ internal class IngestTest {
     fun limitsTheWholeEnvelopeBeforeEffects() {
         val attempt = Attempt()
         assertEquals(Outcome.SETTLED, attempt.consume(null))
-        assertEquals(Outcome.RETRY, attempt.consume(ByteArray(0)))
-        assertEquals(Outcome.RETRY, attempt.consume(ByteArray(1_048_577)))
+        assertEquals(Outcome.INVALID_INPUT, attempt.consume(ByteArray(0)))
+        assertEquals(Outcome.INVALID_INPUT, attempt.consume(ByteArray(1_048_577)))
         assertEquals(emptyList<String>(), attempt.calls)
         for (invalid in listOf(null, -1, 1_048_577)) {
             attempt.objects = invalid
-            assertEquals(Outcome.RETRY, attempt.consume())
+            assertEquals(if (invalid == null) Outcome.RETRY else Outcome.INVALID_RESULT, attempt.consume())
         }
         attempt.objects = 0
         assertEquals(Outcome.SETTLED, attempt.consume(ByteArray(1_048_576)))
@@ -116,7 +116,7 @@ internal class IngestTest {
             attempt.now += 3_000_000_000_000L
             Inspection.Retired
         }
-        assertEquals(Outcome.RETRY, attempt.consume())
+        assertEquals(Outcome.DEADLINE_EXCEEDED, attempt.consume())
         assertEquals(listOf("open 1", "inspect 0"), attempt.calls)
     }
 
@@ -130,7 +130,7 @@ internal class IngestTest {
                 assertEquals(Outcome.SETTLED, attempt.consume())
                 assertEquals(1, attempt.sent)
             } else {
-                assertEquals(Outcome.RETRY, attempt.consume())
+                assertEquals(Outcome.DEADLINE_EXCEEDED, attempt.consume())
                 assertEquals(publish + "next", attempt.calls)
                 attempt.answer = { Decision.Denied }
                 assertEquals(Outcome.SETTLED, attempt.consume())
@@ -143,7 +143,7 @@ internal class IngestTest {
     fun refusesDelayedGrantsAndBoundsTheWholePollBeforeAnotherEffect() {
         val slow = Attempt()
         slow.latency = 30_000_000_000L
-        assertEquals(Outcome.RETRY, slow.consume())
+        assertEquals(Outcome.DEADLINE_EXCEEDED, slow.consume())
         assertEquals(publish, slow.calls)
         slow.latency -= 1L
         assertEquals(Outcome.SETTLED, slow.consume())
@@ -151,7 +151,7 @@ internal class IngestTest {
         val batch = Attempt()
         batch.objects = 2
         batch.elapsed = 3_000_000_000_000L
-        assertEquals(Outcome.RETRY, batch.consume())
+        assertEquals(Outcome.DEADLINE_EXCEEDED, batch.consume())
         assertEquals(1, batch.sent)
         assertEquals(publish + listOf("next", "send", "PUBLISHED"), batch.calls)
         val paused = Attempt()
@@ -159,14 +159,32 @@ internal class IngestTest {
             if (it == Phase.READ) paused.now += 3_000_000_000_000L
             Decision.Granted(publication())
         }
-        assertEquals(Outcome.RETRY, paused.consume())
+        assertEquals(Outcome.DEADLINE_EXCEEDED, paused.consume())
         assertEquals(0, paused.sent)
         val limit = Attempt()
         limit.now = Long.MAX_VALUE - 100
         limit.elapsed = 2_999_999_999_999L
         assertEquals(Outcome.SETTLED, limit.consume())
         limit.elapsed += 1
-        assertEquals(Outcome.RETRY, limit.consume())
+        assertEquals(Outcome.DEADLINE_EXCEEDED, limit.consume())
+    }
+
+    @Test
+    fun retainsTheFirstFailureWhenSiblingsFailDifferently() {
+        val attempt = Attempt()
+        attempt.objects = 3
+        attempt.inspectAt = {
+            when (it) {
+                0 -> Inspection.Found(publication(tenant = "bob").tenant)
+                1 -> Inspection.Unavailable
+                else -> {
+                    attempt.now += 3_000_000_000_000L
+                    Inspection.Retired
+                }
+            }
+        }
+        assertEquals(Outcome.INVALID_RESULT, attempt.consume())
+        assertEquals(read + listOf("inspect 1", "inspect 2"), attempt.calls)
     }
 
     @Test
@@ -197,12 +215,12 @@ internal class IngestTest {
     fun validatesTheReadBeforeRetrieval() {
         val attempt = Attempt()
         attempt.answer = { Decision.Granted(publication(tenant = "bob")) }
-        assertEquals(Outcome.RETRY, attempt.consume())
+        assertEquals(Outcome.INVALID_RESULT, attempt.consume())
         assertEquals(read, attempt.calls)
         for (route in listOf(null, publication(revision = "retired"))) {
             val changed = Attempt()
             changed.resolved = route
-            assertEquals(Outcome.RETRY, changed.consume())
+            assertEquals(if (route == null) Outcome.RETRY else Outcome.INVALID_RESULT, changed.consume())
             assertEquals(read + "resolve", changed.calls)
         }
     }
@@ -222,7 +240,13 @@ internal class IngestTest {
                         Phase.PUBLISHED -> publish + listOf("next", "send", "PUBLISHED")
                         Phase.REJECTED -> prepare + "REJECTED"
                     }
-                assertEquals(if (decision == Decision.Denied) Outcome.SETTLED else Outcome.RETRY, attempt.consume())
+                val outcome =
+                    when (decision) {
+                        Decision.Denied -> Outcome.SETTLED
+                        Decision.Unavailable -> Outcome.RETRY
+                        is Decision.Granted -> Outcome.INVALID_RESULT
+                    }
+                assertEquals(outcome, attempt.consume())
                 assertEquals(expected, attempt.calls)
             }
         }
@@ -237,14 +261,15 @@ internal class IngestTest {
         for (result in listOf(Preparation.Unavailable, Preparation.Ready(0), Preparation.Ready(50_001))) {
             val attempt = Attempt()
             attempt.prepared = result
-            assertEquals(Outcome.RETRY, attempt.consume())
+            val expected = if (result == Preparation.Unavailable) Outcome.RETRY else Outcome.INVALID_RESULT
+            assertEquals(expected, attempt.consume())
             assertEquals(prepare, attempt.calls)
         }
         for (delivery in listOf(null, frame(publication(revision = "different")))) {
             val attempt = Attempt()
             attempt.prepared = Preparation.Ready(50_000)
             attempt.delivery = delivery
-            assertEquals(Outcome.RETRY, attempt.consume())
+            assertEquals(if (delivery == null) Outcome.RETRY else Outcome.INVALID_RESULT, attempt.consume())
             assertEquals(publish + "next", attempt.calls)
         }
     }

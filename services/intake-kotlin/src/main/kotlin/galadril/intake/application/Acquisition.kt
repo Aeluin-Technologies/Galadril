@@ -74,6 +74,33 @@ public enum class Outcome {
      * Safety: The consumer must stop before any later commit.
      */
     RETRY,
+
+    /**
+     * The notification violates the input envelope bounds.
+     *
+     * Invariant: The candidate has not reached the connector.
+     * Errors: An empty or oversized payload prevents settlement.
+     * Safety: The payload is never included in the outcome.
+     */
+    INVALID_INPUT,
+
+    /**
+     * A returned count or identity contradicts the attempt contract.
+     *
+     * Invariant: An inconsistent result cannot authorize further effects for this object.
+     * Errors: The entire notification requires replay.
+     * Safety: No tenant or publication coordinates escape through this outcome.
+     */
+    INVALID_RESULT,
+
+    /**
+     * A grant, delivery window or notification exceeded its time budget.
+     *
+     * Invariant: A late decision cannot settle the notification.
+     * Errors: Earlier effects may require idempotent replay.
+     * Safety: Expired reservations never authorize another send.
+     */
+    DEADLINE_EXCEEDED,
 }
 
 /**
@@ -208,7 +235,7 @@ public interface Acquisition {
      * Decode the complete notification before exposing any candidate.
      *
      * Invariant: The count includes invalid siblings needing a failure decision.
-     * Errors: Returns null for a malformed envelope.
+     * Errors: Returns null for a malformed envelope or unavailable connector.
      * Safety: The payload is untrusted and borrowed for this call.
      */
     public fun open(payload: ByteArray): Int?
