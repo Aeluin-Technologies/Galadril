@@ -36,7 +36,8 @@ public final class TransportTest {
         }
         require(auth == 1);
         var out = socket.getOutputStream();
-        if (response.equals("upgrade")) {
+        boolean upgrade = response.equals("upgrade");
+        if (upgrade) {
             require(key != null);
             String challenge = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
             byte[] accept = MessageDigest.getInstance("SHA-1").digest(challenge.getBytes(StandardCharsets.US_ASCII));
@@ -46,6 +47,9 @@ public final class TransportTest {
         out.write(("HTTP/1.1 " + response + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         out.write(payload);
         out.flush();
+        // A push source stays open until the one-item reader releases the connection.
+        // Closing here races the client's switch from HTTP to WebSocket framing.
+        if (upgrade) require(input.read() == -1);
         if (response.contains("X-Stall")) Thread.sleep(700);
     }
 
