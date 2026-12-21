@@ -1,0 +1,54 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "engine",
+    srcs = [
+        "__init__.py",
+        "baselines.py",
+        "discovery.py",
+        "window.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//benchmarks/science:contracts",
+        "//platform/amarth/src/amarth/discovery",
+        "@pip//numpy",
+        "@pip//pandas",
+    ],
+)
+
+py_test(
+    name = "engine_test",
+    size = "small",
+    srcs = ["engine_test.py"],
+    deps = [
+        ":engine",
+        "//benchmarks/science:contracts",
+    ],
+)
+
+py_library(
+    name = "runner",
+    visibility = ["//benchmarks/science/pilot:__pkg__"],
+    srcs = ["runner.py"],
+    deps = [
+        ":engine",
+        "//benchmarks/science:contracts",
+        "@pip//numpy",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "run",
+    srcs = ["run.py"],
+    visibility = ["//visibility:public"],
+    deps = [":runner"],
+)
+
+py_test(
+    name = "runner_test",
+    size = "small",
+    srcs = ["runner_test.py"],
+    deps = [":runner"],
+)
