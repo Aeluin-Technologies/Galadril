@@ -508,3 +508,41 @@ The [corrected check](../tests/e2e/dashboard/scientific-live.spec.ts)
 requires the entire column heading and the value on the corresponding
 measurement button, so a grand total of one cannot pass for the cell.
 Neither original run reached the second browser session.
+
+### Standard volume and the analysis window
+
+[Local](https://app.buildbuddy.io/invocation/48da0327-5092-45f2-ae1b-2faa173cc7b3)
+failed after 2,414.7 s of Bazel test time. The retained test log has SHA-256
+`e3d9769b10d9f39c119c69ca1b06cde2c0e66f2808c291fa45de251c2265c7f1`.
+The two solo batches reached analytics in 381.222 and 336.186 s.
+During concurrent delivery the river lane completed in 784.179 s. The
+machine causal run persisted a skipped outcome. Both tenants had 32
+completed inferences, resolutions and sinks and two completed discovery
+commands. Completion of a command alone cannot confirm a usable analysis.
+
+The paired phase lasted 964.193 s. The [command](../tests/e2e/scientific/outcomes.py)
+selects the first measurement after settlement of the entire batch.
+The [runner](../platform/vision/src/galadril_vision/causal/runner.py)
+can skip an empty slice. The entity target and lack of a partition filter
+narrow the possible causes. A cache hit would retain a successful persisted
+run. The elapsed time exceeds the configured 900 s, but the original
+evidence lacks the exact event timestamp relative to the closed bucket.
+It cannot prove which measurement aged out.
+
+The ordinary Remote Runner stopped [an earlier Local run](https://app.buildbuddy.io/invocation/1dc7e4ea-8883-49dd-89e0-d045bd69af1c)
+and [a later Ray run](https://app.buildbuddy.io/invocation/1e358561-8f63-47f3-98c4-d27ecf9601af)
+at its one-hour limit. Neither supplies a completed test verdict.
+For the next pair a dedicated Bazel client submits Linux actions to
+BuildBuddy directly. The client uses Bazel 9.3.0, release mode, the
+repository's CI platform and benchmark configuration, remote test execution,
+no local execution fallback and no local action disk cache. On the macOS
+coordinator the Maven repository JVM uses Linux amd64 target properties
+during dependency preparation. Artifact checksums remain enforced.
+
+The additional one-hour publications change the analysis lookback and
+corresponding Amarth window for both tenants. They retain one-second
+buckets, the two datasets, activation order, permissions, timeouts and
+signed scope checks. These are separate experiments. A new measurement
+compares the selected timestamp to the last 900 s of its own run. It
+does not reconstruct a previous failure. [Targeted checks](https://app.buildbuddy.io/invocation/7d64751b-a2f3-458c-8b24-0e0d1aff94e7)
+covered the window contract, both release targets and the supporting tests.
