@@ -79,7 +79,8 @@ fn config() -> Result<GolAuthorityConfig> {
 #[tokio::test]
 async fn source_availability_provisioning_preserves_denials() -> Result<()> {
     let mut servers = JoinSet::new();
-    let result = timeout(Duration::from_secs(15), provisioning(&mut servers)).await;
+    let result =
+        timeout(Duration::from_secs(15), provisioning(&mut servers)).await;
     servers.shutdown().await;
     result?
 }
@@ -87,7 +88,9 @@ async fn source_availability_provisioning_preserves_denials() -> Result<()> {
 async fn provisioning(servers: &mut JoinSet<Result<()>>) -> Result<()> {
     let (endpoint, code) = authority(servers).await?;
     let provider = super::super::super::spicedb::SpiceDb::connect(
-        &endpoint, "fixture", &config()?,
+        &endpoint,
+        "fixture",
+        &config()?,
     )
     .await?;
     let instance = Instance {
@@ -136,26 +139,29 @@ async fn provisioning(servers: &mut JoinSet<Result<()>>) -> Result<()> {
 }
 
 #[tokio::test]
-async fn source_availability_head_distinguishes_storage_outages() -> Result<()> {
+async fn source_availability_head_distinguishes_storage_outages() -> Result<()>
+{
     let mut servers = JoinSet::new();
-    let result = timeout(Duration::from_secs(15), source_head(&mut servers)).await;
+    let result =
+        timeout(Duration::from_secs(15), source_head(&mut servers)).await;
     servers.shutdown().await;
     result?
 }
 
 async fn source_head(servers: &mut JoinSet<Result<()>>) -> Result<()> {
-    use aws_sdk_s3::config::{Credentials, Region};
     use aws_sdk_s3::config::retry::RetryConfig;
+    use aws_sdk_s3::config::{Credentials, Region};
 
-    let storage = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
-        let status = match uri.path().rsplit('/').next() {
-            Some("missing") => StatusCode::NOT_FOUND,
-            Some("forbidden") => StatusCode::FORBIDDEN,
-            Some("outage") => StatusCode::SERVICE_UNAVAILABLE,
-            _ => StatusCode::BAD_REQUEST,
-        };
-        (status, [(axum::http::header::CONNECTION, "close")])
-    });
+    let storage =
+        axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            let status = match uri.path().rsplit('/').next() {
+                Some("missing") => StatusCode::NOT_FOUND,
+                Some("forbidden") => StatusCode::FORBIDDEN,
+                Some("outage") => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, [(axum::http::header::CONNECTION, "close")])
+        });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     servers.spawn(async move { Ok(axum::serve(listener, storage).await?) });
@@ -165,7 +171,11 @@ async fn source_head(servers: &mut JoinSet<Result<()>>) -> Result<()> {
             .retry_config(RetryConfig::disabled())
             .region(Region::new("us-east-1"))
             .credentials_provider(Credentials::new(
-                "test-access", "test-secret", None, None, "fixture",
+                "test-access",
+                "test-secret",
+                None,
+                None,
+                "fixture",
             ))
             .endpoint_url(url)
             .force_path_style(true)
