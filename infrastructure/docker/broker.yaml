@@ -16,10 +16,10 @@ services:
       - --pandaproxy-addr 0.0.0.0:8082
       - --advertise-pandaproxy-addr localhost:8082
     ports:
-      - "${REDPANDA_SCHEMA_REGISTRY_PORT:-8081}:8081"
-      - "${REDPANDA_HTTP_PROXY_PORT:-8082}:8082"
-      - "${REDPANDA_INTERNAL_KAFKA_PORT:-9092}:9092"
-      - "${REDPANDA_KAFKA_PORT:-29092}:29092"
+      - "127.0.0.1:${REDPANDA_SCHEMA_REGISTRY_PORT:-8081}:8081"
+      - "127.0.0.1:${REDPANDA_HTTP_PROXY_PORT:-8082}:8082"
+      - "127.0.0.1:${REDPANDA_INTERNAL_KAFKA_PORT:-9092}:9092"
+      - "127.0.0.1:${REDPANDA_KAFKA_PORT:-29092}:29092"
     volumes:
       - redpanda-data:/var/lib/redpanda/data
     healthcheck:
@@ -40,7 +40,7 @@ services:
         condition: service_healthy
         restart: true
     ports:
-      - "${REDPANDA_CONSOLE_PORT:-8090}:8080"
+      - "127.0.0.1:${REDPANDA_CONSOLE_PORT:-8090}:8080"
     environment:
       KAFKA_BROKERS: redpanda:9092
       KAFKA_SCHEMAREGISTRY_ENABLED: "true"

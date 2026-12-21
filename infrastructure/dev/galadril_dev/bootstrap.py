@@ -10,6 +10,8 @@ import json
 import os
 import re
 import secrets
+import stat
+from collections.abc import Iterable
 from io import StringIO
 from pathlib import Path
 from typing import TypeGuard, cast
@@ -160,6 +162,44 @@ def tunnel_listener(resources: dict[str, object], origin: str) -> None:
     if not _is_list(records_list):
         raise BootstrapError("Invalid listeners")
     records_list.append(listener)
+
+
+def _intake_documents(data: bytes) -> Iterable[object]:
+    """Keep operator YAML opaque until the deployment shape is checked."""
+    return yaml.safe_load_all(data)
+
+
+def _validate_intake_profile(
+    path: Path, uid: int, expected: dict[str, object]
+) -> None:
+    """Accept only the Compose coordinates with distinct storage credentials."""
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise BootstrapError("Use an absolute, unredirected Intake profile")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        info = os.fstat(source.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) not in {0o400, 0o600}
+            or info.st_size > 65536
+        ):
+            raise BootstrapError("Expected a private Intake-owned profile")
+        (raw,) = _intake_documents(source.read())
+    profile = mapping(raw)
+    supplied = mapping(mapping(profile.get("connectors")).get("s3"))
+    storage = mapping(mapping(expected["connectors"])["s3"])
+    for key in ("access_key", "secret_key"):
+        value = supplied.get(key)
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or value == storage[key]
+        ):
+            raise BootstrapError("Provision dedicated Intake credentials")
+        storage[key] = value
+    if profile != expected:
+        raise BootstrapError("Unexpected Intake connector settings")
 
 
 class Bootstrap:
@@ -554,6 +594,44 @@ class Bootstrap:
         env["SCRIBE_DEFAULT_MODEL"] = default
         env["GALADRIL_DEV_MODEL_CATALOG"] = selected
 
+    def _intake_profile(
+        self, env: dict[str, str], config: dict[str, object]
+    ) -> None:
+        """Bind only the Bronze profile under its non-root file owner."""
+        connectors = mapping(config["connectors"])
+        s3 = mapping(connectors["s3"])
+        profile: dict[str, object] = {
+            "registry": config["registry"],
+            "connectors": {
+                "kafka": connectors["kafka"],
+                "s3": {
+                    key: s3[key]
+                    for key in (
+                        "endpoint",
+                        "access_key",
+                        "secret_key",
+                        "region",
+                        "bucket",
+                        "bucket_notifications",
+                    )
+                },
+            },
+        }
+        path = self.state / "intake.yaml"
+        uid = os.getuid() or 65532
+        env["GALADRIL_INTAKE_UID"] = str(uid)
+        override = env.get("GALADRIL_INTAKE_CONNECTORS_PATH", str(path))
+        if override != str(path):
+            external = Path(override)
+            if external.is_relative_to(self.state):
+                raise BootstrapError("Keep operator profiles outside dev state")
+            _validate_intake_profile(external, uid, profile)
+            return
+        write(path, yaml.safe_dump(profile, sort_keys=False).encode())
+        if os.getuid() == 0:
+            os.chown(path, uid, uid, follow_symlinks=False)
+        env["GALADRIL_INTAKE_CONNECTORS_PATH"] = str(path)
+
     def _connectors(self, env: dict[str, str]) -> None:
         raw_config = cast(
             object,
@@ -575,6 +653,7 @@ class Bootstrap:
         mapping(connectors["spicedb"])["token"] = env[
             "SPICEDB_GRPC_PRESHARED_KEY"
         ]
+        self._intake_profile(env, config)
         write(
             self.state / "connectors.yaml",
             yaml.safe_dump(config, sort_keys=False).encode(),

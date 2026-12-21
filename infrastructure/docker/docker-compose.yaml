@@ -2,7 +2,7 @@ name: ${COMPOSE_PROJECT_NAME:-galadril-dev}
 
 include:
   - path: broker.yaml
-  - path: s3.yaml
+  - path: [s3.yaml, notification-topic.yaml]
   - path: database.yaml
   - path: streaming.yaml
   - path: observability.yaml

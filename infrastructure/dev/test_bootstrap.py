@@ -7,6 +7,7 @@ import base64
 import fcntl
 import io
 import json
+import os
 import shutil
 import stat
 import tempfile
@@ -102,6 +103,7 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(environment["GALADRIL_PROXY_GID"], "5678")
         self.assertEqual(environment["GALADRIL_MCP_UID"], "1234")
         self.assertEqual(environment["GALADRIL_MCP_GID"], "5678")
+        self.assertEqual(environment["GALADRIL_INTAKE_UID"], "1234")
 
     async def test_root_transfers_utils_ownership_without_following_symlinks(
         self,
@@ -117,6 +119,15 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             await self.bootstrap.initialize(import_env=config)
 
         managed_root = self.bootstrap.state / "utils-email"
+        self.assertEqual(
+            self.bootstrap.environment()["GALADRIL_INTAKE_UID"], "65532"
+        )
+        change_owner.assert_any_call(
+            self.bootstrap.state / "intake.yaml",
+            65532,
+            65532,
+            follow_symlinks=False,
+        )
         change_owner.assert_any_call(
             managed_root, 1000, 1000, follow_symlinks=False
         )
@@ -158,6 +169,84 @@ class BootstrapTest(unittest.IsolatedAsyncioTestCase):
             env["SPICEDB_GRPC_PRESHARED_KEY"],
         )
         self.assertFalse((state / "templates").exists())
+
+    async def test_intake_receives_only_storage_and_broker_settings(
+        self,
+    ) -> None:
+        await self.bootstrap.initialize()
+        env = self.bootstrap.environment()
+        path = Path(env["GALADRIL_INTAKE_CONNECTORS_PATH"])
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        document = _yaml_mapping(path)
+        self.assertEqual(set(document), {"registry", "connectors"})
+        settings = mapping(document["connectors"])
+        self.assertEqual(set(settings), {"s3", "kafka"})
+        self.assertEqual(
+            mapping(settings["kafka"])["consumer_group"], "galadril-pipeline"
+        )
+        self.assertEqual(
+            mapping(settings["s3"])["bucket_notifications"], "s3-notification"
+        )
+
+    async def _external_intake(self) -> Path:
+        await self.bootstrap.initialize()
+        profile = _yaml_mapping(self.bootstrap.state / "intake.yaml")
+        _mapping_at(profile, "connectors", "s3").update(
+            access_key="reader", secret_key="synthetic-reader"
+        )
+        path = self.root / "operator.yaml"
+        path.write_text(yaml.safe_dump(profile))
+        path.chmod(0o600)
+        if os.getuid() == 0:
+            os.chown(path, 65532, 65532)
+        self.bootstrap.update_environment(
+            {"GALADRIL_INTAKE_CONNECTORS_PATH": str(path)}
+        )
+        return path
+
+    async def test_intake_rejects_untrusted_operator_profiles(self) -> None:
+        path = await self._external_intake()
+        with patch("os.getuid", return_value=path.stat().st_uid + 1):
+            with self.assertRaises(BootstrapError):
+                await self.bootstrap.initialize()
+        for mode in (0o644, 0o200):
+            path.chmod(mode)
+            with self.assertRaises(BootstrapError):
+                await self.bootstrap.initialize()
+        path.chmod(0o600)
+        profile = _yaml_mapping(path)
+        storage = _mapping_at(profile, "connectors", "s3")
+        storage["access_key"] = self.bootstrap.environment()["MINIO_ROOT_USER"]
+        path.write_text(yaml.safe_dump(profile))
+        with self.assertRaises(BootstrapError):
+            await self.bootstrap.initialize()
+        storage["access_key"] = "reader"
+        mapping(profile["connectors"])["postgres"] = {"user": "other"}
+        path.write_text(yaml.safe_dump(profile))
+        with self.assertRaises(BootstrapError):
+            await self.bootstrap.initialize()
+        path.unlink()
+        path.symlink_to(self.bootstrap.state / "intake.yaml")
+        with self.assertRaises(BootstrapError):
+            await self.bootstrap.initialize()
+        path.unlink()
+        with self.assertRaises(BootstrapError):
+            await self.bootstrap.initialize()
+
+    async def test_intake_preserves_private_operator_profile(self) -> None:
+        path = await self._external_intake()
+        original = path.read_bytes()
+        path.chmod(0o400)
+        for _ in range(2):
+            await self.bootstrap.initialize()
+            env = self.bootstrap.environment()
+            self.assertEqual(env["GALADRIL_INTAKE_CONNECTORS_PATH"], str(path))
+            self.assertEqual(
+                env["GALADRIL_INTAKE_UID"], str(path.stat().st_uid)
+            )
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
+            self.assertNotIn("synthetic-reader", str(env))
 
     async def test_vision_technical_jobs_receive_only_their_role_settings(
         self,

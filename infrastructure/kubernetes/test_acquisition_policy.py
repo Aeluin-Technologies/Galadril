@@ -86,6 +86,45 @@ class AcquisitionPolicyTest(unittest.TestCase):
         """Read a unique resource's specification."""
         return mapping(self.resource(kind, name)["spec"])
 
+    def test_single_bronze_consumer(self) -> None:
+        spec = self.spec("Deployment", "intake")
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["strategy"], {"type": "Recreate"})
+        pod = mapping(mapping(spec["template"])["spec"])
+        self.assertEqual(pod["serviceAccountName"], "intake")
+        self.assertIs(pod["automountServiceAccountToken"], False)
+        self.assertIs(pod["enableServiceLinks"], False)
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/os": "linux"})
+        security = mapping(pod["securityContext"])
+        for field in ("runAsUser", "runAsGroup", "fsGroup"):
+            self.assertEqual(security[field], 65532)
+        (consumer,) = objects(pod["containers"])
+        self.assertEqual(
+            consumer["image"],
+            "ghcr.io/aeluin-technologies/galadril-intake-jvm:latest",
+        )
+        for field in ("args", "command", "ports", "envFrom"):
+            self.assertNotIn(field, consumer)
+        mounts = {
+            entry["name"]: entry["mountPath"]
+            for entry in objects(consumer["volumeMounts"])
+        }
+        self.assertEqual(mounts["runtime"], "/run/intake-runtime")
+        self.assertNotIn("spicedb-schema", mounts)
+        volumes = {entry["name"]: entry for entry in objects(pod["volumes"])}
+        self.assertEqual(
+            volumes["runtime"]["emptyDir"],
+            {"medium": "Memory", "sizeLimit": "4Mi"},
+        )
+        for name, key in (
+            ("connectors", "connectors.yaml"),
+            ("ingestion-secrets", "intake-key"),
+            ("ingestion-delivery", "kafka-key"),
+        ):
+            secret = mapping(volumes[name]["secret"])
+            self.assertEqual(secret["defaultMode"], 0o440)
+            self.assertEqual(secret["items"], [{"key": key, "path": key}])
+
     def test_worker(self) -> None:
         namespaced = [
             obj["kind"]

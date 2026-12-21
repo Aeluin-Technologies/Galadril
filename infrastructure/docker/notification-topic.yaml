@@ -1,0 +1,26 @@
+# Only for the disposable local broker. Tests provision their own topics.
+services:
+  notification-topic:
+    container_name: notification-topic
+    image: ${REDPANDA_IMAGE:-redpandadata/redpanda:v26.2.2}
+    entrypoint: ["rpk"]
+    command:
+      - topic
+      - create
+      - s3-notification
+      - --if-not-exists
+      - --partitions=1
+      - --replicas=1
+      - -X
+      - brokers=redpanda:9092
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+  s3-notifications:
+    depends_on:
+      notification-topic:
+        condition: service_completed_successfully

@@ -10,6 +10,8 @@ metadata:
   name: intake
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: intake
@@ -18,17 +20,21 @@ spec:
       labels:
         app.kubernetes.io/name: intake
     spec:
+      nodeSelector: {kubernetes.io/os: linux}
       serviceAccountName: intake
       automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
       securityContext:
-        fsGroup: 1000
+        fsGroup: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-        runAsUser: 1000
+        runAsUser: 65532
       containers:
       - name: intake
-        image: ghcr.io/aeluin-technologies/galadril-intake:latest
-        imagePullPolicy: IfNotPresent
+        image: ghcr.io/aeluin-technologies/galadril-intake-jvm:latest
+        imagePullPolicy: Always
         env:
         - name: GALADRIL_INGESTION_KEY_FILE
           value: /run/ingestion-secrets/intake-key
@@ -51,10 +57,11 @@ spec:
             - ALL
         resources:
           requests:
-            cpu: 100m
-            memory: 128Mi
-          limits:
+            cpu: 250m
             memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 1536Mi
         volumeMounts:
         - name: ingestion-secrets
           mountPath: /run/ingestion-secrets
@@ -67,29 +74,31 @@ spec:
           readOnly: true
         - name: tmp
           mountPath: /tmp
+        - name: runtime
+          mountPath: /run/intake-runtime
         - name: schemas
           mountPath: /schemas/avro
-          readOnly: true
-        - name: spicedb-schema
-          mountPath: /schemas/spicedb
           readOnly: true
       volumes:
       - name: ingestion-secrets
         secret:
           secretName: ingestion-secrets
           defaultMode: 0440
+          items: [{key: intake-key, path: intake-key}]
       - name: ingestion-delivery
         secret:
           secretName: ingestion-delivery
           defaultMode: 0440
+          items: [{key: kafka-key, path: kafka-key}]
       - name: connectors
         secret:
           secretName: intake-connectors
+          defaultMode: 0440
+          items: [{key: connectors.yaml, path: connectors.yaml}]
       - name: tmp
-        emptyDir: {}
+        emptyDir: {medium: Memory, sizeLimit: 64Mi}
+      - name: runtime
+        emptyDir: {medium: Memory, sizeLimit: 4Mi}
       - name: schemas
         configMap:
           name: galadril-schemas
-      - name: spicedb-schema
-        configMap:
-          name: galadril-spicedb-schema
