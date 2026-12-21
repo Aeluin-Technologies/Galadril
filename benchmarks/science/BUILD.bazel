@@ -1,0 +1,31 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "contracts",
+    srcs = ["__init__.py", "contracts.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "contracts_test",
+    size = "small",
+    srcs = ["contracts_test.py"],
+    deps = [":contracts"],
+)
+
+py_library(
+    name = "store",
+    imports = [".."],
+    srcs = ["store.py"],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = [":contracts", "@pip//httpx", "@pip//pydantic"],
+)
+
+py_test(
+    name = "store_test",
+    size = "small",
+    srcs = ["store_test.py"],
+    deps = [":contracts", ":store"],
+)

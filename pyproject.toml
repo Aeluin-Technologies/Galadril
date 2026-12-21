@@ -198,6 +198,7 @@ reportInvalidCast = "error"
 reportMissingModuleSource = "error"
 enableTypeIgnoreComments = false
 extraPaths = [
+    "benchmarks",
     "build/quality",
     "machine-learning/eru/src",
     "machine-learning/galadril-inference/src",
@@ -222,6 +223,7 @@ extraPaths = [
     "plugins/utils/src",
     "services/document-compiler/tests",
     "services/mcp/src",
+    "tests/e2e",
     "tests/e2e/fixtures",
     "tests/execution",
     "third_party/hipporag",
