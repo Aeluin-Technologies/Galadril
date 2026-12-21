@@ -1,0 +1,31 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+_DEPS = [
+    "//services/intake/acquisition/api",
+    "//services/intake/acquisition/profile",
+]
+
+java_library(
+    name = "web",
+    srcs = ["Body.java", "Snapshot.java", "Web.java"],
+    visibility = ["//services/intake:__subpackages__"],
+    deps = _DEPS,
+)
+
+java_test(
+    name = "web_test",
+    size = "small",
+    srcs = ["WebTest.java"],
+    main_class = "galadril.acquisition.WebTest",
+    use_testrunner = False,
+    deps = _DEPS + [":web"],
+)
+
+java_test(
+    name = "transport_test",
+    size = "small",
+    srcs = ["TransportTest.java"],
+    main_class = "galadril.acquisition.TransportTest",
+    use_testrunner = False,
+    deps = _DEPS + [":web"],
+)

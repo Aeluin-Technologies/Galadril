@@ -1,6 +1,6 @@
 # Kotlin engineering gates
 
-The [Intake service](../../../services/intake-kotlin/README.md) is the
+The [Intake service](../../../services/intake/README.md) is the
 first Kotlin package. Run these commands at the repository root inside
 a Linux x86-64 BuildBuddy runner with the workspace remote configuration.
 The [engineering job](../../../.github/workflows/bazel.yaml) runs the
@@ -10,9 +10,8 @@ libraries must fail to build with specific diagnostics.
 ```sh
 bash build/quality/kotlin/verify.sh --config=ci --config=ci-test
 bazel test --config=ci --config=ci-test --keep_going --nocache_test_results \
-  //build/quality/kotlin/... //services/intake-kotlin/... \
-  //services/intake:intake_test //services/intake:pipeline_integration_test \
-  //services/intake:redpanda_test //platform/ingestion/bronze:bronze_test \
+  //build/quality/kotlin/... //services/intake/... \
+  //platform/ingestion/bronze:redpanda_test //platform/ingestion/bronze:bronze_test \
   //platform/ingestion/delivery:delivery_test //platform/ingestion/structured:all
 bazel test //... --config=ci --config=ci-test --keep_going
 ```
@@ -65,20 +64,20 @@ to the reviewed Java channel.
 The checks have a finite API vocabulary. Review new libraries, inherited Java
 methods, route builders and exception boundaries for equivalent operations.
 
-`//services/intake-kotlin:foundation_test` runs the behavior and property tests
-and [ArchUnit 1.4.1 rules](../../../services/intake-kotlin/src/test/kotlin/galadril/intake/ArchitectureTest.kt).
+`//services/intake:foundation_test` runs the behavior and property tests
+and [ArchUnit 1.4.1 rules](../../../services/intake/src/test/kotlin/galadril/intake/ArchitectureTest.kt).
 The core has an explicit dependency allowlist. Negative fixtures exercise
 outward dependencies, filesystem and environment access. Separate targets
-launch the JVM and native packages and exercise the [Rust GOL boundary](../../../services/intake-kotlin/interop/README.md).
+launch the JVM and native packages and exercise the [Rust GOL boundary](../../../services/intake/interop/README.md).
 
-The [runtime observation tests](../../../services/intake-kotlin/runtime/observability/BUILD.bazel)
+The [runtime observation tests](../../../services/intake/runtime/observability/BUILD.bazel)
 exercise the normal OTLP chain, including Grafana, with both packaged
 images. The Java bridge tests cover the W3C span lifetime, registry and
 channel failures. These are separate from Kotlin JaCoCo and PIT. Compare
-the [full Vision scenarios](../../../tests/e2e/README.md#bronze-comparison)
+the [full Vision scenarios](../../../tests/e2e/README.md#camel-bronze-qualification)
 for real admission, broker and projection evidence.
 
-The JVM package uses [a checked fast-jar layout](../../../services/intake-kotlin/runtime/fast_jar.bzl).
+The JVM package uses [a checked fast-jar layout](../../../services/intake/runtime/fast_jar.bzl).
 The trace SDK contains an embedded POM for its shaded JCTools classes.
 The [1.0.2 assembler](https://github.com/quarkusio/quarkus-bazel-rules/blob/v1.0.2/quarkifier/src/main/java/io/quarkus/quarkifier/augmentation/FastJarAssembler.java)
 can mistake that archive for the separate JCTools dependency of Mutiny.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Sequence
 from datetime import datetime
 from time import perf_counter
@@ -100,9 +99,7 @@ async def _tempo_trace_with_services(
     complete = complete_tempo_trace(trace, required_services)
     if complete is not None and required_commands:
         require_tempo_native_spans(complete, required_commands)
-        require_intake_trace(
-            complete, os.environ.get("GALADRIL_E2E_INTAKE", "rust"), trace_id
-        )
+        require_intake_trace(complete, trace_id)
     return complete
 
 

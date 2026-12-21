@@ -1,53 +1,117 @@
-# Intake delivery
+# Intake on Camel Quarkus
 
-The [Rust service](src/application/service.rs) remains the reference for
-comparison with the [Camel Quarkus candidate](../intake-kotlin/README.md).
-Both use [shared Rust Bronze primitives](../../platform/ingestion/bronze/README.md).
-Each runtime owns its own Kafka loop and settlement decisions. Use separate
-fixtures for comparisons and keep a single publisher on a live stream.
+Intake consumes storage notifications and publishes authenticated Bronze
+observations through Camel Quarkus. The JVM image is the default. Native is
+available on Linux amd64 for workloads within the verified reader set.
+Use the [ownership transfer](MIGRATION.md) before upgrading an installation.
+See [qualification and release limits](../../build/quality/CONFORMANCE.md#bronze-cutover-review)
+for the outstanding CSV investigation. Keep production rollout on hold.
 
-The Goal 1 audits preserve paths at revision `53cba3239`. Their Goal 2
-addenda describe the [current source ownership](MIGRATION.md#goal-2-ownership),
-[permit and Kafka changes](WIRE.md#goal-2-wire-changes) and
-[consumer compatibility](CONSUMERS.md#goal-2-integration). These are source
-contracts. They do not establish deployment or runtime equivalence.
+## Runtime and ownership
 
-## Shared delivery rules
+For external sources, run a separate [governed acquisition worker](ACQUISITION.md)
+with `--acquire`. It reconciles leased source revisions and submits bounded
+observations to Gateway. The ordinary command runs the Bronze consumer
+described below. The two roles have distinct credentials and lifecycles.
 
-Gateway owns the admission journal. A storage notification only identifies a
-candidate. Intake reads authoritative HEAD metadata, validates the tenant and
-delegation, and calls the internal permit endpoint before downloading any
-bytes. One UUID identifies the read, publish and published phases. Gateway
-must return the same published pipeline, revision and source for that attempt.
-The read phase returns a stable, opaque Kafka locator. When Vision redeems
-it, Gateway revalidates the deployment, object and permissions and opens a
-local GOL admission. Permit calls always present the original storage marker.
+| Bazel library | Responsibility |
+| --- | --- |
+| [Domain](src/main/kotlin/galadril/intake/domain) | Validated tenant, pipeline, revision, source, observation key and delivery |
+| [Application](src/main/kotlin/galadril/intake/application) | Acquire every sibling, reconcile permits and exact routes, enforce windows, settle or replay |
+| [Adapter](src/main/kotlin/galadril/intake/adapter) | Map the private binding, transfer W3C carriers, consume with Camel Kafka and publish a fresh binary exchange per frame |
+| [Composition](src/main/kotlin/galadril/intake/composition) | Start Quarkus, own the Camel runtime, supervise one polling lane and shut down on uncertainty |
+| [Process binding](bindings/README.md) | Retain object evidence, live GOL coordinates, prepared frames and signing keys. Use the [shared Rust implementation](../../platform/ingestion/bronze/README.md) for all content and schema operations |
 
-Intake resolves a fresh deployment, downloads with the quoted storage ETag
-as a precondition and verifies the approved SHA-256 before parsing. It
-checks the publication reservation before the first record, at each multiple
-of 32 and before the next record if a second has elapsed since renewal.
-A slow in-flight send does not trigger a background renewal. Each observation carries
-the verified whole-object digest, URI, size and media type. A terminal 204
-means no further delivery, including secondary attachments. A 409 means
-the promotion or another reservation is in progress. Dependency failures
-leave the notification offset uncommitted. A crash after a Kafka send may
-redeliver stable observation IDs before the journal records completion.
-Consumers must enforce idempotency.
+The [Bronze acquisition port](src/main/kotlin/galadril/intake/application/Acquisition.kt)
+defines an exclusive session, including inspection, admission, resolution,
+whole-batch preparation and release. A new Bronze storage adapter must implement these
+operations and supply an equivalent authority and settlement contract.
+It cannot inject an exchange, endpoint URI, processor, credential or
+arbitrary bytes into the signing path. The current storage adapter is S3.
+There is no public Camel listener or plugin route loader.
 
-Intake consumes parsed rows as it encodes them, retaining only prepared frames
-before the first Kafka send. The encoded object is limited to 128 MiB total
-and each record to 960 KiB before broker headers. Invalid syntax, sensor
-fields, incompatible records or excess output size close the read attempt
-through the `rejected` phase. A failed acknowledgment or unavailable schema
-registry leaves the offset uncommitted. A broker interruption during delivery
-can still leave an already validated prefix requiring replay.
+The consumer uses the synchronous [Camel Kafka component](https://camel.apache.org/components/4.18.x/kafka-component.html)
+directly on the polling thread. A processor retains the commit handle.
+Each outgoing exchange starts empty and has one typed producer. This avoids
+copying inbound authority headers and keeps a broker acknowledgement paired
+with the exact reserved frame. Generic S3 polling and schema inference
+would bypass the journal's object version and pinned writer respectively.
+Use the private Rust client for the conditional GET and Schema Registry
+operations. Camel never reserializes the value.
 
-The raw store must provide strong read-after-delete consistency and support
-ListObjectsV2. A stale copy notification can be acknowledged without a permit
-only when HEAD reports NotFound and a second lookup in the configured bucket
-confirms the exact key prefix is empty. Failed or ambiguous lookups are
-retryable. A removed raw key must never be reassigned.
+## Admission and recovery
+
+1. A notification is a hint. Decode its complete envelope, retain candidate
+   order and ignore out-of-scope markers. Inspect the
+   configured bucket. A late missing object requires independent confirmation.
+2. Bind HEAD facts and a fresh attempt ID. Request a read permit from Gateway.
+   Require the [v2 GOL projection](WIRE.md#gateway-v2)
+   and the matching immutable Registry deployment. A changed tenant,
+   source, revision, generation or grant fails closed. Gateway and Loth
+   own live policy, semantic and IFC decisions. The binding uses canonical
+   Rust identities. Neither the child nor Camel is a security boundary.
+3. Fetch the exact object conditionally and verify the whole digest. Prepare
+   and encode every row before sending the first. Text and structured inputs
+   use the shared bounded parsers. Document and media references preserve
+   their storage identity. Attach-only evidence cannot initiate a new run.
+   Preserve provenance, object identity, ordinal, original delegation and
+   the runtime locator expected by Vision. A deterministic invalid batch
+   goes through Gateway's rejected phase.
+4. Reserve before the first observation, every 32 records and after one
+   second. Reject a reservation round trip of 30 seconds or longer. Check
+   the window again after transferring each signed frame. An expired
+   transfer abandons the attempt before sending. Wait for all broker
+   acknowledgments before the published phase.
+5. A terminal refusal ends the object without further sends. A dependency
+   failure, ambiguous receipt or offset error fences the lane. Continue
+   other siblings after a typed error within the processing budget. Commit
+   one offset synchronously only when all siblings have terminal outcomes.
+   On interruption restart with new checks and stable observation keys.
+   A broker send and Gateway's journal cannot commit atomically. A prefix
+   can repeat. Vision must authenticate and reauthorize before effects.
+
+The broker receives [binary CloudEvents](../../platform/vision/rust/CLOUDEVENTS.md).
+The exact Confluent Avro frame stays in the value. The delivery MAC covers
+topic, key, tenant, pipeline, revision and value. The envelope's event ID
+must match the signed key. Event type, source, content type and W3C fields
+confer no authority. Every route requires a nonblank Avro schema path,
+including routes using an immutable document. Keep writer identities, field
+aliases and versions immutable. JSON input is parsed before Avro encoding.
+
+## Operating limits
+
+- Use the provisioned [connector sets](bindings/src/ports/destinations.rs).
+  Mount `/schemas`, the read-only connector file and the two separate
+  [workload keys](#operator-provisioning). Keep `/`
+  immutable. The image runs as UID and GID 65532. No consumer configuration
+  comes from object content or message headers.
+- The [S3 relay](../../infrastructure/docker/s3-notifications.yaml) uses
+  [Franz compression negotiation](https://warpstreamlabs.github.io/bento/docs/components/outputs/kafka_franz/#compression).
+  Keep [Snappy enabled during native compilation](https://quarkus.io/guides/kafka/).
+  Quarkus extracts the pinned Kafka codec under a fixed filename in
+  `java.io.tmpdir`. Mount a **private** `/run/intake-runtime` tmpfs for each
+  process with mode 0700, UID and GID 65532, executable mappings, `nosuid`
+  and `nodev`. The [image check](runtime/image.sh) limits it to 4 MiB
+  and keeps general `/tmp` non-executable. Never share the extraction
+  directory between replicas or trust a library provided by a plugin.
+- Precreate the notification and output topics. Grant the group's consumer
+  read access only to `s3-notification`, producer write access only to the
+  approved publication topics and the required metadata and idempotent
+  write permissions. Deny topic administration and access to control
+  streams. Enforce egress at the workload boundary. The private Docker
+  test broker uses plaintext and does not qualify a production ACL or TLS
+  installation. Deny plugins access to the child, filesystem and broker.
+- Non-null notifications are bounded to 1 MiB. Object admission is limited
+  to 32 MiB. Retain at most 50,000 records, 960 KiB per encoded frame and
+  128 MiB of encoded bytes per batch. These are payload limits, separate
+  from JVM, parser, broker and exporter memory. Use container quotas.
+- One notification per poll, one channel call at a time. Check a 50-minute
+  attempt budget before each inspection, send and final settlement against
+  a 60-minute maximum poll interval. A blocking call can cross a deadline.
+  Long broker stalls or a rebalance can still cause replay. A permanently
+  malformed notification requires operator repair without skipping a
+  pending offset. The adapter closes each notification span even if the
+  group becomes idle.
 
 ## Operator provisioning
 
@@ -78,23 +142,43 @@ Scientific source commands require a matching signed input digest before
 execution or ledger replay. Raw reads verify the S3 bytes against that identity
 before decoding.
 
-Drain source topics before upgrading unsigned producers or rotating the MAC
-key. Pause producers, finish outstanding deliveries, update both mounts and
-restart both services before resuming uploads. Ingress rejects unsigned or
-mismatched raw messages. Re-admit outstanding files from earlier deployments
-through Gateway. Retrying an unchanged signed record cannot grant a revoked
-permission.
+## Tracing and measurements
 
-## Migration reference
+The [managed OpenTelemetry2 tracer](telemetry/CamelTrace.java) starts one
+internal span from the validated Kafka carrier. The private Rust session
+retains the original broker and object instrumentation. Vision receives
+the current object context with the signed frame. The route span ends
+after the commit decision. The route histogram stops before the separate
+commit measurement. The broker series includes the wait for commit.
 
-Rust remains the deployed Bronze service. The [migration baseline](MIGRATION.md),
-[wire contracts](WIRE.md) and [cross-service checks](CONSUMERS.md) describe
-the behavior to preserve. The [Kotlin candidate](../intake-kotlin/README.md)
-consumes live notifications in isolated qualification environments.
+The [child launcher](bindings/java/Pipe.java) replaces any inherited
+`RUST_LOG` with a fixed target filter. It keeps binding spans and warnings
+from the shared Bronze library. Transport events can include complete
+object paths. Dropping URL attributes at the Collector would still let
+those events through. Verify the stored trace with an object-path canary
+and check that the vendor field travels only on the W3C carrier.
 
-Run `bazel test --config=ci --config=ci-test //services/intake:redpanda_test`
-on BuildBuddy to exercise both loopback-only broker contracts. The
-[fixture](tests/redpanda.sh) starts the pinned E2E Redpanda image and Schema
-Registry in an isolated Docker VM. It requires both named Rust tests to run
-and pass, then removes the container and its volumes. Keep the ordinary
-`:intake_test` and `:pipeline_integration_test` runs alongside this check.
+[Micrometer](telemetry/IntakeMeters.java) records only closed operation
+and outcome sets, elapsed seconds and managed heap bytes. Quarkus exports
+through its OpenTelemetry SDK. Disable generic endpoint tracing, message
+history, automatic binders and HTTP listeners. Preserve the deployment's
+OTLP gRPC address in `OTEL_EXPORTER_OTLP_ENDPOINT`. Use the approved
+Collector address for both processes, with egress restricted by the
+workload environment. The two processes share the container hostname
+and deployment stage. Keep the environment and service version stable
+through rollout. SDK language distinguishes Java, including Native Image,
+from Rust. See [Intake diagnostics](../../docs/src/operations/intake_dashboard.md)
+for signal meaning, limits and recovery checks.
+
+## Executable evidence
+
+Run the [mandatory gates](../../build/quality/kotlin/README.md) and
+[isolated comparisons](../../tests/e2e/README.md#camel-bronze-qualification) on
+Linux x86-64 BuildBuddy. The runtime package builds `:fast_jar` (verified JVM layout),
+`:intake_native` (GraalVM) and `:linux_jvm` and `:linux` (OCI). No arguments
+starts the service. Unknown arguments fail closed. `--verify-gol` repeatedly
+checks accepted and foreign projections with a credential-free child.
+`--preview` retains the synthetic Direct request for 33 rows, verifies two
+batches and exits. Neither command connects to the ingestion authorities.
+The [compiler probe](interop/README.md) additionally checks syntax and
+semantics against canonical Rust GOL.

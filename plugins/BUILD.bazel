@@ -366,7 +366,7 @@ filegroup(
 filegroup(
     name = "utils_schema",
     srcs = ["utils/src/galadril_plugins/utils/email.avsc"],
-    visibility = ["//platform/ingestion/bronze:__pkg__", "//services/intake:__pkg__", "//tests/e2e:__pkg__", "//plugins/tests:__pkg__"],
+    visibility = ["//platform/ingestion/bronze:__pkg__", "//tests/e2e:__pkg__", "//plugins/tests:__pkg__"],
 )
 
 filegroup(

@@ -163,6 +163,13 @@ fn operator_mounted_plugin_avro_is_available_to_its_published_source()
         std::fs::write(mount.join("finance.avsc"), schema)?;
         std::fs::write(mount.join("nullable.avsc"), br#"["null","long"]"#)?;
         let schemas = TrustedSchemas::packaged(mount)?;
+        assert_eq!(
+            schemas
+                .records
+                .get("avro/finance.avsc")
+                .map(|schema| schema.name.as_str()),
+            Some("plugin.finance.Entry")
+        );
         let artifact = json!({
             "sources":[{"id":"finance","topic":"raw.finance","schema_path":"schemas/avro/finance.avsc"}],
             "pipeline":[{"step":"store","type":"sink","input_from":["finance"]}]
@@ -531,8 +538,9 @@ fn accepted(key: &[u8], fields: &[WireHeader<'_>], authentic: bool) -> bool {
 }
 
 #[test]
-fn binary_delivery_preserves_signed_legacy_and_requires_a_single_valid_mac() {
-    assert!(accepted(b"legacy", &[], true));
+fn binary_delivery_requires_the_profile_and_a_single_valid_mac() {
+    assert!(!accepted(OBSERVATION, &[], true));
+    assert!(!accepted(b"legacy", &[], true));
     assert!(!accepted(b"legacy", &[], false));
     let mut fields = BINARY.to_vec();
     fields.reverse();

@@ -58,32 +58,20 @@ fn authorized(headers: &HeaderMap, key: Option<&hmac::Key>) -> Option<()> {
     hmac::verify(key?, DOMAIN, proof.as_ref()).ok()
 }
 
-fn projection_requested(headers: &HeaderMap) -> Option<bool> {
+fn supports_binding(headers: &HeaderMap) -> bool {
     let mut values = headers.get_all(CONTRACT).iter();
-    match values.next() {
-        None => Some(false),
-        Some(value) if value == "2" && values.next().is_none() => Some(true),
-        _ => None,
-    }
+    values.next().is_some_and(|value| value == "2") && values.next().is_none()
 }
 
 /// Project the journal entry only after a live grant. The GOL fingerprint
 /// binds the source and its deployment, including transferred block origins.
-fn receipt(
-    project: bool,
-    tenant: &str,
-    route: &Route,
-    token: &str,
-) -> serde_json::Value {
+fn receipt(tenant: &str, route: &Route, token: &str) -> serde_json::Value {
     let permit = json!({
         "pipeline_id": route.pipeline_id,
         "revision_id": route.revision_id,
         "source_id": route.source_id,
         "gol_admission": token
     });
-    if !project {
-        return permit;
-    }
     json!({
         "permit": permit,
         "binding": {
@@ -106,9 +94,9 @@ pub(super) async fn issue(
     if authorized(&headers, services.ingestion_key.as_ref()).is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(project) = projection_requested(&headers) else {
+    if !supports_binding(&headers) {
         return StatusCode::BAD_REQUEST.into_response();
-    };
+    }
     match services.uploads.permit(&evidence).await {
         Ok(Decision::Refused) => StatusCode::NO_CONTENT.into_response(),
         Ok(Decision::Retry) => StatusCode::CONFLICT.into_response(),
@@ -119,7 +107,7 @@ pub(super) async fn issue(
             token,
         }) => (
             [(header::CACHE_CONTROL, "private, no-store")],
-            Json(receipt(project, &tenant, &route, &token)),
+            Json(receipt(&tenant, &route, &token)),
         )
             .into_response(),
     }
@@ -132,20 +120,20 @@ mod tests {
     #[test]
     fn only_a_single_explicit_version_selects_the_projection() -> Result<()> {
         let mut headers = HeaderMap::new();
-        assert_eq!(projection_requested(&headers), Some(false));
+        assert!(!supports_binding(&headers));
         headers.insert(CONTRACT, "2".parse()?);
-        assert_eq!(projection_requested(&headers), Some(true));
+        assert!(supports_binding(&headers));
         headers.append(CONTRACT, "2".parse()?);
-        assert_eq!(projection_requested(&headers), None);
+        assert!(!supports_binding(&headers));
         headers.insert(CONTRACT, "2, 2".parse()?);
-        assert_eq!(projection_requested(&headers), None);
+        assert!(!supports_binding(&headers));
         headers.insert(CONTRACT, "3".parse()?);
-        assert_eq!(projection_requested(&headers), None);
+        assert!(!supports_binding(&headers));
         Ok(())
     }
 
     #[test]
-    fn only_the_opted_in_client_gets_the_journal_projection() {
+    fn every_grant_carries_the_authoritative_journal_projection() {
         let route = Route {
             ontology_id: "lab.samples".into(),
             symbol_key: "lab.samples::Sample".into(),
@@ -160,17 +148,16 @@ mod tests {
             fingerprint: "d".repeat(64),
             attach_only: false,
         };
-        let legacy = json!({
+        let permit = json!({
             "pipeline_id": "root",
             "revision_id": "c".repeat(64),
             "source_id": "source",
             "gol_admission": "locator"
         });
-        assert_eq!(receipt(false, "lab", &route, "locator"), legacy);
         assert_eq!(
-            receipt(true, "lab", &route, "locator"),
+            receipt("lab", &route, "locator"),
             json!({
-                "permit": legacy,
+                "permit": permit,
                 "binding": {
                     "tenant": "lab",
                     "ontology_id": "lab.samples",

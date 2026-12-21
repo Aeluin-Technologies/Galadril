@@ -572,6 +572,8 @@ async def seed_public_clearances(*user_ids: str) -> None:
 class PipelineExecutionError(AssertionError):
     """Reports a durable failure for a pipeline with retries disabled."""
 
+    diagnostic: Failure | None = None
+
 
 def require_pipeline_execution_not_failed(
     rows: Sequence[tuple[object, object, object]],
@@ -716,15 +718,15 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
     )
 
 
-def _trial_failure_reason(error: object) -> str:
+def _trial_failure_reason(error: object) -> tuple[str, Failure | None]:
     """Keep the diagnostic phase without exposing occurrence IDs or payloads."""
     if not isinstance(error, str) or not error.lstrip().startswith("{"):
-        return "unspecified error" if error is None else str(error)
+        return ("unspecified error" if error is None else str(error)), None
     try:
         failure = Failure.model_validate_json(error)
     except ValidationError:
-        return "invalid failure diagnostic"
-    return f"{failure.code.value} phase={failure.phase.value}"
+        return "invalid failure diagnostic", None
+    return f"{failure.code.value} phase={failure.phase.value}", failure
 
 
 async def read_trial_states(
@@ -767,10 +769,14 @@ async def read_trial_states(
     )
     if failure is not None:
         step, status, error = failure
-        reason = _trial_failure_reason(error)
-        require_pipeline_execution_not_failed(
-            ((step, status, f"{reason} {progress}"),)
-        )
+        reason, diagnostic = _trial_failure_reason(error)
+        try:
+            require_pipeline_execution_not_failed(
+                ((step, status, f"{reason} {progress}"),)
+            )
+        except PipelineExecutionError as terminal:
+            terminal.diagnostic = diagnostic
+            raise
     if len(rows) > expected:
         raise PipelineExecutionError("Vision duplicated randomized-trial rows")
     if len(rows) < expected or _database_count(pending) != 0:
@@ -1895,8 +1901,6 @@ def require_bronze_frame(
     headers: Sequence[tuple[str, str | bytes | None]]
     | Mapping[str, str | bytes | None]
     | None,
-    *,
-    cloud_events: bool,
 ) -> int:
     """Check raw bytes independently of Vision's MAC and full Avro verification."""
     tenant, pipeline_id, revision = pipeline.split("/")
@@ -1904,17 +1908,12 @@ def require_bronze_frame(
         "galadril-tenant-id": tenant.encode(),
         "galadril-pipeline-id": pipeline_id.encode(),
         "galadril-pipeline-revision": revision.encode(),
+        "ce_specversion": b"1.0",
+        "ce_id": expected_key,
+        "ce_source": b"urn:galadril:intake",
+        "ce_type": b"io.galadril.ingestion.observation.v1",
+        "content-type": b"application/avro",
     }
-    if cloud_events:
-        expected.update(
-            {
-                "ce_specversion": b"1.0",
-                "ce_id": expected_key,
-                "ce_source": b"urn:galadril:intake",
-                "ce_type": b"io.galadril.ingestion.observation.v1",
-                "content-type": b"application/avro",
-            }
-        )
     if isinstance(headers, Mapping):
         raise PipelineExecutionError("Coalesced headers lose multiplicity")
     seen: dict[str, bytes] = {}
@@ -1938,7 +1937,6 @@ def _consume_cpu_ingress(
     pipeline: str,
     source_key: str,
     observation: _TextObservation,
-    cloud_events: bool,
     previous: CpuIngressEvidence | None,
     stopped: Event,
 ) -> CpuIngressEvidence:
@@ -2001,7 +1999,6 @@ def _consume_cpu_ingress(
                         record.key(),
                         payload,
                         headers,
-                        cloud_events=cloud_events,
                     )
                     if isinstance(headers, list):
                         parents = [
@@ -2056,7 +2053,6 @@ async def consume_cpu_ingress(
     source_key: str,
     content: bytes,
     *,
-    cloud_events: bool,
     previous: CpuIngressEvidence | None = None,
 ) -> CpuIngressEvidence:
     """Reconstruct the text observation key from trusted object coordinates."""
@@ -2070,7 +2066,7 @@ async def consume_cpu_ingress(
     observation = _TextObservation(source, content)
     return await _run_kafka_consumer(
         lambda stopped: _consume_cpu_ingress(
-            pipeline, source_key, observation, cloud_events, previous, stopped
+            pipeline, source_key, observation, previous, stopped
         )
     )
 

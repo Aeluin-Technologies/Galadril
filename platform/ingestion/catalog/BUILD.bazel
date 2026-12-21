@@ -45,7 +45,7 @@ genrule(
     srcs = ["catalog.json"],
     outs = ["CatalogNames.java"],
     cmd = "$(execpath :inventory) $(location catalog.json) $@",
-    visibility = ["//services/intake-kotlin/acquisition/camel:__pkg__"],
+    visibility = ["//services/intake/acquisition/camel:__pkg__"],
     tools = [":inventory"],
 )
 

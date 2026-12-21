@@ -26,7 +26,7 @@ original_jars(
 lint_classpath(
     name = "classpath",
     testonly = True,
-    library = "//services/intake-kotlin:foundation_test_lib",
+    library = "//services/intake:foundation_test_lib",
 )
 
 _TOOLS = [
@@ -37,9 +37,9 @@ _TOOLS = [
 ]
 
 _SOURCES = [
-    "//services/intake-kotlin:production_sources",
-    "//services/intake-kotlin:test_sources",
-    "//services/intake-kotlin/interop:galadril/intake/interop/GolInteropTest.kt",
+    "//services/intake:production_sources",
+    "//services/intake:test_sources",
+    "//services/intake/interop:galadril/intake/interop/GolInteropTest.kt",
 ]
 
 java_test(

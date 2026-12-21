@@ -63,8 +63,8 @@ generic plugin snapshot adapter. Interpret each column independently.
 | Field | Meaning |
 | --- | --- |
 | `catalog_id_match` | `scheme` means an identical Camel scheme exists in the pinned catalog. A dash means no exact name match. Neither identifies the transport implementation. |
-| `jvm`, `native` | The packaged worker allows this reader in its local profile. See [reader boundaries](../../../services/intake-kotlin/ACQUISITION.md#reader-boundaries) for the actual operation. |
-| `simulator` | `both` denotes the specific loopback snapshot exercised in the two [worker fixtures](../../../services/intake-kotlin/runtime/acquisition/README.md). A plugin snapshot exercises only the generic adapter. |
+| `jvm`, `native` | The packaged worker allows this reader in its local profile. See [reader boundaries](../../../services/intake/ACQUISITION.md#reader-boundaries) for the actual operation. |
+| `simulator` | `both` denotes the specific loopback snapshot exercised in the two [worker fixtures](../../../services/intake/runtime/acquisition/README.md). A plugin snapshot exercises only the generic adapter. |
 | `real` | No source has a recorded qualification against a real provider or device. A protocol unit test or a successful one-shot read does not change this field. |
 
 Authorization varies by tenant, operator grant, current owner, selection
@@ -93,10 +93,10 @@ bazel test --config=ci --config=ci-test --nocache_test_results \
   //platform/ingestion/catalog:catalog_test \
   //platform/ingestion/catalog:matrix_test \
   //services/gateway:source_policy_test \
-  //services/intake-kotlin:foundation_test \
-  //services/intake-kotlin/runtime/acquisition:simulator_test \
-  //services/intake-kotlin/runtime/acquisition:jvm_catalog_test \
-  //services/intake-kotlin/runtime/acquisition:native_catalog_test
+  //services/intake:foundation_test \
+  //services/intake/runtime/acquisition:simulator_test \
+  //services/intake/runtime/acquisition:jvm_catalog_test \
+  //services/intake/runtime/acquisition:native_catalog_test
 ```
 
 ### Recorded image inspection
@@ -121,3 +121,9 @@ The [fixture consistency follow-up](https://app.buildbuddy.io/invocation/dcbe934
 passed the expanded matrix test and the simulator contract test. The latter
 compares the signed schedule's seven driver and family pairs with the
 simulator column. It does not rerun the worker workload.
+
+After the package move, [both image inventories and OCI checks](https://app.buildbuddy.io/invocation/28bc4874-9034-4a19-851c-a9a58bf3aaa3)
+and [Kotlin quality gates](https://app.buildbuddy.io/invocation/aeebabc3-07d4-4d23-a093-d5f1a9c2694e)
+passed. The [packaged acquisition tests](https://app.buildbuddy.io/invocation/48e8ba35-145e-4c11-a261-82f10b4f43e5)
+used signed local assignments and simulated observations. The real-provider
+column remains empty of qualifications.

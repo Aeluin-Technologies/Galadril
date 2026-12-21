@@ -12,7 +12,7 @@ import re
 import secrets
 import signal
 import tarfile
-from collections import Counter, deque
+from collections import deque
 from collections.abc import (
     AsyncGenerator,
     Callable,
@@ -36,6 +36,7 @@ from assertions import (
     require_mapping,
 )
 from embedding_fixture import replay_profiles
+from galadril_pipeline.events import Failure
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
     ATTR_ERROR_OCCURRENCE_ID,
@@ -89,6 +90,7 @@ _MODEL_VOLUMES = (
 )
 _CONFIG_CATEGORIES = (
     "application",
+    "intake-config",
     "observability",
     "database",
     "proxy",
@@ -225,7 +227,9 @@ def context_samples(logs: str) -> Iterator[str]:
             yield event.rsplit(".", 1)[-1] + " " + " ".join(map(str, counts))
 
 
-def _collector_log_records(line: str) -> Iterator[dict[str, object]]:
+def _collector_log_records(
+    line: str, *, gateway_only: bool = False
+) -> Iterator[dict[str, object]]:
     """Read log records while skipping malformed JSON and mixed-value batches."""
     try:
         envelope = _JSON.validate_json(line)
@@ -234,8 +238,101 @@ def _collector_log_records(line: str) -> Iterator[dict[str, object]]:
     if not is_json_object(envelope):
         return
     for resource in iter_json_objects(envelope.get("resourceLogs")):
+        if gateway_only:
+            owner = resource.get("resource")
+            if not is_json_object(owner):
+                continue
+            if _log_fields(owner).get("service.name") != "galadril-gateway":
+                continue
         for scope in iter_json_objects(resource.get("scopeLogs")):
             yield from iter_json_objects(scope.get("logRecords"))
+
+
+def _log_fields(record: Mapping[str, object]) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for pair in iter_json_objects(record.get("attributes")):
+        key, value = pair.get("key"), pair.get("value")
+        if isinstance(key, str) and is_json_object(value):
+            text = value.get("stringValue")
+            if key in fields:
+                return {}
+            if isinstance(text, str):
+                fields[key] = text
+    return fields
+
+
+_GATEWAY_EFFECT_PHASES = frozenset(
+    """admission dependencies live_binding release effect_reader provenance
+    retained_dependencies receipt_dependencies write_instance write_invariant
+    write_proposal_fields write_proposal_projection write_proposal_validation
+    write_visibility outcome_flow active_snapshot pinned_snapshot read_provenance
+    provenance_budget sign_receipts pinned_policy active_policy""".split()
+)
+_GOL_DENIALS = frozenset(
+    """Runtime Version Route Resource Dependency Relationship Conditional
+    Unavailable Freshness Cedar CedarError Flow""".split()
+)
+
+
+def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
+    """Join only Gateway records from the failed effect's exact OTLP span."""
+    if failure.code is not ErrorCode.ACCESS_DENIED:
+        return None
+    owners: set[tuple[str, str]] = set()
+    phases: dict[tuple[str, str], set[str]] = {}
+    policies: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
+    for line in lines:
+        for record in _collector_log_records(line, gateway_only=True):
+            trace = telemetry_id(record.get("traceId"), 16)
+            span = telemetry_id(record.get("spanId"), 8)
+            if not trace or not span:
+                continue
+            key = (trace, span)
+            fields = _log_fields(record)
+            if record.get("eventName") == EVENT_GOL_WORKER_FAILED and (
+                fields.get(ATTR_ERROR_CODE) == failure.code.value
+                and fields.get(ATTR_ERROR_OCCURRENCE_ID)
+                == str(failure.occurrence_id)
+            ):
+                owners.add(key)
+            if fields.get("event.name") == "gol.worker.effect.denied":
+                phases.setdefault(key, set()).add(fields.get("phase", ""))
+            if fields.get("event.name") == "gol.worker.policy.denied":
+                policies.setdefault(key, set()).add(
+                    (
+                        fields.get("archive", ""),
+                        fields.get("operation", ""),
+                        fields.get("reason", ""),
+                    )
+                )
+    if len(owners) != 1:
+        return None
+    owner = owners.pop()
+    return _gateway_decision(
+        phases.get(owner, set()), policies.get(owner, set())
+    )
+
+
+def _gateway_decision(
+    stages: set[str], decisions: set[tuple[str, str, str]]
+) -> str:
+    if len(stages) != 1:
+        return "gateway"
+    (phase,) = stages
+    if phase not in _GATEWAY_EFFECT_PHASES:
+        return "gateway"
+    summary = f"gateway {phase}"
+    if len(decisions) != 1:
+        return summary
+    ((archive, operation, reason),) = decisions
+    if (
+        archive in {"active", "pinned"}
+        and phase == f"{archive}_policy"
+        and operation in {"Read", "Write", "Transfer"}
+        and reason in _GOL_DENIALS
+    ):
+        return f"{summary} {operation} {reason}"
+    return summary
 
 
 def _otlp_string(value: Mapping[str, object]) -> str:
@@ -319,44 +416,6 @@ def _pipeline_failure_events(
 
 
 _INTAKE_GROUP = "galadril-e2e"
-
-
-def intake_error_stages(lines: Iterable[str]) -> dict[str, int]:
-    """Classifies known Intake error contexts from bounded service logs."""
-    contexts = {
-        "Failed to deserialize S3 event notification": "notification_decode",
-        "Failed to retrieve authz hints": "source_head",
-        "Untrusted or invalid ingestion delegation": "source_delegation",
-        "GOL admission is required": "admission_missing",
-        "invalid GOL admission handle": "admission_invalid",
-        "No pipeline source rule matches key": "route_unmapped",
-        "Failed to initialize routing state for tenant": "route_unavailable",
-        "Tenant configuration is invalid": "route_invalid",
-        "Data payload missing or inaccessible": "source_download",
-        "failed on resource": "source_parse",
-        "Observation validation failed": "observation_validation",
-        "Failed to inject trusted authorization context": "authz_encode",
-        "Broker publication failure for pipeline": "broker_publication",
-        "kafka transfer failure": "broker_transfer",
-        "failed registering Avro schema": "schema_registration",
-        "intake.avro.registry_request": "avro_registry_request",
-        "intake.avro.registry_response": "avro_registry_response",
-        "intake.avro.schema_definition": "avro_schema_definition",
-        "intake.avro.schema_reference": "avro_schema_reference",
-        "intake.avro.record_value": "avro_record_value",
-        "intake.avro.record_resolution": "avro_record_resolution",
-        "intake.avro.record_encoding": "avro_record_encoding",
-        "Could not get Avro bytes": "avro_write",
-        "Could not transform to apache_avro value": "avro_value",
-        'error: "Failed to resolve"': "avro_resolution",
-        "Failed to commit Kafka notification": "offset_commit",
-    }
-    counts: Counter[str] = Counter()
-    for line in lines:
-        for context, stage in contexts.items():
-            if context in line:
-                counts[stage] += 1
-    return dict(counts)
 
 
 def intake_group_progress(output: str) -> dict[str, int]:
@@ -480,6 +539,12 @@ def configuration_archive(
                 )
                 + relative_path,
             )
+        _add_archive_file(
+            archive,
+            runfile("tests/e2e/fixtures/intake.yaml"),
+            "intake-config/connectors.yaml",
+            mode=0o444,
+        )
         authority = runfile("tests/e2e/fixtures/gol-authorities.json")
         if qualification or synthetic_legal:
             profile = _qualification_authority(authority.read_bytes())
@@ -622,11 +687,12 @@ def configuration_archive(
                     "application/site-packages/vision_kafka_siglip2.py",
                 )
             for schema_name in _AVRO_SCHEMA_NAMES:
-                _add_archive_file(
-                    archive,
-                    runfile(f"schemas/avro/{schema_name}"),
-                    f"application/avro/{schema_name}",
-                )
+                for category in ("application", "intake-config"):
+                    _add_archive_file(
+                        archive,
+                        runfile(f"schemas/avro/{schema_name}"),
+                        f"{category}/avro/{schema_name}",
+                    )
         for source_path, destination in (
             (
                 "database/docker-entrypoint-initdb.d/003-install-extensions.sh",
@@ -788,12 +854,18 @@ class ComposeEnvironment:
         project = f"galadril-e2e-{uuid4().hex}"
         self._markers: dict[str, str] = {}
         self._loaders = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
-        self._images = tuple(
-            "intake" if image in ("intake_jvm", "intake_native") else image
-            for image in self._loaders
-        )
-        if self._images.count("intake") > 1:
+        intake = [name for name in self._loaders if name.startswith("intake")]
+        if len(intake) > 1:
             raise ValueError("A Compose project must use one Intake engine")
+        if intake:
+            engine = os.environ.get("GALADRIL_E2E_INTAKE", "jvm")
+            if engine not in ("jvm", "native") or intake != [
+                f"intake_{engine}"
+            ]:
+                raise ValueError("Unexpected Intake image profile")
+        self._images = tuple(
+            "intake" if image in intake else image for image in self._loaders
+        )
         self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
         self._command = (
@@ -1175,7 +1247,7 @@ class ComposeEnvironment:
                 "sh",
                 "-ec",
                 "tar -xf - -C /bundle; "
-                "for category in application observability database proxy hydra gol-secrets registry-secrets ingestion-secrets ingestion-delivery gol-handoff-secrets scribe-plugins worker-secrets; do "
+                f"for category in {' '.join(_CONFIG_CATEGORIES)}; do "
                 'cp -a "/bundle/$category/." "/config/$category/"; done',
             ),
             input_bytes=configuration_archive(
@@ -1270,7 +1342,7 @@ class ComposeEnvironment:
             environment=self._environment,
             timeout_seconds=1200.0,
         )
-        if {"intake_jvm", "intake_native"}.intersection(self._loaders):
+        if "intake" in self._images:
             # The Camel workload has no topic administration responsibility.
             await _run(
                 (*self._command, "up", "--detach", "--wait", "redpanda"),
@@ -2127,7 +2199,7 @@ sys.stdout.buffer.write(response.read(100_000))
         """Wait for validated Intake samples from the real OTLP Collector."""
 
         def measured(lines: Iterable[str], engine: str) -> bool:
-            required = {signal} if signal else expected_signals(engine)
+            required = {signal} if signal else expected_signals()
             observed = intake_signals(
                 lines,
                 engine,
@@ -2167,6 +2239,19 @@ sys.stdout.buffer.write(response.read(100_000))
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []
+
+    async def trial_denial(self, failure: Failure) -> str | None:
+        """Return bounded Gateway evidence without identifiers or free text."""
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "trial.jsonl"
+            if not await self._copy_collector_log(path):
+                return None
+
+            def read() -> str | None:
+                with path.open(encoding="utf-8") as logs:
+                    return _trial_denial(logs, failure)
+
+            return await asyncio.to_thread(read)
 
     async def set_intake_running(self, *, running: bool) -> None:
         """Interrupt or resume only the fixture consumer, preserving offsets."""
@@ -2240,12 +2325,9 @@ sys.stdout.buffer.write(response.read(100_000))
         return intake_group_progress(output)
 
     async def _intake_error_stages(self) -> dict[str, int]:
-        output = await _run(
-            (*self._command, "logs", "--no-color", "--tail", "200", "intake"),
-            environment=self._environment,
-            timeout_seconds=10.0,
-        )
-        return intake_error_stages(output.splitlines())
+        async with asyncio.timeout(10.0):
+            checkpoint = await self.intake_checkpoint()
+            return checkpoint.failure_stages()
 
     async def intake_smoke_diagnostics(self) -> dict[str, object]:
         """Returns a bounded Intake failure summary for the one-record smoke."""

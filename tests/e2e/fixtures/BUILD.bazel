@@ -95,6 +95,7 @@ filegroup(
         "executable-capabilities.json",
         "gol-authorities.json",
         "gol-runtime.json",
+        "intake.yaml",
         "otel-collector.yaml",
     ],
     visibility = ["//tests/e2e:__pkg__"],

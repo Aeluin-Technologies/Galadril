@@ -8,7 +8,7 @@ def define_multirun():
         name = "all",
         commands = [
             "//services/gateway:gateway",
-            "//services/intake:intake",
+            "//services/intake/runtime:jvm",
         ],
         jobs = 0,
     )
@@ -18,7 +18,8 @@ def define_multirun():
         commands = [
             "//database:push",
             "//services/gateway:push",
-            "//services/intake:push",
+            "//services/intake/runtime:push_jvm",
+            "//services/intake/runtime:push_native",
             "//services/registry:push",
             "//services/mcp:push",
             "//services/document-compiler:push",

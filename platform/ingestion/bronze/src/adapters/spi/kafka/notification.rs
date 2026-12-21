@@ -1,4 +1,4 @@
-//! Notification decoding shared by both transports.
+//! Decode notifications before the binding exposes individual slots.
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;

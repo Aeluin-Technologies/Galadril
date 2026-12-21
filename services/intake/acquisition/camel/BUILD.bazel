@@ -1,0 +1,41 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+_COMMON = [
+    "//services/intake/acquisition/api",
+    "//services/intake/acquisition/profile",
+    "@maven//:org_apache_camel_camel_api",
+    "@maven//:org_apache_camel_camel_core_model",
+]
+
+java_library(
+    name = "routes",
+    srcs = [
+        "Inventory.java",
+        "Routes.java",
+        "//platform/ingestion/catalog:catalog_names",
+    ],
+    visibility = ["//services/intake:__subpackages__"],
+    runtime_deps = [
+        "@maven//:org_apache_camel_camel_direct",
+        "@maven//:org_apache_camel_camel_kamelet",
+    ],
+    deps = _COMMON + [
+        "//services/intake/acquisition/worker:profiles",
+        "//services/intake/telemetry:signals",
+        "@maven//:org_jetbrains_annotations",
+    ],
+)
+
+java_test(
+    name = "routes_test",
+    size = "small",
+    srcs = ["RoutesTest.java"],
+    main_class = "galadril.acquisition.RoutesTest",
+    use_testrunner = False,
+    runtime_deps = ["@maven//:org_apache_camel_camel_core_languages"],
+    deps = _COMMON + [
+        ":routes",
+        "@maven//:org_apache_camel_camel_base_engine",
+        "@maven//:org_apache_camel_camel_core_engine",
+    ],
+)

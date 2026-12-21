@@ -35,19 +35,6 @@ impl TraceCarrier {
             _ => None,
         }
     }
-
-    /// Returns the fixed-capacity carrier entries for zero-copy iteration.
-    #[inline]
-    pub fn entries(&self) -> [Option<(&'static str, &str)>; 2] {
-        [
-            self.traceparent
-                .as_deref()
-                .map(|value| ("traceparent", value)),
-            self.tracestate
-                .as_deref()
-                .map(|value| ("tracestate", value)),
-        ]
-    }
 }
 
 impl Injector for TraceCarrier {
@@ -70,12 +57,6 @@ pub fn w3c_carrier(context: &Context) -> TraceCarrier {
     carrier
 }
 
-/// Returns W3C headers from the active `tracing` span.
-#[inline]
-pub fn current_w3c_carrier() -> TraceCarrier {
-    w3c_carrier(&tracing::Span::current().context())
-}
-
 /// Captures the active span once for allocation-stable record enrichment.
 #[inline]
 pub fn current_trace_metadata() -> TraceMetadata {
@@ -93,20 +74,6 @@ pub fn current_trace_metadata() -> TraceMetadata {
         traceparent: carrier.traceparent,
         tracestate: carrier.tracestate,
     }
-}
-
-/// Records active OTel identifiers onto the current structured log span.
-#[inline]
-pub fn record_current_trace_identifiers() {
-    let tracing_span = tracing::Span::current();
-    let otel_context = tracing_span.context();
-    let otel_span = otel_context.span();
-    let span_context = otel_span.span_context();
-    if !span_context.is_valid() {
-        return;
-    }
-    tracing_span.record("trace_id", span_context.trace_id().to_string());
-    tracing_span.record("span_id", span_context.span_id().to_string());
 }
 
 #[cfg(test)]

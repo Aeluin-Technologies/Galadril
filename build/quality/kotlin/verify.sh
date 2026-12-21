@@ -16,7 +16,7 @@ expect_kotlin_diagnostic() {
     echo "Verified $target compiler rejection"
 }
 
-bazel build //services/intake-kotlin:composition "$@"
+bazel build //services/intake:composition "$@"
 expect_kotlin_diagnostic explicit_api "return type must be specified in explicit API mode" "$@"
 expect_kotlin_diagnostic warnings "negative warning fixture" "$@"
 expect_kotlin_diagnostic infrastructure "unresolved reference 'apache'" "$@"
@@ -26,7 +26,7 @@ expect_kotlin_diagnostic infrastructure "unresolved reference 'apache'" "$@"
 directory=$(mktemp -d)
 trap 'rm -f "$directory"/{actual,lint,compiled,non_strict,tests}; rmdir "$directory"' EXIT
 export LC_ALL=C
-suite='tests(//build/quality/kotlin/... union //services/intake-kotlin/... union //tests/e2e:all)'
+suite='tests(//build/quality/kotlin/... union //services/intake/... union //tests/e2e:all)'
 bazel query --lockfile_mode=error "$suite except attr(tags, 'manual', $suite)" > "$directory/tests"
 while read -r target; do
     if ! grep -Fxq -- "$target" "$directory/tests"; then
@@ -43,55 +43,60 @@ done <<'REQUIRED'
 //build/quality/kotlin/metrics:controls_test
 //build/quality/kotlin/metrics:coverage_test
 //build/quality/kotlin/metrics:mutation_test
-//services/intake-kotlin:foundation_test
-//services/intake-kotlin/acquisition/api:api_test
-//services/intake-kotlin/acquisition/broker:broker_test
-//services/intake-kotlin/acquisition/broker:mail_test
-//services/intake-kotlin/acquisition/broker:mqtt_test
-//services/intake-kotlin/acquisition/broker:redpanda_test
-//services/intake-kotlin/acquisition/camel:routes_test
-//services/intake-kotlin/acquisition/client:client_test
-//services/intake-kotlin/acquisition/document:document_test
-//services/intake-kotlin/acquisition/earth:earth_test
-//services/intake-kotlin/acquisition/edge:edge_test
-//services/intake-kotlin/acquisition/finance:accounts_test
-//services/intake-kotlin/acquisition/finance:finance_test
-//services/intake-kotlin/acquisition/industrial:industrial_test
-//services/intake-kotlin/acquisition/industrial:passive_test
-//services/intake-kotlin/acquisition/industrial:snapshot_test
-//services/intake-kotlin/acquisition/profile:profile_test
-//services/intake-kotlin/acquisition/storage:access_test
-//services/intake-kotlin/acquisition/storage:servers_test
-//services/intake-kotlin/acquisition/storage:storage_test
-//services/intake-kotlin/acquisition/transport:transit_test
-//services/intake-kotlin/acquisition/transport:transport_test
-//services/intake-kotlin/acquisition/web:transport_test
-//services/intake-kotlin/acquisition/web:web_test
-//services/intake-kotlin/acquisition/worker:profiles_test
-//services/intake-kotlin/acquisition/worker:worker_test
-//services/intake-kotlin/bindings:bindings_test
-//services/intake-kotlin/bindings/java:channel_test
-//services/intake-kotlin/bindings/java:measured_channel_test
-//services/intake-kotlin/interop:gol_interop_test
-//services/intake-kotlin/runtime:jvm_test
-//services/intake-kotlin/runtime:linux_image_test
-//services/intake-kotlin/runtime:linux_jvm_image_test
-//services/intake-kotlin/runtime:native_test
-//services/intake-kotlin/runtime/acquisition:jvm_test
-//services/intake-kotlin/runtime/acquisition:native_test
-//services/intake-kotlin/runtime/acquisition:simulator_test
-//services/intake-kotlin/runtime/observability:jvm_test
-//services/intake-kotlin/runtime/observability:native_test
-//services/intake-kotlin/telemetry:camel_trace_test
-//services/intake-kotlin/telemetry:connector_meters_test
-//services/intake-kotlin/telemetry:intake_meters_test
+//services/intake:foundation_test
+//services/intake/acquisition/api:api_test
+//services/intake/acquisition/broker:broker_test
+//services/intake/acquisition/broker:mail_test
+//services/intake/acquisition/broker:mqtt_test
+//services/intake/acquisition/broker:redpanda_test
+//services/intake/acquisition/camel:routes_test
+//services/intake/acquisition/client:client_test
+//services/intake/acquisition/document:document_test
+//services/intake/acquisition/earth:earth_test
+//services/intake/acquisition/edge:edge_test
+//services/intake/acquisition/finance:accounts_test
+//services/intake/acquisition/finance:finance_test
+//services/intake/acquisition/industrial:industrial_test
+//services/intake/acquisition/industrial:passive_test
+//services/intake/acquisition/industrial:snapshot_test
+//services/intake/acquisition/profile:profile_test
+//services/intake/acquisition/storage:access_test
+//services/intake/acquisition/storage:servers_test
+//services/intake/acquisition/storage:storage_test
+//services/intake/acquisition/transport:transit_test
+//services/intake/acquisition/transport:transport_test
+//services/intake/acquisition/web:transport_test
+//services/intake/acquisition/web:web_test
+//services/intake/acquisition/worker:profiles_test
+//services/intake/acquisition/worker:worker_test
+//services/intake/bindings:bindings_test
+//services/intake/bindings/java:channel_test
+//services/intake/bindings/java:measured_channel_test
+//services/intake/interop:gol_interop_test
+//services/intake/runtime:launcher_test
+//services/intake/runtime:multiarch_index_test
+//services/intake/runtime/acquisition:jvm_catalog_test
+//services/intake/runtime/acquisition:native_catalog_test
+//services/intake/runtime/observability:report_test
+//services/intake/runtime/observability:probe_test
+//services/intake/runtime/observability/authority:peer_test
+//services/intake/runtime/observability/delivery:verifier_test
+//services/intake/runtime:jvm_test
+//services/intake/runtime:linux_image_test
+//services/intake/runtime:linux_jvm_image_test
+//services/intake/runtime:native_test
+//services/intake/runtime/acquisition:jvm_test
+//services/intake/runtime/acquisition:native_test
+//services/intake/runtime/acquisition:simulator_test
+//services/intake/runtime/observability:jvm_test
+//services/intake/runtime/observability:native_test
+//services/intake/telemetry:camel_trace_test
+//services/intake/telemetry:connector_meters_test
+//services/intake/telemetry:intake_meters_test
 //tests/e2e:intake_vision_jvm_test
 //tests/e2e:intake_vision_native_test
-//tests/e2e:intake_vision_rust_test
 //tests/e2e:intake_sources_jvm_test
 //tests/e2e:intake_sources_native_test
-//tests/e2e:intake_sources_rust_test
-//tests/e2e:pipeline_lifecycle_jvm_test
 //tests/e2e:pipeline_lifecycle_native_test
 //tests/e2e:pipeline_lifecycle_test
 REQUIRED
@@ -99,7 +104,7 @@ REQUIRED
 git ls-files --cached --others --exclude-standard -- '*.kt' |
     grep -vE '^build/quality/kotlin/(docs/fixtures/(Documented|Missing)|fixtures/(Implicit|Infrastructure|Warning))\.kt$' |
     sort -u > "$directory/actual"
-libraries='kind("kt_jvm_library rule", //services/intake-kotlin/...)'
+libraries='kind("kt_jvm_library rule", //services/intake/...)'
 bazel query --lockfile_mode=error "$libraries except attr(kotlinc_opts, 'build/kotlin:strict', $libraries)" > "$directory/non_strict"
 if [[ -s "$directory/non_strict" ]]; then
     echo "Missing strict compiler options" >&2

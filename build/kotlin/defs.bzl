@@ -47,7 +47,7 @@ def _worker_jars_impl(ctx):
     return [DefaultInfo(files = depset([
         jar
         for jar in jars.to_list()
-        if jar.short_path.startswith("services/intake-kotlin/acquisition/")
+        if jar.short_path.startswith("services/intake/acquisition/")
     ]))]
 
 worker_jars = rule(

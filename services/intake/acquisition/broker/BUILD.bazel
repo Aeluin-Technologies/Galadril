@@ -1,0 +1,76 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
+
+_API = [
+    "//services/intake/acquisition/api",
+    "//services/intake/acquisition/profile",
+]
+
+java_library(
+    name = "broker",
+    srcs = glob(["*.java"], exclude = ["*Test.java"]),
+    visibility = ["//services/intake:__subpackages__"],
+    deps = _API + [
+        "//services/intake/acquisition/web",
+        "@maven//:org_apache_kafka_kafka_clients",
+        "@maven//:org_eclipse_paho_org_eclipse_paho_mqttv5_client",
+    ],
+)
+
+java_test(
+    name = "broker_test",
+    size = "small",
+    srcs = ["BrokerTest.java"],
+    main_class = "galadril.acquisition.BrokerTest",
+    use_testrunner = False,
+    deps = _API + [":broker"],
+)
+
+java_binary(
+    name = "redpanda_reader",
+    testonly = True,
+    srcs = ["RedpandaTest.java"],
+    main_class = "galadril.acquisition.RedpandaTest",
+    deps = _API + [":broker"],
+)
+
+sh_test(
+    name = "redpanda_test",
+    size = "large",
+    srcs = ["redpanda.sh"],
+    args = [
+        "$(rootpath :redpanda_reader_deploy.jar)",
+        "$(JAVA)",
+    ],
+    data = [
+        ":redpanda_reader_deploy.jar",
+        "@bazel_tools//tools/jdk:current_java_runtime",
+    ],
+    toolchains = ["@bazel_tools//tools/jdk:current_java_runtime"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+)
+
+java_test(
+    name = "mail_test",
+    size = "small",
+    srcs = ["MailTest.java"],
+    main_class = "galadril.acquisition.MailTest",
+    use_testrunner = False,
+    deps = _API + [":broker"],
+)
+
+java_test(
+    name = "mqtt_test",
+    size = "small",
+    srcs = ["MqttTest.java"],
+    main_class = "galadril.acquisition.MqttTest",
+    use_testrunner = False,
+    deps = _API + [":broker"],
+)

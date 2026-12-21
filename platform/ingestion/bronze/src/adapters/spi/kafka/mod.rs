@@ -1,9 +1,7 @@
-//! Shared codecs and broker provisioning without a producer or consumer.
+//! Storage notification and Avro codecs for the Intake binding.
 
-mod admin;
 mod notification;
 mod schema;
 
-pub use admin::ensure_topic;
 pub use notification::decode_notification;
 pub use schema::SchemaCodec;

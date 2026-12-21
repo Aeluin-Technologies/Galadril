@@ -69,11 +69,6 @@ impl SchemaCodec {
         })
     }
 
-    /// Number of names and aliases available after bundle registration.
-    pub fn registered_names(&self) -> usize {
-        self.resolution_cache.len()
-    }
-
     /// Encode against the exact document selected by Registry.
     ///
     /// # Errors
@@ -87,34 +82,30 @@ impl SchemaCodec {
         self.source_writers.encode(schema, payload).await
     }
 
-    /// Resolve a bundled schema or retain the legacy JSON projection.
+    /// Resolve the bundled Avro writer for a source with no immutable
+    /// document.
     ///
     /// # Errors
     ///
     /// Fails when schema lookup or serialization fails.
-    pub async fn bundled(
+    async fn bundled(
         &self,
         schema_ref: Option<&str>,
         payload: &serde_json::Value,
     ) -> Result<Vec<u8>> {
-        let encoded = if let Some(reference) = schema_ref {
-            let target_fullname = self
-                .resolution_cache
-                .get(reference)
-                .map(AsRef::as_ref)
-                .unwrap_or(reference);
-
-            let strategy = SubjectNameStrategy::RecordNameStrategy(
-                target_fullname.to_string(),
-            );
-            self.encoder
-                .encode_struct(AvroJson(payload), &strategy)
-                .await
-                .map_err(|error| avro_publication_error(&error))?
-        } else {
-            serde_json::to_vec(payload)?
-        };
-        Ok(encoded)
+        let reference = schema_ref
+            .filter(|value| !value.trim().is_empty())
+            .context("Missing Avro schema path")?;
+        let target_fullname = self
+            .resolution_cache
+            .get(reference)
+            .context("Unknown bundled Avro schema path")?;
+        let strategy =
+            SubjectNameStrategy::RecordNameStrategy(target_fullname.clone());
+        self.encoder
+            .encode_struct(AvroJson(payload), &strategy)
+            .await
+            .map_err(|error| avro_publication_error(&error))
     }
 
     /// Registers self-contained Avro schemas in dependency order.
@@ -176,10 +167,6 @@ impl SchemaCodec {
                 format!("failed registering Avro schema {:?}", descriptor.path)
             })?;
 
-            cache.insert(
-                descriptor.fullname.clone(),
-                descriptor.fullname.clone(),
-            );
             for alias in schema_path_aliases(&descriptor.path) {
                 if let Some(existing) = cache.get(&alias) &&
                     existing != &descriptor.fullname
@@ -211,22 +198,15 @@ impl SchemaCodec {
 }
 
 fn schema_path_aliases(path: &std::path::Path) -> Vec<String> {
-    let components: Vec<String> = path
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::Normal(value) => {
-                Some(value.to_string_lossy().into_owned())
-            },
-            _ => None,
-        })
-        .collect();
-    let mut aliases = Vec::with_capacity(components.len());
-    for index in 0..components.len() {
-        if let Some(suffix) = components.get(index..) {
-            aliases.push(suffix.join("/"));
-        }
-    }
-    aliases
+    // Keep the same closed locator set as Vision's TrustedSchemas.
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return Vec::new();
+    };
+    vec![
+        format!("schemas/avro/{name}"),
+        format!("avro/{name}"),
+        name.to_owned(),
+    ]
 }
 
 fn append_compilation_dependency<'a>(
@@ -828,6 +808,12 @@ mod tests {
     fn absolute_bundle_paths_resolve_documented_schema_aliases() {
         assert_eq!(
             schema_path_aliases(std::path::Path::new(
+                "/staging/schemas/avro/text.avsc"
+            )),
+            ["schemas/avro/text.avsc", "avro/text.avsc", "text.avsc"]
+        );
+        assert_eq!(
+            schema_path_aliases(std::path::Path::new(
                 "/schemas/avro/text.avsc"
             )),
             ["schemas/avro/text.avsc", "avro/text.avsc", "text.avsc",]
@@ -888,6 +874,7 @@ mod tests {
             aliases.get("sample.avsc").map(String::as_str),
             Some("com.galadril.test.Sample")
         );
+        assert!(!aliases.contains_key("com.galadril.test.Sample"));
         server.await??;
         Ok(())
     }

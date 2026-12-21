@@ -529,9 +529,6 @@ services:
     network_mode: service:api-proxy
     environment:
       INTAKE_BOOTSTRAP_PATH: /e2e/connectors.yaml
-      AWS_ACCESS_KEY_ID: minioadmin
-      AWS_SECRET_ACCESS_KEY: minioadmin
-      AWS_REGION: us-east-1
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
       OTEL_TRACES_SAMPLER: always_on
@@ -548,11 +545,11 @@ services:
         target: /run/ingestion-delivery
         read_only: true
       - type: volume
-        source: e2e-application
+        source: e2e-intake-config
         target: /e2e
         read_only: true
       - type: volume
-        source: e2e-application
+        source: e2e-intake-config
         target: /schemas
         read_only: true
     depends_on:
@@ -647,6 +644,9 @@ services:
 
 volumes:
   inspection-socket:
+  e2e-intake-config:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-intake-config
   e2e-ingestion-secrets:
     external: true
     name: ${E2E_CONFIG_VOLUME}-ingestion-secrets

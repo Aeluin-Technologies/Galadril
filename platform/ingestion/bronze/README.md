@@ -1,26 +1,21 @@
-# Shared Bronze acquisition and preparation
+# Bronze acquisition and preparation
 
-[The Kotlin bindings](../../../services/intake-kotlin/bindings/src/ports.rs)
-and [the Rust oracle](../../../services/intake/src/application/service.rs)
-both depend on this Rust library. It contains no consumer loop, broker
-producer, offset store or admission service. The Kotlin application and the
-Rust oracle each own the sequencing in their respective runtime. Run them
-against separate fixtures during comparisons. Never let both publish for a
-single live notification stream.
-
-The [Rust baseline](../../../services/intake/MIGRATION.md) uses paths at
-revision `53cba3239`. Follow this mapping for the current owners.
+[The Intake bindings](../../../services/intake/bindings/src/ports.rs) use
+this Rust library to decode storage events, verify admission evidence and
+prepare immutable frames. Camel Quarkus owns the consumer loop, broker
+producer and offset lifecycle. The Rust Kafka transport is a test-only
+dependency used by the isolated Redpanda fixture.
 
 | Operation | Source | Invariant |
 | --- | --- | --- |
 | Decode a notification | [notification](src/adapters/spi/kafka/notification.rs) | Decode the complete envelope before exposing individual candidates. An invalid path keeps its position among the siblings. |
 | Bind storage metadata | [S3](src/adapters/spi/storage/s3.rs), [evidence](src/application/evidence.rs) | Preserve the exact validated ETag, raw resource and original Gateway marker across all phases. |
-| Request admission | [Gateway client](src/adapters/spi/permits.rs) | Only Gateway can issue, revoke and complete grants. A projected grant requires additional validation by the caller. |
+| Request admission | [Gateway client](src/adapters/spi/permits.rs) | Only Gateway can issue, revoke and complete grants. Every grant must include the GOL projection, which the binding validates against the read pin. |
 | Resolve the admitted source | [router](src/application/router.rs), [Registry client](src/adapters/spi/pipelines.rs) | Bypass discovery caches and reject missing, stale or competing publications before download. |
 | Prepare the batch | [preparation](src/application/preparation.rs), [parser](src/application/parser.rs), [lineage](src/application/layers.rs) | Hash the entire conditional download, validate structured input, overwrite untrusted metadata and encode every row before returning a batch. |
 | Select the writer | [schema](src/adapters/spi/kafka/schema.rs), [published writer](src/adapters/spi/kafka/schema/source_writer.rs) | Verify the returned Schema Registry identity against the pinned document. Deny redirects and ambient proxies. |
 
-The consumers of this library must still check the pinned route on every
+The binding must check the pinned route on every
 receipt, reauthorize before sending and authenticate exact frame bytes
 with [the delivery contract](../delivery/lib.rs). A prepared batch alone
 does not authorize any send. The input offset can advance only on terminal
@@ -36,8 +31,7 @@ bazel test --config=ci --config=ci-test --nocache_test_results \
   //platform/ingestion/bronze:redpanda_test \
   //platform/ingestion/structured:structured_test \
   //platform/ingestion/delivery:delivery_test \
-  //services/intake:intake_test //services/intake:pipeline_integration_test \
-  //services/intake:redpanda_test //services/intake-kotlin/bindings:bindings_test
+  //services/intake/bindings:bindings_test
 ```
 
 The [preparation contracts](src/application/preparation/contracts.rs) exercise

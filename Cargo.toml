@@ -13,7 +13,6 @@ members = [
     "platform/vision/orchestration",
     "platform/vision/rust",
     "platform/document-compiler",
-    "services/intake",
     "services/gateway",
     "services/gateway/inspection",
     "services/registry",

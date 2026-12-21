@@ -8,8 +8,7 @@ rust_library(
     crate_root = "lib.rs",
     visibility = [
         "//platform/vision/rust:__pkg__",
-        "//services/intake:__pkg__",
-        "//services/intake-kotlin/bindings:__pkg__",
+        "//services/intake/bindings:__pkg__",
     ],
     deps = all_crate_deps(normal = True),
 )

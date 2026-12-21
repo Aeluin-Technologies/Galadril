@@ -20,8 +20,8 @@ _PLUGINS = [
 ]
 
 _CLASSPATH = [
-    "//services/intake-kotlin/bindings/java:channel",
-    "//services/intake-kotlin/telemetry:signals",
+    "//services/intake/bindings/java:channel",
+    "//services/intake/telemetry:signals",
     "@maven//:io_micrometer_micrometer_core",
     "@maven//:org_apache_camel_camel_kafka",
     "@maven//:org_apache_camel_camel_support",
@@ -39,10 +39,10 @@ _CLASSPATH = [
 _ARGS = [
     "$(rootpath :dokka)",
     ";".join(["$(rootpath %s)" % jar for jar in _PLUGINS]),
-    ";".join(["$(rootpath %s)" % jar for jar in _CLASSPATH]) + ";$(rootpaths //services/intake-kotlin:worker_jars)",
+    ";".join(["$(rootpath %s)" % jar for jar in _CLASSPATH]) + ";$(rootpaths //services/intake:worker_jars)",
 ]
 
-_DATA = [":dokka", "//services/intake-kotlin:worker_jars"] + _PLUGINS + _CLASSPATH
+_DATA = [":dokka", "//services/intake:worker_jars"] + _PLUGINS + _CLASSPATH
 
 sh_test(
     name = "dokka_controls_test",
@@ -58,6 +58,6 @@ sh_test(
 sh_test(
     name = "dokka_test",
     srcs = ["gate.sh"],
-    args = _ARGS + ["$(rootpaths //services/intake-kotlin:srcs)"],
-    data = _DATA + ["//services/intake-kotlin:srcs"],
+    args = _ARGS + ["$(rootpaths //services/intake:srcs)"],
+    data = _DATA + ["//services/intake:srcs"],
 )

@@ -68,8 +68,8 @@ final class Policy extends KtTreeVisitorVoid {
     Policy(KaSession context, KtFile file) {
         this.context = context;
         this.file = file;
-        probe = file.getVirtualFilePath().endsWith("/services/intake-kotlin/interop/galadril/intake/interop/GolInteropTest.kt");
-        test = probe || file.getVirtualFilePath().contains("/services/intake-kotlin/src/test/");
+        probe = file.getVirtualFilePath().endsWith("/services/intake/interop/galadril/intake/interop/GolInteropTest.kt");
+        test = probe || file.getVirtualFilePath().contains("/services/intake/src/test/");
     }
 
     void reject(PsiElement element, String rule) {
@@ -236,7 +236,7 @@ final class Policy extends KtTreeVisitorVoid {
             }
             var args = call.getValueArguments();
             if (!args.isEmpty() && (args.size() != 2 || !file.getVirtualFilePath()
-                    .endsWith("/services/intake-kotlin/src/main/kotlin/galadril/intake/adapter/KafkaLane.kt")
+                    .endsWith("/services/intake/src/main/kotlin/galadril/intake/adapter/KafkaLane.kt")
                     || !(args.get(0).getArgumentExpression() instanceof KtStringTemplateExpression uri)
                     || !Set.of("\"kafka:bronze-ingress\"", "\"kafka:bronze-output\"").contains(uri.getText())
                     || args.get(1).getArgumentExpression() == null

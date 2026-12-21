@@ -76,7 +76,8 @@ pub async fn discover_local_schemas(
                 continue;
             };
             let Some(alias) =
-                schema_alias(&root, &candidate, &path, public.join(name)).await
+                schema_alias(&root, &candidate, &path, public.join(name))
+                    .await
             else {
                 continue;
             };
@@ -267,8 +268,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn config_map_exposes_only_current_public_schema_paths()
-    -> Result<()> {
+    async fn config_map_exposes_only_current_public_schema_paths() -> Result<()>
+    {
         use std::os::unix::fs::symlink;
 
         let guard = TestDirGuard::new()?;

@@ -46,8 +46,8 @@ py_test(
     name = "dryer_test",
     size = "small",
     srcs = ["dryer_test.py"],
-    args = ["$(rootpaths //services/intake-kotlin:srcs)"],
-    data = ["//services/intake-kotlin:srcs"],
+    args = ["$(rootpaths //services/intake:srcs)"],
+    data = ["//services/intake:srcs"],
     deps = [":gate"],
 )
 

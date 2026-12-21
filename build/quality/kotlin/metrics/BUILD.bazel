@@ -56,17 +56,17 @@ java_test(
 )
 
 _PRODUCTION = [
-    "//services/intake-kotlin:domain.jar",
-    "//services/intake-kotlin:application.jar",
-    "//services/intake-kotlin:adapter.jar",
-    "//services/intake-kotlin:composition.jar",
+    "//services/intake:domain.jar",
+    "//services/intake:application.jar",
+    "//services/intake:adapter.jar",
+    "//services/intake:composition.jar",
 ]
 
-_TESTS = "//services/intake-kotlin:foundation_test_lib.jar"
+_TESTS = "//services/intake:foundation_test_lib.jar"
 
-_SOURCES = "//services/intake-kotlin:production_sources"
+_SOURCES = "//services/intake:production_sources"
 
-_ARCHIVES = "//services/intake-kotlin:production_jars"
+_ARCHIVES = "//services/intake:production_jars"
 
 _AGENT = "@kotlin_test_maven//:org_jacoco_org_jacoco_agent_runtime"
 
@@ -78,7 +78,7 @@ java_library(
         ":evidence",
     ] + _JACOCO,
     runtime_deps = [
-        "//services/intake-kotlin:foundation_test_lib",
+        "//services/intake:foundation_test_lib",
         "@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_engine",
         "@kotlin_test_maven//:org_junit_platform_junit_platform_console",
     ],
@@ -95,7 +95,7 @@ java_library(
         ] + ["$(rootpath %s)" % jar for jar in _PRODUCTION] + [
             "$(rootpaths %s)" % _SOURCES,
         ],
-        data = _PRODUCTION + [_TESTS, _SOURCES, _AGENT, _ARCHIVES, "//services/intake-kotlin:binding_fixture"],
+        data = _PRODUCTION + [_TESTS, _SOURCES, _AGENT, _ARCHIVES, "//services/intake:binding_fixture"],
         env = {"INTAKE_ARCHIVE_PATHS": "$(rootpaths %s)" % _ARCHIVES},
         main_class = "galadril.quality.Campaign",
         use_testrunner = False,

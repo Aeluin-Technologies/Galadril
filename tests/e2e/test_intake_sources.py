@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 
 import pytest
@@ -10,6 +9,7 @@ from assertions import eventually, require_sequence
 from clients import (
     PIPELINE_ID,
     TENANT_ID,
+    PipelineExecutionError,
     assert_no_streaming_commands,
     delivery_rejected,
     delivery_settled,
@@ -56,8 +56,7 @@ async def _without_publication(scenario: GatewayScenario, key: str) -> None:
 async def _reject_csv(scenario: GatewayScenario) -> None:
     """A valid table missing the required Avro content field must settle."""
     environment = scenario.environment
-    candidate = os.environ["GALADRIL_E2E_INTAKE"] != "rust"
-    before = await environment.intake_checkpoint() if candidate else None
+    before = await environment.intake_checkpoint()
     key = await promote_trial(
         scenario.gateway,
         scenario.uploader_token,
@@ -66,9 +65,8 @@ async def _reject_csv(scenario: GatewayScenario) -> None:
     )
     await _without_publication(scenario, key)
     assert await delivery_rejected(TENANT_ID, key)
-    if before is not None:
-        for outcome in (("prepare", "rejected"), ("reject", "success")):
-            await environment.require_intake_metrics(outcome, checkpoint=before)
+    for outcome in (("prepare", "rejected"), ("reject", "success")):
+        await environment.require_intake_metrics(outcome, checkpoint=before)
 
 
 async def test_attachment_and_csv_have_distinct_delivery_contracts() -> None:
@@ -84,9 +82,26 @@ async def test_attachment_and_csv_have_distinct_delivery_contracts() -> None:
         await _without_publication(scenario, attachment)
         await _reject_csv(scenario)
         rows = load_trial_rows()[:24]
-        observed, _ = await materialize_trial(
-            scenario.gateway, scenario.spicedb, scenario.uploader_token, rows
-        )
+        try:
+            observed, _ = await materialize_trial(
+                scenario.gateway,
+                scenario.spicedb,
+                scenario.uploader_token,
+                rows,
+            )
+        except PipelineExecutionError as terminal:
+            failure = terminal.diagnostic
+            if failure is not None:
+                try:
+                    evidence = await eventually(
+                        lambda: scenario.environment.trial_denial(failure),
+                        timeout_seconds=12.0,
+                        description="Gateway effect decision",
+                    )
+                except AssertionError:
+                    evidence = "unavailable"
+                terminal.add_note(f"Correlated trial decision: {evidence}")
+            raise
         assert len(observed) == 24
 
 
