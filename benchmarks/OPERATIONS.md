@@ -546,3 +546,19 @@ signed scope checks. These are separate experiments. A new measurement
 compares the selected timestamp to the last 900 s of its own run. It
 does not reconstruct a previous failure. [Targeted checks](https://app.buildbuddy.io/invocation/7d64751b-a2f3-458c-8b24-0e0d1aff94e7)
 covered the window contract, both release targets and the supporting tests.
+
+### Completed pilots
+
+[Local](https://app.buildbuddy.io/invocation/e5c00816-0d57-45b8-ac3b-86f3d5267067)
+and [managed Ray](https://app.buildbuddy.io/invocation/84a70fc1-638f-418a-ab7e-cf768fd38e73)
+both passed after the Studio assertion correction. Each test completed
+both authenticated Chromium sessions, the isolation challenges, the
+interruption and recovery, and teardown. The [comparison](science/operations/README.md)
+confirmed all eleven matching deliveries and 24 rows per engine. The
+[comparison checks](https://app.buildbuddy.io/invocation/3667a1e4-4bf4-4dd5-b7c3-68adc1108b0f)
+also passed. These results cover the pilot volume only.
+
+| Engine | Verified test.log SHA-256 |
+| --- | --- |
+| Local | `fdef526cd9f5a5ac8969ec48a24cb8bf4e6913a7f8baa97e82271dd39c3e528d` |
+| Ray | `bc196a43979b800e9f08a2643f64f0ab5eca83c366844d44dee42f51b1302101` |
