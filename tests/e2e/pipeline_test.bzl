@@ -166,13 +166,13 @@ def vision_kafka_smoke_tests():
 
 def scientific_tests():
     """Opt-in shared stack qualifications with pinned public projections."""
-    for mode in ["local", "ray", "compare", "single"]:
+    for mode in ["local", "ray", "compare", "single", "denial"]:
         pipeline_e2e_test(
             name = "scientific_" + mode,
             src = "test_scientific.py",
             intake = True,
             vision = True,
-            extra_images = ["vision_native_ray_cpu_fixture"] if mode in ["ray", "compare"] else [],
+            extra_images = ["vision_native_ray_cpu_fixture"] if mode in ["ray", "compare", "denial"] else [],
             tags = ["manual", "benchmark"],
             data = [
                 "environment/scientific.yaml",

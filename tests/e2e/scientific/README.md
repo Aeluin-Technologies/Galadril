@@ -53,13 +53,17 @@ Retain only bounded diagnostics and digests under the run's access policy.
 ### Reproduce a resolution decision
 
 Run the following manual targets separately with the same staged input files.
-Use the first for a single cold write, the second for a cross-engine comparison.
+Use the first for a single cold write and the second for a cross-engine
+comparison. The third preserves the original authority and requires four
+exact initial write denials with correlated W3C traces.
 
 ```sh
 bazel test --config=ci --config=ci-test --config=release \
   --nocache_test_results --test_output=all //tests/e2e:scientific_single
 bazel test --config=ci --config=ci-test --config=release \
   --nocache_test_results --test_output=all //tests/e2e:scientific_compare
+bazel test --config=ci --config=ci-test --config=release \
+  --nocache_test_results --test_output=all //tests/e2e:scientific_denial
 ```
 
 The single probe activates only the machine source. The comparison activates

@@ -483,6 +483,37 @@ def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
     return details
 
 
+def resolution_trace_matches(
+    events: Iterable[PipelineFailureEvent], failure: Failure
+) -> bool:
+    """Require one Gateway decision and two terminal Vision observations on one trace."""
+    current = [
+        event
+        for event in events
+        if event["occurrence_id"] == str(failure.occurrence_id)
+    ]
+    if len(current) != 3 or any(
+        event["code"] != failure.code for event in current
+    ):
+        return False
+    traces = {event.get("trace_id") for event in current}
+    if len(traces) != 1 or None in traces:
+        return False
+    return {
+        (
+            event["event"],
+            event.get("phase"),
+            event.get("attempt"),
+            event.get("retry_scheduled"),
+        )
+        for event in current
+    } == {
+        (EVENT_GOL_WORKER_FAILED, None, None, None),
+        (EVENT_VISION_STEP_FAILED, VisionPhase.HANDLER, 0, None),
+        (EVENT_VISION_STEP_FAILED, VisionPhase.RESULT, 0, False),
+    }
+
+
 def _pipeline_failure_events(
     lines: Iterable[str],
 ) -> list[PipelineFailureEvent]:
@@ -537,6 +568,39 @@ def _add_archive_file(
     metadata.mode = mode
     metadata.mtime = 0
     archive.addfile(metadata, io.BytesIO(content))
+
+
+def _scientific_authority(source: bytes) -> bytes:
+    """Retain the authenticated ingress floor on all derived records and fields."""
+    host = require_mapping(_JSON.validate_json(source), "authority")
+    floors = require_mapping(host["module_floors"], "module floors")
+    floor = dict(
+        classification="Restricted",
+        compartments=[],
+        purposes=None,
+        destinations=None,
+    )
+    additions = {
+        module: floor for module in ("science.machine", "science.river")
+    }
+    if floors.keys() & additions.keys():
+        raise ValueError("Existing science floors require explicit review")
+    revision = hashlib.sha256(
+        source + json.dumps(additions, sort_keys=True).encode()
+    ).digest()
+    return json.dumps(
+        {
+            **host,
+            "module_floors": {**floors, **additions},
+            "revision": {
+                "version": {
+                    "name": "galadril.gol.e2e_science",
+                    "version": "1.0.0",
+                },
+                "sha256": list(revision),
+            },
+        }
+    ).encode()
 
 
 def _qualification_authority(source: bytes) -> bytes:
@@ -619,12 +683,17 @@ def configuration_archive(
     streaming: bool = True,
     model_runtime: bool = False,
     scientific: bool = False,
+    science_denial: bool = False,
     qualification: bool = False,
     synthetic_legal: bool = False,
     scribe_plugins: tuple[str, ...] = (),
     approved_catalog: bytes | None = None,
 ) -> bytes:
     """Packages isolated configuration volumes without daemon host paths."""
+    if (science_denial and not scientific) or (
+        scientific and (qualification or synthetic_legal)
+    ):
+        raise ValueError("Conflicting fixture authority profiles")
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
         plugin_volume = tarfile.TarInfo("scribe-plugins")
@@ -669,8 +738,17 @@ def configuration_archive(
             mode=0o444,
         )
         authority = runfile("tests/e2e/fixtures/gol-authorities.json")
-        if qualification or synthetic_legal:
-            profile = _qualification_authority(authority.read_bytes())
+        if (
+            qualification
+            or synthetic_legal
+            or (scientific and not science_denial)
+        ):
+            factory = (
+                _scientific_authority
+                if scientific
+                else _qualification_authority
+            )
+            profile = factory(authority.read_bytes())
             metadata = tarfile.TarInfo("application/gol-authorities.json")
             metadata.size = len(profile)
             archive.addfile(metadata, io.BytesIO(profile))
@@ -1398,6 +1476,8 @@ class ComposeEnvironment:
             ),
             input_bytes=configuration_archive(
                 scientific=self._scientific,
+                science_denial=os.getenv("GALADRIL_E2E_SCIENTIFIC_SCENARIO")
+                == "denial",
                 model_runtime=os.getenv("GALADRIL_E2E_MODEL_RUNTIME") == "1",
                 streaming=any(
                     service in self._images
@@ -2503,6 +2583,12 @@ sys.stdout.buffer.write(response.read(100_000))
         """Reads the bounded Collector file for correlated pipeline events."""
         events, _ = await self._failure_snapshot(None)
         return events
+
+    async def resolution_denial(self, failure: Failure) -> str | None:
+        """Join this one-row refusal to its worker span and terminal trace."""
+        self._trial_failure = failure
+        events, decision = await self._failure_snapshot(failure)
+        return decision if resolution_trace_matches(events, failure) else None
 
     async def trial_denial(self, failure: Failure) -> str | None:
         """Track the terminal row and return its current Gateway evidence."""

@@ -20,6 +20,11 @@ and exact coordinate on each Measurement. Each declaration requests explicit
 relationship and Cedar checks for read, write, describe, transfer and execute.
 The deployment authority, group classification floors and user grants remain
 operator responsibilities. No expert graph or labels appear in these bundles.
+For Restricted measurements, require storage floors preserving the source
+classification and every applicable compartment, destination and purpose.
+The disposable operator profile supplies Restricted floors for both modules.
+A Public baseline alone refuses the first derived prototype write. See the
+[decision record](../../OPERATIONS.md) before deploying any projection.
 
 ## Render and review
 

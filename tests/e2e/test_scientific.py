@@ -137,7 +137,7 @@ class _Capture:
             generation=generation,
             expect_creation=before is None,
             check=lambda: self.check(workers),
-            denial=scenario.environment.trial_denial,
+            denial=scenario.environment.resolution_denial,
         )
         after = await prototype_revision(self.lane.tenant)
         if decision == "resolved":
@@ -245,7 +245,12 @@ async def _pair(
 
 
 async def _compare(
-    scenario: GatewayScenario, workers: Workers, left: _Capture, right: _Capture
+    scenario: GatewayScenario,
+    workers: Workers,
+    left: _Capture,
+    right: _Capture,
+    *,
+    denial: bool,
 ) -> None:
     """Hold the authority, publications and ingress fixed for both engines."""
     pins = {
@@ -281,8 +286,15 @@ async def _compare(
             decisions.append(decision)
             catalogue.append(revision)
     await verify_pins(scenario.gateway, left.lane, right.lane)
-    if decisions != ["resolved"] * 4:
-        raise AssertionError("Scientific resolve refused: " + repr(decisions))
+    expected_result = (
+        "gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation"
+        if denial
+        else "resolved"
+    )
+    if decisions != [expected_result] * 4:
+        raise AssertionError(
+            "Unexpected scientific decisions: " + repr(decisions)
+        )
 
 
 async def _challenge(
@@ -382,8 +394,10 @@ async def test_scientific() -> None:
             )
             if decision != "resolved":
                 raise AssertionError(f"Scientific resolve refused: {decision}")
-        elif mode == "compare":
-            await _compare(scenario, workers, left, right)
+        elif mode in ("compare", "denial"):
+            await _compare(
+                scenario, workers, left, right, denial=mode == "denial"
+            )
         elif mode in ("local", "ray"):
             await _challenge(scenario, workers, left, right)
         else:

@@ -2461,6 +2461,35 @@ def test_science_switch_fences_workers_before_ray(
     )
 
 
+def test_science_protects_only_derived_modules_under_a_new_revision() -> None:
+    def authority(payload: bytes) -> dict[str, object]:
+        with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+            stream = archive.extractfile("application/gol-authorities.json")
+            assert stream is not None
+            return _json_object(stream.read(), "GOL authority")
+
+    original = authority(configuration_archive())
+    assert (
+        authority(configuration_archive(scientific=True, science_denial=True))
+        == original
+    )
+    with pytest.raises(ValueError):
+        configuration_archive(science_denial=True)
+    scoped = authority(configuration_archive(scientific=True))
+    assert scoped == authority(configuration_archive(scientific=True))
+    revision = scoped.pop("revision")
+    assert revision != original.pop("revision")
+    floors = require_mapping(scoped["module_floors"], "floors")
+    for module in ("science.machine", "science.river"):
+        assert floors.pop(module) == dict(
+            classification="Restricted",
+            compartments=[],
+            purposes=None,
+            destinations=None,
+        )
+    assert scoped == original
+
+
 def test_science_mount_and_classification_are_opt_in() -> None:
     override = runfile("tests/e2e/environment/scientific.yaml").read_text()
     assert "scientific-policy:/run/acquisition:ro" in override
@@ -3407,6 +3436,39 @@ def test_trial_denial_requires_exact_gateway_evidence(
         cleared = asyncio.run(environment.failure_artifact())
         assert "trial_decision" not in cleared
         assert asyncio.run(environment.trial_denial(failure)) is None
+
+
+def test_science_denial_requires_one_end_to_end_occurrence() -> None:
+    """No parallel delivery, missing parent or scheduled retry proves a decision."""
+    failure = Failure(code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER)
+    worker = e2e_environment.PipelineFailureEvent(
+        event=e2e_environment.EVENT_GOL_WORKER_FAILED,
+        code=failure.code,
+        occurrence_id=str(failure.occurrence_id),
+        trace_id="ab" * 16,
+    )
+    handler = e2e_environment.PipelineFailureEvent(
+        event=e2e_environment.EVENT_VISION_STEP_FAILED,
+        code=failure.code,
+        occurrence_id=str(failure.occurrence_id),
+        trace_id="ab" * 16,
+        phase=VisionPhase.HANDLER,
+        attempt=0,
+    )
+    result = handler.copy()
+    result.update(phase=VisionPhase.RESULT, retry_scheduled=False)
+    foreign = worker.copy()
+    foreign["occurrence_id"] = str(uuid4())
+    matches = e2e_environment.resolution_trace_matches
+    assert matches([result, worker, handler, foreign], failure)
+    assert not matches([worker, handler], failure)
+    assert not matches([foreign, handler, result], failure)
+    assert not matches([worker, worker, handler, result], failure)
+    worker["trace_id"] = "cd" * 16
+    assert not matches([worker, handler, result], failure)
+    worker["trace_id"] = "ab" * 16
+    result["retry_scheduled"] = True
+    assert not matches([worker, handler, result], failure)
 
 
 def test_pipeline_diagnostics_retain_only_structured_failure_details(
