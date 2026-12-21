@@ -1,0 +1,34 @@
+{
+  "type": "record",
+  "name": "Reading",
+  "namespace": "signalprobe.events",
+  "fields": [
+    {"name": "id", "type": "string"},
+    {"name": "source", "type": "string"},
+    {"name": "storage_path", "type": "string"},
+    {"name": "count", "type": "long"},
+    {"name": "authz", "type": {
+      "type": "record",
+      "name": "IngestionAuthorization",
+      "fields": [
+        {"name": "tenant", "type": "string"},
+        {"name": "source_principal", "type": "string"},
+        {"name": "execution_identity", "type": "string"},
+        {"name": "authentication_provenance", "type": "string"},
+        {"name": "delegation_id", "type": "string"},
+        {"name": "requested_permission", "type": "string"},
+        {"name": "requested_resource", "type": "string"},
+        {"name": "gol_admission", "type": ["null", "string"], "default": null},
+        {"name": "tuples", "type": {"type": "array", "items": {
+          "type": "record",
+          "name": "AuthorizationTuple",
+          "fields": [
+            {"name": "resource", "type": "string"},
+            {"name": "relation", "type": "string"},
+            {"name": "subject", "type": "string"}
+          ]
+        }}}
+      ]
+    }}
+  ]
+}

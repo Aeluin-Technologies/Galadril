@@ -33,13 +33,22 @@ Run the following on BuildBuddy together with the Kotlin checks.
 ```sh
 bazel test --config=ci --config=ci-test --nocache_test_results \
   //platform/ingestion/bronze:bronze_test \
+  //platform/ingestion/bronze:redpanda_test \
   //platform/ingestion/structured:structured_test \
   //platform/ingestion/delivery:delivery_test \
   //services/intake:intake_test //services/intake:pipeline_integration_test \
   //services/intake:redpanda_test //services/intake-kotlin/bindings:bindings_test
 ```
 
-The two loopback Redpanda cases remain in the Rust oracle and require its
-dedicated Docker target. Comparing the runtimes checks scheduling and wire
-compatibility. A shared parser or encoder defect can affect both, so keep the
-independent schema, evidence, admission, signing and Vision receiver tests.
+The [preparation contracts](src/application/preparation/contracts.rs) exercise
+the pinned router, conditional read, CSV and JSON projection, authoritative
+lineage and whole-batch rejection. A late Schema Registry outage remains
+retryable even after earlier rows encoded successfully.
+
+The [Redpanda fixture](tests/redpanda.sh) starts an isolated Docker broker
+and Schema Registry on loopback. Its test-only producer round-trips the
+real mail schema and two immutable SignalProbe revisions sharing a fullname
+and topic. Running `:source_writer_test` alone skips both fixture cases.
+This fixture establishes writer and projection behavior. Offset handling,
+live admission, authenticated delivery and receipt verification need their
+own service and Vision tests.

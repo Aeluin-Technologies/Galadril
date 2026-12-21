@@ -1,5 +1,8 @@
 //! Integrity checks and bounded observation materialization.
 
+#[cfg(test)]
+mod contracts;
+
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};

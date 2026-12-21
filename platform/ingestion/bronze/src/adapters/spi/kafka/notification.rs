@@ -120,6 +120,50 @@ mod notification_tests {
     use super::decode_notification;
 
     #[test]
+    fn replay_keeps_creation_time_and_only_skips_exact_markers() -> Result<()> {
+        let record = |verb: &str, key: &str| {
+            json!({
+                "eventName": verb, "eventTime": "2026-08-18T12:34:56Z",
+                "s3": {"bucket": {"name": "lake"}, "object": {
+                    "key": key, "eTag": "abc", "contentType": "text/csv"
+                }}
+            })
+        };
+        let put = "s3:ObjectCreated:Put";
+        let payload = json!({"Records": [
+            record("s3:ObjectRemoved:Delete", "uploads%2Fdata.csv"),
+            record(put, ".platform-models%2F_registry%2Ftenant.json"),
+            record(put, "tenant%2F_registry%2Ftenant.json"),
+            record(put, "uploads%2Fdata.csv"),
+            record(put, ".other/_registry/tenant.json"),
+            record(put, ".platform-models/_registry/tenant.json.bak"),
+            record(put, "tenant/raw/_registry/tenant.json"),
+        ]});
+        let mut events = decode_notification(&serde_json::to_vec(&payload)?)?;
+        for key in [
+            "uploads/data.csv",
+            ".other/_registry/tenant.json",
+            ".platform-models/_registry/tenant.json.bak",
+            "tenant/raw/_registry/tenant.json",
+        ] {
+            let Some(Ok(event)) = events.next() else {
+                anyhow::bail!("missing creation")
+            };
+            assert_eq!(event.event_name, put);
+            assert_eq!(event.key, key);
+            assert_eq!(event.bucket, "lake");
+            assert_eq!(event.e_tag, "abc");
+            assert_eq!(event.content_type, "text/csv");
+            assert_eq!(
+                event.received_at.to_rfc3339(),
+                "2026-08-18T12:34:56+00:00"
+            );
+        }
+        assert!(events.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn validates_whole_envelope_and_keeps_failed_siblings() -> Result<()> {
         let record = |key: &str| {
             json!({

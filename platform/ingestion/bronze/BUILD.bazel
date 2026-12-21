@@ -1,5 +1,7 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load("//build/quality:rust.bzl", "engineering_rust_docs")
 
 rust_library(
@@ -22,8 +24,51 @@ rust_library(
 rust_test(
     name = "bronze_test",
     crate = ":bronze",
+    compile_data = ["tests/signalprobe_reading.avsc"],
     data = ["//schemas:avro_schema"],
     deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "source_writer_test",
+    srcs = glob(["tests/writer/*.rs"]),
+    compile_data = [
+        "tests/signalprobe_reading.avsc",
+        "//plugins:utils_schema",
+        "//schemas:avro_schema",
+    ],
+    crate_root = "tests/writer/main.rs",
+    edition = "2024",
+    proc_macro_deps = ["@crates//:async-trait"],
+    deps = [
+        ":bronze",
+        "//platform/registry",
+        "@crates//:anyhow",
+        "@crates//:apache-avro",
+        "@crates//:bytes",
+        "@crates//:rdkafka",
+        "@crates//:schema_registry_converter",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:tokio",
+        "@crates//:uuid",
+    ],
+)
+
+sh_test(
+    name = "redpanda_test",
+    size = "large",
+    srcs = ["tests/redpanda.sh"],
+    args = ["$(rootpath :source_writer_test)"],
+    data = [":source_writer_test"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    tags = [
+        "exclusive-if-local",
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
 )
 
 engineering_rust_docs(["bronze"])
