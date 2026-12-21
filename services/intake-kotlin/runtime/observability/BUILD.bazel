@@ -3,10 +3,13 @@ load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
 
+exports_files(["hooks.sh"], visibility = ["//services/intake-kotlin/runtime/acquisition:__pkg__"])
+
 py_binary(
     name = "probe",
     testonly = True,
     srcs = ["probe.py"],
+    visibility = ["//services/intake-kotlin/runtime/acquisition:__pkg__"],
     deps = ["@pip//pydantic"],
 )
 

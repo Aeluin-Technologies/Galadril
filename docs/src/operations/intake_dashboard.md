@@ -19,7 +19,7 @@ dashboard cannot identify a tenant, a connection or a provider.
 | --- | --- | --- |
 | Are workers running the desired routes? | 40 | Compare active, pending, suspended and failed route counts across workers. A replica handover can change the total. Check the desired source state and worker leases before restarting a worker. |
 | Has a connector slowed down? | 41–43 | Compare cumulative timed attempts, attempts per second and estimated P95 by family. These include failed attempts. A single slow attempt can appear in the count before there are enough samples for a rate. |
-| Is recovery blocked? | 45–46 | Compare attempts requiring retry and errors with reconnect attempts and saturation events. Reconnection attempts do not establish recovery. Check worker capacity and subsequent Gateway acknowledgements. |
+| Is recovery blocked? | 45–46 | Compare retries and errors with successful polls after disconnection. Saturation means all 32 desired slots were in use. Check subsequent Gateway acknowledgements. |
 | Did Gateway accept the capture? | 47–48 | Separate worker admission from a Gateway acknowledgement (`delivered`). A probe tests connectivity without ingestion. Inspect denials, rejections and failures alongside the protected journal. The same attempt can also contribute to panel 45. |
 
 Panel 40 sums `galadril.intake.connector.routes` gauges. Panels 41–43
@@ -28,6 +28,11 @@ and 45 use the `galadril.intake.connector.duration` histogram. Panels
 An event can be absent until the first occurrence. Check which events
 the deployed adapter supports before interpreting a gap. A family label
 alone gives no evidence that a specific connector has been qualified.
+The worker retires suspended routes, so its suspended gauge stays zero.
+An unconfirmed finish counts as a retry and failure. The worker cannot
+infer a denial from an unsigned HTTP error. The admitted event counts
+a leased attempt and delivered counts an acknowledged capture, including
+an idempotent retry. Confirm final delivery separately in Vision.
 
 ## From Gateway through Bronze to Vision
 
