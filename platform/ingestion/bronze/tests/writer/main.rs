@@ -1,4 +1,5 @@
-//! Loopback integration of the production writer with a test-only Kafka transport.
+//! Loopback integration of the production writer with a test-only Kafka
+//! transport.
 
 mod mail;
 
@@ -44,14 +45,17 @@ struct Broker {
 impl Broker {
     async fn start() -> Result<Self> {
         let brokers = fixture_address("INTAKE_SOURCE_TEST_KAFKA")?.to_string();
-        let registry =
-            format!("http://{}", fixture_address("INTAKE_SOURCE_TEST_REGISTRY")?);
+        let registry = format!(
+            "http://{}",
+            fixture_address("INTAKE_SOURCE_TEST_REGISTRY")?
+        );
         let topic = format!("fixture-{}", Uuid::new_v4());
         let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
             .set("bootstrap.servers", &brokers)
             .create()?;
         let topics = [NewTopic::new(&topic, 1, TopicReplication::Fixed(1))];
-        let admin_options = AdminOptions::new().request_timeout(Some(BROKER_TIME));
+        let admin_options =
+            AdminOptions::new().request_timeout(Some(BROKER_TIME));
         for result in tokio::time::timeout(
             BROKER_TIME,
             admin.create_topics(&topics, &admin_options),
@@ -125,8 +129,9 @@ async fn publishes_exact_signalprobe_versions_through_redpanda() -> Result<()>
 {
     let broker = Broker::start().await?;
     let codec = SchemaCodec::new(&broker.registry, Vec::new()).await?;
-    let decoder =
-        AvroDecoder::new(SrSettings::new_builder(broker.registry.clone()).build()?);
+    let decoder = AvroDecoder::new(
+        SrSettings::new_builder(broker.registry.clone()).build()?,
+    );
     let mut revision_two: Value = serde_json::from_str(SIGNALPROBE_SCHEMA)?;
     revision_two
         .get_mut("fields")

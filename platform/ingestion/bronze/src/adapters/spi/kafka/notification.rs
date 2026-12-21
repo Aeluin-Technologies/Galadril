@@ -120,7 +120,8 @@ mod notification_tests {
     use super::decode_notification;
 
     #[test]
-    fn replay_keeps_creation_time_and_only_skips_exact_markers() -> Result<()> {
+    fn replay_keeps_creation_time_and_only_skips_exact_markers() -> Result<()>
+    {
         let record = |verb: &str, key: &str| {
             json!({
                 "eventName": verb, "eventTime": "2026-08-18T12:34:56Z",

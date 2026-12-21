@@ -40,7 +40,9 @@ class MatrixTest(unittest.TestCase):
         seen: set[str] = set()
         rows = (_ROOT / "readers.tsv").read_text().splitlines()
         for row in rows[1:]:
-            driver, family, match, jvm, native, simulated, real = row.split("\t")
+            driver, family, match, jvm, native, simulated, real = row.split(
+                "\t"
+            )
             self.assertNotIn(driver, seen)
             seen.add(driver)
             self.assertNotIn(driver, templates)

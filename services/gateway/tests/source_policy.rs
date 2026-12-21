@@ -197,8 +197,10 @@ fn acquisition_plugin_needs_both_verified_references() -> Result<()> {
 #[test]
 fn discovery_and_installation_never_imply_a_grant() -> Result<()> {
     let policy = load(&[])?;
-    let matrix = include_str!("../../../platform/ingestion/catalog/readers.tsv");
-    let mut remaining = policy.catalog.iter().filter(|item| item.installed).count();
+    let matrix =
+        include_str!("../../../platform/ingestion/catalog/readers.tsv");
+    let mut remaining =
+        policy.catalog.iter().filter(|item| item.installed).count();
     for row in matrix.lines().skip(1) {
         let fields = row.split('\t').collect::<Vec<_>>();
         let [id, family, _, jvm, native, simulator, real] = fields.as_slice()

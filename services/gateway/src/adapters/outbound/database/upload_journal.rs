@@ -258,7 +258,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multitenant_quota_serializes_the_last_shared_slot() -> Result<()> {
+    async fn multitenant_quota_serializes_the_last_shared_slot() -> Result<()>
+    {
         let (_container, database) = database().await?;
         let mut tx = database.tenant("tenant_a").await?;
         // Document charges and acquisition reservations share a 4 GiB cap.
@@ -291,9 +292,19 @@ mod tests {
         assert_ne!(a.is_ok(), b.is_ok());
         let winner = a.or(b)?;
         assert!(foreign?.same_request(&other));
-        assert!(journal.reserve(&winner, &facts).await?.same_request(&winner));
+        assert!(
+            journal
+                .reserve(&winner, &facts)
+                .await?
+                .same_request(&winner)
+        );
         assert!(journal.reserve(&session(3), &facts).await.is_err());
-        assert!(journal.by_object("tenant_b", &winner.object).await?.is_none());
+        assert!(
+            journal
+                .by_object("tenant_b", &winner.object)
+                .await?
+                .is_none()
+        );
         assert!(journal.find("tenant_a", &other.staging).await?.is_none());
         Ok(())
     }

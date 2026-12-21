@@ -15,8 +15,8 @@ use galadril_ingestion_bronze::domain::permits::{
     DeliveryPermit, PermitPhase,
 };
 use galadril_ingestion_bronze::domain::ports::{
-    AuthzHints, BlobStorage, ObjectMetadata, PipelineCatalog, PipelineIdentity,
-    PublishedPipeline,
+    AuthzHints, BlobStorage, ObjectMetadata, PipelineCatalog,
+    PipelineIdentity, PublishedPipeline,
 };
 use schema_registry_converter::async_impl::avro::AvroDecoder;
 use schema_registry_converter::async_impl::schema_registry::SrSettings;
@@ -112,7 +112,8 @@ impl BlobStorage for FinalizedMailFixture {
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback Redpanda Kafka and Schema Registry fixture"]
-async fn mail_projection_round_trips_only_the_admitted_message() -> Result<()> {
+async fn mail_projection_round_trips_only_the_admitted_message() -> Result<()>
+{
     let broker = Broker::start().await?;
     let schemas = [
         (

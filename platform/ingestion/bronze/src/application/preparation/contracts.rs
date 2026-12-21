@@ -196,7 +196,10 @@ async fn csv_and_json_carry_only_the_admitted_projection() -> Result<()> {
         }))
         .await?;
     assert_eq!(route.topic, "finance.gold.transactions");
-    assert_eq!(route.schema_path.as_deref(), Some("schemas/transaction.avsc"));
+    assert_eq!(
+        route.schema_path.as_deref(),
+        Some("schemas/transaction.avsc")
+    );
     let records = csv.project(&route).await?;
     let [first, second] = records.as_slice() else {
         bail!("expected both CSV rows")
@@ -270,7 +273,10 @@ async fn published_writer_and_lineage_override_upload_fields() -> Result<()> {
         bail!("expected one reading")
     };
     assert_eq!(field(item, "/count")?, 18);
-    assert_eq!(field(item, "/observation/source/source_kind")?, "signalprobe");
+    assert_eq!(
+        field(item, "/observation/source/source_kind")?,
+        "signalprobe"
+    );
     Ok(())
 }
 

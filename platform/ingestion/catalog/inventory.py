@@ -3,9 +3,8 @@
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel
-
 from projection import Entry
+from pydantic import BaseModel
 
 
 class Catalog(BaseModel, strict=True, extra="forbid"):

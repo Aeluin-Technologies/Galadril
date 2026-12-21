@@ -492,9 +492,8 @@ async fn multitenant_rejected_receipts_preserve_generation_watermarks()
         .context("Missing second tenant lease")?;
     store.check(OTHER, &active, "worker", "a", &b.token).await?;
 
-    let rejected = store
-        .check(TENANT, &revoked, "worker", "a", &a.token)
-        .await;
+    let rejected =
+        store.check(TENANT, &revoked, "worker", "a", &a.token).await;
     assert!(rejected.is_err());
     let rejected = store
         .finish(OTHER, &next, "worker", "a", &b.token, "success")
@@ -564,15 +563,16 @@ async fn multitenant_revocation_fences_a_waiting_finalizer() -> Result<()> {
         tx.commit().await?;
         Ok::<_, anyhow::Error>(independent)
     };
-    let complete = store.finish(
-        TENANT, &active, "worker", "a", &lease.token, "success",
-    );
+    let complete =
+        store.finish(TENANT, &active, "worker", "a", &lease.token, "success");
     let (other, stale) = tokio::join!(revoke, complete);
     let other = other?;
     assert!(stale.is_err());
     assert_eq!(store.status(TENANT, &active).await?, "unavailable");
     assert_eq!(store.status(TENANT, &revoked).await?, "idle");
-    store.check(OTHER, &active, "worker", "a", &other.token).await?;
+    store
+        .check(OTHER, &active, "worker", "a", &other.token)
+        .await?;
     store
         .finish(OTHER, &active, "worker", "a", &other.token, "success")
         .await?;
