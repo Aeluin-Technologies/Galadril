@@ -166,40 +166,29 @@ lock contention, and transactional confirmation.
 
 ```mermaid
 flowchart LR
-    R["Rust intake"] -->|"Confluent Avro + traceparent"| K[("Kafka / Redpanda")]
-    K --> I["FastStream ingress"]
-    I -->|"Pydantic v2"| C[("CPU commands")]
-    I --> G[("GPU commands")]
-    I --> A[("Causal commands")]
-    C --> CW["FastStream CPU worker"]
-    G --> GW["FastStream GPU worker"]
-    A --> AW["FastStream causal worker"]
-    CW -->|"W3C carrier"| RA["Ray CPU actor"]
-    GW -->|"W3C carrier"| RG["Ray GPU actor"]
-    AW -->|"W3C carrier"| RC["Ray causal actor"]
-    RA --> P[("Postgres / AGE / pgvector")]
-    RG --> P
-    RC --> P
-    RA --> K
-    RG --> K
-    RC --> K
-    I -. "OTLP" .-> O["OpenTelemetry Collector"]
-    CW -. "OTLP" .-> O
-    GW -. "OTLP" .-> O
-    AW -. "OTLP" .-> O
-    RA -. "OTLP" .-> O
-    RG -. "OTLP" .-> O
-    RC -. "OTLP" .-> O
+    B["Camel Quarkus Intake"] -->|"Binary CloudEvents with signed Avro frames"| K[("Kafka / Redpanda")]
+    K --> I["Vision Rust ingress"]
+    I -->|"Admitted commands"| C[("Kafka command topics")]
+    C --> W["Vision Rust worker"]
+    I -->|"Live admission"| G["Gateway GOL authority"]
+    W -->|"Recheck authority"| G
+    W -->|"Fenced execution"| P[("PostgreSQL / AGE / pgvector")]
+    W -->|"Scientific work"| S["Local or Ray runtime"]
+    S -->|"Protected effects"| G
+    B -. "OTLP" .-> O["OpenTelemetry Collector"]
+    I -. "OTLP" .-> O
+    W -. "OTLP" .-> O
+    S -. "OTLP" .-> O
 ```
 
 ## Observability
 
-- Incoming W3C `traceparent` headers are extracted automatically by FastStream.
-- The current context is serialized explicitly for Ray and extracted before the
-  actor span starts, preserving the Trace ID across the process boundary.
-- FastStream and pipeline latency, throughput, and active Ray task instruments
-  are pushed directly to the OpenTelemetry Collector over OTLP.
-- OTLP traces, metrics, and logs flow through the collector to Jaeger,
-  Prometheus, and Loki. Prometheus scrapes only the collector's translated
-  metrics endpoint; Vision does not run an HTTP server.
-- JSON logs include `trace_id`, `span_id`, `entity_id`, `pipeline`, and `step`.
+The [source record contract](rust/CLOUDEVENTS.md) separates W3C trace
+propagation from delivery authentication and live admission. Follow the
+object span through Kafka, dispatch and scientific execution. Preserve
+the upstream failure occurrence when available. Never infer authorization
+from a trace, command ID or a previously successful effect.
+
+Use the existing Collector and Grafana datasources for Mimir, Tempo and
+Loki. The [Intake guide](../../docs/src/operations/intake_dashboard.md)
+distinguishes a completed publication from a durable Vision effect.

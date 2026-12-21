@@ -58,7 +58,7 @@ HTTP tooling. They cannot erase transport copies.
 | Gateway startup and extensions | Database password, DSN, SpiceDB and S3 credentials, extension key reads and installation encoding intermediates | Configuration parser, SDK, SQL driver, header storage and serializer scratch |
 | GOL and Registry | Channel key read buffers, received key arrays in covered callers, connector input chunks and accumulated YAML, sensitive metadata | Returned inline arrays, config-rs values, runtime signing state |
 | Vision and tracker | Key file buffers and overflow checks in covered readers, Vision hex encoding and database credentials | HTTP header bytes, SQL driver and process environment |
-| Intake | S3 credential fields and startup ownership | AWS credential provider and configuration parser |
+| Intake Rust binding | S3 credential fields and startup ownership | AWS credential provider and configuration parser |
 
 The pinned [ring AEAD](https://docs.rs/ring/0.17.14/ring/aead/struct.LessSafeKey.html)
 and [HMAC](https://docs.rs/ring/0.17.14/src/ring/hmac.rs.html) interfaces
@@ -81,8 +81,9 @@ Process-wide [memory locking](https://man7.org/linux/man-pages/man2/mlock.2.html
 could exhaust the locked-memory budget or block future allocations.
 
 Run the Gateway, Registry (service and platform), Vision (library and worker
-configuration), tracker and Intake Rust tests on BuildBuddy with the CI
-Clippy configuration. The tests exercise exact and malformed key sizes,
+configuration), tracker, shared Bronze and Intake binding tests on BuildBuddy
+with the CI Clippy configuration. Review the [acquisition worker](../intake/acquisition/worker/README.md)
+separately for managed-memory limits. The tests exercise exact and malformed key sizes,
 rotation, authenticated context, tampering, an independent empty-message
 wire vector, allocation reuse, UTF-8 errors, HTTP limits and escaping,
 sensitive metadata and redacted diagnostics. These are observable contracts.

@@ -4,8 +4,9 @@ Open **Galadril / Intake / Streaming** at `/d/galadril-intake`. The
 [provisioned dashboard](../../../infrastructure/observability/dashboards/services/intake.json)
 uses the existing Mimir, Tempo, Loki and optional Pyroscope data sources.
 Select the incident window first. Compare JVM and Native only across
-equivalent loads, cohorts and deployment environments. The service overview
-also covers installations of the Rust oracle.
+equivalent loads, cohorts and deployment environments. The Rust SDK on this
+resource belongs to the private binding. It reports consumer processing and
+object spans for the same workload.
 
 ## From a source to Gateway
 
