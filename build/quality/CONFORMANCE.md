@@ -4952,8 +4952,15 @@ binds the admitted command and can also reject invalid local evidence.
   after runtime admission. The report had no sink, no authorization outbox
   entry and an empty failure-event list. The interval did not cross an
   hour boundary or exhaust the 900-second admission window. The archived
-  test log retains an occurrence but no corresponding Gateway event or
-  policy reason. Both the [Gateway response](../../services/gateway/src/adapters/inbound/gol.rs)
+  [Bazel action](https://app.buildbuddy.io/invocation/2b994def-1495-4c95-8071-c476506f15f6)
+  for `//tests/e2e:intake_sources_rust_test` exposed four files. Both
+  `test.log` and `test.xml` retain the failure occurrence without a
+  Gateway decision, policy reason or trace/span pair. The output manifest
+  lists only `integration-performance.json`. Its `diagnostics.failure_events`
+  array is empty. The trial harness at `3b74288c` wrote this structured
+  report when Bazel supplied the outputs directory, then requested
+  Compose teardown with volume removal. No Collector file was archived.
+  Both the [Gateway response](../../services/gateway/src/adapters/inbound/gol.rs)
   and [local failure](../../platform/pipeline/src/galadril_pipeline/events.py)
   can carry a random UUID. Its shape cannot identify an authority.
 - The [single instrumented repeat](https://app.buildbuddy.io/invocation/008c9d9c-9ea7-468e-a4f9-a898ca981aa9)
