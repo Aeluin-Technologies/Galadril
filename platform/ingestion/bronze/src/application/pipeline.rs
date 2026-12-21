@@ -28,6 +28,7 @@ pub fn parse_tenant_pipeline(yaml_content: &str) -> Result<PipelineConfig> {
 }
 
 /// Discover Avro files below the root, visiting each canonical path once.
+/// Kubernetes projections retain their public names for schema resolution.
 ///
 /// # Errors
 ///
@@ -43,11 +44,11 @@ pub async fn discover_local_schemas(
         return Ok(Vec::new());
     }
 
-    let mut pending = vec![root.clone()];
+    let mut pending = vec![(root.clone(), root.clone())];
     let mut visited = HashSet::from([root.clone()]);
     let mut discovered = Vec::new();
 
-    while let Some(directory) = pending.pop() {
+    while let Some((directory, public)) = pending.pop() {
         let mut entries = match tokio::fs::read_dir(&directory).await {
             Ok(entries) => entries,
             Err(error) => {
@@ -64,8 +65,18 @@ pub async fn discover_local_schemas(
             .await
             .context("Failed to iterate schema directory")?
         {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b"..") {
+                continue;
+            }
+            let candidate = entry.path();
             let Some(path) =
-                canonical_path_under_root(&root, &entry.path()).await
+                canonical_path_under_root(&root, &candidate).await
+            else {
+                continue;
+            };
+            let Some(alias) =
+                schema_alias(&root, &candidate, &path, public.join(name)).await
             else {
                 continue;
             };
@@ -85,7 +96,7 @@ pub async fn discover_local_schemas(
             };
 
             if metadata.is_dir() {
-                pending.push(path);
+                pending.push((path, alias));
             } else if metadata.is_file() &&
                 path.extension()
                     .is_some_and(|extension| extension == "avsc")
@@ -94,12 +105,41 @@ pub async fn discover_local_schemas(
                     .await
                     .context("Failed to read discovered Avro schema")?;
                 tracing::debug!(event.name = "schema.file.loaded");
-                discovered.push((path, content));
+                discovered.push((alias, content));
             }
         }
     }
 
     Ok(discovered)
+}
+
+// Only the public links of a projected volume name schemas. Never enumerate
+// ..data or timestamped generations, or expose them through other symlinks.
+async fn schema_alias(
+    root: &Path,
+    candidate: &Path,
+    canonical: &Path,
+    public: PathBuf,
+) -> Option<PathBuf> {
+    if candidate == canonical {
+        return Some(public);
+    }
+    let name = candidate.file_name()?;
+    if canonical.starts_with(candidate.parent()?) &&
+        canonical.file_name() == Some(name) &&
+        tokio::fs::read_link(candidate).await.ok()? ==
+            Path::new("..data").join(name)
+    {
+        return Some(public);
+    }
+    let relative = canonical.strip_prefix(root).ok()?;
+    if relative
+        .iter()
+        .any(|part| part.as_encoded_bytes().starts_with(b".."))
+    {
+        return None;
+    }
+    Some(canonical.to_owned())
 }
 
 async fn canonical_path_under_root(
@@ -220,6 +260,45 @@ mod tests {
             vec![
                 (nested_schema, "nested-content".into()),
                 (root_schema, "root-content".into()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn config_map_exposes_only_current_public_schema_paths()
+    -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let guard = TestDirGuard::new()?;
+        let root = guard.path.canonicalize()?.join("schemas");
+        let mount = root.join("avro");
+        let generation = "..2026_12_21_10_30_00.123456789";
+        let current = mount.join(generation);
+        let previous = mount.join("..2026_12_21_10_00_00.987654321");
+        fs::create_dir_all(current.join("nested"))?;
+        fs::create_dir_all(&previous)?;
+        fs::write(previous.join("text.avsc"), "stale")?;
+        symlink(previous.join("text.avsc"), mount.join("stale.avsc"))?;
+        fs::write(current.join("text.avsc"), "active")?;
+        fs::write(current.join("unprojected.avsc"), "hidden")?;
+        fs::write(current.join("nested/event.avsc"), "event")?;
+        let outside = guard.path.join("outside.avsc");
+        fs::write(&outside, "outside")?;
+        symlink(outside, current.join("outside.avsc"))?;
+        symlink(generation, mount.join("..data"))?;
+        for name in ["text.avsc", "nested", "outside.avsc"] {
+            symlink(Path::new("..data").join(name), mount.join(name))?;
+        }
+
+        let mut discovered = discover_local_schemas(&root).await?;
+        discovered.sort_unstable();
+        assert_eq!(
+            discovered,
+            vec![
+                (mount.join("nested/event.avsc"), "event".into()),
+                (mount.join("text.avsc"), "active".into()),
             ]
         );
         Ok(())
