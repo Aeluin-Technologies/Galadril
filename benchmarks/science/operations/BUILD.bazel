@@ -1,0 +1,32 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "operations",
+    srcs = [
+        "__init__.py",
+        "grafana.py",
+        "signals.py",
+    ],
+    imports = ["../.."],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = [
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_binary(
+    name = "observe",
+    srcs = ["observe.py"],
+    deps = [":operations"],
+)
+
+py_test(
+    name = "operations_test",
+    size = "small",
+    srcs = ["operations_test.py"],
+    deps = [
+        ":operations",
+        "@pip//httpx",
+    ],
+)
