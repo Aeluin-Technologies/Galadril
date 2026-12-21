@@ -18,9 +18,9 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 6. Test two tenants, valid foreign IDs, absent/forged scope, deny/timeout, revocation, retries, pool/cache reuse, access races and failure-closed behavior with real owning targets. Audit evidence excludes protected payloads.
 7. Deliver verified findings with `path:line`, preconditions, impact, severity justified by evidence, minimal correction and tests. Do not weaken isolation or experiment on live systems.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), exercise revoked grants, tenant substitution, stale projections, malformed channel replies and unauthorized destinations. Mutate each signed field independently. Confirm that CloudEvents and trace headers cannot replace a valid MAC or current Vision admission.
+For [Intake](../../../services/intake/AGENTS.md), exercise revoked grants, tenant substitution, stale projections, malformed channel replies and unauthorized destinations. Mutate each signed field independently. Reject bare Gateway grants, changed v2 projections and stripped CloudEvents profiles. Require independent MAC verification and live Vision admission.
 
-For [acquisition](../../../services/intake-kotlin/ACQUISITION.md), verify tenant isolation across leases, mounted profiles, DNS and egress. Try mismatched worker and replica identities, stale generations, replayed completions and revocation between read, capture and promotion. Check probes leave no upload.
+For [acquisition](../../../services/intake/ACQUISITION.md), verify tenant isolation across leases, mounted profiles, DNS and egress. Try mismatched worker and replica identities, stale generations, replayed completions and revocation between read, capture and promotion. Check probes leave no upload.
 
 ## Load on demand
 

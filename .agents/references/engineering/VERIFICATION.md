@@ -1,14 +1,18 @@
 # Verification protocol
 
-For source acquisition, record reader, operation, provider or simulator, runtime, limitations and BuildBuddy invocation per claim. Distinguish [route tests](../../../services/intake-kotlin/acquisition/camel/README.md), [worker image scenarios](../../../services/intake-kotlin/runtime/acquisition/README.md) and real Gateway-to-Vision evidence. A snapshot cannot establish streaming, acknowledgment or provider authentication support.
+For source acquisition, record reader, operation, provider or simulator, runtime, limitations and BuildBuddy invocation per claim. Distinguish [route tests](../../../services/intake/acquisition/camel/README.md), [worker image scenarios](../../../services/intake/runtime/acquisition/README.md) and real Gateway-to-Vision evidence. A snapshot cannot establish streaming, acknowledgment or provider authentication support.
 
 Use the actual pinned toolchain and `build/quality/README.md`; no generic npm/cargo/pytest replacement for Bazel. Inspect existing commands before running.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), verify BuildBuddy remote execution for Bazel actions. Record the invocation and distinguish remote cache hits from executed tests. Check Kotlin source mapping for inline functions, bridges and coroutine state machines before attributing coverage. Surface missing mappings and unsupported metrics.
+For [Intake](../../../services/intake/AGENTS.md), verify BuildBuddy remote execution for Bazel actions. Record the invocation and distinguish remote cache hits from executed tests. Check Kotlin source mapping for inline functions, bridges and coroutine state machines before attributing coverage. Surface missing mappings and unsupported metrics.
 
-Separate [coverage and PIT evidence](../../../build/quality/kotlin/metrics/README.md), Rust binding tests, [runtime probes](../../../services/intake-kotlin/runtime/smoke.sh) and [real-service workloads](../../../tests/e2e/README.md). For each engine record the revision, workload, observed outputs and failures. Require independent admission, schema and Vision fixtures where both engines share preparation. Report missing fault, revocation or cross-tenant cases explicitly.
+Separate [coverage and PIT evidence](../../../build/quality/kotlin/metrics/README.md), Rust binding tests, [runtime probes](../../../services/intake/runtime/smoke.sh) and [real-service workloads](../../../tests/e2e/README.md). For each image record the revision, workload, observed outputs and failures. Require independent admission, schema and Vision fixtures for shared preparation. Report missing fault, revocation or cross-tenant cases explicitly.
 
-For Intake telemetry, run `//services/intake-kotlin/runtime/observability:jvm_test` and `//services/intake-kotlin/runtime/observability:native_test` alongside the Vision comparison. Distinguish SDK tests, OTLP receipt, queryable Grafana results and outage recovery. Check that cumulative re-exports do not count as extra work.
+Use focused BuildBuddy targets for both profiles. Long Intake E2E requires explicit authorization.
+
+- Check startup with `//services/intake/runtime:jvm_test` and `//services/intake/runtime:native_test`.
+- Check image contents with `//services/intake/runtime/acquisition:jvm_catalog_test` and `//services/intake/runtime/acquisition:native_catalog_test`. Keep reader qualification separate.
+- Collect [admission and outage evidence](../../../services/intake/runtime/observability/README.md) with `//services/intake/runtime/observability:report_test`, `//services/intake/runtime/observability:jvm_test` and `//services/intake/runtime/observability:native_test`. Check that cumulative re-exports do not count as extra work. Report simulated authorities.
 
 1. Record scope, revision, relevant existing failures and target list. Characterize before refactor; write a failing behavior or gate test, verify failure is the expected assertion/rule, not setup failure.
 2. Run smallest affected Bazel tests, then dependent integration tests, then `bazel test //...` and applicable gates. Keep source, lockfiles, generated metadata and coverage aligned. Do not edit gates to make work pass. Preserve exit code when piping output.

@@ -16,9 +16,9 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 4. Review assertions and negative tests; verify that a failing test would detect the claimed defect. Compare current documented quality gates; do not assume OCR or passing lint proves correctness.
 5. Report confirmed findings first ordered by impact, with file/line, trigger, consequence and minimal fix/test. List unresolved risks separately, tests actually run and coverage limits. If no findings say so without claiming defect-free code. Fix only on request.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace the acknowledged send through Gateway completion and manual commit. Check fencing, channel cleanup, unchecked interop, KDoc and independent tests for shared Rust defects. Reject premature cutover or dual live processing.
+For [Intake](../../../services/intake/AGENTS.md), trace the acknowledged send through Gateway completion and manual commit. Check fencing, channel cleanup, unchecked interop, KDoc and independent tests for shared Rust defects. Reject dual publication, downgrade paths and unexplained authorization differences. Trace Vision denials to the exact authority, rule and GOL context.
 
-For [acquisition](../../../services/intake-kotlin/ACQUISITION.md), check the exact reader operation and runtime evidence behind each Studio capability. Trace stale leases and revoked owner grants through capture, promotion and permits.
+For [acquisition](../../../services/intake/ACQUISITION.md), check the exact reader operation and runtime evidence behind each Studio capability. Trace stale leases and revoked owner grants through capture, promotion and permits.
 
 ## Load on demand
 

@@ -31,8 +31,8 @@ Root and scoped `AGENTS.md`, approved architectural/design contracts and actual 
 
 | Example | Lead | Specialist when needed |
 |---|---|---|
-| [Kotlin Intake](../services/intake-kotlin/AGENTS.md) readers and Bronze bindings | engineering | code-quality or property-tests |
-| [Source acquisition](../services/intake-kotlin/ACQUISITION.md) leases and reconciliation | distributed-pipelines | security |
+| [Intake](../services/intake/AGENTS.md) readers and Bronze bindings | engineering | code-quality or property-tests |
+| [Source acquisition](../services/intake/ACQUISITION.md) leases and reconciliation | distributed-pipelines | security |
 | Plugin source definitions and adapter approval | plugin-engineering | security |
 | Studio source configuration | frontend-engineering | ontology |
 | Intake delivery MAC and Vision admission | security | distributed-pipelines |

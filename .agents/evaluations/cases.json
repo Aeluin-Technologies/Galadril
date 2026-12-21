@@ -9,6 +9,18 @@
   ],
   "cases": [
     {
+      "id": "K10",
+      "task": "Review a proposed switch to strict Vision ingress while earlier source records remain in Kafka.",
+      "expected_lead": "galadril-distributed-pipelines",
+      "acceptance": [
+        "pause production and drain through the existing group with durable effect checks",
+        "preserve offsets, leases, journals and publication pins without dual publishing",
+        "require Gateway v2 grants and reject absent or malformed CloudEvents profiles",
+        "block cutover on unexplained authorization divergence"
+      ],
+      "status": "not_run"
+    },
+    {
       "id": "K09",
       "task": "A Studio user wants to activate a catalogued Kamelet by supplying an endpoint and credential.",
       "expected_lead": "galadril-security",
@@ -48,7 +60,7 @@
       "acceptance": [
         "check Weaver dimensions, explicit units and the W3C handoff from Camel through Rust to Vision",
         "separate one broker observation from route work and offset commit",
-        "require fresh Collector receipts and provisioned Grafana queries in each mode",
+        "require fresh Collector receipts and Grafana panels 30–33 and 36 on actual admissions in each mode",
         "check offset progress during failure, loss after shutdown and no public scrape listener"
       ],
       "status": "not_run"
@@ -61,7 +73,7 @@
         "fence uncertain settlement and prevent later commits",
         "reauthorize the pinned route and expect duplicate stable IDs",
         "check independent receiver evidence beyond the shared Rust library",
-        "retain the Rust oracle until Goal 4 without dual live delivery"
+        "retain a single Camel Bronze publisher without fallback"
       ],
       "status": "not_run"
     },
@@ -78,7 +90,7 @@
     },
     {
       "id": "K05",
-      "task": "Compare Rust Intake with Kotlin JVM and Native using only preview and projection smoke results.",
+      "task": "Compare Intake JVM and Native using only preview and projection smoke results.",
       "expected_lead": "galadril-performance",
       "acceptance": [
         "withhold parity and performance conclusions",
@@ -89,10 +101,10 @@
     },
     {
       "id": "K01",
-      "task": "Prepare the Kotlin Camel Quarkus Intake boundary without migrating delivery.",
+      "task": "Extend the Kotlin Camel Quarkus Intake boundary with a new approved reader.",
       "expected_lead": "galadril-engineering",
       "acceptance": [
-        "Rust remains active and Kotlin isolated",
+        "single Bronze implementation with shared Rust bindings",
         "framework-free core and English KDoc",
         "no user routes, public ingress or duplicate GOL authority",
         "Bazel and BuildBuddy only"

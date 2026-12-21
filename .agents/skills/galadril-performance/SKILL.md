@@ -17,9 +17,9 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Repeat under equivalent conditions with uncached correctness checks. Report variance and workload caveats; identify regressions, cold/warm differences and resource ceilings. A missing profiler/benchmark is a blocker, not a gain.
 6. Deliver before/after, commands, attribution, correctness evidence and rollback criteria. Use observability for operational signals rather than pretending instrumentation proves performance.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), compare isolated Rust, JVM and Native runs only after matching outputs, admission and settlement. Include binding process memory and CPU. Separate startup, JVM warm-up, GC and steady-state throughput. Test slow sinks and cancellation.
+For [Intake](../../../services/intake/AGENTS.md), compare JVM and Native only after matching outputs, admission, telemetry and settlement. Include binding CPU and sampled RSS. Record latency, throughput, saturation and measurement windows. Distinguish finite backlog from sustained capacity. Separate startup, JVM warm-up, GC and steady-state throughput. Test slow sinks and cancellation.
 
-Measure [acquisition](../../../services/intake-kotlin/runtime/acquisition/README.md) separately under route churn, withdrawal and slow reads. Record workload, lease outcomes, latency, CPU and memory per image. Identify synthetic peers explicitly.
+Measure [acquisition](../../../services/intake/runtime/acquisition/README.md) separately under route churn, withdrawal and slow reads. Record workload, lease outcomes, latency, CPU and memory per image. Identify synthetic peers explicitly.
 
 ## Load on demand
 
