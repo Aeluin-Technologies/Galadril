@@ -65,7 +65,8 @@ working set under representative input before setting capacity.
 
 ## Cutover and recovery
 
-Follow the [ownership transfer](../../services/intake/MIGRATION.md).
+**Production rollout is on hold.** Complete the [current path qualification](../../services/intake/MIGRATION.md#evidence-required-before-a-production-switch)
+before starting the [ownership transfer](../../services/intake/MIGRATION.md).
 Pause new admissions and acquisition, drain notifications and reconcile
 outstanding permits, publications and leases. Record each committed partition
 offset, group membership and broker log bounds. Stop the old process and

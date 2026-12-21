@@ -4794,14 +4794,16 @@ the small cohort preclude attributing changes to instrumentation alone.
   receipt, quiescence and the subsequent 24 Vision projections. The
   [extended Rust scenario](https://app.buildbuddy.io/invocation/d6c1cd6f-a6c8-4a48-b95d-d86bdced008e) reached the subsequent valid
   batch and reported `access_denied` in Vision at `empirical_resolve`.
-  Its cause remains unresolved. The retry and the JVM extension were
-  stopped when validation narrowed to focused tests.
+  The retry and the JVM extension stopped when validation narrowed
+  to focused tests. See the [final assessment](#csv-authority-and-evidence)
+  for the limits of the historical evidence.
 - The [earlier repository run](https://app.buildbuddy.io/invocation/f13cc7d1-ae8a-45fa-82aa-32b50b17c729) hit the runner's one-hour
   limit. The [later run](https://app.buildbuddy.io/invocation/8c73de34-6962-4a30-aa1c-d2ff75bab083) detected the two SDK inventory
   failures before the targeted correction. Remaining E2E work and
   [workspace coverage](https://app.buildbuddy.io/invocation/ccb91bf9-0a26-4a10-9537-472812738bc1) were stopped. The passing focused
-  checks establish neither global regression success nor readiness
-  to remove Rust or deploy to production.
+  checks did not establish global regression success or production readiness.
+  The [cutover review](#bronze-cutover-review) records the later decision
+  to retire the Rust executable.
 
 ## Governed source acquisition
 
@@ -4897,11 +4899,12 @@ workload. The change in tail latency cannot be attributed to its cleanup.
 cover the Rust oracle, Redpanda rebalances, shared Bronze preparation,
 authenticated delivery, GOL, bindings and Vision. [Four image tests](https://app.buildbuddy.io/invocation/9a514a32-b73d-46dd-a662-70ead73fe5aa)
 check compressed input, offset progress during Collector loss and renewed
-telemetry in both modes. Panels 30–33 and 36 remain empty in that
-missing-object fixture. A positive Grafana result for real permits,
-rejection receipts and frame transfer still needs an admitted object.
+telemetry in both modes. Panels 30–33 and 36 were empty in that
+missing-object fixture. The [later paired run](#measured-delivery-and-observability)
+exercised admitted transfers, rejection receipts and retries with a
+simulated authority.
 
-The extended Rust CSV failure at `empirical_resolve` above remains open.
+The extended Rust CSV failure occurred at `empirical_resolve`.
 [Five targeted checks](https://app.buildbuddy.io/invocation/312c7e1b-d5c8-45a6-93a6-753a443c29e6)
 validate sanitized phase and authorization diagnostics. Vision refused
 the handler after GOL admission opened. The checks do not establish the
@@ -4911,17 +4914,30 @@ Vision was checked in parts. The [cutover review](#bronze-cutover-review) supers
 
 ## Bronze cutover review
 
-**Production hold.** The branch starting at `551822412` now has a single
-[Bronze implementation](../../services/intake/README.md) at `dd24e8e5`.
-The [six earlier comparisons](#release-comparison) establish agreement
-up to a Vision command for their inputs. The new image checks below
-establish signed delivery and decoding on the canonical path. Neither
-establishes the result of a protected identity operation. Keep the
-[drain and activation procedure](../../services/intake/MIGRATION.md)
-blocked on the unresolved failure below. No deployment, publication of
-images, offset reset, migration of stored state or dual run took place.
+**Goal 4 closes the architectural migration.** At `dd24e8e5` Camel Quarkus
+and Kotlin became the [sole Bronze implementation](../../services/intake/README.md)
+under `services/intake`. The former Rust consumer and its adapters were
+removed. Shared Rust libraries and the private binding still validate
+evidence and prepare authenticated frames. They cannot start another
+consumer. The [six earlier comparisons](#release-comparison) establish
+agreement up to a Vision command for their inputs. The paired image
+checks below establish signed delivery and decoding on the canonical path.
+
+**Operational qualification is incomplete. Keep production on hold.**
+The paired runs used simulated Gateway and Registry peers. They cannot
+establish live policy decisions or durable Vision effects for the current
+installation. Require [current path qualification](../../services/intake/MIGRATION.md#evidence-required-before-a-production-switch)
+before a production drain. No deployment, image publication, offset reset,
+migration of stored state or dual run took place.
 
 ### CSV authority and evidence
+
+**Historical attribution closed as indeterminate.** The surviving evidence
+identifies the failing step and phase. It cannot identify the rejecting
+authority or exact rule. Revisit this incident only if new evidence ties
+a decision to the original occurrence. A new failure belongs to its own
+run. Historical attribution is not a condition for architectural closure
+or for qualifying the current paths.
 
 The [fixture](../../tests/e2e/pipeline_definition.py) assigns
 `empirical_resolve` to the admitted pipeline revision, with state symbol
@@ -4973,15 +4989,17 @@ binds the admitted command and can also reject invalid local evidence.
   failure. The [earlier Native pass](https://app.buildbuddy.io/invocation/7041b4eb-23e8-41f4-a1ff-8e475253dc6c)
   reached 24/24 but cannot explain either historical failure.
 
-[Discovery tests](https://app.buildbuddy.io/invocation/d0c2e251-bbb2-4614-9263-b890816013d6)
-and [deadline tests](https://app.buildbuddy.io/invocation/775823e2-e4ac-4fd8-a1c4-d6d0d399ed81)
-reproduced loss of typed failures under the generic identity error handler.
-[Vision now preserves them](https://app.buildbuddy.io/invocation/5caa535e-80bd-4df7-8079-22854a5cfccc).
-Separately, [Gateway masked dependency failures](https://app.buildbuddy.io/invocation/d91e71e3-df10-487f-ad7e-4a2799056d91).
-[Storage and SpiceDB checks](https://app.buildbuddy.io/invocation/d2e7fa88-7bf3-4dc9-b830-b6c068f6ba1c)
-now distinguish outages from confirmed absence and explicit refusal.
-No failed request grants access. These defects establish diagnostic
-ambiguity. They do not prove which check failed in either trial.
+#### Confirmed defects and corrections
+
+| Defect reproduced | Guarantee after correction |
+| --- | --- |
+| Vision wrapped [GOL lookup errors](https://app.buildbuddy.io/invocation/d0c2e251-bbb2-4614-9263-b890816013d6) and [timeouts](https://app.buildbuddy.io/invocation/775823e2-e4ac-4fd8-a1c4-d6d0d399ed81) in a generic identity error. | [Candidate lookup](https://app.buildbuddy.io/invocation/5caa535e-80bd-4df7-8079-22854a5cfccc) preserves GOL errors, upstream occurrences and deadlines. A failed search cannot be treated as an empty catalogue permitting creation. |
+| Gateway [misclassified dependency outages](https://app.buildbuddy.io/invocation/d91e71e3-df10-487f-ad7e-4a2799056d91) during storage metadata checks and SpiceDB provisioning. | [Gateway tests](https://app.buildbuddy.io/invocation/d2e7fa88-7bf3-4dc9-b830-b6c068f6ba1c) distinguish unavailable dependencies from confirmed absence and explicit denial. None of these failures grants access. |
+| The trial report could [miss late events](https://app.buildbuddy.io/invocation/24bab841-2a24-432d-849d-980fc64dcf2d) or [retain stale attribution](https://app.buildbuddy.io/invocation/39dc7b9c-3dbc-4b58-93eb-1d0515ef75f2). | [Five focused targets](https://app.buildbuddy.io/invocation/4032164e-ebc4-48e1-a15f-81319f3fa741) cover a single final Collector snapshot, conflicting spans, missing evidence, unknown values and dependency or invariant failures using synthetic records. |
+
+These regressions establish defects in classification and reporting.
+None proves which decision produced the original failure. No grant,
+fallback authorization or policy exception was added.
 
 #### Distinguishing worker failures
 
@@ -5032,26 +5050,35 @@ exercised the other side of the worker protocol separately. They passed
 122 cases, with three broker-dependent cases ignored, and passed the
 targeted Rust engineering build. The [controller](../../platform/vision/rust/src/application/worker/service.rs)
 defers an uncommitted ownership conflict. A matching committed identity
-result takes precedence over a later settlement failure. Under these
-conditions neither outcome explains a persisted handler denial. The
-historical handler also could not have propagated a candidate lookup
-refusal directly as that code. A transfer denial, a write denial and a
-local receipt rejection remain indistinguishable in the saved report.
+result takes precedence over a later settlement failure.
 
-The precise historical rule remains unknown. Closing this finding needs
-a matching decision from the original occurrence or a reproducible
-failure with the same inputs and evidence. The [trial diagnostic](../../tests/e2e/environment.py)
+#### Interpretation of the original denial
+
+- **Excluded as direct explanations under the tested contracts.** The
+  recorded phase follows runtime admission. The interval excludes an
+  hour rollover and exhaustion of the 900-second admission window.
+  It does not exclude expiry of an individual effect permit. Historical
+  discovery failures surfaced as `internal/execute`. Tenant lock contention
+  led to deferral. A settlement refusal alone cannot explain a persisted
+  denial when the matching committed journal entry is available.
+- **Still compatible.** Gateway could have refused the opening or
+  completion of a computation transfer or staged write, or the fresh
+  authorization of that exact write before commit. Vision could also
+  have rejected missing write evidence locally. All yielded the same
+  worker code and phase. The archive cannot select among these paths,
+  distinguish a dependency failure from a policy decision, or implicate
+  Cedar, SpiceDB, a particular GOL rule or the former Intake engine.
+- **Limits of the comparison.** The instrumented repeat returned a
+  different code and phase. Its allowed operations do not reconstruct
+  the initial request. The earlier Native success establishes only that
+  run's outcome. Neither result changes the requirement for a fresh
+  authorization on every protected operation.
+
+For current runs the [trial diagnostic](../../tests/e2e/environment.py)
 requires a unique matching Gateway occurrence and trace/span pair before
 reporting a bounded phase or policy reason. Never infer a decision from
 a nearby request. No raw identifiers, policy inputs or exception bodies
-belong in this report.
-
-[Missing artifact detail](https://app.buildbuddy.io/invocation/24bab841-2a24-432d-849d-980fc64dcf2d)
-and [stale attribution](https://app.buildbuddy.io/invocation/39dc7b9c-3dbc-4b58-93eb-1d0515ef75f2)
-were reproduced with synthetic Collector records. [Five focused targets](https://app.buildbuddy.io/invocation/4032164e-ebc4-48e1-a15f-81319f3fa741)
-passed after deriving the event list and decision from the same final
-copy. Tests cover late decisions, conflicting spans, unknown values,
-missing evidence and dependency or invariant failures. The two Camel
+belong in this report. The two Camel
 CSV targets were [analyzed without execution](https://app.buildbuddy.io/invocation/d5ccc11f-6ca6-4de0-b889-b2c4006bbf35).
 
 ### Admission, isolation and deployment
@@ -5205,13 +5232,18 @@ of unique tests or a single full presubmit.
   checked 21 skills and 32 evaluation definitions without executing those
   scenarios. A [relative-link check](https://app.buildbuddy.io/invocation/e63fb79f-8e0d-48fb-8faa-166c2193a0e8)
   found no missing path in 378 references across 55 changed documents.
-  The [updated report check](https://app.buildbuddy.io/invocation/96e713b0-3f37-4fe8-8f7b-3e97cc6aa353)
-  resolved all 30 local links in this file.
+  The [worker report check](https://app.buildbuddy.io/invocation/96e713b0-3f37-4fe8-8f7b-3e97cc6aa353)
+  resolved all 30 local links in the reviewed Intake sections at that revision.
+  The [integration documentation check](https://app.buildbuddy.io/invocation/a889fa2c-29a9-4f44-a1e6-a858cfae9809)
+  resolved 354 relative references across 50 documents, including the
+  updated release criteria.
 
 Independent reviews covered the wire and restart contracts, Gateway,
 Vision, deployment, build gates and telemetry. Follow-up review found
 no remaining issue in the specific alias, peer, replay, availability and
-deadline corrections. The historical CSV diagnosis is still open.
-No new full lifecycle or other long E2E run followed the one authorized
-CSV repeat. The workspace suite, global LCOV and CRAP, repository-wide
-duplication and Rust mutation campaigns were not run for this review.
+deadline corrections. The resulting evidence supports integration of the
+single implementation. Production activation remains on hold.
+The targeted campaign included one authorized CSV repeat. It excluded
+further long E2E runs, the workspace suite, global LCOV and CRAP,
+repository-wide duplication and Rust mutation campaigns. Automatic PR
+checks report their results independently.

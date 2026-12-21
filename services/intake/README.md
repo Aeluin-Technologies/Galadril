@@ -3,9 +3,12 @@
 Intake consumes storage notifications and publishes authenticated Bronze
 observations through Camel Quarkus. The JVM image is the default. Native is
 available on Linux amd64 for workloads within the verified reader set.
-Use the [ownership transfer](MIGRATION.md) before upgrading an installation.
-See [qualification and release limits](../../build/quality/CONFORMANCE.md#bronze-cutover-review)
-for the outstanding CSV investigation. Keep production rollout on hold.
+
+**Architecture complete. Production rollout on hold.** Camel is the only
+Bronze consumer. The [qualification record](../../build/quality/CONFORMANCE.md#bronze-cutover-review)
+separates the evidence for this change from the live admission and delivery
+checks still needed for each installation. Follow the [release criteria
+and ownership transfer](MIGRATION.md) before upgrading.
 
 ## Runtime and ownership
 

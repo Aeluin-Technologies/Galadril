@@ -16,6 +16,11 @@ The JVM image is the default. Native is an alternative for explicitly
 qualified readers on Linux amd64. One group owns the notification stream.
 The JVM and Native entrypoints use the same application and delivery contract.
 
+The repository migration is complete. Production rollout remains on hold
+until the selected readers and deployment pass current admission, recovery
+and durable Vision effect checks. The historical Rust CSV refusal cannot
+be attributed from the retained evidence. It sets no policy precedent.
+
 Provision the input topic before starting the service. Limit the workload
 to consuming that topic with the provisioned group and producing to the
 approved source topics. Deny administration and command-topic access.
