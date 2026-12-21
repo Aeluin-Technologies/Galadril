@@ -11,6 +11,7 @@ filegroup(
         "grafana-dashboards.yaml",
         "grafana-datasources.yaml",
         "loki.yaml",
+        "mimir.yaml",
         "otel-collector.yaml",
         "tempo.yaml",
     ] + glob(["dashboards/**/*.json"]),

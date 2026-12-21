@@ -146,7 +146,8 @@ services:
         condition: service_healthy
 
   grafana:
-    image: grafana/grafana:13.2.3-slim
+    # Include the provisioned data source plugins even without Internet access.
+    image: grafana/grafana:13.2.3
     container_name: grafana
     cpus: ${GALADRIL_GRAFANA_CPUS:-1}
     mem_limit: ${GALADRIL_GRAFANA_MEMORY:-768m}

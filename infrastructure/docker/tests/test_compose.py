@@ -25,6 +25,20 @@ def services(filename: str) -> dict[str, object]:
 
 
 class ComposeContractTest(unittest.TestCase):
+    def test_grafana_includes_the_offline_data_sources(self) -> None:
+        image = text(
+            mapping(services("observability.yaml")["grafana"])["image"]
+        )
+        self.assertNotIn("-slim", image)
+
+    def test_trace_state_remains_a_propagation_field(self) -> None:
+        config = load_yaml(OBSERVABILITY_ROOT / "otel-collector.yaml")
+        processors = mapping(config["processors"])
+        privacy = mapping(processors["transform/operational_privacy"])
+        spans = records(privacy["trace_statements"])[0]
+        self.assertEqual(spans["context"], "span")
+        self.assertIn('set(span.trace_state, "")', strings(spans["statements"]))
+
     def test_operational_dashboards_reference_provisioned_data_sources(
         self,
     ) -> None:
@@ -46,6 +60,7 @@ class ComposeContractTest(unittest.TestCase):
             "Error Analysis",
             "Observability Health",
             "CI Performance",
+            "Galadril / Intake / Streaming",
         ):
             panels = records(dashboards[title]["panels"])
             self.assertTrue(panels)
@@ -58,6 +73,33 @@ class ComposeContractTest(unittest.TestCase):
                         source["uid"],
                         {"grafana", "mimir", "loki", "tempo", "pyroscope"},
                     )
+
+    def test_intake_runtime_queries_keep_missing_signals_visible(self) -> None:
+        """Protect the provisioned Mimir queries used by live qualification."""
+        board = load_json(
+            OBSERVABILITY_ROOT / "dashboards/services/intake.json"
+        )
+        self.assertEqual(board["uid"], "galadril-intake")
+        series = {
+            panel["id"]: panel
+            for panel in records(board["panels"])
+            if panel["type"] == "timeseries"
+        }
+        for number in (25, 26, 27, 28, 30, 31, 32, 33, 35, 36, 37, 38):
+            with self.subTest(panel=number):
+                panel = series[number]
+                self.assertEqual(mapping(panel["datasource"])["uid"], "mimir")
+                defaults = mapping(mapping(panel["fieldConfig"])["defaults"])
+                self.assertIs(mapping(defaults["custom"])["spanNulls"], False)
+                targets = records(panel["targets"])
+                self.assertTrue(targets)
+                for target in targets:
+                    query = text(target["expr"])
+                    self.assertIn('service_name="galadril-intake"', query)
+                    self.assertIn('galadril_intake_engine=~"jvm|native"', query)
+                    self.assertNotIn("vector(0)", query)
+                    if number in (35, 37):
+                        self.assertNotIn("$", query)
 
     def test_expensive_profiling_is_opt_in_and_backends_are_local(self) -> None:
         telemetry = services("observability.yaml")

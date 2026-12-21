@@ -115,6 +115,9 @@ processors:
       # Span attributes must be redacted even when the span has no events.
       - context: span
         statements:
+          # Keep W3C propagation on the wire. Vendor state can carry untrusted
+          # data outside the attribute map and has no place in trace storage.
+          - set(span.trace_state, "")
           - delete_matching_keys(span.attributes, "^galadril[.]audit[.]")
           - delete_key(span.attributes, "db.query.text")
           - delete_key(span.attributes, "db.statement")
