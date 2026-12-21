@@ -1,6 +1,6 @@
 -- Registry is authoritative. A generation watermark survives revocation and
 -- deletion to fence delayed polls and late completions for that source.
-CREATE TABLE acquisition_leases (
+CREATE TABLE IF NOT EXISTS acquisition_leases (
     tenant_id TEXT NOT NULL,
     source_id TEXT NOT NULL,
     generation BIGINT NOT NULL CHECK (generation > 0),
@@ -19,6 +19,7 @@ CREATE TABLE acquisition_leases (
 );
 ALTER TABLE acquisition_leases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE acquisition_leases FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS acquisition_lease_scope ON acquisition_leases;
 CREATE POLICY acquisition_lease_scope ON acquisition_leases
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
