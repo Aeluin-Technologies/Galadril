@@ -55,3 +55,11 @@
      _write_conditional_catalog(rctx, conditional_resolution, conditional_repo_paths)
      _write_platform_catalog(rctx)
 +    _verify_augmentation(rctx, repo_paths.values() + conditional_repo_paths.values())
+@@ -2063,2 +2104,3 @@
+         "name": _GENERATED_REPO_NAME,
++        "repository_url": tc.repository_url,
+         "quarkus_version": version,
+@@ -2095,2 +2137,3 @@
+         ),
++        "repository_url": attr.string(default = MAVEN_CENTRAL),
+         "quarkifier_sha256": attr.string(

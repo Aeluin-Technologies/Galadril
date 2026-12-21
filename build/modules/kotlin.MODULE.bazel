@@ -102,6 +102,7 @@ quarkus.toolchain(
     lock_file = "//build/kotlin:maven_install.json",
     platform_boms = _PLATFORM,
     quarkus_version = "3.33.5",
+    repository_url = _CENTRAL,
 )
 use_repo(quarkus, "quarkus")
 

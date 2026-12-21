@@ -679,8 +679,8 @@
     },
     "@@rules_quarkus+//quarkus:extensions.bzl%quarkus": {
       "general": {
-        "bzlTransitiveDigest": "cx5M8kgocEfIJoddHDPyd0hw6zEsNwcLo1dqgYKZJcI=",
-        "usagesDigest": "SSoMdCE2XZJ5bFbLRTKpWRl3+8cTc/yyokrR7PKwG9A=",
+        "bzlTransitiveDigest": "3L/Bn/s78NPsVIgE4PZG9GfSuKyXDYy93gGYprb1Dzg=",
+        "usagesDigest": "/UvJzbQIkKlGzkJ363yEvk6LlJMEmJWAbQXhOsR6icg=",
         "recordedInputs": [
           "REPO_MAPPING:rules_quarkus+,remotejdk17_linux rules_java++toolchains+remotejdk17_linux",
           "REPO_MAPPING:rules_quarkus+,remotejdk17_linux_aarch64 rules_java++toolchains+remotejdk17_linux_aarch64",
@@ -692,6 +692,7 @@
           "quarkus": {
             "repoRuleId": "@@rules_quarkus+//quarkus:extensions.bzl%_rules_quarkus_repo",
             "attributes": {
+              "repository_url": "https://repo.maven.apache.org/maven2",
               "quarkus_version": "3.33.5",
               "platform_boms": [
                 "io.quarkus.platform:quarkus-bom:3.33.5",
