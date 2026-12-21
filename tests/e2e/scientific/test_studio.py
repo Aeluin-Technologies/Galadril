@@ -98,6 +98,7 @@ class StudioBoundaryTest(unittest.IsolatedAsyncioTestCase):
             cache_key="private-cache",
             observations=1,
             causal_links=0,
+            within_quarter_hour=True,
             pins=("b" * 64, "c" * 64),
             snapshots=("d" * 64, "e" * 64),
         )

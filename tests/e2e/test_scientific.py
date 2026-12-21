@@ -19,6 +19,7 @@ from clients import UPLOADER_ID
 from environment import run_command, runfile
 from gateway_scenario import GatewayScenario, gateway_scenario
 from science.contracts import Observation, csv_bytes
+from science.models import OperationalWindow
 from science.transport import Chunk
 from scientific.acquire import Workers, deployment
 from scientific.gateway import Controller
@@ -243,6 +244,7 @@ class _Capture:
                     identities=result.identities,
                     window_observations=result.observations,
                     links=result.causal_links,
+                    within_quarter_hour=result.within_quarter_hour,
                     bronze_ns=published - start,
                     total_ns=monotonic_ns() - start,
                 ),
@@ -420,7 +422,8 @@ async def test_scientific() -> None:
         AsyncExitStack() as cleanup,
     ):
         cleanup.push_async_callback(workers.close)
-        lanes = await provision(scenario)
+        window = OperationalWindow(os.environ["GALADRIL_E2E_SCIENTIFIC_WINDOW"])
+        lanes = await provision(scenario, window)
         (proxy,) = await scenario.environment.cpu_vision_container_ids(
             ("api-proxy",)
         )

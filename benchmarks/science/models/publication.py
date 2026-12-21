@@ -7,7 +7,7 @@ from typing import Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from science.models import Bundle, author
+from science.models import Bundle, OperationalWindow, author
 
 
 class Session(Protocol):
@@ -183,7 +183,7 @@ async def deploy(
     dataset: str,
     tenant: str,
     review: Reviewer,
-    operational: bool = False,
+    operational: OperationalWindow | None = None,
 ) -> Deployment:
     """Create one disposable deployment, stopping on conflicts or uncertain writes.
 

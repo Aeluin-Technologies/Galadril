@@ -50,6 +50,28 @@ transfers bytes between the worker and API proxy without terminating the
 workload authentication protocol. No independent telemetry stack is needed.
 Retain only bounded diagnostics and digests under the run's access policy.
 
+### Check the window under load
+
+The original 15-minute window ends at the closed bucket of the on-demand
+command, after the whole batch has settled. Time spent in the pipeline can
+therefore put the selected observation outside the window. Keep skipped
+runs as failures. To test that limit in a new disposable stack, use the
+same input projections and standard volume with a one-hour window.
+
+```sh
+bazel test --config=ci --config=release --config=ci-push --config=ci-benchmark \
+  --nostamp --spawn_strategy=remote --strategy=TestRunner=remote \
+  --noremote_local_fallback --disk_cache= --test_output=all \
+  //tests/e2e:scientific_hour_local //tests/e2e:scientific_hour_ray
+```
+
+These targets have separate publication digests. Both keep every original
+check, including the exact measurement in the actual signed run. The
+`within_quarter_hour` field compares that event time with the same window
+end minus 15 minutes. A false value demonstrates an exclusion at that
+instant. It cannot determine the event time of another run or predict the
+full analysis under a shorter lookback. No publication changes mid-run.
+
 ### Reproduce a resolution decision
 
 Run the following manual targets separately with the same staged input files.

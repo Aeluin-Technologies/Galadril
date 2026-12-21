@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from galadril_pipeline.config import PipelineConfig
@@ -67,14 +68,26 @@ def _source(tenant: str, owner: str) -> dict[str, object]:
     }
 
 
+class OperationalWindow(StrEnum):
+    """Fixed receipt-time windows reviewed independently for live deployments."""
+
+    QUARTER_HOUR = "15m"
+    HOUR = "1h"
+
+
 def _steps(
-    owner: str, model: str, artifact_path: str, *, operational: bool
+    owner: str,
+    model: str,
+    artifact_path: str,
+    *,
+    operational: OperationalWindow | None,
 ) -> list[dict[str, object]]:
-    bucket, window = (
-        ("15m", "7d")
-        if owner == "science.river" and not operational
-        else ("1s", "15m")
-    )
+    if operational is not None:
+        bucket, window = "1s", operational.value
+    elif owner == "science.river":
+        bucket, window = "15m", "7d"
+    else:
+        bucket, window = "1s", "15m"
     subject = owner + "::Subject"
     entity = {
         "gol_transfer_symbol_key": subject,
@@ -154,7 +167,7 @@ def author(
     *,
     model: str,
     artifact_path: str,
-    operational: bool = False,
+    operational: OperationalWindow | None = None,
 ) -> Bundle:
     """Render a scoped draft. Reject unsupported datasets and unsafe paths."""
     if (

@@ -51,6 +51,7 @@ class Outcome:
     cache_key: str = field(repr=False)
     observations: int
     causal_links: int
+    within_quarter_hour: bool
     pins: tuple[str, str] = field(repr=False)
     snapshots: tuple[str, str] = field(repr=False)
 
@@ -405,11 +406,13 @@ async def _project(
 
 async def _check_window(
     lane: Lane, reading: Reading, result: Mapping[str, object]
-) -> None:
+) -> bool:
     """Compare the zero-hop Amarth scope to the actual persisted states.
 
     Earlier batches can contribute within the same tenant's rolling window.
     The selected current measurement must itself be inside that window.
+    Return whether that same event also falls in the final 15 minutes.
+    This comparison never changes the command or its admitted inputs.
     """
     async with await psycopg.AsyncConnection.connect(POSTGRES_DSN) as db:
         cursor = await db.execute(
@@ -417,7 +420,9 @@ async def _check_window(
             SELECT COUNT(*), COUNT(DISTINCT s.event_id),
                    COUNT(*) FILTER (WHERE s.event_id = %s),
                    BOOL_AND(s.state_type = 'MEASUREMENT'
-                     AND s.state_value->>'gol_state_symbol_key' = %s)
+                     AND s.state_value->>'gol_state_symbol_key' = %s),
+                   BOOL_AND(s.event_time >= r.window_end - interval '15 minutes')
+                       FILTER (WHERE s.event_id = %s)
             FROM causal_runs AS r
             JOIN entity_states AS s
               ON s.tenant_id = r.tenant_id AND s.entity_id = %s
@@ -430,6 +435,7 @@ async def _check_window(
             (
                 reading.event,
                 lane.ontology + "::ObservationState",
+                reading.event,
                 reading.entity,
                 lane.tenant,
                 "entity:" + reading.entity,
@@ -438,13 +444,20 @@ async def _check_window(
             ),
         )
         (summary,) = await fetch_probe_rows(cursor)
-    if result.get("entity_scope_size") != 1 or summary != (
-        result.get("observation_count"),
-        result.get("event_scope_size"),
-        1,
-        True,
+    if (
+        result.get("entity_scope_size") != 1
+        or summary[:4]
+        != (
+            result.get("observation_count"),
+            result.get("event_scope_size"),
+            1,
+            True,
+        )
+        or len(summary) != 5
+        or not isinstance(summary[4], bool)
     ):
         raise AssertionError("Amarth window differs from measured state scope")
+    return summary[4]
 
 
 async def _publication(
@@ -751,7 +764,7 @@ async def collect_outcome(
         or links < 0
     ):
         raise AssertionError("Missing Amarth analysis counts")
-    await _check_window(lane, first, result)
+    within_quarter_hour = await _check_window(lane, first, result)
     analysis, analysis_root = await _project(
         gateway,
         lane,
@@ -767,6 +780,7 @@ async def collect_outcome(
         _text(result.get("cache_key")),
         observations,
         links,
+        within_quarter_hour,
         (events, analysis),
         (event_root, analysis_root),
     )

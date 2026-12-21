@@ -7,6 +7,7 @@ from assertions import eventually, require_mapping, require_sequence
 from authentication import authenticated_token, token_claims
 from clients import TENANT_ID, UPLOADER_ID, GatewayClient, RelationshipSpec
 from gateway_scenario import GatewayScenario
+from science.models import OperationalWindow
 from science.models.publication import Review, deploy
 
 from scientific.gateway import verify_publication
@@ -14,8 +15,14 @@ from scientific.gateway import verify_publication
 _OTHER = "isolated_e2e_tenant"
 _PIPELINE = "observations"
 _APPROVED = {
-    "debug_tenant": "cad6bc087fe763d8c8e5e700077cd4aa59b5623e54020694adb7c0d0bb5c5102",
-    _OTHER: "fa725b0c3ee2a6eea29e942fdda5a222ceae390715ea6e1deb4f3cdc4c001357",
+    OperationalWindow.QUARTER_HOUR: {
+        "debug_tenant": "cad6bc087fe763d8c8e5e700077cd4aa59b5623e54020694adb7c0d0bb5c5102",
+        _OTHER: "fa725b0c3ee2a6eea29e942fdda5a222ceae390715ea6e1deb4f3cdc4c001357",
+    },
+    OperationalWindow.HOUR: {
+        "debug_tenant": "f8b4a98293de07dc56179aa3be609c5b50940ffa273e9ae3bb7111b8ecd7bed1",
+        _OTHER: "4b7eeef88d47d0b50af2ebfa119c1e8c69f76b948c18b77c50f1e2159a07c604",
+    },
 }
 _CHAIN = (
     "save",
@@ -42,7 +49,12 @@ query SciencePins($id:String!) {
 class FixtureReview:
     """Check exact fixture bytes and ordered CAS commands before any mutation."""
 
-    def __init__(self, tenant: str) -> None:
+    def __init__(
+        self,
+        tenant: str,
+        window: OperationalWindow = OperationalWindow.QUARTER_HOUR,
+    ) -> None:
+        self._commitment = _APPROVED[window].get(tenant)
         self._tenant = tenant
         self._index = 0
 
@@ -53,8 +65,7 @@ class FixtureReview:
             request.tenant != self._tenant
             or self._index >= len(_CHAIN)
             or _CHAIN[self._index] != request.action
-            or sha256(content.encode()).hexdigest()
-            != _APPROVED.get(self._tenant)
+            or sha256(content.encode()).hexdigest() != self._commitment
             or bool(request.revision)
             != (request.action not in ("save", "create"))
         ):
@@ -124,13 +135,15 @@ async def _challenge(
     await _access(own, True)
 
 
-async def _publish(session: _Session, dataset: str) -> Lane:
+async def _publish(
+    session: _Session, dataset: str, window: OperationalWindow
+) -> Lane:
     result = await deploy(
         session,
         dataset=dataset,
         tenant=session.tenant,
-        review=FixtureReview(session.tenant),
-        operational=True,
+        review=FixtureReview(session.tenant, window),
+        operational=window,
     )
     return Lane(
         session.tenant,
@@ -169,7 +182,9 @@ async def verify_pins(gateway: GatewayClient, left: Lane, right: Lane) -> None:
         await _verify(session, own, peer)
 
 
-async def provision(scenario: GatewayScenario) -> tuple[Lane, Lane]:
+async def provision(
+    scenario: GatewayScenario, window: OperationalWindow
+) -> tuple[Lane, Lane]:
     """Challenge live revocation, publish both lanes and start pinned Vision."""
     gateway = scenario.gateway
     left = _Session(gateway, TENANT_ID, scenario.uploader_token)
@@ -187,8 +202,8 @@ async def provision(scenario: GatewayScenario) -> tuple[Lane, Lane]:
         )
     await _challenge(scenario, left, right)
     await _challenge(scenario, right, left)
-    a = await _publish(left, "causrca")
-    b = await _publish(right, "rivers")
+    a = await _publish(left, "causrca", window)
+    b = await _publish(right, "rivers", window)
     if a.revision == b.revision or a.generation == b.generation:
         raise ValueError("Indistinguishable scientific publications")
     await _verify(left, a, b)

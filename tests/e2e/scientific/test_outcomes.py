@@ -108,6 +108,7 @@ def _outcome(tenant: str, token: str) -> Outcome:
         "cache-" + tenant,
         1,
         0,
+        True,
         (tenant + "-events", tenant + "-analysis"),
         ("a" * 64, "b" * 64),
     )
@@ -176,7 +177,7 @@ class _Journal:
             "gol_state_value": self.signed,
             "scalar_evidence": {"x0": 1.0},
         }
-        self.window: tuple[object, ...] = (3, 3, 1, True)
+        self.window: tuple[object, ...] = (3, 3, 1, True, True)
         self.requests: list[tuple[str, tuple[object, ...]]] = []
         self.downstream: list[tuple[object, ...]] = [
             ("completed", False, False, None)
@@ -405,6 +406,7 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             (
                 "event1",
                 "science.river::ObservationState",
+                "event1",
                 "subject",
                 "river",
                 "entity:subject",
@@ -484,12 +486,25 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             await self._collect()
         self.assertEqual(self.stages, ["active", "bronze"])
 
+    async def test_quarter_hour_counterfactual_cannot_replace_the_actual_window(
+        self,
+    ) -> None:
+        self.db.window = (3, 3, 1, True, False)
+        result = await self._collect()
+        self.assertIs(result.within_quarter_hour, False)
+        self.assertIn("interval '15 minutes'", self.db.requests[-1][0])
+
     async def test_missing_current_event_or_foreign_window_fails(self) -> None:
-        for window in ((3, 3, 0, True), (3, 3, 1, False), (2, 2, 1, True)):
+        for window in (
+            (3, 3, 0, True, True),
+            (3, 3, 1, False, True),
+            (2, 2, 1, True, True),
+            (3, 3, 1, True, None),
+        ):
             self.db.window = window
             with self.assertRaisesRegex(AssertionError, "Amarth window"):
                 await self._collect()
-        self.assertEqual(len(self.api.inputs), 3)
+        self.assertEqual(len(self.api.inputs), 4)
 
     async def _probe(
         self,

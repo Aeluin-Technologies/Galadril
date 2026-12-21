@@ -6,7 +6,7 @@ from unittest import TestCase, main
 from galadril_pipeline.config import PipelineConfig
 from galadril_pipeline.routing import PipelineRouteTable
 
-from science.models import author
+from science.models import OperationalWindow, author
 
 
 class ModelsTest(TestCase):
@@ -41,7 +41,11 @@ class ModelsTest(TestCase):
                 self.assertIsNone(re.fullmatch(route.match_pattern, denied))
 
     def test_operational_bucket_is_opt_in(self) -> None:
-        for operational, bucket in ((False, "15m"), (True, "1s")):
+        for operational, bucket in (
+            (None, "15m"),
+            (OperationalWindow.QUARTER_HOUR, "1s"),
+            (OperationalWindow.HOUR, "1s"),
+        ):
             draft = author(
                 "rivers",
                 "tenant_a",

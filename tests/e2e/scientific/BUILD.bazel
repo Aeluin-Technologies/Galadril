@@ -38,6 +38,7 @@ py_library(
     visibility = ["//tests/e2e:__pkg__"],
     deps = [
         ":live",
+        "//benchmarks/science/models:models",
         "//benchmarks/science/models:publication",
         "//tests/e2e:e2e_assertions",
         "//tests/e2e:e2e_authentication",

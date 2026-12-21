@@ -72,9 +72,12 @@ in the normal Vision artifact store. The marker pins the ontology and version
 in the resolved cache directory. It contains no observations or weights.
 No production worker gains an additional native model binding.
 
-The operational fixture passes `operational=True` through draft review and
-publication. Both deployments then use one-second receipt-time buckets and
-a fifteen-minute window to test bucket closure. The default river draft keeps
+The operational fixture passes a fixed `OperationalWindow` through draft
+review and publication. Both deployments use one-second receipt-time
+buckets. The original `QUARTER_HOUR` and supplementary `HOUR` profiles
+have separate commitments. Only the duration of the analysis and its
+lookback differ between their definitions. Each run keeps its profile
+throughout. Without an operational profile the river draft retains
 fifteen-minute buckets and a seven-day window. These are execution settings.
 
 ## What the observer measures
