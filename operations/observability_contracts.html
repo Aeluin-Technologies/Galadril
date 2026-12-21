@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
+            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a9c2f0a3.js"></script>
+        <script src="../toc-90fb851b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -212,6 +212,25 @@ tokens, exception messages and business content out of exported diagnostics.
 Trace IDs, message IDs and failure UUIDs provide correlation. Authority and
 provenance come from the original authenticated service context and verified
 artifacts.</p>
+<h2 id="bronze-ingestion"><a class="header" href="#bronze-ingestion">Bronze ingestion</a></h2>
+<p>The <a href="../../../platform/telemetry/contracts/registry/intake.yaml">Intake registry</a>
+defines two duration histograms in seconds and two managed heap gauges in
+bytes. The Cartesian upper bound per engine and resource is 72 operation
+series, six route series and two heap series before histogram expansion.
+Only applicable combinations appear. Compute rates from cumulative
+counts across successive exports of the same instance and start time.
+Do not count exports as attempts. A rejection receipt, an authorization
+denial and a failed attempt have different consequences for offset commit.</p>
+<p>The internal <code>galadril.intake.observation.ingest</code> span parents
+<code>kafka.message.process</code> and its <code>intake.process_object</code> child.
+The signed Kafka record carries the object context to Vision. Errors
+carry only canonical codes and the tracer’s error status. W3C state
+propagates on the wire. The operational Collector clears vendor state
+before persistence because it can contain untrusted strings outside
+the span attribute map. The binding admits only its own tracing target
+and shared Bronze warnings. In particular, keep the S3 transport out
+of the subscriber because its span events can record object paths.
+See <a href="intake_dashboard.html">operator queries</a>.</p>
 <h2 id="error-transport-and-retry"><a class="header" href="#error-transport-and-retry">Error transport and retry</a></h2>
 <p><a href="../../../platform/telemetry/contracts/registry/errors.yaml">The catalog</a> defines meaning, category, confidentiality, conditional
 retry and HTTP/gRPC mappings. The GraphQL canonical extension uses the code
@@ -316,7 +335,7 @@ Use the normal BuildBuddy-backed Bazel presubmit for the container lifecycle.</p
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../operations/observability_instrumentation.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../operations/intake_dashboard.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -330,7 +349,7 @@ Use the normal BuildBuddy-backed Bazel presubmit for the container lifecycle.</p
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../operations/observability_instrumentation.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../operations/intake_dashboard.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

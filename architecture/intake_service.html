@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
+            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a9c2f0a3.js"></script>
+        <script src="../toc-90fb851b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -185,6 +185,19 @@
 owns the upload journal and Registry owns the published source contract.
 See <a href="secure_uploads.html">File admission and recovery</a> for deployment settings
 and <a href="ingestion_contracts.html">Published ingestion contracts</a> for authoring.</p>
+<h2 id="migration-boundary"><a class="header" href="#migration-boundary">Migration boundary</a></h2>
+<p>The deployed Rust service remains the comparison oracle. The Kotlin
+candidate starts Camel Kafka inside Quarkus with no public listener. A
+single poll thread owns the input, publication and synchronous offset
+commit. Its private Rust child holds storage evidence and signing keys and
+uses the same Bronze library as the oracle. Both processes run under one
+workload identity. Gateway and Loth retain authority over every transfer.
+The two engines run in separate qualification environments.</p>
+<p>Provision the input topic before starting the candidate. Limit the workload
+to consuming that topic with the provisioned group and producing to the
+approved source topics. Deny administration and command-topic access.
+The local test broker does not demonstrate production network or ACL policy.
+See <code>services/intake-kotlin/README.md</code> for operating limits.</p>
 <h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
 <ol>
 <li>Read the actual object metadata. Validate the tenant partition, delegation,

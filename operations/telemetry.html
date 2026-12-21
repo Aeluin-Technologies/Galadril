@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-d3f1573b.js";
+            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a9c2f0a3.js"></script>
+        <script src="../toc-90fb851b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -202,13 +202,17 @@ registration does not replace the active OpenTelemetry providers.</p>
 <tr><td><code>service.version</code></td><td><code>0.1.1</code></td></tr>
 <tr><td><code>deployment.environment.name</code></td><td><code>production</code></td></tr>
 <tr><td><code>service.instance.id</code></td><td>container hostname</td></tr>
-<tr><td><code>telemetry.sdk.language</code></td><td><code>rust</code> or <code>python</code></td></tr>
+<tr><td><code>telemetry.sdk.language</code></td><td><code>rust</code>, <code>python</code> or <code>java</code></td></tr>
 </tbody>
 </table>
 </div>
 <p><code>service.name</code> is stable across worker roles so traces, metrics, logs, and
 profiles join on the same value. Instance and role data belong in separate
 attributes rather than in the service name.</p>
+<p>The <a href="intake_dashboard.html">Camel Intake worker</a> uses <code>java</code> in both JVM
+and Native Image. The bounded engine dimension distinguishes execution
+modes on the Intake metrics. Its private Rust binding uses the existing
+Rust SDK with the same service name, deployment and instance identity.</p>
 <h2 id="signal-contracts"><a class="header" href="#signal-contracts">Signal contracts</a></h2>
 <p>The <a href="observability_contracts.html">observability contracts</a> define the
 shared rules for structured events, metrics, errors and W3C propagation.

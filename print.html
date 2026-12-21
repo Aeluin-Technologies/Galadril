@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-d3f1573b.js";
+            window.path_to_searchindex_js = "searchindex-536e4a44.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a9c2f0a3.js"></script>
+        <script src="toc-90fb851b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -2306,13 +2306,17 @@ registration does not replace the active OpenTelemetry providers.</p>
 <tr><td><code>service.version</code></td><td><code>0.1.1</code></td></tr>
 <tr><td><code>deployment.environment.name</code></td><td><code>production</code></td></tr>
 <tr><td><code>service.instance.id</code></td><td>container hostname</td></tr>
-<tr><td><code>telemetry.sdk.language</code></td><td><code>rust</code> or <code>python</code></td></tr>
+<tr><td><code>telemetry.sdk.language</code></td><td><code>rust</code>, <code>python</code> or <code>java</code></td></tr>
 </tbody>
 </table>
 </div>
 <p><code>service.name</code> is stable across worker roles so traces, metrics, logs, and
 profiles join on the same value. Instance and role data belong in separate
 attributes rather than in the service name.</p>
+<p>The <a href="#diagnosing-bronze-delivery-in-grafana">Camel Intake worker</a> uses <code>java</code> in both JVM
+and Native Image. The bounded engine dimension distinguishes execution
+modes on the Intake metrics. Its private Rust binding uses the existing
+Rust SDK with the same service name, deployment and instance identity.</p>
 <h2 id="signal-contracts"><a class="header" href="#signal-contracts">Signal contracts</a></h2>
 <p>The <a href="#observability-contracts">observability contracts</a> define the
 shared rules for structured events, metrics, errors and W3C propagation.
@@ -2373,6 +2377,25 @@ tokens, exception messages and business content out of exported diagnostics.
 Trace IDs, message IDs and failure UUIDs provide correlation. Authority and
 provenance come from the original authenticated service context and verified
 artifacts.</p>
+<h2 id="bronze-ingestion"><a class="header" href="#bronze-ingestion">Bronze ingestion</a></h2>
+<p>The <a href="../../platform/telemetry/contracts/registry/intake.yaml">Intake registry</a>
+defines two duration histograms in seconds and two managed heap gauges in
+bytes. The Cartesian upper bound per engine and resource is 72 operation
+series, six route series and two heap series before histogram expansion.
+Only applicable combinations appear. Compute rates from cumulative
+counts across successive exports of the same instance and start time.
+Do not count exports as attempts. A rejection receipt, an authorization
+denial and a failed attempt have different consequences for offset commit.</p>
+<p>The internal <code>galadril.intake.observation.ingest</code> span parents
+<code>kafka.message.process</code> and its <code>intake.process_object</code> child.
+The signed Kafka record carries the object context to Vision. Errors
+carry only canonical codes and the tracer’s error status. W3C state
+propagates on the wire. The operational Collector clears vendor state
+before persistence because it can contain untrusted strings outside
+the span attribute map. The binding admits only its own tracing target
+and shared Bronze warnings. In particular, keep the S3 transport out
+of the subscriber because its span events can record object paths.
+See <a href="#diagnosing-bronze-delivery-in-grafana">operator queries</a>.</p>
 <h2 id="error-transport-and-retry"><a class="header" href="#error-transport-and-retry">Error transport and retry</a></h2>
 <p><a href="../../platform/telemetry/contracts/registry/errors.yaml">The catalog</a> defines meaning, category, confidentiality, conditional
 retry and HTTP/gRPC mappings. The GraphQL canonical extension uses the code
@@ -2468,6 +2491,70 @@ adapters to Weaver. The Docker lifecycle E2E additionally checks the real
 Kafka, Gateway and Ray trace, matches a Ray failure UUID to a dead letter, and verifies positive and negative Gateway audit
 access. The isolated adapter tests exercise failure correlation and privacy.
 Use the normal BuildBuddy-backed Bazel presubmit for the container lifecycle.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="diagnosing-bronze-delivery-in-grafana"><a class="header" href="#diagnosing-bronze-delivery-in-grafana">Diagnosing Bronze delivery in Grafana</a></h1>
+<p>Open <strong>Galadril / Intake / Streaming</strong> at <code>/d/galadril-intake</code>. The
+<a href="../../infrastructure/observability/dashboards/services/intake.json">provisioned dashboard</a>
+uses the existing Mimir, Tempo, Loki and optional Pyroscope data sources.
+Select the incident window first. Compare JVM and Native only across
+equivalent loads, cohorts and deployment environments. The service overview
+also covers installations of the Rust oracle.</p>
+<h2 id="what-to-check"><a class="header" href="#what-to-check">What to check</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Panels</th><th>Interpretation and next check</th></tr>
+</thead>
+<tbody>
+<tr><td>Did delivery stall before offset commit?</td><td>25–26, 38</td><td>Compare the Bronze route rate and estimated P95 with Kafka commit outcomes. A terminal refusal can complete a route. Check the broker offset and Gateway journal before replaying.</td></tr>
+<tr><td>Which component slowed down?</td><td>27–28</td><td>Compare notification decoding, S3 inspection, Registry resolution, whole-object preparation and Kafka sends. One notification can describe multiple objects. One prepared batch can cause many sends.</td></tr>
+<tr><td>Did admission fail or did a dependency stop responding?</td><td>30–33</td><td>Separate a denied grant from a rejected batch. Inspect <code>read</code> and <code>reserve</code> before <code>reject</code> or <code>complete</code> receipts. Check Gateway and Registry if latency rises. A retry outcome indicates unresolved work. Only durable state and offset progress establish recovery.</td></tr>
+<tr><td>Is the process channel slow?</td><td>35–36</td><td>Check startup handshakes and signed frame transfers. Transfer time includes signing, encoding, pipe I/O and decoding. Compare with Kafka publish time to distinguish the private Rust channel from broker backpressure.</td></tr>
+<tr><td>Is managed memory increasing?</td><td>37</td><td>Check used and committed heap in bytes per engine. Each line shows the largest current value among visible instances. The two maxima may describe different instances. Compare with container measurements for the Rust process, native allocations and page cache.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Use the existing traces row to inspect a sampled causal path. An absent
+span can reflect sampling or exporter loss. Never infer authorization or
+data lineage from a trace, histogram or log. Use the protected admission
+journal and Vision evidence for those decisions.</p>
+<h2 id="reading-the-signals"><a class="header" href="#reading-the-signals">Reading the signals</a></h2>
+<p>The <a href="../../infrastructure/observability/otel-collector.yaml">Collector</a>
+receives OTLP and writes metrics to Mimir. The panels select
+<code>service_name="galadril-intake"</code> and the bounded <code>galadril_intake_engine</code>
+values <code>jvm</code> and <code>native</code>. Operations and outcomes come from the
+<a href="../../platform/telemetry/contracts/registry">Weaver definitions</a>.
+The dashboard adds no scrape endpoints, user variables or dimensions for
+tenants, credentials, object keys, endpoint URIs or individual processors.</p>
+<ul>
+<li>Use the count of each duration histogram for throughput. Apply
+<code>rate</code> to each counter before combining replicas. For latency, combine
+bucket rates by upper bound and the displayed dimensions before computing
+the quantile. Low traffic makes estimates imprecise. Percentiles from
+separate stages cannot be added or subtracted to recover another stage.</li>
+<li>Panels 32, 33 and 35 display cumulative counts. A denial, a retry
+just before shutdown or a handshake can have only one sample. A rate
+would miss that signal. Restarts and changes in visible replicas can
+reset the totals. Panel 37 uses gauges. These panels can show data
+from a single export.</li>
+<li>A blank series means insufficient evidence. A new counter may need
+another export for a rate, and an idle histogram has no defined P95.
+Check Observability Health, Collector queue pressure and Mimir ingestion
+before interpreting missing measurements as an Intake outage. Check
+sample timestamps because Mimir can still return a previous value during
+a brief interruption. An exporter can lose samples during shutdown.</li>
+</ul>
+<h2 id="design-references"><a class="header" href="#design-references">Design references</a></h2>
+<p><a href="https://grafana.com/grafana/dashboards/16764-apache-camel-context-view/">Apache Camel Context View 16764</a>
+organizes investigation around context, route and processor throughput
+and execution time. Intake keeps the existing message overview and adds
+one fixed Bronze route and a finite set of processor operations. This
+avoids exporting broker addresses or relying on Kubernetes scrape labels.
+<a href="https://grafana.com/grafana/dashboards/4701-jvm-micrometer/">JVM Micrometer 4701</a>
+distinguishes JVM memory from process memory. The runtime view compares
+only the managed heap gauges common to the two engines. JVM-specific
+memory pools and GC metrics would make the comparison asymmetric.
+All panels use local Galadril templates and the existing dashboard UID.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="performance-and-incident-diagnostics"><a class="header" href="#performance-and-incident-diagnostics">Performance and incident diagnostics</a></h1>
 <h2 id="collection-profiles"><a class="header" href="#collection-profiles">Collection profiles</a></h2>
@@ -10119,6 +10206,13 @@ Update the projection, GOL source and approved service binaries together,
 then republish. An obsolete or differently owned package cannot acquire the
 new projection’s permissions.</p>
 <h2 id="delivery-and-revocation"><a class="header" href="#delivery-and-revocation">Delivery and revocation</a></h2>
+<p>The Camel candidate requests version 2 of the private Gateway permit.
+It retains the tenant, source revision, generation, symbol, block and
+deployment fingerprint across renewals. A missing projection or changed pin
+prevents settlement. Vision accepts the original authenticated record and
+the binary CloudEvents 1.0 profile in <code>platform/vision/rust/CLOUDEVENTS.md</code>.
+The event ID must match the authenticated key. Neither trace context nor any
+CloudEvents attribute confers authority.</p>
 <ol>
 <li>Gateway binds the inspected content to the principal, context, logical
 destination, publication and object version. A staging upload or S3 copy
@@ -10434,6 +10528,19 @@ their authorized Gateway effects within the existing trace size limit.</p>
 owns the upload journal and Registry owns the published source contract.
 See <a href="#file-admission-and-recovery">File admission and recovery</a> for deployment settings
 and <a href="#published-ingestion-contracts">Published ingestion contracts</a> for authoring.</p>
+<h2 id="migration-boundary"><a class="header" href="#migration-boundary">Migration boundary</a></h2>
+<p>The deployed Rust service remains the comparison oracle. The Kotlin
+candidate starts Camel Kafka inside Quarkus with no public listener. A
+single poll thread owns the input, publication and synchronous offset
+commit. Its private Rust child holds storage evidence and signing keys and
+uses the same Bronze library as the oracle. Both processes run under one
+workload identity. Gateway and Loth retain authority over every transfer.
+The two engines run in separate qualification environments.</p>
+<p>Provision the input topic before starting the candidate. Limit the workload
+to consuming that topic with the provisioned group and producing to the
+approved source topics. Deny administration and command-topic access.
+The local test broker does not demonstrate production network or ACL policy.
+See <code>services/intake-kotlin/README.md</code> for operating limits.</p>
 <h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
 <ol>
 <li>Read the actual object metadata. Validate the tenant partition, delegation,
@@ -11269,7 +11376,7 @@ host’s service credentials, arbitrary internal endpoints or tenant storage.
 Registry chooses approved runtime bindings. The operator owns workload
 identity and isolation. The plugin’s self-reported identity cannot establish
 its artifact or grant privileges.</p>
-<h2 id="design-references"><a class="header" href="#design-references">Design references</a></h2>
+<h2 id="design-references-1"><a class="header" href="#design-references-1">Design references</a></h2>
 <p>Studio adapts the input review and draft workflow from
 <a href="https://www.palantir.com/docs/foundry/marketplace/install-product">Foundry Marketplace installation</a>
 and the version review from
