@@ -26,6 +26,8 @@ pub(crate) mod plugin_archive;
 pub(crate) mod plugin_vault;
 pub mod relations_store;
 pub mod search_store;
+pub(crate) mod source_status;
+pub(crate) mod sources;
 pub mod sso;
 pub mod upload_inspection;
 pub mod upload_journal;
