@@ -126,12 +126,25 @@ async fn schema_alias(
         return Some(public);
     }
     let name = candidate.file_name()?;
-    if canonical.starts_with(candidate.parent()?) &&
-        canonical.file_name() == Some(name) &&
-        tokio::fs::read_link(candidate).await.ok()? ==
+    let parent = candidate.parent()?;
+    if !candidate.starts_with(root) || !canonical.starts_with(root) {
+        return None;
+    }
+    let parent = tokio::fs::canonicalize(parent).await.ok()?;
+    if !parent.starts_with(root) {
+        return None;
+    }
+    if canonical.file_name() == Some(name) &&
+        tokio::fs::read_link(parent.join(name)).await.ok()? ==
             Path::new("..data").join(name)
     {
-        return Some(public);
+        let active =
+            tokio::fs::canonicalize(parent.join("..data")).await.ok()?;
+        // A public link may name only a direct entry in this mount's
+        // current generation, never a redirect into an older generation.
+        return (active.parent() == Some(parent.as_path()) &&
+            canonical.parent() == Some(active.as_path()))
+        .then_some(public);
     }
     let relative = canonical.strip_prefix(root).ok()?;
     if relative
@@ -169,60 +182,31 @@ async fn canonical_path_under_root(
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::os::unix::fs::PermissionsExt;
     use std::{fs, io};
 
     use super::*;
 
-    static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TestDirGuard {
-        path: PathBuf,
-    }
-
-    impl TestDirGuard {
-        fn new() -> io::Result<Self> {
-            let count = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let mut raw_path = std::env::temp_dir();
-            raw_path.push(format!(
-                "galadril_async_schemas_{}_{}",
-                std::process::id(),
-                count
-            ));
-            Self::create(raw_path)
-        }
-
-        /// Owns the path only after creating a fresh directory.
-        fn create(path: PathBuf) -> io::Result<Self> {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            builder.mode(0o700);
-            builder.recursive(false).create(&path)?;
-            Ok(Self { path })
-        }
-    }
-
-    impl Drop for TestDirGuard {
-        fn drop(&mut self) {
-            if let Err(error) = fs::remove_dir_all(&self.path) {
-                tracing::warn!(
-                    event.name = "schema.test_directory.cleanup_failed",
-                    error.kind = ?error.kind(),
-                );
-            }
-        }
+    fn private_directory() -> tempfile::Builder<'static, 'static> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("galadril_async_schemas_");
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        builder
     }
 
     #[test]
     fn refuses_an_existing_test_directory() -> Result<()> {
-        let owner = TestDirGuard::new()?;
-        let occupied = owner.path.join("occupied");
+        let owner = private_directory().tempdir()?;
+        let occupied = owner.path().join("occupied");
         fs::create_dir(&occupied)?;
         let marker = occupied.join("marker.txt");
         fs::write(&marker, "existing content")?;
 
-        let result = TestDirGuard::create(occupied);
+        let result = private_directory()
+            .prefix("occupied")
+            .rand_bytes(0)
+            .tempdir_in(owner.path());
 
         assert!(
             matches!(&result, Err(error) if error.kind() == io::ErrorKind::AlreadyExists),
@@ -235,16 +219,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn creates_a_private_test_directory() -> Result<()> {
-        let guard = TestDirGuard::new()?;
+        let guard = private_directory().tempdir()?;
 
-        assert_eq!(fs::metadata(&guard.path)?.permissions().mode() & 0o077, 0);
+        assert_eq!(
+            fs::metadata(guard.path())?.permissions().mode() & 0o077,
+            0
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn discovers_local_schemas_async_and_recursively() -> Result<()> {
-        let guard = TestDirGuard::new()?;
-        let root = guard.path.canonicalize()?;
+        let guard = private_directory().tempdir()?;
+        let root = guard.path().canonicalize()?;
         let subdirectory = root.join("nested").join("avro");
         fs::create_dir_all(&subdirectory)?;
         let root_schema = root.join("root.avsc");
@@ -272,8 +259,8 @@ mod tests {
     {
         use std::os::unix::fs::symlink;
 
-        let guard = TestDirGuard::new()?;
-        let root = guard.path.canonicalize()?.join("schemas");
+        let guard = private_directory().tempdir()?;
+        let root = guard.path().canonicalize()?.join("schemas");
         let mount = root.join("avro");
         let generation = "..2026_12_21_10_30_00.123456789";
         let current = mount.join(generation);
@@ -281,11 +268,17 @@ mod tests {
         fs::create_dir_all(current.join("nested"))?;
         fs::create_dir_all(&previous)?;
         fs::write(previous.join("text.avsc"), "stale")?;
+        fs::write(previous.join("redirect.avsc"), "stale")?;
+        symlink(
+            previous.join("redirect.avsc"),
+            current.join("redirect.avsc"),
+        )?;
+        symlink("..data/redirect.avsc", mount.join("redirect.avsc"))?;
         symlink(previous.join("text.avsc"), mount.join("stale.avsc"))?;
         fs::write(current.join("text.avsc"), "active")?;
         fs::write(current.join("unprojected.avsc"), "hidden")?;
         fs::write(current.join("nested/event.avsc"), "event")?;
-        let outside = guard.path.join("outside.avsc");
+        let outside = guard.path().join("outside.avsc");
         fs::write(&outside, "outside")?;
         symlink(outside, current.join("outside.avsc"))?;
         symlink(generation, mount.join("..data"))?;
@@ -308,14 +301,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn discovers_aliased_schema_paths_once() -> Result<()> {
-        let guard = TestDirGuard::new()?;
-        let directory = guard.path.canonicalize()?.join("canonical");
+        let guard = private_directory().tempdir()?;
+        let directory = guard.path().canonicalize()?.join("canonical");
         fs::create_dir_all(&directory)?;
         let file = directory.join("record.avsc");
         fs::write(&file, "schema")?;
-        std::os::unix::fs::symlink(&directory, guard.path.join("alias"))?;
+        std::os::unix::fs::symlink(&directory, guard.path().join("alias"))?;
 
-        let discovered = discover_local_schemas(&guard.path).await?;
+        let discovered = discover_local_schemas(guard.path()).await?;
 
         assert_eq!(discovered, vec![(file, "schema".to_owned())]);
         Ok(())
