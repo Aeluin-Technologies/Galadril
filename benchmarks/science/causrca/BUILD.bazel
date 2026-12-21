@@ -1,0 +1,28 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+exports_files(["lock.json"])
+
+py_library(
+    name = "causrca",
+    srcs = [
+        "__init__.py",
+        "alignment.py",
+        "channels.py",
+        "reader.py",
+    ],
+    visibility = ["//benchmarks:__subpackages__"],
+    deps = [
+        "//benchmarks/science:contracts",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "causrca_test",
+    size = "small",
+    srcs = ["causrca_test.py"],
+    deps = [
+        ":causrca",
+        "//benchmarks/science:contracts",
+    ],
+)

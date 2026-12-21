@@ -1,0 +1,7 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(deny file-read* (subpath "/private/tmp") (subpath "/Volumes")
+    (subpath "/private/var/folders") (subpath (param "BENCHMARKS")))
+(allow file-read* (subpath (param "INPUTS")))
