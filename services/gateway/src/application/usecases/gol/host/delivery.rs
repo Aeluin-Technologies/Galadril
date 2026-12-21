@@ -1,5 +1,6 @@
 //! Exchange durable Kafka locators for process-local GOL workers.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -53,6 +54,34 @@ fn background_context(
     facts.mfa_verified = false;
     facts.hour_utc = i64::from(chrono::Utc::now().hour());
     Ok(facts)
+}
+
+impl super::Worker {
+    /// Compare a reverified journal context with the admitted facts. Only
+    /// the server clock may move. Never accept renewed interactive proof.
+    pub(super) fn matches_background(&self, current: &QueryContext) -> bool {
+        !current.mfa_verified &&
+            (0..24).contains(&self.facts.hour_utc) &&
+            (0..24).contains(&current.hour_utc) &&
+            self.facts_at(current.hour_utc).as_ref() == current
+    }
+
+    /// Keep the calculation and its expiry intact across a UTC boundary.
+    /// This does not grant access. Live policy checks still decide the effect.
+    pub(super) fn current_facts(&self) -> Cow<'_, QueryContext> {
+        self.facts_at(i64::from(chrono::Utc::now().hour()))
+    }
+
+    pub(super) fn facts_at(&self, hour_utc: i64) -> Cow<'_, QueryContext> {
+        if self.facts.hour_utc == hour_utc {
+            Cow::Borrowed(&self.facts)
+        } else {
+            Cow::Owned(QueryContext {
+                hour_utc,
+                ..self.facts.clone()
+            })
+        }
+    }
 }
 
 impl GolService {

@@ -258,7 +258,7 @@ impl GolService {
                         Permission::View,
                         "raw",
                         &requested.source_key,
-                        Some(&worker.facts),
+                        Some(&worker.current_facts()),
                     )
                     .await?,
                 RuntimeError::Denied
@@ -343,7 +343,7 @@ impl GolService {
             DependencyAuthority {
                 actor: batch.actor,
                 calculation: &worker.admission.context,
-                facts: &worker.facts,
+                facts: &worker.current_facts(),
             },
             &retained,
             &mut batch.archives,

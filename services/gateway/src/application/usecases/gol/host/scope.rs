@@ -410,7 +410,7 @@ impl Evidence for Admitted<'_> {
                     Permission::View,
                     "raw",
                     key,
-                    Some(&worker.facts)
+                    Some(&worker.current_facts())
                 )
                 .await?,
             "Raw read denied"
