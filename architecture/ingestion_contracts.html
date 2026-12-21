@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
+            window.path_to_searchindex_js = "../searchindex-a0e8bd3b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -270,10 +270,11 @@ Update the projection, GOL source and approved service binaries together,
 then republish. An obsolete or differently owned package cannot acquire the
 new projection’s permissions.</p>
 <h2 id="delivery-and-revocation"><a class="header" href="#delivery-and-revocation">Delivery and revocation</a></h2>
-<p>The Camel candidate requests version 2 of the private Gateway permit.
+<p>Intake requires version 2 of the private Gateway permit. Gateway rejects
+missing, duplicate or unsupported versions before acting on the journal.
 It retains the tenant, source revision, generation, symbol, block and
 deployment fingerprint across renewals. A missing projection or changed pin
-prevents settlement. Vision accepts the original authenticated record and
+prevents settlement. Vision requires an authenticated record with
 the binary CloudEvents 1.0 profile in <code>platform/vision/rust/CLOUDEVENTS.md</code>.
 The event ID must match the authenticated key. Neither trace context nor any
 CloudEvents attribute confers authority.</p>
@@ -322,7 +323,9 @@ ledger and obtain fresh authorization before releasing a stored result.
 All Gateway replicas must use the same GOL signing key. Drain partial sends
 and outstanding deliveries before rotating that key. A new key changes the
 locator produced by a retried read. Drain or re-admit unsigned deliveries
-during rollout.
+during rollout. Drain earlier headerless records through their original
+receiver before replacing Vision. Verify each partition’s committed position
+and the downstream ledger. A rejected record can also advance an offset.
 The operational key mounts and rotation procedure are in
 <code>services/intake/README.md</code>.</p>
 <h2 id="verification"><a class="header" href="#verification">Verification</a></h2>

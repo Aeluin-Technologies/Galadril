@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
+            window.path_to_searchindex_js = "../searchindex-a0e8bd3b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -192,7 +192,7 @@ connectors:
   kafka:
     brokers: ["redpanda:9092"]
     schema_registry: "http://redpanda:8081"
-    consumer_group: "intake-service"
+    consumer_group: "galadril-pipeline"
 
   # Storage for processed raw documents.
   s3:
@@ -201,7 +201,7 @@ connectors:
     secret_key: "minioadmin"
     region: "us-east-1"
     bucket: "lake"
-    bucket_notifications: "s3-bucket-notifications"
+    bucket_notifications: "s3-notification"
 
   # Persistent storage.
   postgres:
@@ -210,7 +210,12 @@ connectors:
     user: "postgres"
     password: "postgres"
 </code></pre>
-<p>This example targets the supplied Docker Compose deployment. Its
+<p>This example shows the shared development settings. Intake uses a dedicated
+profile with only Registry, Kafka and S3. Exclude PostgreSQL and other
+workload credentials from its mounts. See <code>infrastructure/docker/intake.yaml</code>
+and <code>infrastructure/docker/INTAKE.md</code> for the approved endpoint combinations,
+scoped mounts and cluster Secret. Preserve the existing consumer group.</p>
+<p>The supplied Docker Compose deployment’s
 <code>registry.endpoint</code> is the application’s local Envoy egress listener, not the
 Registry container or the Docker host. All local application services use
 <code>network_mode: service:api-proxy</code> to share the single Envoy’s network namespace,

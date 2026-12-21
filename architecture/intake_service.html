@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
+            window.path_to_searchindex_js = "../searchindex-a0e8bd3b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -185,19 +185,32 @@
 owns the upload journal and Registry owns the published source contract.
 See <a href="secure_uploads.html">File admission and recovery</a> for deployment settings
 and <a href="ingestion_contracts.html">Published ingestion contracts</a> for authoring.</p>
-<h2 id="migration-boundary"><a class="header" href="#migration-boundary">Migration boundary</a></h2>
-<p>The deployed Rust service remains the comparison oracle. The Kotlin
-candidate starts Camel Kafka inside Quarkus with no public listener. A
+<h2 id="workload-boundary"><a class="header" href="#workload-boundary">Workload boundary</a></h2>
+<p>Kotlin starts Camel Kafka inside Quarkus with no public listener. A
 single poll thread owns the input, publication and synchronous offset
 commit. Its private Rust child holds storage evidence and signing keys and
-uses the same Bronze library as the oracle. Both processes run under one
+uses the shared Bronze library. Both processes run under one
 workload identity. Gateway and Loth retain authority over every transfer.
-The two engines run in separate qualification environments.</p>
-<p>Provision the input topic before starting the candidate. Limit the workload
+The JVM image is the default. Native is an alternative for explicitly
+qualified readers on Linux amd64. One group owns the notification stream.
+The JVM and Native entrypoints use the same application and delivery contract.</p>
+<p>The repository migration is complete. Production rollout remains on hold
+until the selected readers and deployment pass current admission, recovery
+and durable Vision effect checks. The historical Rust CSV refusal cannot
+be attributed from the retained evidence. It sets no policy precedent.</p>
+<p>Provision the input topic before starting the service. Limit the workload
 to consuming that topic with the provisioned group and producing to the
 approved source topics. Deny administration and command-topic access.
 The local test broker does not demonstrate production network or ACL policy.
-See <code>services/intake-kotlin/README.md</code> for operating limits.</p>
+See <code>services/intake/README.md</code> for operating limits and
+<code>services/intake/MIGRATION.md</code> for the required drain procedure.</p>
+<p>The optional acquisition worker uses the same image with <code>--acquire</code> and
+separate mounts per tenant and credential domain. It checks out a one-use
+lease and returns a bounded capture to Gateway. A connector entry, a poll
+response and a successful probe each convey different information. None
+authorizes direct publication. Gateway independently verifies the current
+generation, owner grant and destination before accepting a capture.
+Consult <code>platform/ingestion/catalog/README.md</code> for the reader matrix.</p>
 <h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
 <ol>
 <li>Read the actual object metadata. Validate the tenant partition, delegation,
@@ -212,8 +225,9 @@ digest. Validate the whole batch against the parser and pinned writer
 schema before sending any observations. A deterministic failure closes the
 attempt through the rejected phase.</li>
 <li>Renew the grant during delivery. Send each observation with tenant, pipeline
-and revision headers and a MAC over its exact envelope. Vision verifies the
-envelope and reopens the GOL authority for the first block. Authentication
+and revision headers. The MAC covers those fields, topic, key and exact
+value. Vision checks the binary CloudEvents profile separately and
+reopens the GOL authority for the first block. Authentication
 and authorization are repeated before execution and delivery.</li>
 <li>Acknowledge the delivery in Gateway after the broker confirms publication.
 An interruption can replay a prefix of the batch. Maintain stable identifiers

@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "searchindex-536e4a44.js";
+            window.path_to_searchindex_js = "searchindex-a0e8bd3b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-90fb851b.js"></script>
@@ -238,7 +238,7 @@ connectors:
   kafka:
     brokers: ["redpanda:9092"]
     schema_registry: "http://redpanda:8081"
-    consumer_group: "intake-service"
+    consumer_group: "galadril-pipeline"
 
   # Storage for processed raw documents.
   s3:
@@ -247,7 +247,7 @@ connectors:
     secret_key: "minioadmin"
     region: "us-east-1"
     bucket: "lake"
-    bucket_notifications: "s3-bucket-notifications"
+    bucket_notifications: "s3-notification"
 
   # Persistent storage.
   postgres:
@@ -256,7 +256,12 @@ connectors:
     user: "postgres"
     password: "postgres"
 </code></pre>
-<p>This example targets the supplied Docker Compose deployment. Its
+<p>This example shows the shared development settings. Intake uses a dedicated
+profile with only Registry, Kafka and S3. Exclude PostgreSQL and other
+workload credentials from its mounts. See <code>infrastructure/docker/intake.yaml</code>
+and <code>infrastructure/docker/INTAKE.md</code> for the approved endpoint combinations,
+scoped mounts and cluster Secret. Preserve the existing consumer group.</p>
+<p>The supplied Docker Compose deployment’s
 <code>registry.endpoint</code> is the application’s local Envoy egress listener, not the
 Registry container or the Docker host. All local application services use
 <code>network_mode: service:api-proxy</code> to share the single Envoy’s network namespace,
@@ -2313,7 +2318,7 @@ registration does not replace the active OpenTelemetry providers.</p>
 <p><code>service.name</code> is stable across worker roles so traces, metrics, logs, and
 profiles join on the same value. Instance and role data belong in separate
 attributes rather than in the service name.</p>
-<p>The <a href="#diagnosing-bronze-delivery-in-grafana">Camel Intake worker</a> uses <code>java</code> in both JVM
+<p>The <a href="#diagnosing-source-acquisition-and-bronze-delivery-in-grafana">Camel Intake worker</a> uses <code>java</code> in both JVM
 and Native Image. The bounded engine dimension distinguishes execution
 modes on the Intake metrics. Its private Rust binding uses the existing
 Rust SDK with the same service name, deployment and instance identity.</p>
@@ -2379,9 +2384,12 @@ provenance come from the original authenticated service context and verified
 artifacts.</p>
 <h2 id="bronze-ingestion"><a class="header" href="#bronze-ingestion">Bronze ingestion</a></h2>
 <p>The <a href="../../platform/telemetry/contracts/registry/intake.yaml">Intake registry</a>
-defines two duration histograms in seconds and two managed heap gauges in
-bytes. The Cartesian upper bound per engine and resource is 72 operation
-series, six route series and two heap series before histogram expansion.
+defines Bronze operation and route histograms in seconds and two managed
+heap gauges in bytes. Before histogram expansion, each engine and resource
+can have at most 72 operation series, six route series and two heap series.
+The acquisition worker has its own duration histogram, event counter and
+route gauge. Seven families, six outcomes, eight events and four route
+states bound these to 42 duration, 56 event and four route series respectively.
 Only applicable combinations appear. Compute rates from cumulative
 counts across successive exports of the same instance and start time.
 Do not count exports as attempts. A rejection receipt, an authorization
@@ -2395,7 +2403,7 @@ before persistence because it can contain untrusted strings outside
 the span attribute map. The binding admits only its own tracing target
 and shared Bronze warnings. In particular, keep the S3 transport out
 of the subscriber because its span events can record object paths.
-See <a href="#diagnosing-bronze-delivery-in-grafana">operator queries</a>.</p>
+See <a href="#diagnosing-source-acquisition-and-bronze-delivery-in-grafana">operator queries</a>.</p>
 <h2 id="error-transport-and-retry"><a class="header" href="#error-transport-and-retry">Error transport and retry</a></h2>
 <p><a href="../../platform/telemetry/contracts/registry/errors.yaml">The catalog</a> defines meaning, category, confidentiality, conditional
 retry and HTTP/gRPC mappings. The GraphQL canonical extension uses the code
@@ -2474,9 +2482,9 @@ test stages and validates one such registry and rejects a conflicting name.</p>
 <tr><th>Boundary</th><th>Existing behavior and migration status</th></tr>
 </thead>
 <tbody>
-<tr><td>Rust SDK, Gateway and Intake</td><td><code>platform/telemetry/src/lib.rs</code> owns the OTLP bridge and W3C propagation. Gateway authorization checks formerly included principal and resource identifiers and a duplicate service field. The migrated event carries decision and optional structured failure. HTTP Intake metrics and other Rust error calls still need a convention-by-convention pass.</td></tr>
+<tr><td>Rust SDK, Gateway and Intake</td><td>The Rust binding owns messaging metrics and object spans through <code>platform/telemetry/src/lib.rs</code>. Camel OpenTelemetry2 traces dispatch. Quarkus exports the reviewed Micrometer instruments over OTLP with no HTTP metrics listener. Gateway reports the decision and optional structured failure.</td></tr>
 <tr><td>Registry and GOL</td><td>Registry uses hand-authored tracing around compilation and publication in <code>platform/registry/src/gol_service.rs</code> and <code>composition.rs</code>. Private GOL HTTP responses previously dropped occurrence identity. The private adapter now returns an explicit code and UUID. Public GraphQL administration and pipeline adapters still classify some legacy errors by message.</td></tr>
-<tr><td>Vision, Kafka and Ray</td><td>FastStream extracts context and dispatch injects it into Ray. Actor status and logs previously attached raw exception text and dispatcher errors lost the identity. Actor, dispatcher and dead letter now carry structured failures. Workflow-configured names were removed from the migrated metric labels.</td></tr>
+<tr><td>Vision, Kafka and Ray</td><td>Vision ingress receives the signed frame and W3C carrier. Command dispatch propagates context to scientific workers. Actor, dispatcher and dead letter carry structured failures. Keep workflow-configured names out of metric labels.</td></tr>
 <tr><td>IFC, LI-ESKG, Amarth and Scribe</td><td>The registry defines initial operation names. The database, causal and agent instrumentation has independent names today. Scribe uses both business spans and provider-specific metrics in <code>machine-learning/scribe/python/galadril_scribe</code>. Exact IFC classification and the wider adapter migration remain separate work.</td></tr>
 <tr><td>Plugins</td><td><code>platform/plugin_runtime/src/galadril_plugin_runtime/telemetry.py</code> has its own SDK setup and JSON log renderer. The registry extension works without referring to plugin capabilities in core. Existing plugin workers keep their current exporters.</td></tr>
 <tr><td>TypeScript Studio</td><td>The server intentionally exports opt-in aggregate metrics. Generated operation/outcome values and the Collector allowlist remain bounded. Browser traces and identities stay outside that export.</td></tr>
@@ -2492,14 +2500,45 @@ Kafka, Gateway and Ray trace, matches a Ray failure UUID to a dead letter, and v
 access. The isolated adapter tests exercise failure correlation and privacy.
 Use the normal BuildBuddy-backed Bazel presubmit for the container lifecycle.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="diagnosing-bronze-delivery-in-grafana"><a class="header" href="#diagnosing-bronze-delivery-in-grafana">Diagnosing Bronze delivery in Grafana</a></h1>
+<h1 id="diagnosing-source-acquisition-and-bronze-delivery-in-grafana"><a class="header" href="#diagnosing-source-acquisition-and-bronze-delivery-in-grafana">Diagnosing source acquisition and Bronze delivery in Grafana</a></h1>
 <p>Open <strong>Galadril / Intake / Streaming</strong> at <code>/d/galadril-intake</code>. The
 <a href="../../infrastructure/observability/dashboards/services/intake.json">provisioned dashboard</a>
 uses the existing Mimir, Tempo, Loki and optional Pyroscope data sources.
 Select the incident window first. Compare JVM and Native only across
-equivalent loads, cohorts and deployment environments. The service overview
-also covers installations of the Rust oracle.</p>
-<h2 id="what-to-check"><a class="header" href="#what-to-check">What to check</a></h2>
+equivalent loads, cohorts and deployment environments. The Rust SDK on this
+resource belongs to the private binding. It reports consumer processing and
+object spans for the same workload.</p>
+<h2 id="from-a-source-to-gateway"><a class="header" href="#from-a-source-to-gateway">From a source to Gateway</a></h2>
+<p>Start with <strong>Source acquisition</strong> and <strong>Source recovery and delivery</strong>.
+These panels aggregate workers by engine and use only the closed
+<a href="../../platform/telemetry/contracts/registry/intake.yaml">Weaver dimensions</a>.
+For an individual source, check its authorized status in Studio. The
+dashboard cannot identify a tenant, a connection or a provider.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Panels</th><th>Interpretation and next check</th></tr>
+</thead>
+<tbody>
+<tr><td>Are workers running the desired routes?</td><td>40</td><td>Compare active, pending, suspended and failed route counts across workers. A replica handover can change the total. Check the desired source state and worker leases before restarting a worker.</td></tr>
+<tr><td>Has a connector slowed down?</td><td>41–43</td><td>Compare cumulative timed attempts, attempts per second and estimated P95 by family. These include failed attempts. A single slow attempt can appear in the count before there are enough samples for a rate.</td></tr>
+<tr><td>Is recovery blocked?</td><td>45–46</td><td>Compare retries and errors with successful polls after disconnection. Saturation means all 32 desired slots were in use. Check subsequent Gateway acknowledgements.</td></tr>
+<tr><td>Did Gateway accept the capture?</td><td>47–48</td><td>Separate worker admission from a Gateway acknowledgement (<code>delivered</code>). A probe tests connectivity without ingestion. Inspect denials, rejections and failures alongside the protected journal. The same attempt can also contribute to panel 45.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Panel 40 sums <code>galadril.intake.connector.routes</code> gauges. Panels 41–43
+and 45 use the <code>galadril.intake.connector.duration</code> histogram. Panels
+46–48 split the <code>galadril.intake.connector.events</code> counter by event.
+An event can be absent until the first occurrence. Check which events
+the deployed adapter supports before interpreting a gap. A family label
+alone gives no evidence that a specific connector has been qualified.
+The worker retires suspended routes, so its suspended gauge stays zero.
+An unconfirmed finish counts as a retry and failure. The worker cannot
+infer a denial from an unsigned HTTP error. The admitted event counts
+a leased attempt and delivered counts an acknowledged capture, including
+an idempotent retry. Confirm final delivery separately in Vision.</p>
+<h2 id="from-gateway-through-bronze-to-vision"><a class="header" href="#from-gateway-through-bronze-to-vision">From Gateway through Bronze to Vision</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -2532,10 +2571,10 @@ tenants, credentials, object keys, endpoint URIs or individual processors.</p>
 bucket rates by upper bound and the displayed dimensions before computing
 the quantile. Low traffic makes estimates imprecise. Percentiles from
 separate stages cannot be added or subtracted to recover another stage.</li>
-<li>Panels 32, 33 and 35 display cumulative counts. A denial, a retry
+<li>Panels 32, 33, 35, 41 and 45–48 display cumulative counts. A denial, a retry
 just before shutdown or a handshake can have only one sample. A rate
 would miss that signal. Restarts and changes in visible replicas can
-reset the totals. Panel 37 uses gauges. These panels can show data
+reset the totals. Panels 37 and 40 use gauges. These panels can show data
 from a single export.</li>
 <li>A blank series means insufficient evidence. A new counter may need
 another export for a rate, and an idle histogram has no defined P95.
@@ -10206,10 +10245,11 @@ Update the projection, GOL source and approved service binaries together,
 then republish. An obsolete or differently owned package cannot acquire the
 new projection’s permissions.</p>
 <h2 id="delivery-and-revocation"><a class="header" href="#delivery-and-revocation">Delivery and revocation</a></h2>
-<p>The Camel candidate requests version 2 of the private Gateway permit.
+<p>Intake requires version 2 of the private Gateway permit. Gateway rejects
+missing, duplicate or unsupported versions before acting on the journal.
 It retains the tenant, source revision, generation, symbol, block and
 deployment fingerprint across renewals. A missing projection or changed pin
-prevents settlement. Vision accepts the original authenticated record and
+prevents settlement. Vision requires an authenticated record with
 the binary CloudEvents 1.0 profile in <code>platform/vision/rust/CLOUDEVENTS.md</code>.
 The event ID must match the authenticated key. Neither trace context nor any
 CloudEvents attribute confers authority.</p>
@@ -10258,7 +10298,9 @@ ledger and obtain fresh authorization before releasing a stored result.
 All Gateway replicas must use the same GOL signing key. Drain partial sends
 and outstanding deliveries before rotating that key. A new key changes the
 locator produced by a retried read. Drain or re-admit unsigned deliveries
-during rollout.
+during rollout. Drain earlier headerless records through their original
+receiver before replacing Vision. Verify each partition’s committed position
+and the downstream ledger. A rejected record can also advance an offset.
 The operational key mounts and rotation procedure are in
 <code>services/intake/README.md</code>.</p>
 <h2 id="verification-9"><a class="header" href="#verification-9">Verification</a></h2>
@@ -10338,10 +10380,12 @@ browser session. Keep the existing GOL effect and worker keys separate.</p>
 <p>Restrict <code>POST /internal/ingestion/permit</code> on port 8081 to Intake. Protect
 this internal channel with workload identity and mesh transport security
 across pods. Compose uses loopback inside the shared proxy network namespace.
-Configure Vision ingress with <code>attest_native_inputs</code>. Only ingress receives
-the handoff issuer key. Drain pending deliveries before rotating keys or
-switching an unsigned producer over to authenticated delivery. Rotate both
-endpoints together, restart them, then resume admissions.</p>
+The permit request requires one <code>x-galadril-ingestion-contract: 2</code> header.
+Every grant must carry the immutable binding. Configure Vision ingress with
+<code>attest_native_inputs</code>. Of the Vision processes, only ingress receives
+the handoff issuer key. Drain pending notifications and raw records before
+rotating keys or enforcing the binary CloudEvents profile on a live group.
+Rotate both endpoints together, restart them, then resume admissions.</p>
 </li>
 <li>
 <p>Serve the staging path through the same HTTPS origin as Studio. Strip
@@ -10528,19 +10572,32 @@ their authorized Gateway effects within the existing trace size limit.</p>
 owns the upload journal and Registry owns the published source contract.
 See <a href="#file-admission-and-recovery">File admission and recovery</a> for deployment settings
 and <a href="#published-ingestion-contracts">Published ingestion contracts</a> for authoring.</p>
-<h2 id="migration-boundary"><a class="header" href="#migration-boundary">Migration boundary</a></h2>
-<p>The deployed Rust service remains the comparison oracle. The Kotlin
-candidate starts Camel Kafka inside Quarkus with no public listener. A
+<h2 id="workload-boundary"><a class="header" href="#workload-boundary">Workload boundary</a></h2>
+<p>Kotlin starts Camel Kafka inside Quarkus with no public listener. A
 single poll thread owns the input, publication and synchronous offset
 commit. Its private Rust child holds storage evidence and signing keys and
-uses the same Bronze library as the oracle. Both processes run under one
+uses the shared Bronze library. Both processes run under one
 workload identity. Gateway and Loth retain authority over every transfer.
-The two engines run in separate qualification environments.</p>
-<p>Provision the input topic before starting the candidate. Limit the workload
+The JVM image is the default. Native is an alternative for explicitly
+qualified readers on Linux amd64. One group owns the notification stream.
+The JVM and Native entrypoints use the same application and delivery contract.</p>
+<p>The repository migration is complete. Production rollout remains on hold
+until the selected readers and deployment pass current admission, recovery
+and durable Vision effect checks. The historical Rust CSV refusal cannot
+be attributed from the retained evidence. It sets no policy precedent.</p>
+<p>Provision the input topic before starting the service. Limit the workload
 to consuming that topic with the provisioned group and producing to the
 approved source topics. Deny administration and command-topic access.
 The local test broker does not demonstrate production network or ACL policy.
-See <code>services/intake-kotlin/README.md</code> for operating limits.</p>
+See <code>services/intake/README.md</code> for operating limits and
+<code>services/intake/MIGRATION.md</code> for the required drain procedure.</p>
+<p>The optional acquisition worker uses the same image with <code>--acquire</code> and
+separate mounts per tenant and credential domain. It checks out a one-use
+lease and returns a bounded capture to Gateway. A connector entry, a poll
+response and a successful probe each convey different information. None
+authorizes direct publication. Gateway independently verifies the current
+generation, owner grant and destination before accepting a capture.
+Consult <code>platform/ingestion/catalog/README.md</code> for the reader matrix.</p>
 <h2 id="event-processing"><a class="header" href="#event-processing">Event processing</a></h2>
 <ol>
 <li>Read the actual object metadata. Validate the tenant partition, delegation,
@@ -10555,8 +10612,9 @@ digest. Validate the whole batch against the parser and pinned writer
 schema before sending any observations. A deterministic failure closes the
 attempt through the rejected phase.</li>
 <li>Renew the grant during delivery. Send each observation with tenant, pipeline
-and revision headers and a MAC over its exact envelope. Vision verifies the
-envelope and reopens the GOL authority for the first block. Authentication
+and revision headers. The MAC covers those fields, topic, key and exact
+value. Vision checks the binary CloudEvents profile separately and
+reopens the GOL authority for the first block. Authentication
 and authorization are repeated before execution and delivery.</li>
 <li>Acknowledge the delivery in Gateway after the broker confirms publication.
 An interruption can replay a prefix of the batch. Maintain stable identifiers

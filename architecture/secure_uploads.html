@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "light";
-            window.path_to_searchindex_js = "../searchindex-536e4a44.js";
+            window.path_to_searchindex_js = "../searchindex-a0e8bd3b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-90fb851b.js"></script>
@@ -231,10 +231,12 @@ browser session. Keep the existing GOL effect and worker keys separate.</p>
 <p>Restrict <code>POST /internal/ingestion/permit</code> on port 8081 to Intake. Protect
 this internal channel with workload identity and mesh transport security
 across pods. Compose uses loopback inside the shared proxy network namespace.
-Configure Vision ingress with <code>attest_native_inputs</code>. Only ingress receives
-the handoff issuer key. Drain pending deliveries before rotating keys or
-switching an unsigned producer over to authenticated delivery. Rotate both
-endpoints together, restart them, then resume admissions.</p>
+The permit request requires one <code>x-galadril-ingestion-contract: 2</code> header.
+Every grant must carry the immutable binding. Configure Vision ingress with
+<code>attest_native_inputs</code>. Of the Vision processes, only ingress receives
+the handoff issuer key. Drain pending notifications and raw records before
+rotating keys or enforcing the binary CloudEvents profile on a live group.
+Rotate both endpoints together, restart them, then resume admissions.</p>
 </li>
 <li>
 <p>Serve the staging path through the same HTTPS origin as Studio. Strip
