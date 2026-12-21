@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: galadril
+spec:
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      containers:
+      - name: gateway
+        env:
+        - name: GALADRIL_ACQUISITION_POLICY_FILE
+          value: /run/acquisition/policy.json
+        volumeMounts:
+        - name: acquisition
+          mountPath: /run/acquisition
+          readOnly: true
+      volumes:
+      - name: acquisition
+        secret:
+          secretName: acquisition-policy-v1
+          defaultMode: 0440
+          items:
+          - {key: policy.json, path: policy.json}
+          - {key: north, path: keys/north}
