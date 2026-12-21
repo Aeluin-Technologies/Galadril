@@ -1,0 +1,177 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "live",
+    testonly = True,
+    srcs = [
+        "__init__.py",
+        "evidence.py",
+        "gateway.py",
+        "live.py",
+    ],
+    imports = [".."],
+    visibility = ["//tests/e2e:__subpackages__"],
+    deps = [
+        "//benchmarks/science/isolation:isolation",
+        "//benchmarks/science/transport:transport",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_live",
+    size = "small",
+    srcs = ["test_live.py"],
+    deps = [
+        ":live",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/isolation:isolation",
+        "//benchmarks/science/transport:transport",
+    ],
+)
+
+py_library(
+    name = "provision",
+    testonly = True,
+    srcs = ["provision.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":live",
+        "//benchmarks/science/models:publication",
+        "//tests/e2e:e2e_assertions",
+        "//tests/e2e:e2e_authentication",
+        "//tests/e2e:e2e_clients",
+        "//tests/e2e:gateway_scenario",
+    ],
+)
+
+py_test(
+    name = "test_provision",
+    size = "small",
+    srcs = ["test_provision.py"],
+    deps = [
+        ":provision",
+        "//benchmarks/science/models:models",
+        "//benchmarks/science/models:publication",
+    ],
+)
+
+py_library(
+    name = "outcomes",
+    testonly = True,
+    srcs = ["outcomes.py", "readings.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":provision",
+        "//benchmarks/science/transport:transport",
+        "//tests/e2e:e2e_assertions",
+        "//tests/e2e:e2e_clients",
+        "//platform/pipeline/src/galadril_pipeline",
+        "@pip//psycopg",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_outcomes",
+    size = "small",
+    srcs = ["test_outcomes.py"],
+    deps = [
+        ":outcomes",
+        ":provision",
+        "//tests/e2e:e2e_assertions",
+        "//tests/e2e:e2e_clients",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/transport:transport",
+    ],
+)
+
+py_library(
+    name = "studio",
+    testonly = True,
+    srcs = ["studio.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":live",
+        ":outcomes",
+        "//tests/e2e:e2e_authentication",
+        "//tests/e2e:e2e_browser",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_studio",
+    size = "small",
+    srcs = ["test_studio.py"],
+    deps = [
+        ":live",
+        ":studio",
+    ],
+)
+
+py_library(
+    name = "acquire",
+    testonly = True,
+    srcs = ["acquire.py", "peer.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        ":live",
+        "//benchmarks/science/transport:transport",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_acquire",
+    size = "small",
+    srcs = ["test_acquire.py"],
+    deps = [
+        ":acquire",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/transport:transport",
+    ],
+)
+
+py_library(
+    name = "resources",
+    testonly = True,
+    srcs = ["resources.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = [
+        "@pip//httpx",
+        "@pip//pydantic",
+    ],
+)
+
+py_test(
+    name = "test_resources",
+    size = "small",
+    srcs = ["test_resources.py"],
+    deps = [
+        ":resources",
+        "@pip//httpx",
+    ],
+)
+
+py_library(
+    name = "scope",
+    testonly = True,
+    srcs = ["scope.py"],
+    imports = [".."],
+    visibility = ["//tests/e2e:__pkg__"],
+    deps = ["//tests/e2e:e2e_clients", "@pip//psycopg"],
+)
+
+py_test(
+    name = "test_scope",
+    size = "small",
+    srcs = ["test_scope.py"],
+    deps = [":scope"],
+)
