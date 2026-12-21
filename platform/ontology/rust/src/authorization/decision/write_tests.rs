@@ -1,6 +1,6 @@
 //! Check the exact fields sent to the host without installing a global logger.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{SyncSender, sync_channel};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -22,7 +22,7 @@ impl Visit for Fields {
     }
 }
 
-struct Capture(Sender<Fields>);
+struct Capture(SyncSender<Fields>);
 
 impl Subscriber for Capture {
     fn enabled(&self, _: &Metadata<'_>) -> bool {
@@ -44,7 +44,7 @@ impl Subscriber for Capture {
     fn event(&self, event: &Event<'_>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
-        assert!(self.0.send(fields).is_ok());
+        assert!(self.0.try_send(fields).is_ok());
     }
 }
 
@@ -55,7 +55,7 @@ fn write_failures_preserve_denial_and_disclose_only_codes()
         ModuleVersion::new("private.module".parse()?, Version::new(1, 0, 0))
             .reference("Sensitive".parse()?);
     let field = FieldRef::new(owner.clone(), "hidden".parse()?);
-    let (send, receive) = channel();
+    let (send, receive) = sync_channel(1);
     let _guard = tracing::subscriber::set_default(Capture(send));
     for (target, kind) in [
         (Reference::Symbol(owner), "symbol"),

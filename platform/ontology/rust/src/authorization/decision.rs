@@ -502,6 +502,7 @@ struct RequestCheck<'a> {
     computation: &'a mut Computation,
 }
 
+#[derive(Clone, Copy)]
 enum WriteFailure {
     Compound,
     Flow(FlowError),
