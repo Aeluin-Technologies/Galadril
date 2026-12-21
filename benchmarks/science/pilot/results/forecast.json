@@ -1,0 +1,482 @@
+[
+  {
+    "channel": "",
+    "key": "east:confounder_3:0",
+    "order": 0,
+    "rows": 0,
+    "status": "incomplete_input",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x0",
+    "input_sha256": "7a29a7aa642b7867906d3512b07460ccbc964bba602c5d15adfbdb5ef3563a69",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "354f4d44588d0e05b7d46127f606ea6321088ac77b8713fae6d6102a8260ae63",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0011064451807740738,
+      0.002201987224306201,
+      0.0032867335723425484,
+      0.004380348159918945
+    ],
+    "channel": "x0",
+    "input_sha256": "3e06199997df02e9fbc9d7f80fd4fecd4d41a4f493d5bb304c974cf997ed68c8",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.002743878534335442,
+      "n": 4,
+      "rmse": 0.0030026253617349103
+    },
+    "order": 3,
+    "prediction_sha256": "b681a76b17518a612d6c1f3acd1c25509b52be2be04ac63f93317ff4da185e9f",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x1",
+    "input_sha256": "6c2519f48a97f3404383a354d842dcd988e14ddc44ebd48655c93bcdb4bbe1f4",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "223e1e2225e614fef135269f669d39554dc66d0d60e39727559994271448bf97",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.000764112177173093,
+      0.001329583603324913,
+      0.0018939779850581928,
+      0.002460667640292069
+    ],
+    "channel": "x1",
+    "input_sha256": "155db48c0a57c285276ec7a7e1c1778ea8774b5f36784ddde7e0d21cdd5f6fd4",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.001612085351462067,
+      "n": 4,
+      "rmse": 0.0017315959272734716
+    },
+    "order": 3,
+    "prediction_sha256": "50ecc7f6db2c3448d00bf63084e757dd264f01989f229dd308ed6af3ddbf09ce",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0010000000000000009,
+      0.0010000000000000009
+    ],
+    "channel": "x2",
+    "input_sha256": "a1d50640eaecae3d84b807d87a84abfb4d7f30e369262e20d642e08f879dcdbf",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0005000000000000004,
+      "n": 4,
+      "rmse": 0.0007071067811865482
+    },
+    "order": 0,
+    "prediction_sha256": "69a06a17ed6de0082a131c95f3180f11b51d2e05465cb0fa9d13fe8595f4b292",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0007324537700968969,
+      0.0014178579182667628,
+      0.003059234706137448,
+      0.003613039912170213
+    ],
+    "channel": "x2",
+    "input_sha256": "bc81abd420ca3be72436bb0e7ba690354fdc099e89af2645000eeee9903bac27",
+    "key": "east:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.00220564657666783,
+      "n": 4,
+      "rmse": 0.0024979883904800147
+    },
+    "order": 3,
+    "prediction_sha256": "703363556986e3785179b3334ebfb523d02e6e3f3442ddcbe853b90153c08829",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x0",
+    "input_sha256": "b6115073f2e292d993bd13024717c7e58bda23c573260a58754639a1ec1b4174",
+    "key": "flood:confounder_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "185ec8887a830f32d65b9c1dbf7371a998cb4ee8fec511bdc4f6b67c22e73d32",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.00019863294972725237,
+      0.0004309013245262852,
+      0.0006586386722708115,
+      0.0008766623089983688
+    ],
+    "channel": "x0",
+    "input_sha256": "a23744a0c07daa9a92fa5534195c1582c8f85632bcdc24956587e2d554c92af9",
+    "key": "flood:confounder_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0005412088138806795,
+      "n": 4,
+      "rmse": 0.0005973844459024826
+    },
+    "order": 3,
+    "prediction_sha256": "777df4ac72f4f11b37d8e0510061a387ac4a777a128f80ed1d3d955a6c269ad9",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "channel": "x1",
+    "key": "flood:confounder_3:0",
+    "order": 0,
+    "rows": 128,
+    "status": "incomplete_input",
+    "task": "forecast"
+  },
+  {
+    "channel": "x1",
+    "key": "flood:confounder_3:0",
+    "order": 3,
+    "rows": 128,
+    "status": "incomplete_input",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x2",
+    "input_sha256": "28ca334d7cc49a7d1dd53c7c046cf4fd087efd4c1e2db1714e4f86310f9f37ae",
+    "key": "flood:confounder_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "6ab92cb6de060c52743d11d9689449fe3df4258639762a8df5eea3496976a567",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0007196628228338248,
+      0.0018310038259398836,
+      0.0031307933851484476,
+      0.004503106734649612
+    ],
+    "channel": "x2",
+    "input_sha256": "21bac6bf8ba214ae0a60f9df8093d719570ecd95abb61c3f3be7de148b881de2",
+    "key": "flood:confounder_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.002546141692142942,
+      "n": 4,
+      "rmse": 0.0029133454598327165
+    },
+    "order": 3,
+    "prediction_sha256": "a27be73c09804534f9a2b9631a771c1d88b63a4f2fcb84322a12f59221828b77",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x0",
+    "input_sha256": "1aebb4514a41914eae46a6b9e106f31e20276a0927a5f641727e80596fe12ac3",
+    "key": "flood:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "82037ff7458008d324c256d7a35c8fc1280a0408e807e3623c00d437ed42cfd3",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.008716710225096791,
+      0.012619249845466363,
+      0.016444229877226046,
+      0.020204026153796573
+    ],
+    "channel": "x0",
+    "input_sha256": "17ae4e8afe17b8c57d97f5f3629105e24121893efe68dfbfd872cd941c2c06c7",
+    "key": "flood:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.014496054025396443,
+      "n": 4,
+      "rmse": 0.015114908806282619
+    },
+    "order": 3,
+    "prediction_sha256": "b235d7b6af02615dc588ab786d816802ed36960d5ca4845ee2e25c62c6449707",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "channel": "x1",
+    "key": "flood:random_3:0",
+    "order": 0,
+    "rows": 128,
+    "status": "incomplete_input",
+    "task": "forecast"
+  },
+  {
+    "channel": "x1",
+    "key": "flood:random_3:0",
+    "order": 3,
+    "rows": 128,
+    "status": "incomplete_input",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.42599999999999993,
+      0.556,
+      0.6259999999999999,
+      0.8160000000000001
+    ],
+    "channel": "x2",
+    "input_sha256": "317cc82953cc1405b7224c26969409d6ad9965023bab3e87301488bb38a3ae23",
+    "key": "flood:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.606,
+      "n": 4,
+      "rmse": 0.6221623582313542
+    },
+    "order": 0,
+    "prediction_sha256": "205164ec2f75d07ce89c3d57f2aa401a59a1014f5e996732df04edb68e7ef39f",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.46967570694073735,
+      0.6478985139972635,
+      0.7523895380418602,
+      0.976813772743262
+    ],
+    "channel": "x2",
+    "input_sha256": "fb8fed3f704e30201335b2c0126115c37b0f9313f79a3fb9c40f2320b7a969bf",
+    "key": "flood:random_3:0",
+    "metrics": {
+      "interval": null,
+      "mae": 0.7116943829307807,
+      "n": 4,
+      "rmse": 0.7349528756501862
+    },
+    "order": 3,
+    "prediction_sha256": "4a0bf28eba22f2b2889bd0aaaf485f8ea694e75d7196654660b682c0295ce81a",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.024999999999999994,
+      0.024999999999999994
+    ],
+    "channel": "x0",
+    "input_sha256": "3ee41c76e9380b3735f728db9b87ac61a1edd1965c5dd1fbce2827cf18be70cb",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.012499999999999997,
+      "n": 4,
+      "rmse": 0.017677669529663684
+    },
+    "order": 0,
+    "prediction_sha256": "433eadab2aa3d7a1eb62a81528dfef0695d56feab28407f257fb399c5262dc0a",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      6.383207141673342e-05,
+      0.00013463493545143312,
+      0.024795541568764276,
+      0.024727226211326045
+    ],
+    "channel": "x0",
+    "input_sha256": "a3c480ab8a93d669b6a664e4e7da8626b51c91f6a923a47d705d915f8a1b7431",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.012430308696739622,
+      "n": 4,
+      "rmse": 0.01750911761692742
+    },
+    "order": 3,
+    "prediction_sha256": "ab5050918a59c007243a129bb5e17f305f30d444424867b35d338a5ab1f941e8",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x1",
+    "input_sha256": "8e06ec9f183429e8453a7bc5c39ba952f816273f8dea9cfed868ec3079ad0e9c",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "a29ce93c1bf9b260ebfd82eed98607f36db1c48500f48affd3ab0dfc607b0916",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.35741382450709125,
+      0.25024637841659114,
+      0.06035533696490347,
+      0.08541037981123623
+    ],
+    "channel": "x1",
+    "input_sha256": "0d4b857d087305c6214d7448eda398bc55b1c1bf0016b0e776c8a360c418b985",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.18835647992495552,
+      "n": 4,
+      "rmse": 0.22433545837598445
+    },
+    "order": 3,
+    "prediction_sha256": "f0cf24a4a4552a5b09f55d102ffcb1171267be47aa079b949d80e04446d11f6f",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "channel": "x2",
+    "input_sha256": "9d1a6fd50787eef337317f08cef2868d97610af2550718a905ca07334138bd75",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.0,
+      "n": 4,
+      "rmse": 0.0
+    },
+    "order": 0,
+    "prediction_sha256": "ff9e2899ee75e2430db146d3367b763a91bae9f8472814f51f37bd5e68296e00",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  },
+  {
+    "absolute_errors": [
+      0.001239073363239751,
+      0.0026005224210604583,
+      0.004059092118013197,
+      0.005533668055767493
+    ],
+    "channel": "x2",
+    "input_sha256": "176e87fa951bcd9b595e503c834524b22efd68e1e10dbc349009fb635586ded6",
+    "key": "east:random_3:68",
+    "metrics": {
+      "interval": null,
+      "mae": 0.003358088989520225,
+      "n": 4,
+      "rmse": 0.0037214154106961395
+    },
+    "order": 3,
+    "prediction_sha256": "493cdb0c0ea35821dd8e186d0505fb2e9c4b47fbef79be8106a9edce4f2c8888",
+    "rows": 128,
+    "status": "measured",
+    "task": "forecast"
+  }
+]

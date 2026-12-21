@@ -1,0 +1,101 @@
+[
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_1/faultDataset_coolant_exp35_run_1.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_2/faultDataset_coolant_exp35_run_2.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_3/faultDataset_coolant_exp35_run_3.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_4/faultDataset_coolant_exp35_run_4.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_5/faultDataset_coolant_exp35_run_5.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_coolant/exp_35/run_6/faultDataset_coolant_exp35_run_6.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_hydraulics/exp_20/run_1/faultDataset_hydraulics_exp20_run_1.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_hydraulics/exp_20/run_2/faultDataset_hydraulics_exp20_run_2.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "key": "dig_twin/exp_hydraulics/exp_20/run_3/faultDataset_hydraulics_exp20_run_3.csv",
+    "rows": 1024,
+    "status": "incomplete_input",
+    "task": "autonomous"
+  },
+  {
+    "input_sha256": "b03efffb01b5bcaeffa0380c08dfdf9ca146ddeafe07d27bb11efe14e0ae0bfd",
+    "key": "dig_twin/exp_probe/exp_7/run_1/faultDataset_probe_exp7_run_1.csv",
+    "prediction_sha256": "38e2fe2811d52666ad0c0874b68a60fc34a97e2bd7bbad325b610ca018ce82e7",
+    "reason": "rank_deficient",
+    "rows": 1024,
+    "status": "rejected",
+    "task": "autonomous"
+  },
+  {
+    "input_sha256": "16982fc14d3c9040ab0ded9e1b58635808bb533cf7cf0112319c1ec058c334fc",
+    "key": "dig_twin/exp_probe/exp_7/run_2/faultDataset_probe_exp7_run_2.csv",
+    "prediction_sha256": "6e593304e38424d621237dcbbabdd65875e9b9118daa07b90752b37bcefbcbf1",
+    "reason": "rank_deficient",
+    "rows": 1024,
+    "status": "rejected",
+    "task": "autonomous"
+  },
+  {
+    "input_sha256": "e62451836a957c7aaa7c7c6b815c1aa00cc604f0a603e440f7ca5d9032b4d043",
+    "key": "dig_twin/exp_probe/exp_7/run_3/faultDataset_probe_exp7_run_3.csv",
+    "prediction_sha256": "da16d32215c150d621321bbe6b135894bfad3e48dcc3c4d951df51bee0c23db8",
+    "reason": "rank_deficient",
+    "rows": 1024,
+    "status": "rejected",
+    "task": "autonomous"
+  },
+  {
+    "input_sha256": "8fa7969faf213eecc82996b4c6f156accd373a7e77f80ffd50168c01aaed0e08",
+    "key": "dig_twin/exp_probe/exp_7/run_4/faultDataset_probe_exp7_run_4.csv",
+    "prediction_sha256": "428950a72545a3ded59f56442b88bd8aa3da9469cf05b63045daf396ea30852e",
+    "reason": "rank_deficient",
+    "rows": 1024,
+    "status": "rejected",
+    "task": "autonomous"
+  },
+  {
+    "input_sha256": "2f1eab904f25eff7e8b15112f9c8886e181e594c5de932464824a7aecdb2a265",
+    "key": "dig_twin/exp_probe/exp_7/run_5/faultDataset_probe_exp7_run_5.csv",
+    "prediction_sha256": "d836577c2b96cc77b344775efbff6ae585626d49f20f481d111d2aa516998611",
+    "reason": "rank_deficient",
+    "rows": 1024,
+    "status": "rejected",
+    "task": "autonomous"
+  }
+]

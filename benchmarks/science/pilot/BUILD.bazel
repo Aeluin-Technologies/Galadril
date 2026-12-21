@@ -1,0 +1,66 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "release",
+    srcs = ["__init__.py", "release.py"],
+    imports = ["../.."],
+    data = ["//benchmarks/science/causrca:lock.json", "//benchmarks/science/rivers:lock.json"],
+    deps = [
+        "//benchmarks/science:contracts",
+        "//benchmarks/science:store",
+        "//benchmarks/science/causrca",
+        "//benchmarks/science/rivers",
+        "//benchmarks/science/transport",
+    ],
+)
+
+py_binary(
+    name = "project",
+    srcs = ["release.py"],
+    main = "release.py",
+    deps = [":release"],
+)
+
+py_library(
+    name = "design",
+    srcs = ["design.py"],
+    imports = ["../.."],
+    deps = ["//benchmarks/science:contracts", "@pip//pydantic"],
+)
+
+py_binary(
+    name = "coordinator",
+    srcs = ["coordinator.py", "windows.py"],
+    data = ["//benchmarks/science/river_eval:smoke.sha256"],
+    deps = [
+        ":design",
+        ":release",
+        "//benchmarks/science:contracts",
+        "//benchmarks/science/causrca",
+        "//benchmarks/science/causrca_eval",
+        "//benchmarks/science/metrics",
+        "//benchmarks/science/river_eval",
+        "//benchmarks/science/rivers",
+    ],
+)
+
+py_binary(
+    name = "worker",
+    srcs = ["worker.py"],
+    deps = ["//benchmarks/science/engine:runner"],
+)
+
+py_test(
+    name = "pilot_test",
+    size = "small",
+    srcs = ["pilot_test.py"],
+    deps = [":release", "//benchmarks/science:contracts"],
+)
+
+py_test(
+    name = "trial_test",
+    size = "small",
+    srcs = ["trial_test.py"],
+    deps = [":design", "//benchmarks/science:contracts"],
+)

@@ -1,0 +1,137 @@
+# Frozen host study
+
+This pilot measures scientific methods on isolated, projected observations.
+The [operational run](../../../tests/e2e/scientific/README.md) instead uses
+real receipt-time buckets. Do not combine these scores with service latencies.
+
+## Reproduce
+
+Use the repository's locked Python 3.13 environment on macOS, with
+`sandbox-exec`, a private new output directory and all private data under
+`/private/tmp`. Keep the evaluator, raw archives and previous results outside
+the Python environment and Amarth tree. Run the following commands from the repository root.
+
+```sh
+umask 077
+export PYTHONPATH="$PWD/benchmarks"
+root=$(mktemp -d /private/tmp/galadril-study.XXXXXXXX)
+cache="$root/cache"
+machine=$(uv run --offline --no-sync python -m science.pilot.release fetch causrca "$cache")
+river=$(uv run --offline --no-sync python -m science.pilot.release fetch rivers "$cache")
+git clone https://github.com/CausalRivers/causalrivers.git "$root/reference"
+git -C "$root/reference" checkout --detach a30154fbb9a2e03bae133c643d7e978df63b3766
+cp "$cache/$river" "$root/reference/product.zip"
+bash benchmarks/science/river_eval/smoke.sh "$root/reference" "$root/cohort" "$cache/$river"
+bash benchmarks/science/pilot/study.sh "$cache" "$root/cohort" "$root/run"
+for file in SHA256SUMS discovery.json expert.json autonomous.json river.json forecast.json; do
+  diff -u "benchmarks/science/pilot/results/$file" "$root/run/$file"
+done
+bash benchmarks/science/causrca_eval/official.sh "$cache/$machine" > "$root/reference.jsonl"
+diff -u benchmarks/science/causrca_eval/baseline.jsonl "$root/reference.jsonl"
+for key in coolant probe; do
+  jq -c --arg key "$key" '.[]|select(.key==$key)|{channels,edges:[.edges[]|[.source,.target]]}' \
+      "$root/run/discovery.json" |
+    bash benchmarks/science/causrca_eval/official.sh "$cache/$machine" --graph > "$root/$key.json"
+  diff -u "benchmarks/science/pilot/results/gcastle-$key.json" "$root/$key.json"
+done
+```
+
+The cache fetches use HTTPS independently of uv's offline setting. Recheck
+the [river reference](../river_eval/README.md) and [machine reference](../causrca_eval/README.md)
+before changing pins. The coordinator validates the cohort manifest, requests
+one method role per process and hashes exact JSON lines, including their LF
+in the stream manifest. The per-request digest omits that LF. The process sees
+only observations, seed 15876410, allowed method parameters and, for expert
+diagnosis only, the induced graph. It runs with a clean environment, restricted
+reads, disposable scratch and no network. A probe must fail opening private
+inputs. The harness freezes all outputs before grading and recomputes requests
+to reject swaps. This protection assumes a trusted operator, OS and runtime.
+Keep copies of the archives out of all readable paths. File modes cannot
+protect against the owner substituting a manifest. Compare the independently
+versioned [digests](results/SHA256SUMS). Two runs agreed byte-for-byte on the
+recorded host. Floating-point libraries can change the last digits elsewhere.
+
+## Machine discovery
+
+The [predeclared panels](../causrca/README.md) use the first 1,024 complete
+250 ms grid samples of real_op 31410, with causal forward hold. Amarth
+PCMCI used lags 1–3. The private grader collapsed lag into directed edge
+presence. These induced panels differ from a full upstream leaderboard run.
+
+| Panel | Channels | TP / FP / FN | F1 | Directed SHD | gCastle SHD |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Coolant | 5 | 1 / 1 / 1 | 0.500 | 2 | 2 |
+| Hydraulics | 4 | 0 / 2 / 0 | 0 | 2 | undefined |
+| Probe | 9 | 4 / 32 / 5 | 0.178 | 36 | 20 |
+
+The hydraulic induced reference has no edges. Recall is undefined and the
+official adapter refuses that case. The [directed count](results/discovery.json)
+and [gCastle](results/gcastle-probe.json) differ on reciprocal predictions.
+gCastle treats these as undirected, even yielding FPR 1.0741 on the probe.
+Preserve that value for reproducibility and avoid interpreting it as a
+probability. Raw publication delays and shared machine cycles constrain any
+physical interpretation.
+
+## Diagnosis
+
+[Official reference](../causrca_eval/baseline.jsonl) Prec@1 and MAP@3 on
+the supplementary held-out scenarios follow. All 100 upstream cases were
+also scored separately. Two autonomous comparisons diverged from published
+aggregates, detailed in the [reproduction report](../causrca_eval/README.md).
+
+| Held-out scenario | Runs | Time recency Prec@1 / MAP@3 | Expert causal priority Prec@1 / MAP@3 |
+| --- | ---: | --- | --- |
+| Coolant 35 | 6 | 0 / 0.333 | 0.833 / 0.972 |
+| Hydraulics 20 | 3 | 0 / 0.167 | 0.667 / 0.750 |
+| Probe 7 | 5 | 0 / 0 | 0 / 0.133 |
+
+Separate residual regressions used the healthy prefix and last 80 grid
+points through diagnosis. The [expert](results/expert.json) and
+[autonomous](results/autonomous.json) trials produced **0 rankings out of
+14 each**. All coolant windows lack x7, x11, x13 and x36. All hydraulic windows
+lack x24, x29, x30 and x31, also x23 on run 2. On the five probe runs, the
+expert fit had an unidentifiable residual scale. The autonomous fit using
+Amarth-discovered parents had a rank-deficient design. Retain all failures.
+The residual ranking is a benchmark method. No claim follows about an
+Amarth root-cause API. A preliminary run used only discovery channels for
+ranking and stopped at the last change. Review rejected that protocol. For
+coolant run 5 it ended at 181.75 s instead of 182.75 s at a decision time of
+182.869 s. Those preliminary rankings are excluded from the reported study.
+
+## River discovery and forecasts
+
+[Blind estimates](results/river.json) used official preprocessing refitted
+on each prefix of 1,536, 3,072 and up to 8,640 raw rows, retaining the actual
+3,010-row flood and matched series. The [official VAR](../river_eval/README.md)
+and [geography-only](../geography/README.md) controls use different information.
+All AUROCs use the upstream scorer, with the six off-diagonal directed
+candidates per graph. The F1 and SHD columns use the frozen final binary graph.
+
+| Selection | Six-hour rows | Blind AUROC in order | Final F1 | Final SHD | VAR AUROC | XY AUROC |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| east:confounder_3:0 | unavailable | — | — | — | — | 0.25 |
+| east:random_3:0 | 65, 129, 361 | 0.375, 0.750, 0.750 | 0.667 | 1 | 0.250 | 0.50 |
+| flood:confounder_3:0 | 65, 126 | 0.750, 0.750 | 0.667 | 2 | 0.750 | 0.25 |
+| flood:random_3:0 | 65, 126 | 0.250, 0.500 | 0.500 | 4 | 0.375 | 0.75 |
+| east:random_3:68 | 65, 126 | 0.750, 0.625 | 0.500 | 2 | 0.750 | 0.75 |
+
+The matched flood triple went from two predicted edges to all six, with
+the same F1. The [five-year audit](../rivers/README.md) documents the shift
+and gaps. Estimated lags cover 6, 12 and 18 hours. Static graph labels cannot
+verify travel time. The official scorer's maximum F1 threshold can disagree
+with its reported score. The first 65-row East random graph has a single
+false prediction at threshold 1, giving F1 zero while the scorer reports
+maximum F1 0.5 and threshold 1. Its argmax includes NaN where the maximum
+ignores NaN. No decision uses those test-optimized thresholds.
+
+[Forecast results](results/forecast.json) use a single fixed origin per
+series, the preceding 128 raw samples and the next four 15-minute intervals.
+With no interpolation or test-time tuning, ten of fifteen station windows
+supported both point baselines. All three are withheld on the East confounder
+with two absent stations. Both flood x1 windows have gaps. Persistence has
+lower MAE in nine of ten paired windows. On the matched East x0, AR(3)
+has MAE 0.01243 versus 0.01250. Flood random x2 changes the scale of error,
+with 0.606 for persistence and 0.712 for AR(3). See the ledger for per-channel
+RMSE and absolute errors. Do not pool incompatible units. No probabilistic
+forecast was produced, so calibration is unavailable. These short overlapping
+windows cannot establish generalization or a ranking across basins.
