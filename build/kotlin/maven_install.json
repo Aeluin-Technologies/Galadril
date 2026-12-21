@@ -14,19 +14,29 @@
     "io.quarkus:quarkus-kotlin": -968751404,
     "jakarta.enterprise:jakarta.enterprise.cdi-api": -1631130798,
     "org.apache.camel.quarkus:camel-quarkus-direct": -145254536,
+    "org.apache.camel.quarkus:camel-quarkus-kafka": -1067459681,
     "org.apache.camel:camel-api": -76168743,
     "org.apache.camel:camel-base-engine": 757533565,
     "org.apache.camel:camel-core-engine": 979322735,
     "org.apache.camel:camel-core-languages": 396354544,
     "org.apache.camel:camel-core-model": -599213954,
     "org.apache.camel:camel-direct": -1074128532,
+    "org.apache.camel:camel-kafka": 449698405,
     "org.apache.camel:camel-support": -381479986,
     "org.jetbrains.kotlin:kotlin-stdlib": 1989385006,
     "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm": 65903440,
     "repositories": 514854214
   },
   "__RESOLVED_ARTIFACTS_HASH": {
+    "at.yawk.lz4:lz4-java": 226114284,
+    "com.fasterxml.jackson.core:jackson-annotations": 1407322119,
+    "com.fasterxml.jackson.core:jackson-core": 1910734232,
+    "com.fasterxml.jackson.core:jackson-databind": -1648336698,
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": 1834123297,
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": 806463615,
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": 229094160,
     "com.github.curious-odd-man:rgxgen": -1874595451,
+    "com.github.luben:zstd-jni": -1992239281,
     "com.google.code.findbugs:jsr305": -1038659426,
     "com.google.code.gson:gson": 1618556651,
     "com.google.errorprone:error_prone_annotations": -338833547,
@@ -40,16 +50,46 @@
     "io.kotest:kotest-assertions-shared-jvm": 459828970,
     "io.kotest:kotest-common-jvm": -1346380762,
     "io.kotest:kotest-property-jvm": -1906646886,
+    "io.netty:netty-buffer": 400981386,
+    "io.netty:netty-codec": -1149031428,
+    "io.netty:netty-codec-dns": 261796501,
+    "io.netty:netty-codec-haproxy": 1035966802,
+    "io.netty:netty-codec-http": -1030141827,
+    "io.netty:netty-codec-http2": -1845771570,
+    "io.netty:netty-codec-socks": -949383299,
+    "io.netty:netty-common": 1281549881,
+    "io.netty:netty-handler": -1920860683,
+    "io.netty:netty-handler-proxy": 382507108,
+    "io.netty:netty-resolver": -1654654584,
+    "io.netty:netty-resolver-dns": -1088023451,
+    "io.netty:netty-tcnative-classes": -1778109514,
+    "io.netty:netty-transport": -2026135801,
+    "io.netty:netty-transport-native-unix-common": 1522584117,
     "io.quarkus.arc:arc": 2138730496,
+    "io.quarkus.security:quarkus-security": -1316376753,
     "io.quarkus:quarkus-arc": -1915614591,
     "io.quarkus:quarkus-bootstrap-runner": -236867204,
     "io.quarkus:quarkus-classloader-commons": -463154542,
     "io.quarkus:quarkus-core": -1743451193,
+    "io.quarkus:quarkus-credentials": 352294992,
     "io.quarkus:quarkus-development-mode-spi": 1602673196,
+    "io.quarkus:quarkus-devservices": 998078509,
     "io.quarkus:quarkus-fs-util": 334066257,
     "io.quarkus:quarkus-ide-launcher": -588152387,
+    "io.quarkus:quarkus-jackson": -961801655,
+    "io.quarkus:quarkus-kafka-client": 1883084992,
     "io.quarkus:quarkus-kotlin": 1004958026,
+    "io.quarkus:quarkus-mutiny": -1715576353,
+    "io.quarkus:quarkus-netty": -1144073181,
+    "io.quarkus:quarkus-security-runtime-spi": 2003990838,
+    "io.quarkus:quarkus-smallrye-context-propagation": 872954314,
+    "io.quarkus:quarkus-tls-registry": -882168185,
+    "io.quarkus:quarkus-tls-registry-spi": -985804062,
     "io.quarkus:quarkus-value-registry": -918572424,
+    "io.quarkus:quarkus-vertx": -1479236972,
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": -310936857,
+    "io.quarkus:quarkus-virtual-threads": 986549493,
+    "io.smallrye.certs:smallrye-private-key-pem-parser": -400164799,
     "io.smallrye.common:smallrye-common-annotation": -1048195589,
     "io.smallrye.common:smallrye-common-classloader": 1733682806,
     "io.smallrye.common:smallrye-common-constraint": 334649494,
@@ -60,12 +100,21 @@
     "io.smallrye.common:smallrye-common-net": -1003561928,
     "io.smallrye.common:smallrye-common-os": 1453004196,
     "io.smallrye.common:smallrye-common-ref": -377290739,
+    "io.smallrye.common:smallrye-common-vertx-context": -1602329942,
     "io.smallrye.config:smallrye-config": 798386762,
     "io.smallrye.config:smallrye-config-common": -436233777,
     "io.smallrye.config:smallrye-config-core": 70158998,
     "io.smallrye.reactive:mutiny": -590043917,
     "io.smallrye.reactive:mutiny-kotlin": -220689190,
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": 650192406,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": 1254044609,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": 1620426640,
+    "io.smallrye:smallrye-context-propagation": -802693792,
+    "io.smallrye:smallrye-context-propagation-api": -1220714318,
+    "io.smallrye:smallrye-context-propagation-storage": -1395813474,
     "io.smallrye:smallrye-fault-tolerance-kotlin": 1360933479,
+    "io.smallrye:smallrye-fault-tolerance-vertx": 749939353,
+    "io.vertx:vertx-core": -823904362,
     "jakarta.activation:jakarta.activation-api": -1560267684,
     "jakarta.annotation:jakarta.annotation-api": -1904975463,
     "jakarta.el:jakarta.el-api": 604143121,
@@ -78,6 +127,7 @@
     "jakarta.xml.bind:jakarta.xml.bind-api": 1157993223,
     "org.apache.camel.quarkus:camel-quarkus-core": -229406881,
     "org.apache.camel.quarkus:camel-quarkus-direct": -35340857,
+    "org.apache.camel.quarkus:camel-quarkus-kafka": 700579587,
     "org.apache.camel:camel-api": 151603489,
     "org.apache.camel:camel-base": 1907352578,
     "org.apache.camel:camel-base-engine": 954806324,
@@ -90,6 +140,8 @@
     "org.apache.camel:camel-core-reifier": -274856404,
     "org.apache.camel:camel-direct": 634419034,
     "org.apache.camel:camel-endpointdsl": -1317565235,
+    "org.apache.camel:camel-health": -1299524576,
+    "org.apache.camel:camel-kafka": -1612705482,
     "org.apache.camel:camel-main": 224906149,
     "org.apache.camel:camel-management-api": 1162796183,
     "org.apache.camel:camel-microprofile-config": -467120635,
@@ -98,6 +150,7 @@
     "org.apache.camel:camel-util": 812272907,
     "org.apache.camel:camel-util-json": 862454740,
     "org.apache.camel:camel-xml-jaxp-util": -2111391007,
+    "org.apache.kafka:kafka-clients": 1958974790,
     "org.checkerframework:checker-qual": 1259504752,
     "org.crac:crac": 329209682,
     "org.eclipse.microprofile.config:microprofile-config-api": -551165135,
@@ -118,17 +171,66 @@
     "org.jetbrains:annotations": 1790906152,
     "org.opentest4j:opentest4j": 793813175,
     "org.slf4j:slf4j-api": -2086218377,
-    "org.wildfly.common:wildfly-common": -1410357344
+    "org.wildfly.common:wildfly-common": -1410357344,
+    "org.xerial.snappy:snappy-java": -1382175952
   },
   "conflict_resolution": {
     "com.google.errorprone:error_prone_annotations:2.5.1": "com.google.errorprone:error_prone_annotations:2.47.0"
   },
   "artifacts": {
+    "at.yawk.lz4:lz4-java": {
+      "shasums": {
+        "jar": "58c8e0b813960d2a248e050c353baea73139b48a2ffc55382d42c69707e17325"
+      },
+      "version": "1.11.4"
+    },
+    "com.fasterxml.jackson.core:jackson-annotations": {
+      "shasums": {
+        "jar": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b"
+      },
+      "version": "2.21"
+    },
+    "com.fasterxml.jackson.core:jackson-core": {
+      "shasums": {
+        "jar": "604ef7765013daf5cde192e40bc4c8412c4ca93f4aaf7bf8e9a62fad1e1026bb"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.core:jackson-databind": {
+      "shasums": {
+        "jar": "ad77f2285717e2f34c319d988b7c85783a47d0b33f33a501d1fcbf196e61bbaa"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": {
+      "shasums": {
+        "jar": "a7b796d0ec9d0a8d5cb683a01f2a70638dc968444c66031ed366b0ab70911d84"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": {
+      "shasums": {
+        "jar": "63a0854504aa90ed8f34f891aaa5259f9bd622bac115323559a38abdc1e81632"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": {
+      "shasums": {
+        "jar": "e85e512d196bb3cc0a7c86ec98d4e22998e81dc84021cb02064eec1c5ce88bed"
+      },
+      "version": "2.21.8"
+    },
     "com.github.curious-odd-man:rgxgen": {
       "shasums": {
         "jar": "b13b074bf04578a39100417087446648a079e2d626cd841f9794e34e68a6e8ec"
       },
       "version": "1.4"
+    },
+    "com.github.luben:zstd-jni": {
+      "shasums": {
+        "jar": "1ff04cfd265453102c700ba2634b9eb50a3455fee27145c7a6e8a5d0563b1d5f"
+      },
+      "version": "1.5.7-25"
     },
     "com.google.code.findbugs:jsr305": {
       "shasums": {
@@ -208,11 +310,107 @@
       },
       "version": "5.9.1"
     },
+    "io.netty:netty-buffer": {
+      "shasums": {
+        "jar": "d79b3012f1cce4052cf18a89132a839019807e52c4db21bb5bc34e6e3a5248fc"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec": {
+      "shasums": {
+        "jar": "80d2ea6050ec628464c3beea6549a09544e4c19fd7579543e1a658e1caae7e41"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-dns": {
+      "shasums": {
+        "jar": "665cda522d815ebe99c542be694f692ce7cad13d2df2e31712b10f260ba180ed"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-haproxy": {
+      "shasums": {
+        "jar": "c0e93e7051d7a9886b260cf428b31fde942f4137dcf3eae0b42f5df1a29767fc"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-http": {
+      "shasums": {
+        "jar": "8d8fc6746f2db2aad9339e7001a8c8b254ede3b47e0440cdef9df19af100d61f"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-http2": {
+      "shasums": {
+        "jar": "2bceb360c9dd7e6299caa005d742d92afb85cd3d0ccb28a0a0dd35876e783c48"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-socks": {
+      "shasums": {
+        "jar": "3e314ab2a8f9d2b1d7f03e1c61d01a2ff741756368aa7f69355c858c803b6205"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-common": {
+      "shasums": {
+        "jar": "298e6c4ac1e01362c8be9db30728b8ab4c93e32fd5d916bbe15170df6321b97c"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-handler": {
+      "shasums": {
+        "jar": "ed825f76a081de170ce6224f5a1807846db86236f4943394a7e7a1a379c41bf9"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-handler-proxy": {
+      "shasums": {
+        "jar": "7f0548d5bf28a798452d02fd1d247326a7ecd60a257bc06ad5d83d1adb8cdb23"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-resolver": {
+      "shasums": {
+        "jar": "02513f495dcb4400b4b9df700c462b831c7efa3f2d0515c7ede496fb8852cc92"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-resolver-dns": {
+      "shasums": {
+        "jar": "9ecc45643673e9cfeec87119d5dd7756dccc6320d82f77154f59c0759ce62ea5"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-tcnative-classes": {
+      "shasums": {
+        "jar": "3c1bcba8d80d7002277effe67509979b3a7bd22341bab276b946837f0b76f831"
+      },
+      "version": "2.0.85.Final"
+    },
+    "io.netty:netty-transport": {
+      "shasums": {
+        "jar": "bfb7a296c1dceaeee706e1330ecf1cb324b32badb68098f70b663717aacfe8b0"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-transport-native-unix-common": {
+      "shasums": {
+        "jar": "612226327f45efc42fe9e7864c0115d8a3f7281aea8c554afc1fc40d9a41d554"
+      },
+      "version": "4.1.140.Final"
+    },
     "io.quarkus.arc:arc": {
       "shasums": {
         "jar": "1652d964b5e6261e0554240d06a2f7ce4a05073552ed12de9496f93da13a7367"
       },
       "version": "3.33.5"
+    },
+    "io.quarkus.security:quarkus-security": {
+      "shasums": {
+        "jar": "9176a0e5b88d7b29ab28b5137d5702d44a248da3d7e7fa80f1b89d4ec64f929a"
+      },
+      "version": "2.3.2"
     },
     "io.quarkus:quarkus-arc": {
       "shasums": {
@@ -238,9 +436,21 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-credentials": {
+      "shasums": {
+        "jar": "85bcded2586efad26c83b02d77f0861643ad55482f3753064345bd050128167e"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-development-mode-spi": {
       "shasums": {
         "jar": "7f70c969569679fd8216b750e2ddd20c6d804ee3527ec0dad8de3b17268cba37"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-devservices": {
+      "shasums": {
+        "jar": "d92c968dc3852c9157d61902e22208a60b697ec06e9f8b5dae15dd01bcf26bd4"
       },
       "version": "3.33.5"
     },
@@ -256,9 +466,57 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-jackson": {
+      "shasums": {
+        "jar": "3be2e0843862407a16b9e6bd60519b2dcf7345c75fd001ad592d067ebecc54f3"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-kafka-client": {
+      "shasums": {
+        "jar": "4f83b043b51154dc011dc35dd1c7c5183d6007649410453df55a20692c18eadf"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-kotlin": {
       "shasums": {
         "jar": "374a51985fd24e008695342b6a06f7397e18c1731b2ba3b71436e8a24c10c04d"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-mutiny": {
+      "shasums": {
+        "jar": "66c17f2f9af19dc62e9802701ec81953f5291f95ef2ca812353d65be3b0caa2f"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-netty": {
+      "shasums": {
+        "jar": "4073ec6c98974e626930198c77c96f42b90df27bf2011baf88cc14a80b9fb772"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-security-runtime-spi": {
+      "shasums": {
+        "jar": "0b65135faf424dd3b940c7f8317afb81fd7a0de7f2c607fb69f32db0a24f4af1"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-smallrye-context-propagation": {
+      "shasums": {
+        "jar": "d7e8250b908654e145145e764c5e1efa76a21846b1f03e853c65af5d6f263615"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-tls-registry": {
+      "shasums": {
+        "jar": "49bd15408796952623370ba7bec01ff3b06ef8272e63f4c79963c28a10e3011d"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-tls-registry-spi": {
+      "shasums": {
+        "jar": "144107539a907b298f9f3e9df547a60a5995318b3dd26c782e3a80863bfc6cb3"
       },
       "version": "3.33.5"
     },
@@ -267,6 +525,30 @@
         "jar": "0a532832e3bb53cc9104e35924636fba3e17cf4f47791dcde397847394a278f5"
       },
       "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-vertx": {
+      "shasums": {
+        "jar": "9df98429fd3b35ca56b050606636c18d45916c64a137d69843914bb9e76b9e39"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": {
+      "shasums": {
+        "jar": "9b50a44500d91068f814d9a7327e2bd8b87eb5bc9eb08af39031bb6c250ef358"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-virtual-threads": {
+      "shasums": {
+        "jar": "1d9f46503ab482a7f297a3a5679a2ce294a8c7db1a4b1258957cd354f575bda4"
+      },
+      "version": "3.33.5"
+    },
+    "io.smallrye.certs:smallrye-private-key-pem-parser": {
+      "shasums": {
+        "jar": "2444ab1430505d1a8a9f6c9797fba60e14948bfe27cf8c98ae012c37bf768c15"
+      },
+      "version": "0.9.4"
     },
     "io.smallrye.common:smallrye-common-annotation": {
       "shasums": {
@@ -328,6 +610,12 @@
       },
       "version": "2.16.0"
     },
+    "io.smallrye.common:smallrye-common-vertx-context": {
+      "shasums": {
+        "jar": "21c49d8f53f13ea0d5fe1e04df9098662a7301a6464785c421ad70174612c42d"
+      },
+      "version": "2.16.0"
+    },
     "io.smallrye.config:smallrye-config": {
       "shasums": {
         "jar": "70524e786e691af7f88cfc5e40f5289f5fa30b8f79c979df0ca4f10b03d826b4"
@@ -358,11 +646,59 @@
       },
       "version": "3.1.1"
     },
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": {
+      "shasums": {
+        "jar": "6ff915c658e8f14bdd59425e697c2bf3c7e409a09f9eb68446af32157f5152e1"
+      },
+      "version": "3.1.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": {
+      "shasums": {
+        "jar": "dc5578295b8e5dc10f9fd8028ecb3ac3ed8b2ccc54b8b80172181188f577372e"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": {
+      "shasums": {
+        "jar": "ab996413864654f8977a4459154d36b093dabd661e8d17c3854d2ca20616bf8c"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye:smallrye-context-propagation": {
+      "shasums": {
+        "jar": "bc7d83a626d92d223c9f479c24c80e09df4c801781134ace9d826803b8f8eaff"
+      },
+      "version": "2.3.0"
+    },
+    "io.smallrye:smallrye-context-propagation-api": {
+      "shasums": {
+        "jar": "da0bc273588cefb478e98c4e137f65cc394a54253e35684d5d917060fdc4147c"
+      },
+      "version": "2.3.0"
+    },
+    "io.smallrye:smallrye-context-propagation-storage": {
+      "shasums": {
+        "jar": "0fb685500b833b819c934147f0d2f0ab00397df196442aa3fa0b1a6d962dedd0"
+      },
+      "version": "2.3.0"
+    },
     "io.smallrye:smallrye-fault-tolerance-kotlin": {
       "shasums": {
         "jar": "b9e7b2ac4a4fa697d690d968c863d01f678c808fc35ef6f37e29d39c0e161244"
       },
       "version": "6.10.2"
+    },
+    "io.smallrye:smallrye-fault-tolerance-vertx": {
+      "shasums": {
+        "jar": "0df8e9ddaeec5fb85c57b07969b6ee489528ddb95a67cb25ce4369b57dca928a"
+      },
+      "version": "6.10.2"
+    },
+    "io.vertx:vertx-core": {
+      "shasums": {
+        "jar": "073b4d6b8c03c83e18161486a7c975899b5ad0f7110685fcf9bf683b28392441"
+      },
+      "version": "4.5.36"
     },
     "jakarta.activation:jakarta.activation-api": {
       "shasums": {
@@ -433,6 +769,12 @@
     "org.apache.camel.quarkus:camel-quarkus-direct": {
       "shasums": {
         "jar": "b62d80c4acfbe187a0b1a225fdf93a332e5a2f7895813a3c7eb18dc171e53ccb"
+      },
+      "version": "3.33.4"
+    },
+    "org.apache.camel.quarkus:camel-quarkus-kafka": {
+      "shasums": {
+        "jar": "9cc5fd343d308619c9db00f4873e1bd6cbee9fca3bcc5bae79a07134f5ea073b"
       },
       "version": "3.33.4"
     },
@@ -508,6 +850,18 @@
       },
       "version": "4.18.5"
     },
+    "org.apache.camel:camel-health": {
+      "shasums": {
+        "jar": "8141e01bca50b09eb375d95ea36f752510f7ec031bb14e814ef82a068e268de3"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-kafka": {
+      "shasums": {
+        "jar": "6734ed060fef379b4315d6e6eb0e944724ebed7611596534bcbf8d4931db8472"
+      },
+      "version": "4.18.5"
+    },
     "org.apache.camel:camel-main": {
       "shasums": {
         "jar": "79c1997b378bd128e7b932067717f105dd77bf30d697a162216ca6c05c159ba8"
@@ -555,6 +909,12 @@
         "jar": "f5aecec80fb21750632601ea56dff2cd6ad3fdb7345faa7866ae1c2a81d083ef"
       },
       "version": "4.18.5"
+    },
+    "org.apache.kafka:kafka-clients": {
+      "shasums": {
+        "jar": "afe861c05067f4018a3148d73c1ed1e5fc90808757c15b043527d7e535a5d431"
+      },
+      "version": "4.1.2"
     },
     "org.checkerframework:checker-qual": {
       "shasums": {
@@ -681,9 +1041,32 @@
         "jar": "fa4a710db7ae3e598a5f41639eb54e9f7b09de5fd0f58f56bd6070f21d956374"
       },
       "version": "2.0.1"
+    },
+    "org.xerial.snappy:snappy-java": {
+      "shasums": {
+        "jar": "58d245ec749fc608ecb175e934a16f2840442c5742aed91002cfd4cb9c6c7aee"
+      },
+      "version": "1.1.10.11"
     }
   },
   "dependencies": {
+    "com.fasterxml.jackson.core:jackson-databind": [
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": [
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
     "com.google.guava:guava": [
       "com.google.code.findbugs:jsr305",
       "com.google.errorprone:error_prone_annotations",
@@ -722,11 +1105,94 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm"
     ],
+    "io.netty:netty-buffer": [
+      "io.netty:netty-common"
+    ],
+    "io.netty:netty-codec": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-dns": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-haproxy": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-http": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-http2": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-socks": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-handler": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-resolver",
+      "io.netty:netty-transport",
+      "io.netty:netty-transport-native-unix-common"
+    ],
+    "io.netty:netty-handler-proxy": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-socks",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-resolver": [
+      "io.netty:netty-common"
+    ],
+    "io.netty:netty-resolver-dns": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-dns",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-resolver",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-transport": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-resolver"
+    ],
+    "io.netty:netty-transport-native-unix-common": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
     "io.quarkus.arc:arc": [
       "io.smallrye.reactive:mutiny",
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.enterprise:jakarta.enterprise.cdi-api",
       "jakarta.transaction:jakarta.transaction-api",
+      "org.jboss.logging:jboss-logging"
+    ],
+    "io.quarkus.security:quarkus-security": [
+      "io.smallrye.reactive:mutiny",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api",
       "org.jboss.logging:jboss-logging"
     ],
     "io.quarkus:quarkus-arc": [
@@ -759,9 +1225,31 @@
       "org.slf4j:slf4j-api",
       "org.wildfly.common:wildfly-common"
     ],
+    "io.quarkus:quarkus-credentials": [
+      "io.quarkus.arc:arc"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.smallrye.common:smallrye-common-os",
       "org.jboss.logging:jboss-logging"
+    ],
+    "io.quarkus:quarkus-devservices": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core"
+    ],
+    "io.quarkus:quarkus-jackson": [
+      "com.fasterxml.jackson.core:jackson-databind",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jdk8",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
+      "com.fasterxml.jackson.module:jackson-module-parameter-names",
+      "io.quarkus:quarkus-arc"
+    ],
+    "io.quarkus:quarkus-kafka-client": [
+      "at.yawk.lz4:lz4-java",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-devservices",
+      "io.quarkus:quarkus-jackson",
+      "io.quarkus:quarkus-tls-registry",
+      "org.apache.kafka:kafka-clients"
     ],
     "io.quarkus:quarkus-kotlin": [
       "io.quarkus:quarkus-core",
@@ -772,6 +1260,66 @@
       "org.jetbrains.kotlin:kotlin-stdlib-jdk8",
       "org.jetbrains.kotlinx:kotlinx-coroutines-jdk8",
       "org.jetbrains:annotations"
+    ],
+    "io.quarkus:quarkus-mutiny": [
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-smallrye-context-propagation",
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye.reactive:mutiny-smallrye-context-propagation"
+    ],
+    "io.quarkus:quarkus-netty": [
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-handler",
+      "io.quarkus:quarkus-arc",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api"
+    ],
+    "io.quarkus:quarkus-security-runtime-spi": [
+      "io.quarkus.security:quarkus-security",
+      "io.quarkus:quarkus-core"
+    ],
+    "io.quarkus:quarkus-smallrye-context-propagation": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.smallrye:smallrye-context-propagation",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api"
+    ],
+    "io.quarkus:quarkus-tls-registry": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-tls-registry-spi",
+      "io.smallrye.certs:smallrye-private-key-pem-parser"
+    ],
+    "io.quarkus:quarkus-tls-registry-spi": [
+      "io.quarkus.arc:arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-vertx"
+    ],
+    "io.quarkus:quarkus-vertx": [
+      "io.netty:netty-codec-haproxy",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-netty",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-vertx-latebound-mdc-provider",
+      "io.quarkus:quarkus-virtual-threads",
+      "io.smallrye.common:smallrye-common-annotation",
+      "io.smallrye.common:smallrye-common-vertx-context",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.smallrye:smallrye-fault-tolerance-vertx"
+    ],
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": [
+      "org.jboss.logmanager:jboss-logmanager"
+    ],
+    "io.quarkus:quarkus-virtual-threads": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.vertx:vertx-core"
+    ],
+    "io.smallrye.certs:smallrye-private-key-pem-parser": [
+      "io.smallrye.common:smallrye-common-constraint",
+      "io.vertx:vertx-core"
     ],
     "io.smallrye.common:smallrye-common-constraint": [
       "org.jboss.logging:jboss-logging"
@@ -794,6 +1342,10 @@
     ],
     "io.smallrye.common:smallrye-common-ref": [
       "io.smallrye.common:smallrye-common-constraint"
+    ],
+    "io.smallrye.common:smallrye-common-vertx-context": [
+      "io.smallrye.common:smallrye-common-constraint",
+      "io.vertx:vertx-core"
     ],
     "io.smallrye.config:smallrye-config": [
       "io.smallrye.config:smallrye-config-core",
@@ -823,6 +1375,43 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlinx:kotlinx-coroutines-core"
     ],
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": [
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye:smallrye-context-propagation",
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": [
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-runtime",
+      "io.vertx:vertx-core"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": [
+      "io.smallrye.reactive:mutiny",
+      "io.vertx:vertx-core"
+    ],
+    "io.smallrye:smallrye-context-propagation": [
+      "io.smallrye:smallrye-context-propagation-api",
+      "io.smallrye:smallrye-context-propagation-storage",
+      "org.eclipse.microprofile.config:microprofile-config-api",
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api",
+      "org.jboss.threads:jboss-threads"
+    ],
+    "io.smallrye:smallrye-context-propagation-api": [
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
+    ],
+    "io.vertx:vertx-core": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-handler-proxy",
+      "io.netty:netty-resolver",
+      "io.netty:netty-resolver-dns",
+      "io.netty:netty-tcnative-classes",
+      "io.netty:netty-transport"
+    ],
     "jakarta.enterprise:jakarta.enterprise.cdi-api": [
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.el:jakarta.el-api",
@@ -850,6 +1439,13 @@
     "org.apache.camel.quarkus:camel-quarkus-direct": [
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel:camel-direct"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-kafka": [
+      "at.yawk.lz4:lz4-java",
+      "io.quarkus:quarkus-kafka-client",
+      "io.quarkus:quarkus-vertx",
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-kafka"
     ],
     "org.apache.camel:camel-api": [
       "jakarta.xml.bind:jakarta.xml.bind-api",
@@ -914,6 +1510,17 @@
       "org.apache.camel:camel-core-engine",
       "org.slf4j:slf4j-api"
     ],
+    "org.apache.camel:camel-health": [
+      "org.apache.camel:camel-core-engine",
+      "org.slf4j:slf4j-api"
+    ],
+    "org.apache.camel:camel-kafka": [
+      "at.yawk.lz4:lz4-java",
+      "com.fasterxml.jackson.core:jackson-databind",
+      "org.apache.camel:camel-health",
+      "org.apache.camel:camel-support",
+      "org.apache.kafka:kafka-clients"
+    ],
     "org.apache.camel:camel-main": [
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-base",
@@ -946,6 +1553,12 @@
     ],
     "org.apache.camel:camel-util": [
       "org.slf4j:slf4j-api"
+    ],
+    "org.apache.kafka:kafka-clients": [
+      "at.yawk.lz4:lz4-java",
+      "com.github.luben:zstd-jni",
+      "org.slf4j:slf4j-api",
+      "org.xerial.snappy:snappy-java"
     ],
     "org.eclipse.parsson:parsson": [
       "jakarta.json:jakarta.json-api"
@@ -1002,6 +1615,71 @@
     ]
   },
   "packages": {
+    "at.yawk.lz4:lz4-java": [
+      "net.jpountz.lz4",
+      "net.jpountz.util",
+      "net.jpountz.xxhash"
+    ],
+    "com.fasterxml.jackson.core:jackson-annotations": [
+      "com.fasterxml.jackson.annotation"
+    ],
+    "com.fasterxml.jackson.core:jackson-core": [
+      "com.fasterxml.jackson.core",
+      "com.fasterxml.jackson.core.async",
+      "com.fasterxml.jackson.core.base",
+      "com.fasterxml.jackson.core.exc",
+      "com.fasterxml.jackson.core.filter",
+      "com.fasterxml.jackson.core.format",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8.bte",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8.chr",
+      "com.fasterxml.jackson.core.io",
+      "com.fasterxml.jackson.core.io.schubfach",
+      "com.fasterxml.jackson.core.json",
+      "com.fasterxml.jackson.core.json.async",
+      "com.fasterxml.jackson.core.sym",
+      "com.fasterxml.jackson.core.type",
+      "com.fasterxml.jackson.core.util"
+    ],
+    "com.fasterxml.jackson.core:jackson-databind": [
+      "com.fasterxml.jackson.databind",
+      "com.fasterxml.jackson.databind.annotation",
+      "com.fasterxml.jackson.databind.cfg",
+      "com.fasterxml.jackson.databind.deser",
+      "com.fasterxml.jackson.databind.deser.impl",
+      "com.fasterxml.jackson.databind.deser.std",
+      "com.fasterxml.jackson.databind.exc",
+      "com.fasterxml.jackson.databind.ext",
+      "com.fasterxml.jackson.databind.introspect",
+      "com.fasterxml.jackson.databind.jdk14",
+      "com.fasterxml.jackson.databind.json",
+      "com.fasterxml.jackson.databind.jsonFormatVisitors",
+      "com.fasterxml.jackson.databind.jsonschema",
+      "com.fasterxml.jackson.databind.jsontype",
+      "com.fasterxml.jackson.databind.jsontype.impl",
+      "com.fasterxml.jackson.databind.module",
+      "com.fasterxml.jackson.databind.node",
+      "com.fasterxml.jackson.databind.ser",
+      "com.fasterxml.jackson.databind.ser.impl",
+      "com.fasterxml.jackson.databind.ser.std",
+      "com.fasterxml.jackson.databind.type",
+      "com.fasterxml.jackson.databind.util",
+      "com.fasterxml.jackson.databind.util.internal"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": [
+      "com.fasterxml.jackson.datatype.jdk8"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": [
+      "com.fasterxml.jackson.datatype.jsr310",
+      "com.fasterxml.jackson.datatype.jsr310.deser",
+      "com.fasterxml.jackson.datatype.jsr310.deser.key",
+      "com.fasterxml.jackson.datatype.jsr310.ser",
+      "com.fasterxml.jackson.datatype.jsr310.ser.key",
+      "com.fasterxml.jackson.datatype.jsr310.util"
+    ],
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": [
+      "com.fasterxml.jackson.module.paramnames"
+    ],
     "com.github.curious-odd-man:rgxgen": [
       "com.github.curiousoddman.rgxgen",
       "com.github.curiousoddman.rgxgen.config",
@@ -1012,6 +1690,10 @@
       "com.github.curiousoddman.rgxgen.parsing.dflt",
       "com.github.curiousoddman.rgxgen.util",
       "com.github.curiousoddman.rgxgen.visitors"
+    ],
+    "com.github.luben:zstd-jni": [
+      "com.github.luben.zstd",
+      "com.github.luben.zstd.util"
     ],
     "com.google.code.findbugs:jsr305": [
       "javax.annotation",
@@ -1150,10 +1832,116 @@
       "io.kotest.property.seed",
       "io.kotest.property.statistics"
     ],
+    "io.netty:netty-buffer": [
+      "io.netty.buffer",
+      "io.netty.buffer.search"
+    ],
+    "io.netty:netty-codec": [
+      "io.netty.handler.codec",
+      "io.netty.handler.codec.base64",
+      "io.netty.handler.codec.bytes",
+      "io.netty.handler.codec.compression",
+      "io.netty.handler.codec.json",
+      "io.netty.handler.codec.marshalling",
+      "io.netty.handler.codec.protobuf",
+      "io.netty.handler.codec.serialization",
+      "io.netty.handler.codec.string",
+      "io.netty.handler.codec.xml"
+    ],
+    "io.netty:netty-codec-dns": [
+      "io.netty.handler.codec.dns"
+    ],
+    "io.netty:netty-codec-haproxy": [
+      "io.netty.handler.codec.haproxy"
+    ],
+    "io.netty:netty-codec-http": [
+      "io.netty.handler.codec.http",
+      "io.netty.handler.codec.http.cookie",
+      "io.netty.handler.codec.http.cors",
+      "io.netty.handler.codec.http.multipart",
+      "io.netty.handler.codec.http.websocketx",
+      "io.netty.handler.codec.http.websocketx.extensions",
+      "io.netty.handler.codec.http.websocketx.extensions.compression",
+      "io.netty.handler.codec.rtsp",
+      "io.netty.handler.codec.spdy"
+    ],
+    "io.netty:netty-codec-http2": [
+      "io.netty.handler.codec.http2"
+    ],
+    "io.netty:netty-codec-socks": [
+      "io.netty.handler.codec.socks",
+      "io.netty.handler.codec.socksx",
+      "io.netty.handler.codec.socksx.v4",
+      "io.netty.handler.codec.socksx.v5"
+    ],
+    "io.netty:netty-common": [
+      "io.netty.util",
+      "io.netty.util.collection",
+      "io.netty.util.concurrent",
+      "io.netty.util.internal",
+      "io.netty.util.internal.logging",
+      "io.netty.util.internal.shaded.org.jctools.counters",
+      "io.netty.util.internal.shaded.org.jctools.maps",
+      "io.netty.util.internal.shaded.org.jctools.queues",
+      "io.netty.util.internal.shaded.org.jctools.queues.atomic",
+      "io.netty.util.internal.shaded.org.jctools.queues.atomic.unpadded",
+      "io.netty.util.internal.shaded.org.jctools.queues.unpadded",
+      "io.netty.util.internal.shaded.org.jctools.util",
+      "io.netty.util.internal.svm"
+    ],
+    "io.netty:netty-handler": [
+      "io.netty.handler.address",
+      "io.netty.handler.flow",
+      "io.netty.handler.flush",
+      "io.netty.handler.ipfilter",
+      "io.netty.handler.logging",
+      "io.netty.handler.pcap",
+      "io.netty.handler.ssl",
+      "io.netty.handler.ssl.ocsp",
+      "io.netty.handler.ssl.util",
+      "io.netty.handler.stream",
+      "io.netty.handler.timeout",
+      "io.netty.handler.traffic"
+    ],
+    "io.netty:netty-handler-proxy": [
+      "io.netty.handler.proxy"
+    ],
+    "io.netty:netty-resolver": [
+      "io.netty.resolver"
+    ],
+    "io.netty:netty-resolver-dns": [
+      "io.netty.resolver.dns"
+    ],
+    "io.netty:netty-tcnative-classes": [
+      "io.netty.internal.tcnative"
+    ],
+    "io.netty:netty-transport": [
+      "io.netty.bootstrap",
+      "io.netty.channel",
+      "io.netty.channel.embedded",
+      "io.netty.channel.group",
+      "io.netty.channel.internal",
+      "io.netty.channel.local",
+      "io.netty.channel.nio",
+      "io.netty.channel.oio",
+      "io.netty.channel.pool",
+      "io.netty.channel.socket",
+      "io.netty.channel.socket.nio",
+      "io.netty.channel.socket.oio"
+    ],
+    "io.netty:netty-transport-native-unix-common": [
+      "io.netty.channel.unix"
+    ],
     "io.quarkus.arc:arc": [
       "io.quarkus.arc",
       "io.quarkus.arc.impl",
       "io.quarkus.arc.impl.bcextensions"
+    ],
+    "io.quarkus.security:quarkus-security": [
+      "io.quarkus.security",
+      "io.quarkus.security.credential",
+      "io.quarkus.security.identity",
+      "io.quarkus.security.identity.request"
     ],
     "io.quarkus:quarkus-arc": [
       "io.quarkus.arc.log",
@@ -1199,6 +1987,10 @@
       "io.quarkus.runtime.types",
       "io.quarkus.runtime.util"
     ],
+    "io.quarkus:quarkus-credentials": [
+      "io.quarkus.credentials",
+      "io.quarkus.credentials.runtime"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.quarkus.dev",
       "io.quarkus.dev.appstate",
@@ -1209,6 +2001,9 @@
       "io.quarkus.dev.testing",
       "io.quarkus.dev.testing.results"
     ],
+    "io.quarkus:quarkus-devservices": [
+      "io.quarkus.devservice.runtime.config"
+    ],
     "io.quarkus:quarkus-fs-util": [
       "io.quarkus.fs.util",
       "io.quarkus.fs.util.base",
@@ -1218,8 +2013,62 @@
     "io.quarkus:quarkus-ide-launcher": [
       "io.quarkus.launcher"
     ],
+    "io.quarkus:quarkus-jackson": [
+      "io.quarkus.jackson",
+      "io.quarkus.jackson.runtime"
+    ],
+    "io.quarkus:quarkus-kafka-client": [
+      "io.quarkus.kafka.client.health",
+      "io.quarkus.kafka.client.runtime",
+      "io.quarkus.kafka.client.runtime.graal",
+      "io.quarkus.kafka.client.serialization",
+      "io.quarkus.kafka.client.tls"
+    ],
+    "io.quarkus:quarkus-mutiny": [
+      "io.quarkus.mutiny.runtime"
+    ],
+    "io.quarkus:quarkus-netty": [
+      "io.quarkus.netty",
+      "io.quarkus.netty.runtime",
+      "io.quarkus.netty.runtime.graal",
+      "io.quarkus.netty.runtime.virtual"
+    ],
+    "io.quarkus:quarkus-security-runtime-spi": [
+      "io.quarkus.security.spi.runtime"
+    ],
+    "io.quarkus:quarkus-smallrye-context-propagation": [
+      "io.quarkus.smallrye.context.runtime"
+    ],
+    "io.quarkus:quarkus-tls-registry": [
+      "io.quarkus.tls.runtime",
+      "io.quarkus.tls.runtime.config",
+      "io.quarkus.tls.runtime.keystores"
+    ],
+    "io.quarkus:quarkus-tls-registry-spi": [
+      "io.quarkus.tls"
+    ],
     "io.quarkus:quarkus-value-registry": [
       "io.quarkus.value.registry"
+    ],
+    "io.quarkus:quarkus-vertx": [
+      "io.quarkus.vertx",
+      "io.quarkus.vertx.core.runtime",
+      "io.quarkus.vertx.core.runtime.config",
+      "io.quarkus.vertx.core.runtime.context",
+      "io.quarkus.vertx.core.runtime.graal",
+      "io.quarkus.vertx.core.runtime.security",
+      "io.quarkus.vertx.runtime",
+      "io.quarkus.vertx.runtime.jackson"
+    ],
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": [
+      "io.quarkus.vertx.mdc.provider"
+    ],
+    "io.quarkus:quarkus-virtual-threads": [
+      "io.quarkus.virtual.threads"
+    ],
+    "io.smallrye.certs:smallrye-private-key-pem-parser": [
+      "io.smallrye.certs.pem.der",
+      "io.smallrye.certs.pem.parsers"
     ],
     "io.smallrye.common:smallrye-common-annotation": [
       "io.smallrye.common.annotation"
@@ -1251,6 +2100,9 @@
     ],
     "io.smallrye.common:smallrye-common-ref": [
       "io.smallrye.common.ref"
+    ],
+    "io.smallrye.common:smallrye-common-vertx-context": [
+      "io.smallrye.common.vertx"
     ],
     "io.smallrye.config:smallrye-config": [
       "io.smallrye.config.inject"
@@ -1292,8 +2144,118 @@
       "io.smallrye.mutiny",
       "io.smallrye.mutiny.coroutines"
     ],
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": [
+      "io.smallrye.mutiny.context"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": [
+      "io.smallrye.mutiny.vertx.core",
+      "io.vertx.mutiny.core",
+      "io.vertx.mutiny.core.buffer",
+      "io.vertx.mutiny.core.cli",
+      "io.vertx.mutiny.core.datagram",
+      "io.vertx.mutiny.core.dns",
+      "io.vertx.mutiny.core.eventbus",
+      "io.vertx.mutiny.core.file",
+      "io.vertx.mutiny.core.http",
+      "io.vertx.mutiny.core.json.pointer",
+      "io.vertx.mutiny.core.metrics",
+      "io.vertx.mutiny.core.net",
+      "io.vertx.mutiny.core.parsetools",
+      "io.vertx.mutiny.core.shareddata",
+      "io.vertx.mutiny.core.streams"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": [
+      "io.smallrye.mutiny.vertx",
+      "io.smallrye.mutiny.vertx.impl"
+    ],
+    "io.smallrye:smallrye-context-propagation": [
+      "io.smallrye.context",
+      "io.smallrye.context.impl",
+      "io.smallrye.context.impl.cdi",
+      "io.smallrye.context.impl.wrappers"
+    ],
+    "io.smallrye:smallrye-context-propagation-api": [
+      "io.smallrye.context.api"
+    ],
+    "io.smallrye:smallrye-context-propagation-storage": [
+      "io.smallrye.context.storage.impl",
+      "io.smallrye.context.storage.spi"
+    ],
     "io.smallrye:smallrye-fault-tolerance-kotlin": [
       "io.smallrye.faulttolerance.kotlin.impl"
+    ],
+    "io.smallrye:smallrye-fault-tolerance-vertx": [
+      "io.smallrye.faulttolerance.vertx"
+    ],
+    "io.vertx:vertx-core": [
+      "io.vertx.core",
+      "io.vertx.core.buffer",
+      "io.vertx.core.buffer.impl",
+      "io.vertx.core.cli",
+      "io.vertx.core.cli.annotations",
+      "io.vertx.core.cli.converters",
+      "io.vertx.core.cli.impl",
+      "io.vertx.core.datagram",
+      "io.vertx.core.datagram.impl",
+      "io.vertx.core.dns",
+      "io.vertx.core.dns.impl",
+      "io.vertx.core.dns.impl.decoder",
+      "io.vertx.core.eventbus",
+      "io.vertx.core.eventbus.impl",
+      "io.vertx.core.eventbus.impl.clustered",
+      "io.vertx.core.eventbus.impl.codecs",
+      "io.vertx.core.file",
+      "io.vertx.core.file.impl",
+      "io.vertx.core.http",
+      "io.vertx.core.http.impl",
+      "io.vertx.core.http.impl.cgbystrom",
+      "io.vertx.core.http.impl.headers",
+      "io.vertx.core.http.impl.ws",
+      "io.vertx.core.impl",
+      "io.vertx.core.impl.btc",
+      "io.vertx.core.impl.cpu",
+      "io.vertx.core.impl.future",
+      "io.vertx.core.impl.launcher",
+      "io.vertx.core.impl.launcher.commands",
+      "io.vertx.core.impl.logging",
+      "io.vertx.core.impl.resolver",
+      "io.vertx.core.impl.transports",
+      "io.vertx.core.impl.utils",
+      "io.vertx.core.impl.verticle",
+      "io.vertx.core.json",
+      "io.vertx.core.json.impl",
+      "io.vertx.core.json.jackson",
+      "io.vertx.core.json.pointer",
+      "io.vertx.core.json.pointer.impl",
+      "io.vertx.core.logging",
+      "io.vertx.core.metrics",
+      "io.vertx.core.metrics.impl",
+      "io.vertx.core.net",
+      "io.vertx.core.net.impl",
+      "io.vertx.core.net.impl.pkcs1",
+      "io.vertx.core.net.impl.pool",
+      "io.vertx.core.parsetools",
+      "io.vertx.core.parsetools.impl",
+      "io.vertx.core.shareddata",
+      "io.vertx.core.shareddata.impl",
+      "io.vertx.core.spi",
+      "io.vertx.core.spi.cluster",
+      "io.vertx.core.spi.cluster.impl",
+      "io.vertx.core.spi.cluster.impl.selector",
+      "io.vertx.core.spi.context.storage",
+      "io.vertx.core.spi.file",
+      "io.vertx.core.spi.json",
+      "io.vertx.core.spi.launcher",
+      "io.vertx.core.spi.logging",
+      "io.vertx.core.spi.metrics",
+      "io.vertx.core.spi.observability",
+      "io.vertx.core.spi.resolver",
+      "io.vertx.core.spi.tls",
+      "io.vertx.core.spi.tracing",
+      "io.vertx.core.spi.transport",
+      "io.vertx.core.streams",
+      "io.vertx.core.streams.impl",
+      "io.vertx.core.tracing"
     ],
     "jakarta.activation:jakarta.activation-api": [
       "jakarta.activation",
@@ -1360,6 +2322,9 @@
       "org.apache.camel.quarkus.devui",
       "org.apache.camel.quarkus.main",
       "org.apache.camel.quarkus.main.events"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-kafka": [
+      "org.apache.camel.quarkus.component.kafka"
     ],
     "org.apache.camel:camel-api": [
       "org.apache.camel",
@@ -1459,6 +2424,28 @@
       "org.apache.camel.builder.endpoint",
       "org.apache.camel.builder.endpoint.dsl"
     ],
+    "org.apache.camel:camel-health": [
+      "org.apache.camel.impl.health"
+    ],
+    "org.apache.camel:camel-kafka": [
+      "org.apache.camel.component.kafka",
+      "org.apache.camel.component.kafka.consumer",
+      "org.apache.camel.component.kafka.consumer.devconsole",
+      "org.apache.camel.component.kafka.consumer.errorhandler",
+      "org.apache.camel.component.kafka.consumer.support",
+      "org.apache.camel.component.kafka.consumer.support.batching",
+      "org.apache.camel.component.kafka.consumer.support.classic",
+      "org.apache.camel.component.kafka.consumer.support.interop",
+      "org.apache.camel.component.kafka.consumer.support.resume",
+      "org.apache.camel.component.kafka.consumer.support.streaming",
+      "org.apache.camel.component.kafka.consumer.support.subcription",
+      "org.apache.camel.component.kafka.producer.support",
+      "org.apache.camel.component.kafka.security",
+      "org.apache.camel.component.kafka.serde",
+      "org.apache.camel.component.kafka.transform",
+      "org.apache.camel.processor.idempotent.kafka",
+      "org.apache.camel.processor.resume.kafka"
+    ],
     "org.apache.camel:camel-main": [
       "org.apache.camel.main",
       "org.apache.camel.main.fatjar"
@@ -1511,6 +2498,79 @@
     ],
     "org.apache.camel:camel-xml-jaxp-util": [
       "org.apache.camel.util.xml.pretty"
+    ],
+    "org.apache.kafka:kafka-clients": [
+      "org.apache.kafka.clients",
+      "org.apache.kafka.clients.admin",
+      "org.apache.kafka.clients.admin.internals",
+      "org.apache.kafka.clients.consumer",
+      "org.apache.kafka.clients.consumer.internals",
+      "org.apache.kafka.clients.consumer.internals.events",
+      "org.apache.kafka.clients.consumer.internals.metrics",
+      "org.apache.kafka.clients.producer",
+      "org.apache.kafka.clients.producer.internals",
+      "org.apache.kafka.common",
+      "org.apache.kafka.common.acl",
+      "org.apache.kafka.common.annotation",
+      "org.apache.kafka.common.cache",
+      "org.apache.kafka.common.compress",
+      "org.apache.kafka.common.config",
+      "org.apache.kafka.common.config.internals",
+      "org.apache.kafka.common.config.provider",
+      "org.apache.kafka.common.config.types",
+      "org.apache.kafka.common.errors",
+      "org.apache.kafka.common.feature",
+      "org.apache.kafka.common.header",
+      "org.apache.kafka.common.header.internals",
+      "org.apache.kafka.common.internals",
+      "org.apache.kafka.common.memory",
+      "org.apache.kafka.common.message",
+      "org.apache.kafka.common.metrics",
+      "org.apache.kafka.common.metrics.internals",
+      "org.apache.kafka.common.metrics.stats",
+      "org.apache.kafka.common.network",
+      "org.apache.kafka.common.protocol",
+      "org.apache.kafka.common.protocol.types",
+      "org.apache.kafka.common.quota",
+      "org.apache.kafka.common.record",
+      "org.apache.kafka.common.replica",
+      "org.apache.kafka.common.requests",
+      "org.apache.kafka.common.resource",
+      "org.apache.kafka.common.security",
+      "org.apache.kafka.common.security.auth",
+      "org.apache.kafka.common.security.authenticator",
+      "org.apache.kafka.common.security.kerberos",
+      "org.apache.kafka.common.security.oauthbearer",
+      "org.apache.kafka.common.security.oauthbearer.internals",
+      "org.apache.kafka.common.security.oauthbearer.internals.expiring",
+      "org.apache.kafka.common.security.oauthbearer.internals.secured",
+      "org.apache.kafka.common.security.oauthbearer.internals.secured.assertion",
+      "org.apache.kafka.common.security.oauthbearer.internals.unsecured",
+      "org.apache.kafka.common.security.plain",
+      "org.apache.kafka.common.security.plain.internals",
+      "org.apache.kafka.common.security.scram",
+      "org.apache.kafka.common.security.scram.internals",
+      "org.apache.kafka.common.security.ssl",
+      "org.apache.kafka.common.security.token.delegation",
+      "org.apache.kafka.common.security.token.delegation.internals",
+      "org.apache.kafka.common.serialization",
+      "org.apache.kafka.common.telemetry",
+      "org.apache.kafka.common.telemetry.internals",
+      "org.apache.kafka.common.utils",
+      "org.apache.kafka.server.authorizer",
+      "org.apache.kafka.server.policy",
+      "org.apache.kafka.server.quota",
+      "org.apache.kafka.server.telemetry",
+      "org.apache.kafka.shaded.com.google.protobuf",
+      "org.apache.kafka.shaded.com.google.protobuf.compiler",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.logs.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.metrics.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.trace.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.common.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.logs.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.metrics.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.resource.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.trace.v1"
     ],
     "org.checkerframework:checker-qual": [
       "org.checkerframework.checker.builder.qual",
@@ -1764,11 +2824,24 @@
       "org.wildfly.common.selector",
       "org.wildfly.common.string",
       "org.wildfly.common.xml"
+    ],
+    "org.xerial.snappy:snappy-java": [
+      "org.xerial.snappy",
+      "org.xerial.snappy.buffer",
+      "org.xerial.snappy.pool"
     ]
   },
   "repositories": {
     "https://repo.maven.apache.org/maven2/": [
+      "at.yawk.lz4:lz4-java",
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jdk8",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
+      "com.fasterxml.jackson.module:jackson-module-parameter-names",
       "com.github.curious-odd-man:rgxgen",
+      "com.github.luben:zstd-jni",
       "com.google.code.findbugs:jsr305",
       "com.google.code.gson:gson",
       "com.google.errorprone:error_prone_annotations",
@@ -1782,16 +2855,46 @@
       "io.kotest:kotest-assertions-shared-jvm",
       "io.kotest:kotest-common-jvm",
       "io.kotest:kotest-property-jvm",
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-dns",
+      "io.netty:netty-codec-haproxy",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-codec-socks",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-handler-proxy",
+      "io.netty:netty-resolver",
+      "io.netty:netty-resolver-dns",
+      "io.netty:netty-tcnative-classes",
+      "io.netty:netty-transport",
+      "io.netty:netty-transport-native-unix-common",
       "io.quarkus.arc:arc",
+      "io.quarkus.security:quarkus-security",
       "io.quarkus:quarkus-arc",
       "io.quarkus:quarkus-bootstrap-runner",
       "io.quarkus:quarkus-classloader-commons",
       "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-credentials",
       "io.quarkus:quarkus-development-mode-spi",
+      "io.quarkus:quarkus-devservices",
       "io.quarkus:quarkus-fs-util",
       "io.quarkus:quarkus-ide-launcher",
+      "io.quarkus:quarkus-jackson",
+      "io.quarkus:quarkus-kafka-client",
       "io.quarkus:quarkus-kotlin",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-netty",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-smallrye-context-propagation",
+      "io.quarkus:quarkus-tls-registry",
+      "io.quarkus:quarkus-tls-registry-spi",
       "io.quarkus:quarkus-value-registry",
+      "io.quarkus:quarkus-vertx",
+      "io.quarkus:quarkus-vertx-latebound-mdc-provider",
+      "io.quarkus:quarkus-virtual-threads",
+      "io.smallrye.certs:smallrye-private-key-pem-parser",
       "io.smallrye.common:smallrye-common-annotation",
       "io.smallrye.common:smallrye-common-classloader",
       "io.smallrye.common:smallrye-common-constraint",
@@ -1802,12 +2905,21 @@
       "io.smallrye.common:smallrye-common-net",
       "io.smallrye.common:smallrye-common-os",
       "io.smallrye.common:smallrye-common-ref",
+      "io.smallrye.common:smallrye-common-vertx-context",
       "io.smallrye.config:smallrye-config",
       "io.smallrye.config:smallrye-config-common",
       "io.smallrye.config:smallrye-config-core",
       "io.smallrye.reactive:mutiny",
       "io.smallrye.reactive:mutiny-kotlin",
+      "io.smallrye.reactive:mutiny-smallrye-context-propagation",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-runtime",
+      "io.smallrye:smallrye-context-propagation",
+      "io.smallrye:smallrye-context-propagation-api",
+      "io.smallrye:smallrye-context-propagation-storage",
       "io.smallrye:smallrye-fault-tolerance-kotlin",
+      "io.smallrye:smallrye-fault-tolerance-vertx",
+      "io.vertx:vertx-core",
       "jakarta.activation:jakarta.activation-api",
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.el:jakarta.el-api",
@@ -1820,6 +2932,7 @@
       "jakarta.xml.bind:jakarta.xml.bind-api",
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel.quarkus:camel-quarkus-direct",
+      "org.apache.camel.quarkus:camel-quarkus-kafka",
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-base",
       "org.apache.camel:camel-base-engine",
@@ -1832,6 +2945,8 @@
       "org.apache.camel:camel-core-reifier",
       "org.apache.camel:camel-direct",
       "org.apache.camel:camel-endpointdsl",
+      "org.apache.camel:camel-health",
+      "org.apache.camel:camel-kafka",
       "org.apache.camel:camel-main",
       "org.apache.camel:camel-management-api",
       "org.apache.camel:camel-microprofile-config",
@@ -1840,6 +2955,7 @@
       "org.apache.camel:camel-util",
       "org.apache.camel:camel-util-json",
       "org.apache.camel:camel-xml-jaxp-util",
+      "org.apache.kafka:kafka-clients",
       "org.checkerframework:checker-qual",
       "org.crac:crac",
       "org.eclipse.microprofile.config:microprofile-config-api",
@@ -1860,10 +2976,41 @@
       "org.jetbrains:annotations",
       "org.opentest4j:opentest4j",
       "org.slf4j:slf4j-api",
-      "org.wildfly.common:wildfly-common"
+      "org.wildfly.common:wildfly-common",
+      "org.xerial.snappy:snappy-java"
     ]
   },
   "services": {
+    "com.fasterxml.jackson.core:jackson-core": {
+      "com.fasterxml.jackson.core.JsonFactory": [
+        "com.fasterxml.jackson.core.JsonFactory"
+      ]
+    },
+    "com.fasterxml.jackson.core:jackson-databind": {
+      "com.fasterxml.jackson.core.ObjectCodec": [
+        "com.fasterxml.jackson.databind.ObjectMapper"
+      ]
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.datatype.jdk8.Jdk8Module"
+      ]
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.datatype.jsr310.JavaTimeModule"
+      ]
+    },
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.module.paramnames.ParameterNamesModule"
+      ]
+    },
+    "io.netty:netty-common": {
+      "reactor.blockhound.integration.BlockHoundIntegration": [
+        "io.netty.util.internal.Hidden$NettyBlockHoundIntegration"
+      ]
+    },
     "io.quarkus:quarkus-arc": {
       "io.quarkus.runtime.logging.LogFilterFactory": [
         "io.quarkus.arc.runtime.logging.ArcLogFilterFactory"
@@ -1899,6 +3046,27 @@
         "io.quarkus.runtime.logging.LevelConverter"
       ]
     },
+    "io.quarkus:quarkus-kafka-client": {
+      "io.quarkus.kubernetes.service.binding.runtime.ServiceBindingConverter": [
+        "io.quarkus.kafka.client.runtime.KafkaBindingConverter"
+      ]
+    },
+    "io.quarkus:quarkus-vertx": {
+      "io.quarkus.arc.spi.NonBlockingProvider": [
+        "io.quarkus.vertx.runtime.VertxNonBlockingProvider"
+      ],
+      "io.quarkus.dev.spi.HotReplacementSetup": [
+        "io.quarkus.vertx.core.runtime.VertxHotReplacementSetup"
+      ],
+      "io.vertx.core.spi.JsonFactory": [
+        "io.quarkus.vertx.runtime.jackson.QuarkusJacksonFactory"
+      ]
+    },
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": {
+      "org.jboss.logmanager.MDCProvider": [
+        "io.quarkus.vertx.mdc.provider.LateBoundMDCProvider"
+      ]
+    },
     "io.smallrye.config:smallrye-config": {
       "jakarta.enterprise.inject.spi.Extension": [
         "io.smallrye.config.inject.ConfigExtension"
@@ -1912,9 +3080,40 @@
         "io.smallrye.config.SmallRyeConfigProviderResolver"
       ]
     },
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": {
+      "io.smallrye.mutiny.infrastructure.CallbackDecorator": [
+        "io.smallrye.mutiny.context.DefaultContextPropagationInterceptor"
+      ],
+      "org.eclipse.microprofile.context.spi.ContextManagerExtension": [
+        "io.smallrye.mutiny.context.MutinyContextManagerExtension"
+      ]
+    },
+    "io.smallrye:smallrye-context-propagation": {
+      "org.eclipse.microprofile.context.spi.ContextManagerProvider": [
+        "io.smallrye.context.SmallRyeContextManagerProvider"
+      ]
+    },
     "io.smallrye:smallrye-fault-tolerance-kotlin": {
       "io.smallrye.faulttolerance.core.invocation.AsyncSupport": [
         "io.smallrye.faulttolerance.kotlin.impl.CoroutineSupport"
+      ]
+    },
+    "io.smallrye:smallrye-fault-tolerance-vertx": {
+      "io.smallrye.faulttolerance.core.event.loop.EventLoop": [
+        "io.smallrye.faulttolerance.vertx.VertxEventLoop"
+      ],
+      "io.smallrye.faulttolerance.core.invocation.AsyncSupport": [
+        "io.smallrye.faulttolerance.vertx.VertxFutureSupport"
+      ]
+    },
+    "io.vertx:vertx-core": {
+      "io.vertx.core.spi.launcher.CommandFactory": [
+        "io.vertx.core.impl.launcher.commands.BareCommandFactory",
+        "io.vertx.core.impl.launcher.commands.ListCommandFactory",
+        "io.vertx.core.impl.launcher.commands.RunCommandFactory",
+        "io.vertx.core.impl.launcher.commands.StartCommandFactory",
+        "io.vertx.core.impl.launcher.commands.StopCommandFactory",
+        "io.vertx.core.impl.launcher.commands.VersionCommandFactory"
       ]
     },
     "org.apache.camel.quarkus:camel-quarkus-core": {
@@ -2757,6 +3956,116 @@
         "version=4.18.5"
       ]
     },
+    "org.apache.camel:camel-health": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/health-check/": [],
+      "org/apache/camel/health-check/consumers-repository": [
+        "class=org.apache.camel.impl.health.ConsumersHealthCheckRepository"
+      ],
+      "org/apache/camel/health-check/context-check": [
+        "class=org.apache.camel.impl.health.ContextHealthCheck"
+      ],
+      "org/apache/camel/health-check/default-registry": [
+        "class=org.apache.camel.impl.health.DefaultHealthCheckRegistry"
+      ],
+      "org/apache/camel/health-check/producers-repository": [
+        "class=org.apache.camel.impl.health.ProducersHealthCheckRepository"
+      ],
+      "org/apache/camel/health-check/route-controller-check": [
+        "class=org.apache.camel.impl.health.RouteControllerHealthCheck"
+      ],
+      "org/apache/camel/health-check/routes-repository": [
+        "class=org.apache.camel.impl.health.RoutesHealthCheckRepository"
+      ],
+      "org/apache/camel/other.properties": [
+        "artifactId=camel-health",
+        "groupId=org.apache.camel",
+        "name=health",
+        "projectDescription=CamelHealthSupport",
+        "projectName=Camel::Health",
+        "version=4.18.5-SNAPSHOT"
+      ]
+    },
+    "org.apache.camel:camel-kafka": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/bean.properties": [
+        "artifactId=camel-kafka",
+        "bean=KafkaIdempotentRepository",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/bean/": [],
+      "org/apache/camel/bean/KafkaIdempotentRepository.json": [
+        "\"artifactId\":\"camel-kafka\",",
+        "\"bean\":{",
+        "\"deprecated\":true,",
+        "\"description\":\"IdempotentrepositorythatusesKafkatostoremessageids.UsesalocalcacheofpreviouslyseenMessageIDs.Thetopicusedmustbeuniqueperlogicalrepository(i.e.tworoutesde-duplicateusingdifferentrepositories,anddifferenttopics)Onstartup,theinstanceconsumesthefullcontentofthetopic,rebuildingthecachetothelateststate.\",",
+        "\"groupId\":\"org.apache.camel\",",
+        "\"interfaceType\":\"org.apache.camel.spi.IdempotentRepository\",",
+        "\"javaType\":\"org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepository\",",
+        "\"kind\":\"bean\",",
+        "\"name\":\"KafkaIdempotentRepository\",",
+        "\"properties\":{\"topic\":{\"index\":0,\"kind\":\"property\",\"displayName\":\"Topic\",\"required\":true,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"SetsthenameoftheKafkatopicusedbythisidempotentrepository.Eachfunctionally-separaterepositoryshoulduseadifferenttopic.\"},\"bootstrapServers\":{\"index\":1,\"kind\":\"property\",\"displayName\":\"BootstrapServers\",\"required\":true,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"TheURLforthekafkabrokerstouse\"},\"groupId\":{\"index\":2,\"kind\":\"property\",\"displayName\":\"GroupId\",\"required\":false,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"Astringthatuniquelyidentifiesthegroupofconsumerprocessestowhichthisconsumerbelongs.Bysettingthesamegroupid,multipleprocessescanindicatethattheyareallpartofthesameconsumergroup.\"},\"maxCacheSize\":{\"index\":3,\"kind\":\"property\",\"displayName\":\"MaxCacheSize\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":1000,\"description\":\"Setsthemaximumsizeofthelocalkeycache.Thevaluemustbegreaterthan0.\"},\"pollDurationMs\":{\"index\":4,\"kind\":\"property\",\"displayName\":\"PollDurationMs\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":100,\"description\":\"SetsthepolldurationoftheKafkaconsumer.Thelocalcachesareupdatedimmediately;thisvaluewillaffecthowfarbehindotherpeersintheclusterare,whichareupdatingtheircachesfromthetopic,relativetotheidempotentconsumerinstanceissuedthecacheactionmessage.Thedefaultvalueofthisis100Ifsettingthisvalueexplicitly,beawarethatthereisatradeoffbetweentheremotecachelivenessandthevolumeofnetworktrafficbetweenthisrepository'sconsumerandtheKafkabrokers.Thecachewarmupprocessalsodependsontherebeingonepollthatfetchesnothing-thisindicatesthatthestreamhasbeenconsumeduptothecurrentpoint.Ifthepolldurationisexcessivelylongfortherateatwhichmessagesaresentonthetopic,thereexistsapossibilitythatthecachecannotbewarmedupandwilloperateinaninconsistentstaterelativetoitspeersuntilitcatchesup.\"},\"startupOnly\":{\"index\":5,\"kind\":\"property\",\"displayName\":\"StartupOnly\",\"required\":false,\"type\":\"boolean\",\"javaType\":\"boolean\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"Whethertosynconstartuponly,ortocontinuesyncingwhileCamelisrunning.\"}}",
+        "\"title\":\"KafkaIdempotentRepository\",",
+        "\"version\":\"4.18.5\",",
+        "{",
+        "}"
+      ],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-kafka",
+        "components=kafka",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaComponent"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/kafka-component": [
+        "class=org.apache.camel.component.kafka.KafkaComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/kafka-endpoint": [
+        "class=org.apache.camel.component.kafka.KafkaEndpointConfigurer"
+      ],
+      "org/apache/camel/configurer/org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepository": [
+        "class=org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepositoryConfigurer"
+      ],
+      "org/apache/camel/dev-console/": [],
+      "org/apache/camel/dev-console/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaDevConsole"
+      ],
+      "org/apache/camel/dev-consoles.properties": [
+        "artifactId=camel-kafka",
+        "dev-consoles=kafka",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/kafka-adapter-factory": [
+        "class=org.apache.camel.component.kafka.consumer.support.resume.KafkaResumeAdapter"
+      ],
+      "org/apache/camel/kafka-resume-strategy": [
+        "class=org.apache.camel.processor.resume.kafka.SingleNodeKafkaResumeStrategy"
+      ],
+      "org/apache/camel/send-dynamic/": [],
+      "org/apache/camel/send-dynamic/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaSendDynamicAware"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/kafka-endpoint": [
+        "class=org.apache.camel.component.kafka.KafkaEndpointUriFactory"
+      ]
+    },
     "org.apache.camel:camel-main": {
       "org/": [],
       "org/apache/": [],
@@ -3095,6 +4404,13 @@
         "projectDescription=CamelXMLJAXPUtil",
         "projectName=Camel::XMLJAXPUtil",
         "version=4.18.5-SNAPSHOT"
+      ]
+    },
+    "org.apache.kafka:kafka-clients": {
+      "org.apache.kafka.common.config.provider.ConfigProvider": [
+        "org.apache.kafka.common.config.provider.DirectoryConfigProvider",
+        "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+        "org.apache.kafka.common.config.provider.FileConfigProvider"
       ]
     },
     "org.eclipse.parsson:parsson": {
