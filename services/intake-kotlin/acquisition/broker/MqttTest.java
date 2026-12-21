@@ -6,9 +6,12 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Loopback MQTT 5 peer for a single clean subscription and retained QoS zero value. */
 public final class MqttTest {
@@ -93,11 +96,33 @@ public final class MqttTest {
 
     /** Exercise subscription success, broker refusal and a size violation. */
     public static void main(String[] args) throws Exception {
-        exchange(Reply.SNAPSHOT, 3);
-        exchange(Reply.DENIED, 3);
-        exchange(Reply.SNAPSHOT, 2);
-        exchange(Reply.EMPTY, 3);
-        exchange(Reply.DISCONNECTED, 3);
+        var failure = new AtomicReference<Throwable>();
+        var workers = new ThreadGroup("snapshot") {
+            @Override
+            public void uncaughtException(Thread worker, Throwable error) {
+                failure.compareAndSet(null, error);
+                super.uncaughtException(worker, error);
+            }
+        };
+        var cases = new FutureTask<Void>(() -> {
+            exchange(Reply.SNAPSHOT, 3);
+            // A denied SUBACK immediately triggers teardown on the waiting caller.
+            for (int attempt = 0; attempt < 12; attempt++) exchange(Reply.DENIED, 3);
+            exchange(Reply.SNAPSHOT, 2);
+            exchange(Reply.EMPTY, 3);
+            exchange(Reply.DISCONNECTED, 3);
+            return null;
+        });
+        var caller = new Thread(workers, cases, "reader");
+        caller.start();
+        caller.join();
+        cases.get();
+        // Executor termination can precede the JVM retiring the last idle thread.
+        var retiring = new Thread[8];
+        int count = workers.enumerate(retiring);
+        verify(count < retiring.length);
+        for (int i = 0; i < count; i++) verify(retiring[i].join(Duration.ofSeconds(1)));
+        if (failure.get() != null) throw new AssertionError("MQTT worker failed", failure.get());
         System.out.println("MQTT 5 handshake, retained bytes, denial, quota, absence and disconnect verified");
     }
 }

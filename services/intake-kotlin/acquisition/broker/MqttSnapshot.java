@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.paho.mqttv5.client.IMqttMessageListener;
 import org.eclipse.paho.mqttv5.client.MqttClient;
@@ -29,18 +30,17 @@ final class MqttSnapshot {
         long deadline = System.nanoTime() + Duration.ofMillis(endpoint.timeoutMillis()).toNanos();
         String address = (local ? "tcp://" : "ssl://") + endpoint.host() + ":" + endpoint.port();
         try {
-            var client = new MqttClient(address, UUID.randomUUID().toString(), new MemoryPersistence());
+            // Paho runs the receiver, sender and callback alongside connection setup or ping.
+            var workers = new ScheduledThreadPoolExecutor(4);
+            workers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+            var client = new MqttClient(address, UUID.randomUUID().toString(), new MemoryPersistence(), workers);
             try {
                 client.setManualAcks(true);
                 client.setTimeToWait(remainingMillis(deadline));
                 client.connect(options(job, endpoint));
                 return retained(client, endpoint.path().substring(1), job, deadline);
             } finally {
-                try {
-                    client.disconnectForcibly(0, 100, false);
-                } finally {
-                    client.close(true);
-                }
+                stop(client, workers);
             }
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
@@ -48,6 +48,25 @@ final class MqttSnapshot {
         } catch (MqttException | IllegalArgumentException failed) {
             if (failed.getCause() instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IOException("subscription unavailable");
+        }
+    }
+
+    private static void stop(MqttClient client, ScheduledThreadPoolExecutor workers)
+            throws InterruptedException, IOException, MqttException {
+        try {
+            client.disconnectForcibly(0, 100, false);
+        } finally {
+            // SUBACK wakes subscribe() before the receiver releases the packet id.
+            // Forced disconnect alone does not join that receiver in Paho 1.2.5.
+            workers.shutdown();
+            try {
+                if (!workers.awaitTermination(1, TimeUnit.SECONDS)) {
+                    throw new IOException("subscription shutdown deadline");
+                }
+                client.close(true);
+            } finally {
+                if (!workers.isTerminated()) workers.shutdownNow();
+            }
         }
     }
 
