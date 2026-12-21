@@ -12,6 +12,12 @@ use opentelemetry::{KeyValue, global};
 use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
+// Callsite interest is process-wide. The binary protocol fixture executes
+// the same sites without a subscriber while the capture test installs one.
+#[cfg(test)]
+pub(super) static TRACE_FIXTURE: std::sync::Mutex<()> =
+    std::sync::Mutex::new(());
+
 pub(crate) struct Trace {
     message: Option<(Span, Instant)>,
     object: Option<Span>,

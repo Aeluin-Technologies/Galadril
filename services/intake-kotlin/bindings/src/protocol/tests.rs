@@ -208,6 +208,9 @@ fn session_encodes_only_exact_fields_and_binary_bytes() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let mut actual = Vec::new();
     let mut stream = input.as_slice();
+    let _fixture = super::trace::TRACE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::process(&runtime, &mut stream, &mut actual, &mut fixture)?;
     assert_eq!(actual, expected);
     assert_eq!(fixture.clears, 4);
