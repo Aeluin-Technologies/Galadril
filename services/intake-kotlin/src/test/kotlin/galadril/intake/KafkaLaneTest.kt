@@ -1,7 +1,10 @@
 package galadril.intake
 
+import galadril.bindings.Channel
+import galadril.bindings.Reply
 import galadril.intake.adapter.KafkaLane
 import galadril.intake.adapter.MonotonicClock
+import galadril.intake.adapter.NativeAcquisition
 import galadril.intake.adapter.Subscription
 import galadril.intake.adapter.TracedAcquisition
 import galadril.intake.adapter.settlementFailure
@@ -52,6 +55,7 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.ByteBuffer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 
@@ -60,6 +64,73 @@ private const val BROKER = "redpanda:9092"
 private val subscription = checkNotNull(Subscription.parse(BROKER, "galadril-e2e", "s3-notification"))
 private const val INPUT = "kafka:bronze-ingress"
 private const val OUTPUT = "kafka:bronze-output"
+
+/** Emulates the binding after storage admission. The transport must preserve each signed projection. */
+private class MixedNotification : Channel {
+    val calls = mutableListOf<Int>()
+    val inspected = mutableListOf<Int>()
+    val keys = listOf(OBSERVATION, OBSERVATION_ID, "a57cb7de-c06a-5678-be9c-d516647285ca")
+    val tags = listOf(ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 })
+    val values =
+        listOf(
+            byteArrayOf(0, 0, 0, 0, 42, 2),
+            byteArrayOf(0, 0, 0, 0, 42, 4),
+            """{"action":"login_attempt"}""".encodeToByteArray(),
+        )
+    private var candidate = -1
+    private var sent = 0
+
+    override fun parent(
+        traceparent: String,
+        tracestate: String,
+    ) = Unit
+
+    override fun close() = Unit
+
+    private fun status(opcode: Int): Int =
+        when {
+            candidate == 0 && opcode == Channel.READ -> Channel.ABSENT
+            candidate == 1 && opcode == Channel.INSPECT -> Channel.ABSENT
+            candidate == 3 && opcode == Channel.PREPARE -> Channel.INVALID
+            else -> Channel.OK
+        }
+
+    override fun exchange(
+        opcode: Int,
+        bytes: ByteArray,
+    ): Reply {
+        calls += opcode
+        if (opcode == Channel.INSPECT) {
+            candidate = ByteBuffer.wrap(bytes).int
+            inspected += candidate
+        }
+        val index = if (opcode == Channel.NEXT) sent++ else 0
+        val tenant = if (candidate == 4) "beta" else "alpha"
+        val count =
+            when {
+                opcode == Channel.OPEN -> 5
+                candidate == 2 -> 2
+                else -> 1
+            }
+        return Reply(
+            status(opcode),
+            count,
+            tenant,
+            "ingest",
+            "r-$tenant",
+            "source",
+            if (candidate == 4) "beta.events" else "alpha.transactions",
+            keys[index],
+            values[index],
+            tags[index],
+            BROKER,
+            "galadril-e2e",
+            "s3-notification",
+            "",
+            "",
+        )
+    }
+}
 
 internal class KafkaLaneTest {
     private class Encoder(
@@ -93,6 +164,7 @@ internal class KafkaLaneTest {
         val frames = mutableListOf<Exchange>()
         val pin = checkNotNull(Publication.parse("acme", "pipeline", "revision", "source"))
         val tag = ByteArray(32) { -1 }
+        var observation = OBSERVATION
         var body = byteArrayOf(0, 0, 0, 0, 1, -128)
         var recordCount: Int? = 1
         var sendFailure = false
@@ -174,11 +246,12 @@ internal class KafkaLaneTest {
 
         override fun prepare(): Preparation = Preparation.Ready(1)
 
-        override fun next(): Delivery? = Delivery.parse(pin, "raw", OBSERVATION, body, tag)
+        override fun next(): Delivery? = Delivery.parse(pin, "raw", observation, body, tag)
     }
 
     private fun exercise(
         tracing: SdkTracerProvider? = null,
+        source: TracedAcquisition? = null,
         block: Fixture.() -> Unit,
     ) {
         DefaultCamelContext().use { context ->
@@ -194,7 +267,10 @@ internal class KafkaLaneTest {
             assertNull(context.addEndpoint(INPUT, fixture.input))
             assertNull(context.addEndpoint(OUTPUT, fixture.output))
             context.start()
-            val lane = KafkaLane.open(context, fixture, subscription, fixture.signals) { fixture.events += "halt" }
+            val lane =
+                KafkaLane.open(context, source ?: fixture, subscription, fixture.signals) {
+                    fixture.events += "halt"
+                }
             checkNotNull(lane).use {
                 it.start()
                 assertEquals(listOf("connect", "listen"), fixture.events)
@@ -349,6 +425,92 @@ internal class KafkaLaneTest {
                 "application/json".encodeToByteArray(),
                 frames.last().message.getHeader("content-type", ByteArray::class.java),
             )
+        }
+    }
+
+    @Test
+    fun settlesOneNotificationAcrossDeniedAttachmentsRetiredCopiesAndTwoTenants() {
+        val binding = MixedNotification()
+        val source = checkNotNull(NativeAcquisition.connect(binding))
+        exercise(source = source) {
+            assertNull(receive().exception)
+            assertEquals(listOf("send", "send", "send", "commit"), events)
+            assertEquals(
+                listOf(
+                    Channel.CONFIG,
+                    Channel.OPEN,
+                    Channel.INSPECT,
+                    Channel.READ,
+                    Channel.INSPECT,
+                    Channel.INSPECT,
+                    Channel.READ,
+                    Channel.RESOLVE,
+                    Channel.PREPARE,
+                    Channel.PUBLISH,
+                    Channel.NEXT,
+                    Channel.NEXT,
+                    Channel.PUBLISHED,
+                    Channel.INSPECT,
+                    Channel.READ,
+                    Channel.RESOLVE,
+                    Channel.PREPARE,
+                    Channel.REJECTED,
+                    Channel.INSPECT,
+                    Channel.READ,
+                    Channel.RESOLVE,
+                    Channel.PREPARE,
+                    Channel.PUBLISH,
+                    Channel.NEXT,
+                    Channel.PUBLISHED,
+                    Channel.SETTLED,
+                ),
+                binding.calls,
+            )
+            val encoded = frames.map { Encoder(output).encode(it) }
+            assertEquals(listOf("alpha.transactions", "alpha.transactions", "beta.events"), encoded.map { it.topic() })
+            assertEquals(listOf(0, 1, 2, 3, 4), binding.inspected)
+            for ((index, record) in encoded.withIndex()) {
+                val tenant = if (index == 2) "beta" else "alpha"
+                val headers = record.headers()
+                assertEquals(tenant, headers.lastHeader("galadril-tenant-id").value().decodeToString())
+                assertEquals("r-$tenant", headers.lastHeader("galadril-pipeline-revision").value().decodeToString())
+                val key = frames[index].message.getHeader(KafkaConstants.KEY, ByteArray::class.java)
+                assertSame(key, record.key())
+                assertEquals(binding.keys[index], key.decodeToString())
+                assertArrayEquals(key, headers.lastHeader("ce_id").value())
+                assertArrayEquals(binding.tags[index], headers.lastHeader("galadril-ingestion-mac").value())
+                assertSame(binding.values[index], record.value())
+            }
+        }
+    }
+
+    @Test
+    fun recoversTheFailedOffsetBeforeAcceptingItsDuplicateAndSuccessor() {
+        val committed = mutableListOf<Int>()
+        val commit = { offset: Int -> KafkaManualCommit { committed += offset } }
+        exercise {
+            assertNull(receive(commit = commit(1)).exception)
+            observation = OBSERVATION_ID
+            refused = true
+            assertNotNull(receive(commit = commit(2)).exception)
+            assertNotNull(receive(commit = commit(3)).exception)
+            assertNotNull(receive(commit = commit(4)).exception)
+            assertEquals(listOf(1), committed)
+            assertEquals(listOf(true, false), completions)
+            val failedKey = frames.last().message.getHeader(KafkaConstants.KEY, ByteArray::class.java)
+            assertEquals(OBSERVATION_ID, failedKey.decodeToString())
+        }
+        exercise {
+            for (offset in 2..4) {
+                observation = if (offset == 4) OBSERVATION else OBSERVATION_ID
+                assertNull(receive(commit = commit(offset)).exception)
+            }
+            val keys = frames.map { it.message.getHeader(KafkaConstants.KEY, ByteArray::class.java).decodeToString() }
+            assertEquals(listOf(OBSERVATION_ID, OBSERVATION_ID, OBSERVATION), keys)
+            assertEquals(listOf(1, 2, 3, 4), committed)
+            assertEquals(3, events.count { it == "READ" })
+            assertEquals(3, events.count { it == "PUBLISH" })
+            assertEquals(3, events.count { it == "PUBLISHED" })
         }
     }
 

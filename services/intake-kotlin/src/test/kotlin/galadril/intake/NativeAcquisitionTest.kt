@@ -123,6 +123,25 @@ internal class NativeAcquisitionTest {
     }
 
     @Test
+    fun missingProjectionNeverReusesThePreviousPublication() {
+        val binding = Binding()
+        var lost = false
+        val channel =
+            object : Channel by binding {
+                override fun exchange(
+                    opcode: Int,
+                    bytes: ByteArray,
+                ): Reply? = if (lost) null else binding.exchange(opcode, bytes)
+            }
+        val source = checkNotNull(NativeAcquisition.connect(channel))
+        assertNotNull(source.resolve())
+        assertNotNull(source.next())
+        lost = true
+        assertNull(source.resolve())
+        assertNull(source.next())
+    }
+
+    @Test
     fun failsClosedOnInvalidProjectionsAndUncertainOutcomes() {
         val link = Binding()
         val session = checkNotNull(NativeAcquisition.connect(link))

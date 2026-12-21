@@ -209,6 +209,38 @@ internal class AcquisitionAdapterTest {
     }
 
     @Test
+    fun refusesSettlementUnderAnIdenticallyNamedLeaseFromAnotherWorker() {
+        worker {
+            val foreign = checkNotNull(port.poll()).single()
+            worker {
+                val original = checkNotNull(port.poll()).single()
+                assertEquals(Capture.SUCCESS, port.acquire(original))
+                assertFalse(port.finish(foreign, Capture.SUCCESS))
+                assertFalse(port.finish(original, Capture.SUCCESS))
+                assertNull(gateway.last)
+                assertEquals(0, gateway.submissions)
+                noEvent("delivered")
+            }
+        }
+    }
+
+    @Test
+    fun aRunningRouteCannotSatisfyTheNextGenerationBeforeRetirement() {
+        worker {
+            assertEquals(Cycle.ACQUIRED, poll(listOf(lease())))
+            gateway.jobs = listOf(lease(version = 2, leased = false))
+            val next = checkNotNull(port.poll()).single()
+            state("active", 1)
+            state("pending", 1)
+            assertEquals(Capture.ERROR, port.acquire(next))
+            assertTrue(port.remove(next.id))
+            state("active", 0)
+            state("pending", 1)
+            assertEquals(1, gateway.reads)
+        }
+    }
+
+    @Test
     fun discardsAnObservationOnAnInvalidSettlement() {
         worker {
             val current = checkNotNull(port.poll()).single()
