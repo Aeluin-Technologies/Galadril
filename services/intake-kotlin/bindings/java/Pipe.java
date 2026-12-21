@@ -46,12 +46,15 @@ final class Pipe implements Channel {
     }
 
     static void restrict(Map<String, String> environment) throws IOException {
+        var deployment = Deployment.accept(environment);
         environment.keySet().retainAll(ALLOWED.keySet());
         for (var entry : environment.entrySet()) {
             if (!ALLOWED.get(entry.getKey()).contains(entry.getValue())) {
                 throw new IOException("Unsupported binding environment");
             }
         }
+        environment.put("DEPLOYMENT_ENVIRONMENT", deployment.environment());
+        environment.put("HOSTNAME", deployment.instance());
         environment.put("AWS_EC2_METADATA_DISABLED", "true");
     }
 

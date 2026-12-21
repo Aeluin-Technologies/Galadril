@@ -277,12 +277,15 @@ public final class ChannelTest {
                 "GALADRIL_INGESTION_KEY_FILE", "/run/ingestion-secrets/intake-key",
                 "OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4317",
                 "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc",
+                "DEPLOYMENT_ENVIRONMENT", "test",
+                "HOSTNAME", "intake-candidate-2",
                 "AWS_EC2_METADATA_DISABLED", "true");
         var actual = new HashMap<>(allowed);
         actual.put("AWS_EC2_METADATA_DISABLED", "false");
         actual.put("INTAKE__CONNECTORS__KAFKA__BROKERS", "untrusted");
         actual.put("LD_PRELOAD", "/untrusted.so");
         actual.put("OTEL_EXPORTER_OTLP_HEADERS", "unsafe");
+        actual.put("OTEL_RESOURCE_ATTRIBUTES", "untrusted=1");
         Pipe.restrict(actual);
         verify(actual.equals(allowed));
         actual.put("INTAKE_BOOTSTRAP_PATH", "/connectors.yaml");

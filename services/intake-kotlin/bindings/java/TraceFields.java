@@ -6,7 +6,7 @@ import java.util.HashSet;
 import java.util.regex.Pattern;
 
 /** Only bounded ASCII W3C carriers cross the pipe. An invalid pair clears prior context. */
-record TraceFields(String parent, String state) {
+public record TraceFields(String parent, String state) {
     static final int MAX_BYTES = 8 + 55 + 512;
     static final TraceFields EMPTY = new TraceFields("", "");
     private static final Pattern VERSION_ZERO = Pattern.compile(
@@ -15,7 +15,8 @@ record TraceFields(String parent, String state) {
             "([a-z][a-z0-9_*/-]{0,255}|[a-z0-9][a-z0-9_*/-]{0,240}@[a-z][a-z0-9_*/-]{0,13})"
                     + "=[\\x20-\\x7e&&[^,=]]{1,256}");
 
-    static TraceFields accept(String parent, String state) {
+    /** Validates both fields before delegation to the managed tracer or the private binding. */
+    public static TraceFields accept(String parent, String state) {
         if (parent == null || parent.length() != 55 || !VERSION_ZERO.matcher(parent).matches()) {
             return EMPTY;
         }

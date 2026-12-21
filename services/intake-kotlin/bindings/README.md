@@ -44,6 +44,16 @@ to the journal and replay rules in the [wire contract](../../intake/WIRE.md).
 
 ## Ownership and cancellation
 
+[MeasuredChannel](java/MeasuredChannel.java) times each data or permit
+round trip using its fixed opcode and status. Parent resets, trace
+completion and isolated probes do not count as operations. A failed
+observer cannot change a reply or mask a transport error. Binding time
+includes the waiting time for external calls. Frame transfer includes
+signing and copying. Neither is an in-process JNI microbenchmark.
+The [deployment parser](java/Deployment.java) admits a single lowercase
+DNS host label and one of `development`, `test`, `staging` or `production`.
+The child inherits no arbitrary OTLP headers or resource overrides.
+
 [Pipe](java/Pipe.java) admits one outstanding call on one dedicated blocking
 worker. It takes an owned copy of mutable request bytes. The parent owns
 the returned arrays and hands them unchanged to the synchronous sender.
