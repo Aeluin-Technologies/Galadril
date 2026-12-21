@@ -35,6 +35,30 @@ const TEST_ADMISSION: &str = "0123456789abcdef0123456789abcdef";
 const RESTARTED_ADMISSION: &str = "abababababababababababababababab";
 type TestError = Box<dyn Error + Send + Sync>;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum IdentityScenario {
+    Replay,
+    #[default]
+    LostReply,
+    Busy,
+    SettlementDenied,
+}
+
+fn failed_resolution(code: ErrorCode) -> WorkerReply {
+    Map::from_iter([
+        ("type".to_owned(), json!("failed")),
+        (
+            "failure".to_owned(),
+            json!({
+                "code": code.as_str(),
+                "phase": VisionPhase::Handler.as_str(),
+                "occurrence_id": Uuid::new_v4(),
+            }),
+        ),
+    ])
+    .into()
+}
+
 #[derive(Default)]
 struct State {
     permit: bool,
@@ -76,7 +100,7 @@ struct Fixture {
     busy_native_claim: AtomicBool,
     gateway_restarted: AtomicBool,
     attested_input: Mutex<Option<Value>>,
-    identity_busy: AtomicBool,
+    identity_scenario: IdentityScenario,
     hold_queued_execution: AtomicBool,
     runtime_queued: AtomicBool,
     runtime_dropped: AtomicBool,
@@ -794,23 +818,15 @@ impl ScientificRuntime for &Fixture {
                     .and_then(|command| command.pointer("/payload/record"))
                     .is_some_and(Value::is_object)
             );
-            if self.identity_busy.load(Ordering::Relaxed) {
-                return Ok(Map::from_iter([
-                    ("type".to_owned(), json!("failed")),
-                    (
-                        "failure".to_owned(),
-                        json!({
-                            "code": ErrorCode::ConcurrentConflict.as_str(),
-                            "phase": VisionPhase::Handler.as_str(),
-                            "occurrence_id": Uuid::new_v4(),
-                        }),
-                    ),
-                ])
-                .into());
+            if self.identity_scenario == IdentityScenario::Busy {
+                return Ok(failed_resolution(ErrorCode::ConcurrentConflict));
             }
             state.sink_effect_committed = true;
             state.identity_output =
                 Some(Map::from_iter([("data".to_owned(), identity_data())]));
+            if self.identity_scenario == IdentityScenario::SettlementDenied {
+                return Ok(failed_resolution(ErrorCode::AccessDenied));
+            }
             return Err(RuntimeDispatchError::CessationUnconfirmed);
         }
         assert_eq!(entrypoint.as_str(), "embed");
@@ -1612,11 +1628,18 @@ async fn native_recovery_rejects_a_candidate_that_differs_from_recomputed_output
 #[tokio::test]
 async fn identity_uses_fenced_output_and_defers_if_a_tenant_owner_is_busy()
 -> Result<(), TestError> {
-    for (already_committed, busy) in
-        [(true, false), (false, false), (false, true)]
-    {
-        let fixture = Fixture::default();
-        fixture.identity_busy.store(busy, Ordering::Relaxed);
+    for identity_scenario in [
+        IdentityScenario::Replay,
+        IdentityScenario::LostReply,
+        IdentityScenario::Busy,
+        IdentityScenario::SettlementDenied,
+    ] {
+        let already_committed = identity_scenario == IdentityScenario::Replay;
+        let busy = identity_scenario == IdentityScenario::Busy;
+        let fixture = Fixture {
+            identity_scenario,
+            ..Fixture::default()
+        };
         with_test_gateway(&fixture, |gate| async {
             let mut wire = serde_json::to_value(
                 command().map_err(|error| io::Error::other(error.to_string()))?,
