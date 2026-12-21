@@ -2369,6 +2369,164 @@ def test_camel_bootstrap_and_avro_are_isolated_from_other_workloads() -> None:
             assert bundle.getmember(path).mode & 0o004
 
 
+@pytest.mark.parametrize("fail_stop", [False, True])
+def test_science_switch_fences_workers_before_ray(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fail_stop: bool
+) -> None:
+    """Replace only the three worker lanes, once and on unchanged revisions."""
+    monkeypatch.setenv("GALADRIL_E2E_SCIENTIFIC", "1")
+    monkeypatch.setenv("GALADRIL_E2E_VISION_CPU_MODE", "rust-local")
+    monkeypatch.setenv(
+        "GALADRIL_E2E_IMAGES",
+        "intake_jvm vision_postgres_admin vision_native_local_fixture vision_native_ray_cpu_fixture",
+    )
+    revisions = {"debug_tenant": "a" * 40, "isolated_e2e_tenant": "b" * 40}
+    services = e2e_environment.scientific_configuration(
+        revisions, VisionCpuMode.LOCAL
+    ).services
+    ingress, *lanes = services
+    old = tuple(str(i) * 64 for i in range(1, 4))
+    ids = {ingress: "a" * 64, **dict(zip(lanes, old, strict=True))}
+    events: list[str] = []
+    schema = tmp_path / "schema.sql"
+    schema.write_bytes(b"fixture")
+
+    def fixture_file(name: str) -> Path:
+        return schema if name.endswith(".sql") else Path(name)
+
+    monkeypatch.setattr(e2e_environment, "runfile", fixture_file)
+
+    async def ready(*_args: object) -> bool:
+        return True
+
+    async def journal(**parameters: object) -> None:
+        assert parameters["schema"] == b"fixture"
+        events.append("journal")
+
+    async def command(args: tuple[str, ...], **_kwargs: object) -> str:
+        if "ps" in args:
+            return ids[args[-1]]
+        if args[:2] == ("docker", "inspect"):
+            if args[3] == "{{.Config.Image}}":
+                profile = "local" if args[-1] in old else "ray-cpu"
+                return f"local/galadril-vision-native-{profile}-fixture:e2e"
+            return "running 0 3000000000 4294967296"
+        if args[:2] == ("docker", "stop"):
+            assert args[-3:] == old
+            events.append("stop")
+            if fail_stop:
+                raise CommandFailure("stop failed")
+        if args[:2] == ("docker", "rm"):
+            assert args[2:] == old
+            events.append("remove")
+        if "--no-deps" in args and "up" in args:
+            assert args[-3:] == tuple(lanes)
+            assert ingress not in args and "vision-authz-relay" not in args
+            events.append("ray")
+            for i, lane in enumerate(lanes, 4):
+                ids[lane] = str(i) * 64
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", command)
+    monkeypatch.setattr(e2e_environment, "prepare_ray_journal", journal)
+    monkeypatch.setattr(e2e_environment, "vision_runtime_ready", ready)
+    monkeypatch.setattr(
+        ComposeEnvironment, "streaming_vision_ingress_ready", ready
+    )
+
+    async def exercise() -> None:
+        environment = ComposeEnvironment()
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(revisions)
+        local = await environment.start_scientific_vision(revisions)
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(
+                {**revisions, "debug_tenant": "c" * 40}
+            )
+        assert events == []
+        if fail_stop:
+            with pytest.raises(CommandFailure):
+                await environment.switch_scientific_to_ray(revisions)
+        else:
+            ray = await environment.switch_scientific_to_ray(revisions)
+            assert local.native.profiles == ray.native.profiles
+        with pytest.raises(ValueError):
+            await environment.switch_scientific_to_ray(revisions)
+        with pytest.raises(ValueError):
+            await environment.start_scientific_vision(revisions)
+
+    asyncio.run(exercise())
+    assert events == (
+        ["stop"] if fail_stop else ["stop", "remove", "journal", "ray"]
+    )
+
+
+def test_science_mount_and_classification_are_opt_in() -> None:
+    override = runfile("tests/e2e/environment/scientific.yaml").read_text()
+    assert "scientific-policy:/run/acquisition:ro" in override
+    assert (
+        "GALADRIL_ACQUISITION_POLICY_FILE: /run/acquisition/policy.json"
+        in override
+    )
+
+    def floors(scientific: bool) -> dict[str, object]:
+        data = configuration_archive(scientific=scientific)
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            runtime = archive.extractfile("application/gol-runtime.json")
+            assert runtime is not None
+            body = _json_object(runtime.read(), "GOL runtime")
+            return require_mapping(body["ingress_floors"], "source floors")
+
+    original = floors(False)
+    extended = floors(True)
+    for tenant in ("debug_tenant", "isolated_e2e_tenant"):
+        floor = require_mapping(
+            extended.pop(f"{tenant}/science"), "science floor"
+        )
+        assert floor["classification"] == "Restricted"
+    assert extended == original
+
+
+@pytest.mark.parametrize("mode", list(VisionCpuMode))
+def test_science_publications_pin_both_tenants(mode: VisionCpuMode) -> None:
+    revisions = {"debug_tenant": "a" * 40, "isolated_e2e_tenant": "b" * 40}
+    config = e2e_environment.scientific_configuration(revisions, mode)
+    assert (config.ray_journal is not None) == (mode is VisionCpuMode.RAY)
+    native = config.native
+    assert native.ingress["tenants"] == list(revisions)
+    expected = {
+        f"{tenant}-{step}"
+        for tenant in revisions
+        for step in ("infer", "resolve", "sink", "discover")
+    }
+    assert set(native.profiles) == expected
+    for worker in (native.worker, native.command_worker, native.causal_worker):
+        assert worker is not None
+        for binding in require_sequence(worker["publications"], "publications"):
+            item = require_mapping(binding, "binding")
+            tenant, step = item["tenant"], item["step"]
+            assert isinstance(tenant, str)
+            alias = f"{tenant}-{step}"
+            expected.remove(alias)
+            assert item["profile"] == alias
+            assert item["revision"] == revisions[tenant]
+            assert native.profiles[alias] == {
+                "pipeline_id": "observations",
+                "tenant_id": tenant,
+                "step_id": step,
+                "revision_id": revisions[tenant],
+            }
+    assert not expected
+    with pytest.raises(ValueError):
+        e2e_environment.scientific_configuration(
+            {"debug_tenant": "a" * 40}, mode
+        )
+    with pytest.raises(ValueError):
+        e2e_environment.scientific_configuration(
+            {**revisions, "debug_tenant": "HEAD"}, mode
+        )
+
+
 @pytest.mark.parametrize("engine", ["jvm", "native"])
 def test_intake_engine_provisions_one_notification_group(
     monkeypatch: pytest.MonkeyPatch, engine: str

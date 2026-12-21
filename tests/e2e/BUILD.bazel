@@ -283,6 +283,7 @@ oci_load(
 
 py_library(
     name = "e2e_assertions",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["assertions.py", "intake_telemetry.py"],
     imports = ["."],
@@ -306,6 +307,7 @@ py_test(
 
 py_library(
     name = "e2e_authentication",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["authentication.py"],
     imports = ["."],
@@ -337,6 +339,7 @@ filegroup(
 
 py_library(
     name = "e2e_environment",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["environment.py"],
     data = [
@@ -346,6 +349,7 @@ py_library(
     imports = ["."],
     deps = [
         ":e2e_assertions",
+        ":e2e_clients",
         ":embedding_fixture",
         ":vision_cpu_fixture",
         "//infrastructure/envoy:testing",
@@ -356,6 +360,7 @@ py_library(
 
 py_library(
     name = "e2e_clients",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["clients.py"],
     imports = ["."],
@@ -379,6 +384,7 @@ py_library(
 
 py_library(
     name = "e2e_browser",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["browser.py"],
     imports = ["."],
@@ -549,6 +555,7 @@ py_test(
     data = [
         "//:.bazelrc",
         ":compose_runtime_configuration",
+        "environment/scientific.yaml",
         "environment/drafting.yaml", "environment/qualification.yaml", "environment/research.yaml",
         "BUILD.bazel",
         "pipeline_test.bzl",
@@ -868,6 +875,7 @@ py_test(
 
 py_library(
     name = "gateway_scenario",
+    visibility = ["//tests/e2e/scientific:__pkg__"],
     testonly = True,
     srcs = ["gateway_scenario.py"],
     data = ["//infrastructure/gol:ingestion"],

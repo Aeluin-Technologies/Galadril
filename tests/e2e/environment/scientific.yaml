@@ -1,0 +1,12 @@
+# Only the disposable science Gateway may read this operator policy.
+services:
+  gateway:
+    environment:
+      GALADRIL_ACQUISITION_POLICY_FILE: /run/acquisition/policy.json
+    volumes:
+      - scientific-policy:/run/acquisition:ro
+
+volumes:
+  scientific-policy:
+    external: true
+    name: ${E2E_CONFIG_VOLUME}-acquisition
