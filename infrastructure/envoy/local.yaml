@@ -489,6 +489,12 @@ static_resources:
                                   exact: /galadril.registry.v1.Registry/GetModelProfile
                             - url_path:
                                 path:
+                                  exact: /galadril.registry.v1.Registry/GetSources
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ChangeSource
+                            - url_path:
+                                path:
                                   exact: /galadril.registry.v1.Registry/PutModelProfile
                             - url_path:
                                 path:
@@ -748,6 +754,12 @@ static_resources:
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/GetModelProfile
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/GetSources
+                            - url_path:
+                                path:
+                                  exact: /galadril.registry.v1.Registry/ChangeSource
                             - url_path:
                                 path:
                                   exact: /galadril.registry.v1.Registry/PutModelProfile

@@ -27,6 +27,8 @@ _GATEWAY_REGISTRY_RPCS = {
         "GetAnalyticArtifact",
         "ListAnalyticArtifacts",
         "GetModelProfile",
+        "GetSources",
+        "ChangeSource",
         "PutModelProfile",
         "ResolveModel",
         "ListEmbeddingProfiles",

@@ -113,6 +113,8 @@ struct TenantMarker {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PipelineState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sources: BTreeMap<String, crate::domain::acquisition::Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_profile_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,8 @@ struct PipelineState {
 
 #[derive(Serialize)]
 struct PipelineStateRef<'a> {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sources: &'a BTreeMap<String, crate::domain::acquisition::Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model_profile_revision: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -609,6 +613,7 @@ impl LakeFsStore {
         Ok(TenantState {
             model_profile_revision: pipeline.model_profile_revision,
             model_profile: pipeline.model_profile,
+            sources: pipeline.sources,
             analytic_artifacts: pipeline.analytic_artifacts,
             pipelines: pipeline.pipelines,
             ontologies: ontology.ontologies,
@@ -767,6 +772,7 @@ impl LakeFsStore {
             &PipelineStateRef {
                 model_profile_revision: &state.model_profile_revision,
                 model_profile: &state.model_profile,
+                sources: &state.sources,
                 analytic_artifacts: &state.analytic_artifacts,
                 pipelines: &state.pipelines,
                 bindings: &state.bindings,

@@ -31,6 +31,10 @@ service Registry {
       returns (ListPipelinesResponse);
   rpc GetRuntimePipeline(GetRuntimePipelineRequest) returns (Pipeline);
 
+  // Gateway only. Source generations share the tenant revision fence.
+  rpc GetSources(GetSourcesRequest) returns (SourcesResponse);
+  rpc ChangeSource(ChangeSourceRequest) returns (SourcesResponse);
+
   // Gateway only. The platform scope is never a tenant identifier.
   rpc GetModelProfile(GetModelProfileRequest) returns (ModelProfileView);
   rpc PutModelProfile(PutModelProfileRequest) returns (ModelProfileView);
@@ -519,6 +523,21 @@ message PluginArchiveReceipt {
   string version = 2;
   string sha256 = 3;
   repeated string files = 4;
+}
+
+message GetSourcesRequest {
+  string tenant_id = 1;
+}
+
+message ChangeSourceRequest {
+  string tenant_id = 1;
+  string author = 2;
+  string expected_revision = 3;
+  bytes change_json = 4;
+}
+
+message SourcesResponse {
+  bytes sources_json = 1;
 }
 
 message GetModelProfileRequest {

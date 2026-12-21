@@ -21,6 +21,7 @@ pub mod application;
 /// releases.
 #[forbid(clippy::missing_errors_doc)]
 pub mod domain {
+    pub mod acquisition;
     pub(crate) mod activation;
     pub mod analytics;
     pub mod authoring;
@@ -40,6 +41,8 @@ pub mod domain {
     pub(crate) mod plugin_manifest;
     pub(crate) mod resource_capability;
     pub mod semantics;
+    /// Reviewed declarative source plugin contracts.
+    pub mod source_plugin;
     pub mod source_release;
     pub mod source_schema;
     pub mod state;

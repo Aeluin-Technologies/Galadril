@@ -10,6 +10,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 /// Complete reconstructible tenant projection stored at one lakeFS commit.
 pub struct TenantState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sources: BTreeMap<String, crate::domain::acquisition::Source>,
     /// Originating profile commit. Unrelated mutations carry this pin
     /// forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]

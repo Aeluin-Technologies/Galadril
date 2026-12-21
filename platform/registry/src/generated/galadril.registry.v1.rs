@@ -778,6 +778,27 @@ pub struct PluginArchiveReceipt {
     pub files: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetSourcesRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ChangeSourceRequest {
+    #[prost(string, tag = "1")]
+    pub tenant_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub author: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub expected_revision: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "4")]
+    pub change_json: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourcesResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    pub sources_json: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetModelProfileRequest {
     #[prost(string, tag = "1")]
     pub tenant_id: ::prost::alloc::string::String,
@@ -1418,6 +1439,57 @@ pub mod registry_client {
             self.inner.unary(req, path, codec).await
         }
 
+        /// Gateway only. Source generations share the tenant revision fence.
+        pub async fn get_sources(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetSourcesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SourcesResponse>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/GetSources",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "GetSources",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
+        pub async fn change_source(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ChangeSourceRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SourcesResponse>,
+            tonic::Status,
+        > {
+            self.inner.ready().await.map_err(|e| {
+                tonic::Status::unknown(format!(
+                    "Service was not ready: {}",
+                    e.into()
+                ))
+            })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/galadril.registry.v1.Registry/ChangeSource",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut().insert(GrpcMethod::new(
+                "galadril.registry.v1.Registry",
+                "ChangeSource",
+            ));
+            self.inner.unary(req, path, codec).await
+        }
+
         /// Gateway only. The platform scope is never a tenant identifier.
         pub async fn get_model_profile(
             &mut self,
@@ -1999,6 +2071,21 @@ pub mod registry_server {
             &self,
             request: tonic::Request<super::GetRuntimePipelineRequest>,
         ) -> std::result::Result<tonic::Response<super::Pipeline>, tonic::Status>;
+        /// Gateway only. Source generations share the tenant revision fence.
+        async fn get_sources(
+            &self,
+            request: tonic::Request<super::GetSourcesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SourcesResponse>,
+            tonic::Status,
+        >;
+        async fn change_source(
+            &self,
+            request: tonic::Request<super::ChangeSourceRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SourcesResponse>,
+            tonic::Status,
+        >;
         /// Gateway only. The platform scope is never a tenant identifier.
         async fn get_model_profile(
             &self,
@@ -3032,6 +3119,110 @@ pub mod registry_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRuntimePipelineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/GetSources" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetSourcesSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::GetSourcesRequest>
+                        for GetSourcesSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::SourcesResponse;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetSourcesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::get_sources(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetSourcesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                },
+                "/galadril.registry.v1.Registry/ChangeSource" => {
+                    #[allow(non_camel_case_types)]
+                    struct ChangeSourceSvc<T: Registry>(pub Arc<T>);
+                    impl<T: Registry>
+                        tonic::server::UnaryService<super::ChangeSourceRequest>
+                        for ChangeSourceSvc<T>
+                    {
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        type Response = super::SourcesResponse;
+
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ChangeSourceRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as Registry>::change_source(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings =
+                        self.accept_compression_encodings;
+                    let send_compression_encodings =
+                        self.send_compression_encodings;
+                    let max_decoding_message_size =
+                        self.max_decoding_message_size;
+                    let max_encoding_message_size =
+                        self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ChangeSourceSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

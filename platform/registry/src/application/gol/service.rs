@@ -268,7 +268,7 @@ impl<S: RevisionStore> Registry<S> {
         Ok(result)
     }
 
-    async fn gol_summary(
+    pub(crate) async fn gol_summary(
         &self,
         tenant: &str,
         revision: &str,
