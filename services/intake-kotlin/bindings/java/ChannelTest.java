@@ -208,6 +208,20 @@ public final class ChannelTest {
         var idle = new Child(EMPTY);
         new Pipe(idle, false, 5000).close();
         verify(idle.eof && !idle.killed && !idle.alive);
+        var failed = new Child(EMPTY) {
+            @Override public int exitValue() {
+                super.exitValue();
+                return 1;
+            }
+        };
+        var exiting = new Pipe(failed, false, 5000);
+        try {
+            exiting.close();
+            throw new AssertionError("Failure during drain was ignored");
+        } catch (IllegalStateException expected) {
+            verify(failed.eof && !failed.killed && !failed.alive);
+        }
+        exiting.close();
         var stalled = new Child(EMPTY) {
             @Override public boolean waitFor(long timeout, TimeUnit unit) {
                 verify(timeout > 0 && unit.toSeconds(timeout) <= 10);

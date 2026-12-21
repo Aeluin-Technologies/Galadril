@@ -56,8 +56,10 @@ A competing call fails closed. A probe call has five seconds and a service
 call has 330 seconds, allowing for Gateway's bounded conflict retry schedule.
 Cancellation and timeout close the session. Normal idle shutdown sends EOF
 so Rust can finish the last trace before exporter shutdown. The supervisor
-bounds draining and terminates an unresponsive child. Export after a hard
-kill is best effort. A new lane must start a fresh admission attempt.
+bounds draining and terminates an unresponsive child. A nonzero exit
+after EOF fails shutdown, even if the last operation succeeded. Export
+after a hard kill is best effort. A new lane must start a fresh admission
+attempt.
 
 Run `//services/intake-kotlin/bindings:bindings_test` and
 `//services/intake-kotlin/bindings/java:channel_test` on BuildBuddy. The

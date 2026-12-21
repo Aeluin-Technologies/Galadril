@@ -140,6 +140,9 @@ final class Pipe implements Channel {
             if (!child.waitFor(2, TimeUnit.SECONDS) || !worker.awaitTermination(2, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Binding did not terminate");
             }
+            if (stopped && child.exitValue() != 0) {
+                throw new IllegalStateException("Binding failed during shutdown");
+            }
         } catch (InterruptedException interrupted) {
             restoreInterrupt = true;
         } finally {

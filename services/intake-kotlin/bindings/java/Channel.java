@@ -71,6 +71,9 @@ public interface Channel extends Closeable {
         }
     }
 
-    /** Drains an idle child via EOF or aborts an in-flight call. Safe to repeat. */
+    /**
+     * Drains an idle child via EOF or aborts an in-flight call. Safe to repeat.
+     * @throws IllegalStateException if the child fails during drain or termination cannot be confirmed
+     */
     @Override void close();
 }
