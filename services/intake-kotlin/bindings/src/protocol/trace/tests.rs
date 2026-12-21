@@ -25,6 +25,20 @@ impl Capture {
 }
 
 impl Layer<Registry> for Capture {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        context: LayerContext<'_, Registry>,
+    ) {
+        if let Some(parent) = event.parent().and_then(|id| context.span(id)) {
+            assert_eq!(parent.name(), "kafka.message.process");
+            assert_eq!(*event.metadata().level(), tracing::Level::WARN);
+            assert_eq!(event.fields().count(), 1);
+            assert!(event.metadata().fields().field("message").is_some());
+            self.push("unsettled");
+        }
+    }
+
     fn on_close(&self, id: Id, context: LayerContext<'_, Registry>) {
         if let Some(span) = context.span(&id) {
             self.push(span.name());
@@ -66,12 +80,12 @@ fn settlement_closes_spans_and_drop_accounts_for_failure() -> Result<()> {
     );
     let headers = HashMap::new();
     let closed = |status| {
-        [
-            "intake.process_object",
-            "kafka.message.process",
-            status,
-            "duration",
-        ]
+        let mut events = vec!["intake.process_object"];
+        if status == "error" {
+            events.push("unsettled");
+        }
+        events.extend(["kafka.message.process", status, "duration"]);
+        events
     };
     assert!(trace.start_object().is_err());
     for (success, status) in [(true, "success"), (false, "error")] {
@@ -87,7 +101,7 @@ fn settlement_closes_spans_and_drop_accounts_for_failure() -> Result<()> {
     }
     trace.reset(&headers);
     trace.reset(&headers);
-    let reset = ["kafka.message.process", "error", "duration"];
+    let reset = ["unsettled", "kafka.message.process", "error", "duration"];
     assert_eq!(events.drain(), reset);
     trace.start_object()?;
     drop(trace);

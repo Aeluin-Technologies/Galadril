@@ -92,6 +92,9 @@ impl Trace {
     pub(super) fn finish(&mut self, success: bool) {
         self.object = None;
         if let Some((span, started)) = self.message.take() {
+            if !success {
+                tracing::warn!(parent: &span, "Intake notification unsettled");
+            }
             drop(span);
             let attributes = [KeyValue::new(
                 "messaging.process.status",
