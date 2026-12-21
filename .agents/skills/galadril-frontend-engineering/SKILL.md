@@ -31,6 +31,8 @@ Read [Playwright best practices](https://playwright.dev/docs/best-practices)
 and [Nuxt testing environments](https://nuxt.com/docs/4.x/getting-started/testing)
 when deciding which layer owns a check.
 
+For [Studio sources](../../../front/dashboard/app/services/acquisition.ts), render only authorized choices from the typed projection. Separate availability, installation, authorization, JVM and Native support, qualification and live status. Test stale revisions, tenant changes and redacted errors. Never request operator credentials or endpoint URIs.
+
 ## Load on demand
 
 - [CARBON_VUE_INTEROP.md](../../references/design/CARBON_VUE_INTEROP.md)

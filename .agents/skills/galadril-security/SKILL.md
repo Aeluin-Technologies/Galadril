@@ -20,6 +20,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), exercise revoked grants, tenant substitution, stale projections, malformed channel replies and unauthorized destinations. Mutate each signed field independently. Confirm that CloudEvents and trace headers cannot replace a valid MAC or current Vision admission.
 
+For [acquisition](../../../services/intake-kotlin/ACQUISITION.md), verify tenant isolation across leases, mounted profiles, DNS and egress. Try mismatched worker and replica identities, stale generations, replayed completions and revocation between read, capture and promotion. Check probes leave no upload.
+
 ## Load on demand
 
 - [GOL_REGISTRY.md](../../references/semantics/GOL_REGISTRY.md)

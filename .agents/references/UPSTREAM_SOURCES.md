@@ -1,4 +1,7 @@
 # Upstream provenance and adaptation map
+
+Source acquisition guidance was independently authored from the Goal 3 working tree based on `6a2da8061`. The [catalog provenance](../../platform/ingestion/catalog/README.md) records upstream versions and Apache licensing. No external skill code was imported.
+
 Review date: 2026-12-07. Galadril baseline `75c12e1efaa0346146b4b1599bd18f92df558e54`. These workflows are independently written adaptations of methods; no external SKILL.md, hooks, scripts, assets or executables are redistributed. Review the applicable upstream license and notices before any subsequent verbatim reuse. Pinned commits identify inspected source snapshots, not installed software versions.
 
 | Source | Reviewed revision | Relevant paths / method | Destination |

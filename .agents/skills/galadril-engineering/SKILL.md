@@ -21,7 +21,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 ## Routing
 Use property-tests for actual invariants; security for trust boundaries; ontology for GOL; distributed-pipelines for delivery and compute; frontend-engineering for Vue; design-system for shared visual primitives; analytics for query execution. Do not load all specialists.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace the acquisition port through the private Rust process and shared Bronze library before changing ownership. Keep sequencing in Ingest, Kafka in Camel adapters and GOL semantics in Rust. Check strict types, English KDoc and inward Bazel dependencies.
+Follow the [source worker and Bronze boundaries](../../../services/intake-kotlin/AGENTS.md). Extend reviewed readers behind the worker port. Keep reconciliation in Reconcile, Bronze sequencing in Ingest, Kafka in Camel adapters and GOL semantics in Rust. Check strict types, English KDoc and inward Bazel dependencies.
 
 ## Load on demand
 

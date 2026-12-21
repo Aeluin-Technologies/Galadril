@@ -18,6 +18,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), generate reordered siblings, stale revisions, boundary times and lost acknowledgments. Check stable IDs and settlement against the isolated Rust oracle. Use independent malformed schema and frame fixtures for shared code. Retain seeds and shrunk examples.
 
+Generate [source lifecycle](../../../platform/registry/src/domain/acquisition/lifecycle.rs) histories with stale tenant revisions, repeated transitions and concurrent edits. Check generation monotonicity, tombstones and route cleanup after failed polls.
+
 ## Load on demand
 
 - [GALADRIL_CONTRACTS.md](../../references/GALADRIL_CONTRACTS.md)

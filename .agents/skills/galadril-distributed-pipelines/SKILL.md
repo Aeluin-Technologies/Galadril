@@ -20,6 +20,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace each sibling from conditional S3 read through the pinned writer, reservation, binary CloudEvents send and manual commit. Interrupt between send and Gateway completion. Verify fencing, fresh authorization and idempotent replay without assuming atomic delivery.
 
+For [source reconciliation](../../../services/intake-kotlin/src/main/kotlin/galadril/intake/application/Reconcile.kt), race lease expiry, replacement and replica restart. Verify failed teardown fences work. Trace accepted captures through Gateway quarantine into the same Bronze delivery path.
+
 ## Load on demand
 
 - [GOL_REGISTRY.md](../../references/semantics/GOL_REGISTRY.md)

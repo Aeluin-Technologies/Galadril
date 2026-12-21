@@ -21,6 +21,8 @@ For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace one valida
 
 Run the [private Collector outage scenarios](../../../services/intake-kotlin/runtime/observability/BUILD.bazel) for both images. Check durable offset progress while disconnected, fresh receipts after restart and the [provisioned Grafana queries](../../../docs/src/operations/intake_dashboard.md). Inspect all instrument names on the service resource and check the complete stored trace for private canaries, including transport events. Distinguish stale cumulative samples from new work. Report signal loss separately from admission or delivery failure.
 
+For [source workers](../../../services/intake-kotlin/runtime/acquisition/README.md), verify route counts return to baseline after withdrawal. Check exported labels, spans and failures for source IDs, connection aliases, lease tokens and profile data.
+
 ## Load on demand
 
 - [VERIFICATION.md](../../references/engineering/VERIFICATION.md)

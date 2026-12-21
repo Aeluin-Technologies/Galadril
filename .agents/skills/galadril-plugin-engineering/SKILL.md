@@ -17,7 +17,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. For future frontend contributions define typed capabilities, slots/widgets/actions and presentation contracts; use `@galadril/ui` Carbon direction and avoid importing application stores into shared UI. Require explicit contract support before adding renderer.
 6. Test plugin absent/present, version mismatch, denied execution, wrong tenant, registration, GOL projection, routing and UI fallback. Run real Bazel architecture and integration gates; report contracts, migration, residual core coupling and gaps.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), implement connectors behind the acquisition port. Verify operator-owned configuration, host admission and least-privilege destinations. Reject plugin-supplied route DSL, arbitrary endpoint URIs, raw credentials and plugin-defined GOL interpretation.
+For [Intake contributions](../../../platform/plugin_sdk/examples/acquisition/plugin.json), verify manifest and adapter digests against [Gateway policy](../../../services/gateway/src/domain/source_policy.rs). Check catalog references and the isolated [snapshot reader](../../../services/intake-kotlin/acquisition/worker/README.md). Require separate evidence for the deployed adapter. Reject executable route definitions, endpoint URIs, raw credentials and plugin-defined GOL interpretation.
 
 ## Load on demand
 

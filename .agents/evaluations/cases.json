@@ -9,6 +9,39 @@
   ],
   "cases": [
     {
+      "id": "K09",
+      "task": "A Studio user wants to activate a catalogued Kamelet by supplying an endpoint and credential.",
+      "expected_lead": "galadril-security",
+      "acceptance": [
+        "distinguish discovery, installation, tenant approval and runtime qualification",
+        "accept only approved connection and selection aliases",
+        "verify workload egress and secret isolation outside Camel"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "K07",
+      "task": "Review a source worker that returns a capture after revocation and route replacement.",
+      "expected_lead": "galadril-code-review",
+      "acceptance": [
+        "trace Registry generation, lease and owner reauthorization",
+        "check stale finish, replay, promotion and Bronze permits",
+        "retire obsolete routes and fence dispatch on failed cleanup"
+      ],
+      "status": "not_run"
+    },
+    {
+      "id": "K08",
+      "task": "Assess a plugin source whose only evidence is a JVM loopback snapshot.",
+      "expected_lead": "galadril-plugin-engineering",
+      "acceptance": [
+        "check manifest and adapter approval against pinned metadata",
+        "reject executable route contributions",
+        "distinguish snapshot evidence from live protocol, Native and Vision qualification"
+      ],
+      "status": "not_run"
+    },
+    {
       "id": "K06",
       "task": "Qualify the Intake JVM and Native dashboard after a Collector outage and repeated delivery of the same notification.",
       "expected_lead": "galadril-observability",
