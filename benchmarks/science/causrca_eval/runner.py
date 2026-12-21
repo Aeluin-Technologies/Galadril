@@ -22,6 +22,8 @@ from science.causrca.channels import CHANNELS
 from science.causrca_eval import expert_edges, score, truth
 
 _NAMES = {alias(node): node for node in CHANNELS}
+_WIRE = {name: "v" + name[1:].zfill(3) for name in _NAMES}
+_CHANNEL = {wire: name for name, wire in _WIRE.items()}
 _RANK = TypeAdapter(tuple[str, ...])
 
 
@@ -39,11 +41,18 @@ def _events(source: Path, case: Recording, path: Path) -> None:
             writer.writerow(
                 (
                     row.timestamp,
-                    "v" + key[1:].zfill(3),
+                    _WIRE[key],
                     cell,
                     CHANNELS[_NAMES[key]],
                 )
             )
+
+
+def _decode(line: bytes) -> tuple[str, ...]:
+    ranking = _RANK.validate_json(line)
+    if len(set(ranking)) != len(ranking) or not _CHANNEL.keys() >= set(ranking):
+        raise ValueError("Invalid reference ranking")
+    return tuple(_CHANNEL[wire] for wire in ranking)
 
 
 def _predict(
@@ -64,8 +73,8 @@ def _predict(
                 for edge in expert_edges(source, "full"):
                     writer.writerow(
                         (
-                            "v" + edge.source[1:].zfill(3),
-                            "v" + edge.target[1:].zfill(3),
+                            _WIRE[edge.source],
+                            _WIRE[edge.target],
                         )
                     )
         prefix = [
@@ -102,13 +111,8 @@ def _predict(
             check=True,
             timeout=60,
         )
-        rankings = [
-            tuple(f"x{int(k[1:])}" for k in _RANK.validate_json(line))
-            for line in result.stdout.splitlines()
-        ]
-        if len(rankings) != len(cases) or any(
-            node not in _NAMES for rank in rankings for node in rank
-        ):
+        rankings = [_decode(line) for line in result.stdout.splitlines()]
+        if len(rankings) != len(cases):
             raise ValueError("Invalid reference output")
         return rankings
 
