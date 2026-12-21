@@ -31,6 +31,7 @@ java_library(
     name = "evidence",
     testonly = True,
     srcs = [
+        "EnumMethods.java",
         "Evidence.java",
         "Initializers.java",
         "Inventory.java",
@@ -94,7 +95,7 @@ java_library(
         ] + ["$(rootpath %s)" % jar for jar in _PRODUCTION] + [
             "$(rootpaths %s)" % _SOURCES,
         ],
-        data = _PRODUCTION + [_TESTS, _SOURCES, _AGENT, _ARCHIVES],
+        data = _PRODUCTION + [_TESTS, _SOURCES, _AGENT, _ARCHIVES, "//services/intake-kotlin:binding_fixture"],
         env = {"INTAKE_ARCHIVE_PATHS": "$(rootpaths %s)" % _ARCHIVES},
         main_class = "galadril.quality.Campaign",
         use_testrunner = False,
