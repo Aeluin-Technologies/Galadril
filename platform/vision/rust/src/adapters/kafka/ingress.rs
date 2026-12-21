@@ -328,33 +328,15 @@ impl IngressDecoder {
             .get(&identity)
             .ok_or(AdmissionError::UnknownPublication)?;
         let bytes = message.payload().ok_or(IngressError::Frame)?;
-        let tags = message
-            .headers()
-            .into_iter()
-            .flat_map(Headers::iter)
-            .filter(|header| {
-                header
-                    .key
-                    .eq_ignore_ascii_case(galadril_ingestion_delivery::HEADER)
-            })
-            .map(|header| header.value);
-        if !self.delivery.accepts(
-            galadril_ingestion_delivery::Frame {
-                topic: message.topic(),
-                key: message.key().ok_or(IngressError::Frame)?,
-                tenant: identity.tenant_id(),
-                pipeline: identity.pipeline_id(),
-                revision: identity.revision_id(),
-                payload: bytes,
-            },
-            tags,
-        ) {
-            tracing::warn!(
-                event.name = "ingestion.delivery.rejected",
-                "Invalid Intake delivery signature"
-            );
-            return Err(AdmissionError::InvalidHeaders.into());
-        }
+        let frame = galadril_ingestion_delivery::Frame {
+            topic: message.topic(),
+            key: message.key().ok_or(IngressError::Frame)?,
+            tenant: identity.tenant_id(),
+            pipeline: identity.pipeline_id(),
+            revision: identity.revision_id(),
+            payload: bytes,
+        };
+        validate_delivery(&self.delivery, frame, || wire_headers(message))?;
         let (schema_id, mut datum) = confluent_frame(bytes)?;
         let schema = self.load_schema(schema_id, bytes).await?;
 
@@ -468,12 +450,95 @@ impl SourceDelivery<'_> {
 fn source_identity(
     message: &BorrowedMessage<'_>,
 ) -> Result<PublicationId, AdmissionError> {
-    let headers = message
+    parse_publication_headers(wire_headers(message))
+}
+
+fn wire_headers<'a>(
+    message: &'a BorrowedMessage<'_>,
+) -> impl Iterator<Item = (&'a str, Option<&'a [u8]>)> {
+    message
         .headers()
         .into_iter()
         .flat_map(Headers::iter)
-        .map(|header| (header.key, header.value));
-    parse_publication_headers(headers)
+        .map(|header| (header.key, header.value))
+}
+
+fn validate_delivery<'a, I>(
+    delivery: &galadril_ingestion_delivery::DeliveryKey,
+    frame: galadril_ingestion_delivery::Frame<'_>,
+    headers: impl Fn() -> I,
+) -> Result<(), AdmissionError>
+where
+    I: Iterator<Item = (&'a str, Option<&'a [u8]>)>,
+{
+    let tags = headers()
+        .filter(|(name, _)| {
+            name.eq_ignore_ascii_case(galadril_ingestion_delivery::HEADER)
+        })
+        .map(|(_, value)| value);
+    if !delivery.accepts(frame, tags) {
+        tracing::warn!(
+            event.name = "ingestion.delivery.rejected",
+            "Invalid Intake delivery signature"
+        );
+        return Err(AdmissionError::InvalidHeaders);
+    }
+
+    validate_binary_profile(frame.key, headers())
+}
+
+/// The MAC authenticates the key and frame. The optional profile can only
+/// repeat the verified key and fixed constants. It conveys no authority.
+fn validate_binary_profile<'a>(
+    key: &[u8],
+    headers: impl Iterator<Item = (&'a str, Option<&'a [u8]>)>,
+) -> Result<(), AdmissionError> {
+    let mut required: [(&str, Option<&[u8]>); 5] = [
+        ("ce_specversion", Some(b"1.0")),
+        ("ce_id", Some(key)),
+        ("ce_source", Some(b"urn:galadril:intake")),
+        ("ce_type", Some(b"io.galadril.ingestion.observation.v1")),
+        ("content-type", Some(b"application/avro")),
+    ];
+    let mut binary = false;
+    for (name, value) in headers {
+        if !is_profile_header(name) {
+            continue;
+        }
+        binary = true;
+        let (_, expected) = required
+            .iter_mut()
+            .find(|(field, _)| *field == name)
+            .ok_or(AdmissionError::InvalidHeaders)?;
+        if value.is_none() || expected.take() != value {
+            return Err(AdmissionError::InvalidHeaders);
+        }
+    }
+
+    if binary &&
+        (required.iter().any(|(_, field)| field.is_some()) ||
+            !is_observation_key(key))
+    {
+        return Err(AdmissionError::InvalidHeaders);
+    }
+    Ok(())
+}
+
+fn is_profile_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-type") ||
+        name.get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ce_"))
+}
+
+fn is_observation_key(key: &[u8]) -> bool {
+    let Ok(id) = Uuid::try_parse_ascii(key) else {
+        return false;
+    };
+    let mut buffer = Uuid::encode_buffer();
+    let canonical = id.hyphenated().encode_lower(&mut buffer);
+    id.get_variant() == uuid::Variant::RFC4122 &&
+        id.get_version() == Some(uuid::Version::Sha1) &&
+        canonical.as_bytes() == key
 }
 
 impl IngressKafka {
