@@ -1,6 +1,10 @@
 --- a/quarkus/extensions.bzl
 +++ b/quarkus/extensions.bzl
-@@ -1901,2 +1901,40 @@
+@@ -27,1 +27,2 @@
+-_CLASSPATH_ARTIFACT_TYPES = "jar,bundle,test-jar"
++# Eclipse Paho MQTT v5 publishes its client JAR as an eclipse-plugin.
++_CLASSPATH_ARTIFACT_TYPES = "jar,bundle,test-jar,eclipse-plugin"
+@@ -1901,2 +1902,40 @@
 +def _verify_files(rctx, pins, phase):
 +    """Check all declared artifacts before exposing the generated repository."""
 +    tool = rctx.which("sha256sum")
@@ -41,12 +45,12 @@
 +
  def _rules_quarkus_repo_impl(rctx):
      """Creates the unified @quarkus repository.
-@@ -1917,3 +1955,4 @@
+@@ -1917,3 +1956,4 @@
      java = _find_java(rctx)
      runtime_discovery = _fetch_runtime_jars_for_discovery(rctx, java)
 +    _verify_discovery(rctx, runtime_discovery.artifacts)
      deployment_artifacts = _discover_deployment_artifacts(rctx, java, runtime_discovery.artifacts)
-@@ -1957,3 +1996,4 @@
+@@ -1957,3 +1997,4 @@
      _write_deployment_catalog(rctx, deployment_resolution, repo_paths)
      _write_conditional_catalog(rctx, conditional_resolution, conditional_repo_paths)
      _write_platform_catalog(rctx)
