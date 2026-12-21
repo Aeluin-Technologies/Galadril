@@ -110,7 +110,10 @@ py_test(
     srcs = ["test_studio.py"],
     deps = [
         ":live",
+        ":outcomes",
+        ":provision",
         ":studio",
+        "//tests/e2e:e2e_authentication",
     ],
 )
 
