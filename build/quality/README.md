@@ -15,6 +15,8 @@ metadata in a dedicated update and review the resulting lockfile diff.
 | Rustfmt, Clippy and Rustc | `bazel build --config=engineering-rust <first-party Rust binary, library and test targets>` |
 | Rustdoc and doctests | `bazel build //build/quality:rust_docs` and the normal Bazel tests |
 | Intentional Rust violations | `bash build/quality/fixtures/verify-rust.sh` |
+| Kotlin compiler diagnostics and source ownership | `bash build/quality/kotlin/verify.sh --config=ci --config=ci-test` |
+| [Kotlin analysis, measurements and Camel Quarkus](kotlin/README.md) | `bazel test --config=ci --config=ci-test //build/quality/kotlin/... //services/intake-kotlin/...` |
 | Intentional Python, coverage and architecture violations | `bazel test //build/quality:check_test` |
 | Intentional TypeScript and Vue TSC violations | `bazel test //front/dashboard:ui_policy_test` |
 
@@ -124,6 +126,11 @@ HippoRAG remains pinned outside Ruff and Python typing discovery. Its
 provenance and benchmark consumers still run in the test suite.
 
 ## Coverage and CRAP
+
+The [Kotlin gates](kotlin/README.md#reading-measurements) run a separate
+method-level JaCoCo, CRAP and PIT campaign as Bazel tests. The global
+coverage run also instruments Kotlin for LCOV. Read the JVM campaign for
+Kotlin method scores and mutation results.
 
 GitHub CI uses `crap --warn-high-crap --warn-missing-coverage` to annotate
 scores above 30 and functions without measurements. CI retains the complete

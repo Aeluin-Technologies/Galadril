@@ -1,0 +1,59 @@
+# gazelle:ignore
+
+load("@aspect_rules_py//py:defs.bzl", "py_library", "py_test", "py_unittest_test")
+
+exports_files([
+    "dryer.BUILD.bazel",
+    "dryer.MODULE.bazel",
+    "kotlin.patch",
+    "wheel.BUILD.bazel",
+])
+
+[
+    config_setting(
+        name = os + "_" + cpu,
+        constraint_values = [
+            "@platforms//os:" + os,
+            "@platforms//cpu:" + cpu,
+        ],
+    )
+    for os in ["linux", "macos"]
+    for cpu in ["arm64", "x86_64"]
+]
+
+py_library(
+    name = "tree_sitter_kotlin",
+    visibility = ["//build/quality/kotlin:__subpackages__"],
+    deps = select({
+        ":linux_arm64": ["@kotlin_parser_linux_arm64//:grammar"],
+        ":linux_x86_64": ["@kotlin_parser_linux_x86_64//:grammar"],
+        ":macos_arm64": ["@kotlin_parser_macos_arm64//:grammar"],
+        ":macos_x86_64": ["@kotlin_parser_macos_x86_64//:grammar"],
+    }) + ["@pip//tree_sitter"],
+)
+
+py_library(
+    name = "gate",
+    srcs = ["kotlin_dryer.py"],
+    imports = ["."],
+    deps = [
+        ":tree_sitter_kotlin",
+        "@dryer",
+    ],
+)
+
+py_test(
+    name = "dryer_test",
+    size = "small",
+    srcs = ["dryer_test.py"],
+    args = ["$(rootpaths //services/intake-kotlin:srcs)"],
+    data = ["//services/intake-kotlin:srcs"],
+    deps = [":gate"],
+)
+
+py_unittest_test(
+    name = "controls_test",
+    size = "small",
+    srcs = ["controls_test.py"],
+    deps = [":gate"],
+)

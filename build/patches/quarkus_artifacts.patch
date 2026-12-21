@@ -1,0 +1,53 @@
+--- a/quarkus/extensions.bzl
++++ b/quarkus/extensions.bzl
+@@ -1901,2 +1901,40 @@
++def _verify_files(rctx, pins, phase):
++    """Check all declared artifacts before exposing the generated repository."""
++    tool = rctx.which("sha256sum")
++    if tool == None:
++        fail("Quarkus %s requires sha256sum on the BuildBuddy runner" % phase)
++    manifest = "model/%s.sha256" % phase
++    rctx.file(manifest, pins)
++    result = rctx.execute([tool, "--check", "--strict", "--quiet", manifest])
++    if result.return_code != 0:
++        fail("Quarkus %s digest mismatch: %s %s" % (phase, result.stdout, result.stderr))
++
++def _verify_discovery(rctx, resolved):
++    # The descriptor scanner reads Coursier cache files, independently of
++    # rules_jvm_external's verified downloads. Require the exact same bytes.
++    locked = json.decode(rctx.read(rctx.attr.lock_file))["artifacts"]
++    pins = []
++    seen = {}
++    for entry in resolved:
++        parts = entry["coordinate"].split(":")
++        key = ":".join(parts[:2])
++        artifact = locked.get(key)
++        if not artifact or key in seen or artifact["version"] != parts[-1]:
++            fail("Unexpected Quarkus runtime artifact: " + entry["coordinate"])
++        seen[key] = True
++        pins.append(artifact["shasums"]["jar"] + "  " + entry["file"])
++    if sorted(seen) != sorted(locked):
++        fail("Quarkus runtime discovery omitted locked artifacts")
++    _verify_files(rctx, "\n".join(pins) + "\n", "discovery")
++
++def _verify_augmentation(rctx, paths):
++    # Include the dependency graphs, platform metadata and tool jars.
++    pins = rctx.read(Label("@@//build/kotlin:augmentation.sha256"))
++    files = [line.split("  ")[1] for line in pins.splitlines() if line]
++    jars = [f for f in files if f.startswith("deployment/jars/") or f.startswith("conditional/jars/")]
++    if sorted(jars) != sorted(paths):
++        fail("Quarkus augmentation artifacts differ from the approved set")
++    _verify_files(rctx, pins, "augmentation")
++
+ def _rules_quarkus_repo_impl(rctx):
+     """Creates the unified @quarkus repository.
+@@ -1917,3 +1955,4 @@
+     java = _find_java(rctx)
+     runtime_discovery = _fetch_runtime_jars_for_discovery(rctx, java)
++    _verify_discovery(rctx, runtime_discovery.artifacts)
+     deployment_artifacts = _discover_deployment_artifacts(rctx, java, runtime_discovery.artifacts)
+@@ -1957,3 +1996,4 @@
+     _write_deployment_catalog(rctx, deployment_resolution, repo_paths)
+     _write_conditional_catalog(rctx, conditional_resolution, conditional_repo_paths)
+     _write_platform_catalog(rctx)
++    _verify_augmentation(rctx, repo_paths.values() + conditional_repo_paths.values())

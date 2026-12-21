@@ -18,6 +18,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 6. Test duplicate, crash/restart, timeout, revoked scope, wrong tenant, stale revision, transfer, partial outbox and cancellation before/during native work. No live broker or model call unless approved.
 7. Deliver failure-mode matrix (state owner, durable record, recovery, test), actual revision pins and remaining gaps.
 
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace Camel redelivery alongside broker retries. Test crashes between publish and acknowledgment, duplicate notifications, bounded retries and backpressure against the Rust delivery contract.
+
 ## Load on demand
 
 - [GOL_REGISTRY.md](../../references/semantics/GOL_REGISTRY.md)

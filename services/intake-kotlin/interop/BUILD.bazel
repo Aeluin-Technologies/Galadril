@@ -1,0 +1,45 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//build/kotlin:defs.bzl", "kt_jvm_library")
+
+package(default_visibility = ["//visibility:private"])
+
+exports_files(
+    ["galadril/intake/interop/GolInteropTest.kt"],
+    visibility = ["//build/quality/kotlin/lint:__pkg__"],
+)
+
+rust_binary(
+    name = "gol_probe",
+    testonly = True,
+    srcs = ["gol_probe.rs"],
+    crate_root = "gol_probe.rs",
+    edition = "2024",
+    deps = ["//platform/ontology/rust:ontology"],
+)
+
+kt_jvm_library(
+    name = "gol_interop_test_lib",
+    testonly = True,
+    srcs = ["galadril/intake/interop/GolInteropTest.kt"],
+    deps = ["@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_api"],
+)
+
+java_test(
+    name = "gol_interop_test",
+    size = "small",
+    args = [
+        "execute",
+        "--fail-if-no-tests",
+        "--select-class=galadril.intake.interop.GolInteropTest",
+    ],
+    data = [":gol_probe"],
+    jvm_flags = ["-Dgaladril.gol.probe=$(rootpath :gol_probe)"],
+    main_class = "org.junit.platform.console.ConsoleLauncher",
+    use_testrunner = False,
+    runtime_deps = [
+        ":gol_interop_test_lib",
+        "@kotlin_test_maven//:org_junit_jupiter_junit_jupiter_engine",
+        "@kotlin_test_maven//:org_junit_platform_junit_platform_console",
+    ],
+)

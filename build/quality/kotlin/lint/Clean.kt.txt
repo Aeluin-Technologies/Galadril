@@ -1,0 +1,10 @@
+package controls
+
+/**
+ * Returns the supplied label without changing its contents.
+ *
+ * Invariant: The label is immutable.
+ * Errors: No failure is possible.
+ * Safety: The caller retains ownership.
+ */
+fun label(value: String): String = value

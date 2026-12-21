@@ -6,7 +6,7 @@
 |---|---|---|---|
 | [`galadril-ai-evaluation`](skills/galadril-ai-evaluation/SKILL.md) | Use for Scribe RAG, Eru extraction, inference models, embeddings, ranking, identity resolution, causal ML, forecasting or agent/tool evaluation. | Infrastructure-only wiring | Updated |
 | [`galadril-analytics`](skills/galadril-analytics/SKILL.md) | Use for GOL-bound analytical queries, aggregation, TCD, DataFusion/Arrow evaluation, H3, shared query execution and inference separation. | Pure visualization or routine database tuning | New |
-| [`galadril-code-quality`](skills/galadril-code-quality/SKILL.md) | Use for CRAP, Dryer duplication, Mutator, test adequacy and structural risk in Rust, Python, TypeScript or Vue; not general defect triage. | Semantic PR review without structural metrics | Updated |
+| [`galadril-code-quality`](skills/galadril-code-quality/SKILL.md) | Use for CRAP, Dryer duplication, Mutator, test adequacy and structural risk in Rust, Kotlin, Python, TypeScript or Vue; verify language support. | Semantic PR review without structural metrics | Updated |
 | [`galadril-code-review`](skills/galadril-code-review/SKILL.md) | Use for independent semantic review of Galadril diffs, PRs or commits, regressions, contract violations and test gaps; optional Alibaba OCR delegation. | CRAP analysis alone; implementation | New |
 | [`galadril-context-audit`](skills/galadril-context-audit/SKILL.md) | Use before unfamiliar Galadril architecture or cross-service analysis to trace entry points, invariants, dependencies and change impact; discovery only. | Vulnerability triage or implementation | Updated |
 | [`galadril-dashboard-engineering`](skills/galadril-dashboard-engineering/SKILL.md) | Use for custom dashboards, linked widgets, shared analytical context, TCD/pivot, dashboards as code and Registry-bound view definitions. | Standalone chart styling or unrelated API work | New |
@@ -31,6 +31,9 @@ Root and scoped `AGENTS.md`, approved architectural/design contracts and actual 
 
 | Example | Lead | Specialist when needed |
 |---|---|---|
+| [Kotlin Intake](../services/intake-kotlin/AGENTS.md) scaffolding and KDoc | engineering | code-quality or property-tests |
+| Camel Quarkus delivery semantics | distributed-pipelines | security or plugin-engineering |
+| JVM throughput or GC investigation | performance | observability |
 | New shared Carbon control | design-system | frontend-engineering |
 | Tooltip, interaction or prototype | design-engineering | frontend-engineering |
 | Independent visual audit | ui-review | design-system |

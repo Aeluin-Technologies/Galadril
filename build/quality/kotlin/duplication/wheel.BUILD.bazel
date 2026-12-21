@@ -1,0 +1,9 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+
+py_library(
+    name = "grammar",
+    srcs = glob(["tree_sitter_kotlin/*.py"]),
+    data = glob(["tree_sitter_kotlin/*.so"], allow_empty = False),
+    imports = ["."],
+    visibility = ["//visibility:public"],
+)

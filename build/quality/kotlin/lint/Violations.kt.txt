@@ -1,0 +1,25 @@
+package controls
+
+import java.lang.System as Host
+import kotlin.concurrent.thread as detach
+
+@Suppress("UNCHECKED_CAST")
+fun rejected(input: Any?, count: Long) {
+    val items = input!! as List<String>
+    count.toInt()
+    items.first()
+    detach { Host.exit(1) }
+    throw IllegalArgumentException()
+}
+
+external fun bridge(): Long
+
+internal fun unsigned(count: Long): UInt = count.toUInt()
+
+internal fun inferred(flag: Boolean) = listOf(if (flag) Unit else "text")
+
+internal fun platform() = Host.getProperty("control")
+
+internal fun unsafeRoute(builder: org.apache.camel.builder.RouteBuilder, uri: String) {
+    builder.from(uri)
+}

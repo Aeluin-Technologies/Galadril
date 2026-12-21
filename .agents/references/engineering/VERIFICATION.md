@@ -1,6 +1,8 @@
 # Verification protocol
 Use the actual pinned toolchain and `build/quality/README.md`; no generic npm/cargo/pytest replacement for Bazel. Inspect existing commands before running.
 
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), verify BuildBuddy remote execution for Bazel actions. Record the invocation and distinguish remote cache hits from executed tests. Check Kotlin source mapping for inline functions, bridges and coroutine state machines before attributing coverage. Surface missing mappings and unsupported metrics.
+
 1. Record scope, revision, relevant existing failures and target list. Characterize before refactor; write a failing behavior or gate test, verify failure is the expected assertion/rule, not setup failure.
 2. Run smallest affected Bazel tests, then dependent integration tests, then `bazel test //...` and applicable gates. Keep source, lockfiles, generated metadata and coverage aligned. Do not edit gates to make work pass. Preserve exit code when piping output.
 3. Baseline commands from the gate guide: `bazel run //build/quality:check -- architecture`; `bazel run //build/quality:python_check -- python`; Rust `bazel build --config=engineering-rust <affected-targets>`; `bazel build //build/quality:rust_docs`; `bazel test //front/dashboard:ui_policy_test`. Replace placeholder with discovered target; verify current CI configuration. Distinguish CI annotation mode from local strict mode for BasedPyright and CRAP.

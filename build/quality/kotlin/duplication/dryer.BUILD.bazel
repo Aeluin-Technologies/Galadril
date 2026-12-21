@@ -1,0 +1,9 @@
+load("@aspect_rules_py//py:defs.bzl", "py_library")
+
+py_library(
+    name = "dryer",
+    srcs = glob(["src/dryer/**/*.py"]),
+    data = ["src/dryer/py.typed"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)

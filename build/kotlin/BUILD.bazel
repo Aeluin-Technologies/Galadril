@@ -1,0 +1,30 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_library")
+load("@rules_kotlin//kotlin:core.bzl", "kt_kotlinc_options")
+
+exports_files([
+    "augmentation.sha256",
+    "dokka_install.json",
+    "maven_install.json",
+    "test_install.json",
+])
+
+kt_kotlinc_options(
+    name = "strict",
+    jvm_target = "21",
+    visibility = ["//visibility:public"],
+    warn = "error",
+    x_explicit_api_mode = "strict",
+    x_jsr_305 = "strict",
+)
+
+java_library(
+    name = "archive",
+    srcs = ["OriginalJar.java"],
+    visibility = ["//build/quality/kotlin/metrics:__pkg__"],
+)
+
+java_binary(
+    name = "original_jar",
+    main_class = "galadril.build.OriginalJar",
+    runtime_deps = [":archive"],
+)
