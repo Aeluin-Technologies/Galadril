@@ -1264,6 +1264,46 @@ mod tests {
     }
 
     #[test]
+    fn background_policy_uses_live_time_even_if_the_journal_hour_is_stale()
+    -> Result<()> {
+        let facts = QueryContext {
+            hour_utc: 16,
+            ..Default::default()
+        };
+        for (start, end, live, allowed) in [
+            (8, 17, 16, true),
+            (8, 17, 17, false),
+            (16, 18, 17, true),
+            (0, 8, 23, false),
+            (0, 8, 0, true),
+        ] {
+            let rule = format!(
+                "permit(principal, action, resource) when {{ context.hour_utc >= {start} && context.hour_utc < {end} }};"
+            );
+            for structural in [false, true] {
+                assert_eq!(
+                    contextual_allows(
+                        structural,
+                        CedarIdentity {
+                            user_id: "reader",
+                            roles: &[],
+                            administrator: false,
+                            hour_utc: live,
+                        },
+                        &rule,
+                        "execute",
+                        "pipeline",
+                        "observations",
+                        &facts
+                    )?,
+                    structural && allowed
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn data_engineer_policy_has_exact_boundary_behavior() -> Result<()> {
         let policy = include_str!(
             "../../../../../schemas/spicedb/examples/contextual-constraints.cedar"

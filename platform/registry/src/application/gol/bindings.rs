@@ -321,8 +321,26 @@ impl<S: RevisionStore> Registry<S> {
     ) -> Result<RuntimeGolBinding<'_>> {
         let compiled =
             self.runtime_pipeline(tenant, pipeline, revision).await?;
-        let step = compiled
-            .definition
+        self.compiled_gol_binding(
+            tenant,
+            pipeline,
+            revision,
+            block,
+            &compiled.definition,
+        )
+        .await
+    }
+
+    /// Resolve only from a root already checked by runtime_pipeline.
+    pub(crate) async fn compiled_gol_binding(
+        &self,
+        tenant: &str,
+        pipeline: &str,
+        revision: &str,
+        block: &str,
+        definition: &Value,
+    ) -> Result<RuntimeGolBinding<'_>> {
+        let step = definition
             .get("pipeline")
             .and_then(Value::as_array)
             .and_then(|steps| {
@@ -375,7 +393,7 @@ impl<S: RevisionStore> Registry<S> {
                 activation_revision,
                 publication_sha256: format!(
                     "{:x}",
-                    Sha256::digest(serde_json::to_vec(&compiled.definition)?)
+                    Sha256::digest(serde_json::to_vec(definition)?)
                 ),
             })
         } else {

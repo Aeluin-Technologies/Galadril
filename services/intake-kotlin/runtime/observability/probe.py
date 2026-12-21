@@ -14,6 +14,10 @@ from pydantic import AliasChoices, BaseModel, Field, ValidationError
 _ENGINE = "galadril_intake_engine"
 _OPERATION = "galadril_intake_operation"
 _OUTCOME = "galadril_intake_outcome"
+_FAMILY = "galadril_intake_family"
+_STATE = "galadril_intake_state"
+_EVENT = "galadril_intake_event"
+_SNAPSHOTS = {"industrial", "edge", "earth", "transport", "finance", "plugin"}
 _LABELS = {
     "__name__",
     "job",
@@ -41,6 +45,11 @@ _INSTRUMENTS = (
     "galadril_intake_(operation|route)_duration_seconds_(bucket|sum|count)"
     "|galadril_intake_heap_(used|committed)_bytes"
     "|messaging_process_(count_total|duration_seconds_(bucket|sum|count))"
+    "|target_info|otel_scope_info"
+)
+_CONNECTORS = (
+    "galadril_intake_connector_(duration_seconds_(bucket|sum|count)"
+    "|routes|events_total)|galadril_intake_heap_(used|committed)_bytes"
     "|target_info|otel_scope_info"
 )
 
@@ -112,6 +121,15 @@ class _Trace(BaseModel):
     )
 
 
+class _Hit(BaseModel):
+    traceID: str = Field(pattern=r"^[a-fA-F0-9]{1,32}$")
+    rootTraceName: str = ""
+
+
+class _Search(BaseModel):
+    traces: tuple[_Hit, ...] = ()
+
+
 def _get(path: str) -> bytes:
     # Feed the ephemeral Basic auth credential to curl over stdin. Keep
     # credentials and raw bodies out of both process arguments and failures.
@@ -151,6 +169,15 @@ def _get(path: str) -> bytes:
         raise SystemExit("Object path in telemetry")
     if b"must-not-reach-tempo" in body:
         raise SystemExit("Private header in telemetry")
+    if any(
+        marker in body
+        for marker in (
+            b"private-source-",
+            b"private-feed-canary",
+            b"x-acquisition-proof",
+        )
+    ):
+        raise SystemExit("Private acquisition input in telemetry")
     return body
 
 
@@ -160,14 +187,18 @@ def _query(expression: str) -> tuple[_Sample, ...]:
     return _Response.model_validate_json(data).data.result
 
 
-def _check_panels(engine: str) -> None:
+def _check_panels(engine: str, *, acquire: bool = False) -> None:
     data = _get("dashboards/uid/galadril-intake")
     dashboard = _Provisioned.model_validate_json(data).dashboard
     messaging = {13, 16}
-    # A missing object cannot issue permit requests or produce signed
-    # frames. Still execute those panels and require an empty vector.
-    idle = {30, 31, 32, 33, 36}
-    required = messaging | {25, 26, 27, 28, 35, 37, 38} | idle
+    # A missing object cannot issue permits or produce frames. An isolated
+    # acquisition worker cannot produce any Bronze messaging or route data.
+    idle = {13, 16, 25} if acquire else {30, 31, 32, 33, 36}
+    required = (
+        {40, 41, 42, 43, 45, 46, 47, 48}
+        if acquire
+        else messaging | {25, 26, 27, 28, 35, 37, 38}
+    ) | idle
     for panel in dashboard.panels:
         if panel.id not in required:
             continue
@@ -180,6 +211,16 @@ def _check_panels(engine: str) -> None:
             ):
                 raise SystemExit(f"Invalid panel target {panel.id}")
             samples = _query(target.expr)
+            if acquire and panel.id in {41, 42, 43, 47}:
+                families = {
+                    item.metric.get(_FAMILY)
+                    for item in samples
+                    if item.metric.get(_ENGINE) == engine
+                    and math.isfinite(item.value[1])
+                    and item.value[1] > 0
+                }
+                if families != _SNAPSHOTS | {"infrastructure"}:
+                    raise TimeoutError(f"missing family on panel {panel.id}")
             if panel.id in idle:
                 if samples:
                     raise SystemExit(f"Unexpected data on panel {panel.id}")
@@ -188,7 +229,11 @@ def _check_panels(engine: str) -> None:
             if any(
                 (panel.id in messaging or sample.metric.get(_ENGINE) == engine)
                 and math.isfinite(sample.value[1])
-                and sample.value[1] > 0
+                and (
+                    sample.value[1] == 0
+                    if panel.id == 40
+                    else sample.value[1] > 0
+                )
                 for sample in samples
             ):
                 expected.discard(target.refId)
@@ -199,18 +244,23 @@ def _check_panels(engine: str) -> None:
         raise SystemExit(f"Missing provisioned panels {sorted(required)}")
 
 
-def _check_series(engine: str, inspections: int) -> None:
+def _series(engine: str, *, acquire: bool) -> tuple[_Sample, ...]:
+    instruments = _CONNECTORS if acquire else _INSTRUMENTS
+    allowed = (
+        (_LABELS - {_OPERATION}) | {_STATE, _FAMILY, _EVENT}
+        if acquire
+        else _LABELS
+    )
     unexpected = _query(
-        '{service_name="galadril-intake",__name__!~"' + _INSTRUMENTS + '"}'
+        '{service_name="galadril-intake",__name__!~"' + instruments + '"}'
     )
     if unexpected:
         raise SystemExit(f"{len(unexpected)} unexpected Intake series")
     samples = _query('{__name__=~"galadril_intake_.+"}')
-    observed = 0.0
     instances: set[str] = set()
     for sample in samples:
         labels = sample.metric
-        extra = labels.keys() - _LABELS
+        extra = labels.keys() - allowed
         if extra:
             raise SystemExit(f"{len(extra)} unapproved metric labels")
         if (
@@ -223,6 +273,16 @@ def _check_series(engine: str, inspections: int) -> None:
         ):
             raise SystemExit("Invalid Intake resource or engine")
         instances.add(labels["service_instance_id"])
+    if len(instances) > (1 if acquire else 2):
+        raise SystemExit("Excess Intake instances")
+    return samples
+
+
+def _check_series(engine: str, inspections: int) -> None:
+    samples = _series(engine, acquire=False)
+    observed = 0.0
+    for sample in samples:
+        labels = sample.metric
         # The fixture only decodes, inspects a retired object and commits.
         operation = labels.get(_OPERATION)
         allowed = {None, "binding", "notification", "inspect", "commit"}
@@ -237,8 +297,8 @@ def _check_series(engine: str, inspections: int) -> None:
             and labels.get(_OUTCOME) == "absent"
         ):
             observed += sample.value[1]
-    if len(instances) > 2 or observed > inspections:
-        raise SystemExit("Excess instances or duplicated inspection metrics")
+    if observed > inspections:
+        raise SystemExit("Duplicated inspection metrics")
     if observed != inspections:
         raise TimeoutError(
             f"received {observed:g} inspections in {len(samples)} series"
@@ -248,6 +308,80 @@ def _check_series(engine: str, inspections: int) -> None:
         'telemetry_sdk_language="rust"} > 0'
     ):
         raise TimeoutError("waiting for Rust messaging baseline")
+
+
+def _check_connectors(engine: str) -> None:
+    # Each snapshot driver has one successful lease per revision. The HTTP
+    # workload also exercises a probe, redirects, absence and two retries.
+    outcomes = {
+        ("infrastructure", "success"): 54,
+        ("infrastructure", "retry"): 2,
+        ("infrastructure", "rejected"): 1,
+        ("infrastructure", "absent"): 1,
+    }
+    events = {
+        ("infrastructure", "admitted"): 58,
+        ("infrastructure", "delivered"): 53,
+        ("infrastructure", "probe"): 1,
+        ("infrastructure", "rejected"): 1,
+        ("infrastructure", "failed"): 4,
+        ("infrastructure", "reconnect"): 1,
+        ("infrastructure", "saturated"): 32 + 7 + 32 + 5,
+    }
+    for family in _SNAPSHOTS:
+        outcomes[family, "success"] = 2
+        events[family, "admitted"] = 2
+        events[family, "delivered"] = 2
+    dimensions = {_EVENT, _STATE, _FAMILY, _OUTCOME}
+    observed: dict[tuple[str, str], float] = {}
+    attempts: dict[tuple[str, str], float] = {}
+    states: dict[str, float] = {}
+    for sample in _series(engine, acquire=True):
+        labels = sample.metric
+        value = sample.value[1]
+        name = labels["__name__"]
+        keys = labels.keys() & dimensions
+        if name.startswith("galadril_intake_heap_"):
+            if keys:
+                raise SystemExit("Unexpected heap dimensions")
+            continue
+        if name == "galadril_intake_connector_routes":
+            if keys != {_STATE} or labels[_STATE] in states:
+                raise SystemExit("Invalid or duplicate route state")
+            states[labels[_STATE]] = value
+            continue
+        if name == "galadril_intake_connector_events_total":
+            event = labels.get(_FAMILY, ""), labels.get(_EVENT, "")
+            if (
+                keys != {_FAMILY, _EVENT}
+                or event not in events
+                or event in observed
+            ):
+                raise SystemExit("Invalid or duplicate connector event")
+            observed[event] = value
+            continue
+        outcome = labels.get(_FAMILY, ""), labels.get(_OUTCOME, "")
+        if keys != {_FAMILY, _OUTCOME} or outcome not in outcomes:
+            raise SystemExit("Unexpected connector dimensions")
+        if name == "galadril_intake_connector_duration_seconds_count":
+            if outcome in attempts:
+                raise SystemExit("Duplicate duration series")
+            attempts[outcome] = value
+    if states != dict.fromkeys(("active", "failed", "pending", "suspended"), 0):
+        raise TimeoutError("waiting for route retirement")
+    if attempts != outcomes or observed != events:
+        delivered = sum(
+            v for (_, key), v in observed.items() if key == "delivered"
+        )
+        raise TimeoutError(
+            f"observed {sum(attempts.values()):g} attempts and "
+            f"{delivered:g} deliveries in {len(observed)} event series"
+        )
+    peaks = _query(
+        'max_over_time(galadril_intake_connector_routes{galadril_intake_state="active"}[5m])'
+    )
+    if len(peaks) != 1 or peaks[0].value[1] != 32:
+        raise TimeoutError("waiting for the full route gauge")
 
 
 def _matches(identifier: str, expected: str) -> bool:
@@ -269,17 +403,38 @@ def _check_resource(resource: _Resource) -> None:
         raise SystemExit("Invalid Intake trace resource")
 
 
-def _check_trace() -> None:
-    data = _get(f"datasources/proxy/uid/tempo/api/traces/{_TRACE}")
+def _spans(trace_id: str) -> list[_Span]:
+    data = _get(f"datasources/proxy/uid/tempo/api/traces/{trace_id}")
     trace = _Trace.model_validate_json(data)
     for batch in trace.batches:
         _check_resource(batch.resource)
-    spans = [
+    return [
         span
         for batch in trace.batches
         for scope in batch.scopeSpans
         for span in scope.spans
     ]
+
+
+def _check_worker_traces() -> None:
+    name = "galadril.intake.connector.acquire"
+    params = urlencode(
+        {"q": '{ resource.service.name = "galadril-intake" }', "limit": 100}
+    )
+    data = _get(f"datasources/proxy/uid/tempo/api/search?{params}")
+    traces = _Search.model_validate_json(data).traces
+    ids = {hit.traceID for hit in traces}
+    if len(ids) != 70:
+        raise TimeoutError(f"received {len(ids)} worker traces")
+    if any(hit.rootTraceName != name for hit in traces):
+        raise SystemExit("Unexpected worker trace name")
+    spans = _spans(traces[0].traceID)
+    if len(spans) != 1 or spans[0].name != name or spans[0].parentSpanId:
+        raise SystemExit("Duplicate or unexpected worker span")
+
+
+def _check_trace() -> None:
+    spans = _spans(_TRACE)
     names = [span.name for span in spans]
     if not {_INGEST, _PROCESS, _OBJECT}.issubset(names):
         raise TimeoutError(f"incomplete trace with {len(spans)} spans")
@@ -304,7 +459,12 @@ def _main() -> None:
     status = "waiting for Grafana"
     while time.monotonic() < deadline:
         try:
-            _check_series(engine, 1 if phase == "before" else 6)
+            if phase == "acquire":
+                _check_connectors(engine)
+                _check_panels(engine, acquire=True)
+                _check_worker_traces()
+            else:
+                _check_series(engine, 1 if phase == "before" else 6)
             if phase == "after":
                 _check_panels(engine)
                 _check_trace()
@@ -315,7 +475,7 @@ def _main() -> None:
         except ValidationError:
             raise SystemExit("Invalid response schema from Grafana") from None
         else:
-            print(f"{engine} {phase} Collector outage passed")
+            print(f"{engine} {phase} telemetry passed")
             return
         time.sleep(3)
     raise SystemExit(status)

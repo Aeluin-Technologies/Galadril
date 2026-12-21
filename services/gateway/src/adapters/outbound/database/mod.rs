@@ -17,6 +17,7 @@ pub mod pengolo;
 pub(crate) mod plugin_vault;
 pub mod relations_age;
 pub mod search;
+pub(crate) mod source_status;
 pub mod sso;
 pub(crate) mod upload_journal;
 pub mod user_directory;

@@ -483,7 +483,7 @@ impl super::GolService {
         let projection = self
             .analytical_rows(
                 (&actor.tenant, &actor.subject_id),
-                &worker.facts,
+                &worker.current_facts(),
                 &wire.input,
             )
             .await?;

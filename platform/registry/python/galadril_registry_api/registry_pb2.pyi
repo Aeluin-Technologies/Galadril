@@ -793,6 +793,30 @@ class PluginArchiveReceipt(_message.Message):
     files: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, plugin_id: _Optional[str] = ..., version: _Optional[str] = ..., sha256: _Optional[str] = ..., files: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class GetSourcesRequest(_message.Message):
+    __slots__ = ("tenant_id",)
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    def __init__(self, tenant_id: _Optional[str] = ...) -> None: ...
+
+class ChangeSourceRequest(_message.Message):
+    __slots__ = ("tenant_id", "author", "expected_revision", "change_json")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    CHANGE_JSON_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    author: str
+    expected_revision: str
+    change_json: bytes
+    def __init__(self, tenant_id: _Optional[str] = ..., author: _Optional[str] = ..., expected_revision: _Optional[str] = ..., change_json: _Optional[bytes] = ...) -> None: ...
+
+class SourcesResponse(_message.Message):
+    __slots__ = ("sources_json",)
+    SOURCES_JSON_FIELD_NUMBER: _ClassVar[int]
+    sources_json: bytes
+    def __init__(self, sources_json: _Optional[bytes] = ...) -> None: ...
+
 class GetModelProfileRequest(_message.Message):
     __slots__ = ("tenant_id", "platform")
     TENANT_ID_FIELD_NUMBER: _ClassVar[int]

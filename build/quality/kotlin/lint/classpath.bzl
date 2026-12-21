@@ -8,6 +8,7 @@ def _classpath_impl(ctx):
         for jar in ctx.attr.library[JavaInfo].transitive_runtime_jars.to_list()
         if not jar.short_path.startswith("services/intake-kotlin/") or
            jar.short_path.startswith("services/intake-kotlin/bindings/java/") or
+           jar.short_path.startswith("services/intake-kotlin/acquisition/") or
            jar.short_path.startswith("services/intake-kotlin/telemetry/")
     ]
     manifest = ctx.actions.declare_file(ctx.label.name + ".txt")

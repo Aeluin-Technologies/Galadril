@@ -181,3 +181,23 @@ py_test(
     ],
     main = "execution/test_configure.py",
 )
+
+py_test(
+    name = "acquisition_policy_test",
+    size = "small",
+    srcs = ["test_acquisition_policy.py"],
+    data = [
+        ":configuration",
+        ":kubectl",
+        "//infrastructure/envoy:configuration",
+        "//schemas:avro_schema",
+        "//schemas:kubernetes_configuration",
+        "//schemas/spicedb:spicedb_contract",
+    ] + glob(["acquisition/*.yaml"]),
+    legacy_create_init = False,
+    main = "test_acquisition_policy.py",
+    deps = [
+        ":ambient_suite",
+        "@pip//pyyaml",
+    ],
+)

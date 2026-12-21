@@ -1,9 +1,56 @@
 //! Durable compare-and-set boundary for revision-pinned uploads.
 
 use anyhow::Result;
+use sha2::{Digest, Sha256};
 
+use crate::application::ports::upload_policy::context_hash;
 use crate::application::usecases::authorization::QueryContext;
-use crate::domain::upload::Session;
+use crate::domain::upload::{Session, State};
+
+/// Exact entry-block scope presented with a durable Kafka locator.
+#[derive(Clone, Copy)]
+pub struct DeliveryLocator<'a> {
+    pub tenant: &'a str,
+    pub object: &'a str,
+    pub pipeline: &'a str,
+    pub revision: &'a str,
+    pub block: &'a str,
+    pub target: &'a str,
+    pub admission: &'a str,
+}
+
+impl DeliveryLocator<'_> {
+    /// Validate the stored capability and all immutable entry coordinates
+    /// before exposing either a ticket or its retirement.
+    pub fn matches(self, session: &Session) -> bool {
+        self.admission.len() == 32 &&
+            matches!(
+                session.state,
+                State::Admitted | State::Publishing | State::Published
+            ) &&
+            !session.route.attach_only &&
+            !session.object_etag.is_empty() &&
+            self.tenant == session.tenant &&
+            self.object == session.object &&
+            self.pipeline == session.route.pipeline_id &&
+            self.revision == session.route.revision_id &&
+            self.block == session.route.block_id &&
+            self.target == session.route.symbol_key &&
+            session.delivery_hash.as_slice() ==
+                &Sha256::digest(self.admission.as_bytes())[..]
+    }
+}
+
+/// Durable delivery evidence. Only a proven, retired locator may be settled
+/// without processing. Authority outages propagate as errors.
+pub enum Delivery {
+    Denied,
+    /// An authenticated replay between publishing attempts still needs a
+    /// live source generation. This does not grant access to raw bytes.
+    Pending(Box<Session>),
+    Retired,
+    Current(Box<(Session, QueryContext)>),
+}
 
 #[async_trait::async_trait]
 pub trait UploadJournal: Send + Sync {
@@ -21,9 +68,30 @@ pub trait UploadJournal: Send + Sync {
         tenant: &str,
         object: &str,
     ) -> Result<Option<(Session, QueryContext)>>;
+    /// Authenticate a delivery independently of ordinary raw read access.
+    /// A replay between publishing attempts must wait for a new lease.
+    async fn delivery(
+        &self,
+        locator: DeliveryLocator<'_>,
+    ) -> Result<Delivery> {
+        let Some((session, facts)) =
+            self.by_object(locator.tenant, locator.object).await?
+        else {
+            return Ok(Delivery::Denied);
+        };
+        if !locator.matches(&session) ||
+            context_hash(&facts)? != session.context_hash
+        {
+            return Ok(Delivery::Denied);
+        }
+        if session.state == State::Admitted {
+            return Ok(Delivery::Pending(Box::new(session)));
+        }
+        Ok(Delivery::Current(Box::new((session, facts))))
+    }
+
     /// Only fully admitted bytes may be returned by unrelated raw readers.
     async fn is_admitted(&self, tenant: &str, key: &str) -> Result<bool> {
-        use crate::domain::upload::State;
         Ok(self.by_object(tenant, key).await?.is_some_and(|(s, _)| {
             matches!(
                 s.state,

@@ -40,6 +40,8 @@ test("command search understands French and English navigation and action intent
   for (const [query, expected] of [
     ["administration", "administration"],
     ["utilisateurs", "people"],
+    ["sources de données", "acquisitions"],
+    ["data sources", "acquisitions"],
     ["gestion des utilisateurs", "people"],
     ["utilisateurs gestion", "people"],
     ["créer un rôle", "create-role"],
@@ -76,7 +78,12 @@ test("command search never offers administrative actions without live authorizat
   const { searchNavigation } =
     await import("../app/utils/navigation-search.ts");
   for (const administrator of [false, undefined, null, "true"]) {
-    for (const query of ["administration", "utilisateurs", "create role"])
+    for (const query of [
+      "administration",
+      "utilisateurs",
+      "create role",
+      "data sources",
+    ])
       assert.deepEqual(searchNavigation(query, { administrator }), []);
     assert.equal(
       searchNavigation("documents", { administrator })[0]?.id,

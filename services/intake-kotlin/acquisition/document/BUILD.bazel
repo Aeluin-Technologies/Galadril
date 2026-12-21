@@ -1,0 +1,24 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+java_library(
+    name = "document",
+    srcs = ["Document.java", "XmlTree.java"],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = [
+        "//services/intake-kotlin/acquisition/profile",
+        "@maven//:com_fasterxml_jackson_core_jackson_core",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+    ],
+)
+
+java_test(
+    name = "document_test",
+    size = "small",
+    srcs = ["DocumentTest.java"],
+    main_class = "galadril.acquisition.DocumentTest",
+    use_testrunner = False,
+    deps = [
+        ":document",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+    ],
+)

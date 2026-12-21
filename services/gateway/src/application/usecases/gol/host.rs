@@ -571,7 +571,7 @@ impl GolService {
                     "Unsettled delivery"
                 );
                 if worker.admission.actor.clearance == actor.clearance &&
-                    &worker.facts == facts
+                    worker.matches_background(facts)
                 {
                     return Ok(token.clone());
                 }
@@ -1144,7 +1144,7 @@ impl GolService {
                 access: &access,
                 actor,
                 state: Arc::clone(&worker.admission.context),
-                facts: &worker.facts,
+                facts: &worker.current_facts(),
                 authority: &backend.authority,
                 context_flow: &backend.profile.context_floor,
             })
@@ -1350,12 +1350,13 @@ impl GolService {
             )
             .await?;
         ensure!(
-            facts == worker.facts &&
+            worker.matches_background(&facts) &&
                 session.route.pipeline_id == pipeline &&
                 !session.route.attach_only,
             RuntimeError::Denied
         );
-        self.verify_pipeline_execute(worker, pipeline).await
+        self.verify_actor_execute(&worker.admission.actor, &facts, pipeline)
+            .await
     }
 
     async fn verify_worker_source(
@@ -1425,7 +1426,7 @@ impl GolService {
     ) -> Result<()> {
         self.verify_actor_execute(
             &worker.admission.actor,
-            &worker.facts,
+            &worker.current_facts(),
             pipeline,
         )
         .await
@@ -1474,7 +1475,7 @@ impl GolService {
             DependencyAuthority {
                 actor: &actor,
                 calculation: &worker.admission.context,
-                facts: &worker.facts,
+                facts: &worker.current_facts(),
             },
             &dependencies,
             archives,
@@ -2433,7 +2434,7 @@ impl GolService {
                         self.recheck_dependency(
                             actor,
                             &worker.admission.context,
-                            &worker.facts,
+                            &worker.current_facts(),
                             dependency,
                             &mut batch.archives,
                             relationships,
@@ -2498,7 +2499,7 @@ impl GolService {
                     access: &access,
                     actor,
                     state: Arc::clone(&worker.admission.context),
-                    facts: &worker.facts,
+                    facts: &worker.current_facts(),
                     authority: &backend.authority,
                     context_flow: &backend.profile.context_floor,
                 },
@@ -2614,7 +2615,7 @@ impl GolService {
                         access: &metadata_access,
                         actor,
                         state: Arc::clone(&worker.admission.context),
-                        facts: &worker.facts,
+                        facts: &worker.current_facts(),
                         authority: &backend.authority,
                         context_flow: &backend.profile.context_floor,
                     })
@@ -2878,7 +2879,7 @@ impl GolService {
                 access,
                 actor: batch.actor,
                 state: Arc::clone(&worker.admission.context),
-                facts: &worker.facts,
+                facts: &worker.current_facts(),
                 authority: &backend.authority,
                 context_flow: &backend.profile.context_floor,
             },
@@ -3255,18 +3256,101 @@ mod tests {
         session.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
         let mut request = runtime_request(&locator);
         request.metadata_target = Some("input".into());
+        let matches = |s: &Session, r: &RuntimeRequest| {
+            delivery::locator(r).is_some_and(|locator| locator.matches(s))
+        };
         for state in [State::Publishing, State::Published] {
             session.state = state;
-            assert!(delivery::matches(&session, &request));
+            assert!(matches(&session, &request));
         }
         session.state = State::Cancelled;
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
         session.state = State::Published;
         request.pipeline_revision_id = "foreign".into();
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
         request.pipeline_revision_id = REVISION.into();
         request.admission = Uuid::new_v4().simple().to_string();
-        assert!(!delivery::matches(&session, &request));
+        assert!(!matches(&session, &request));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revoked_acquisition_retires_only_an_authenticated_delivery()
+    -> Result<()> {
+        use crate::application::ports::upload_journal::fixture::Journal;
+        use crate::application::usecases::uploads::{
+            GuardedJournal, SourceGuard,
+        };
+        use crate::domain::upload::{Session, State};
+
+        struct Revoked;
+        #[async_trait::async_trait]
+        impl SourceGuard for Revoked {
+            async fn active(&self, _: &Session) -> Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let directory = Arc::new(IdentityProbe::default());
+        let (service, local, _) = runtime_fixture(Arc::clone(&directory))?;
+        let journal = Arc::new(Journal::default());
+        let readers = Arc::new(GuardedJournal::new(Arc::clone(&journal) as _));
+        let service = service.with_ingress_journal(Arc::clone(&readers) as _);
+        let locator = Uuid::new_v4().simple().to_string();
+        let request = || {
+            let mut request = runtime_request(&locator);
+            request.metadata_target = Some("input".into());
+            request
+        };
+        let facts = QueryContext::default();
+        let mut row = Session::fixture();
+        row.tenant = TENANT.into();
+        row.owner = "reader".into();
+        row.issuer = "acquisition:weather:3".into();
+        row.object = "tenant_a/input".into();
+        row.object_etag = "version".into();
+        row.route.pipeline_id = PIPELINE.into();
+        row.route.revision_id = REVISION.into();
+        row.route.block_id = BLOCK.into();
+        row.route.symbol_key = "input".into();
+        row.state = State::Published;
+        row.delivery_hash = Sha256::digest(locator.as_bytes()).to_vec();
+        row.context_hash =
+            crate::application::ports::upload_policy::context_hash(&facts)?;
+        journal.reserve(&row, &facts).await?;
+
+        assert!(matches!(
+            service.runtime_open(request()).await,
+            Err(RuntimeError::Unavailable)
+        ));
+        readers.bind(Arc::new(Revoked))?;
+        assert!(!readers.is_admitted(TENANT, &row.object).await?);
+        for change in [
+            |r: &mut RuntimeRequest| r.admission = "0".repeat(32),
+            |r: &mut RuntimeRequest| r.source_object_id.push('x'),
+            |r: &mut RuntimeRequest| r.block_id.push('x'),
+            |r: &mut RuntimeRequest| r.pipeline_revision_id.push('x'),
+            |r: &mut RuntimeRequest| r.metadata_target = Some("other".into()),
+        ] {
+            let mut invalid = request();
+            change(&mut invalid);
+            assert!(matches!(
+                service.runtime_open(invalid).await,
+                Err(RuntimeError::Denied)
+            ));
+        }
+        let retired = service.runtime_open(request()).await?;
+        assert_eq!(
+            serde_json::to_value(retired)?,
+            serde_json::json!({"deliveryRetired": true})
+        );
+        assert_eq!(directory.calls.load(Ordering::Relaxed), 0);
+        let mut next = runtime_request(&local);
+        next.metadata_target = Some("input".into());
+        assert!(matches!(
+            service.restore_delivery(&next).await?,
+            delivery::Resolution::Ordinary
+        ));
         Ok(())
     }
 
@@ -3743,6 +3827,89 @@ mod tests {
             ))?,
             "without-expired-owner"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_valid_clock_change_can_reuse_background_facts()
+    -> Result<()> {
+        let (_, _, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        for hour in 0..24 {
+            let current = QueryContext {
+                hour_utc: hour,
+                ..worker.facts.clone()
+            };
+            assert!(worker.matches_background(&current));
+            assert_eq!(worker.facts_at(hour).as_ref(), &current);
+            for changed in [
+                QueryContext {
+                    mfa_verified: true,
+                    ..current.clone()
+                },
+                QueryContext {
+                    region: Some("new".into()),
+                    ..current.clone()
+                },
+                QueryContext {
+                    role: Some("other".into()),
+                    ..current.clone()
+                },
+                QueryContext {
+                    request_id: "new".into(),
+                    ..current.clone()
+                },
+                QueryContext {
+                    trace_id: Some("other".into()),
+                    ..current.clone()
+                },
+                QueryContext {
+                    internal_device: true,
+                    ..current.clone()
+                },
+                QueryContext {
+                    hour_utc: 24,
+                    ..current.clone()
+                },
+                QueryContext {
+                    hour_utc: -1,
+                    ..current.clone()
+                },
+            ] {
+                assert!(!worker.matches_background(&changed));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn utc_rollover_keeps_one_calculation_and_its_observed_flow()
+    -> Result<()> {
+        let (_, token, worker) =
+            runtime_fixture(Arc::new(IdentityProbe::default()))?;
+        let mut entries =
+            BTreeMap::from([(token.clone(), Arc::clone(&worker))]);
+        let mut pending =
+            prepared_checkpoint(&worker, "signed-exact-checkpoint")?;
+        pending.sealed = None;
+        pending.scope.key =
+            worker.resume.as_ref().context("missing scope")?.key;
+        let observed = Flow::new(Classification::Restricted);
+        worker.admission.context.include_input(&observed)?;
+        let now = Instant::now();
+        pending.authority.facts.hour_utc = 1;
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &pending, now)?,
+            Some(token)
+        );
+        assert_eq!(worker.admission.context.current_label()?, observed);
+        assert!(!worker.invalid.load(Ordering::Acquire));
+        pending.authority.facts.region = Some("different".into());
+        assert_eq!(
+            checkpoint::current_admission(&mut entries, &pending, now)?,
+            None
+        );
+        assert!(worker.invalid.load(Ordering::Acquire));
         Ok(())
     }
 

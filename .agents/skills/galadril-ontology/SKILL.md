@@ -21,6 +21,8 @@ Read `docs/src/architecture/gol-registry.md`, `gol-dashboard.md`, `gol.md`, appl
 6. Preserve immutable evidence; no silent upgrade to a new generation. Test invalid imports, cycles as defined, CAS races, deletion/deactivation, wrong tenant/kind, revoked authorization, Unicode spans and pinned deployment. Locate real test targets; separate fixtures from integration evidence.
 7. Report contract, current vs proposed behavior, migration and permissions, rejection cases and evidence. Use registry-experience for UI or security for authority changes.
 
+For [acquisition sources](../../../platform/registry/src/domain/acquisition.rs), distinguish Registry head, source generation, catalog version and immutable pipeline revision. Verify [Gateway destination checks](../../../services/gateway/src/application/usecases/sources.rs) against the exact published source, ontology and symbol. Never infer GOL authority from connector metadata.
+
 ## Load on demand
 
 - [GOL_REGISTRY.md](../../references/semantics/GOL_REGISTRY.md)

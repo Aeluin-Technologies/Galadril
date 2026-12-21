@@ -1,11 +1,19 @@
 # Kotlin Intake
 
-Goal 2 implements the Kotlin Camel Quarkus Bronze engine. Retain [Rust Intake](../intake/MIGRATION.md) as the comparison oracle until Goal 4. Use separate fixtures for each engine. Never run both on one live stream, deploy, or infer cutover readiness from a build.
+Retain [Rust Intake](../intake/MIGRATION.md) as the Bronze comparison oracle until Goal 4. Use separate fixtures for each engine. Never run both on one live stream, deploy, or infer cutover readiness from a build.
+
+## Source acquisition
+
+- Read the [acquisition runbook](ACQUISITION.md) and the specific reader's contract. The [catalog](../../platform/ingestion/catalog/README.md) provides discovery metadata. Check [Gateway policy](../gateway/src/domain/source_policy.rs) for installed readers, tenant grants and version pins. Verify runtime compatibility and qualification independently.
+- Run `--acquire` as a separate [worker](acquisition/worker/README.md) per tenant and credential domain. Enforce quotas, read-only profiles and egress restrictions outside Camel. No Bronze keys, direct raw writes or Kafka publication. Keep endpoints and credentials local. Reject untrusted expressions, redirects and arbitrary paths.
+- [Reconcile](src/main/kotlin/galadril/intake/application/Reconcile.kt) owns route turnover. Retire obsolete generations before dispatch. A desired assignment alone cannot authorize a read. Fence dispatch after failed cleanup. Bind [private route templates](acquisition/camel/README.md) only to reviewed readers. Probes must never ingest.
+- Require a current lease, source generation, authorized owner and immutable GOL destination for [Gateway capture](../gateway/src/application/usecases/uploads.rs). Test revocation and expiry during reads, stale completions and duplicate captures. Preserve inspection, quarantine, promotion and subsequent permit checks. Keep large artifacts in object storage.
+- Report the exact read operation and evidence per JVM and Native build. Distinguish fixtures, protocol simulators, snapshots, live providers and delivery through Vision. Document missing permissions, licenses or hardware and unsupported operations.
 
 ## Execution and delivery
 
 - [IntakeMain](src/main/kotlin/galadril/intake/composition/IntakeMain.kt) without arguments starts the provisioned consumer. Use `--preview` and `--verify-gol` only for isolated checks. Neither exercises live delivery.
-- [Ingest](src/main/kotlin/galadril/intake/application/Ingest.kt) owns sequencing. Extend the acquisition port for new sources. [Rust bindings](bindings/src/ports.rs) use a private process channel and [shared Bronze library](../../platform/ingestion/bronze/README.md) for storage evidence, Gateway requests, publication resolution and batch preparation. Keep canonical GOL validation in Rust. Neither Camel nor interop provides security isolation. Preserve Gateway and Loth authority.
+- [Ingest](src/main/kotlin/galadril/intake/application/Ingest.kt) owns Bronze sequencing after storage notification. [Rust bindings](bindings/src/ports.rs) use a private process channel and [shared Bronze library](../../platform/ingestion/bronze/README.md) for storage evidence, Gateway requests, publication resolution and batch preparation. Keep canonical GOL validation in Rust. Neither Camel nor interop provides security isolation. Preserve Gateway and Loth authority.
 - Verify the original object evidence and pinned tenant, pipeline, revision and source. Prepare the complete object before sending. Renew the reservation before the first send and at the record or elapsed-time limit. Distinguish terminal denials from unavailable dependencies. On uncertain settlement fence the poller, prevent later commits and replay with fresh authorization. Commit only after every sibling settles. Stable IDs can repeat across the broker and journal boundary.
 - [KafkaLane](src/main/kotlin/galadril/intake/adapter/KafkaLane.kt) emits binary CloudEvents 1.0. Preserve exact payload bytes including Avro framing. The [delivery MAC](../../platform/ingestion/delivery/lib.rs) covers topic, key, tenant, pipeline, revision and payload. CloudEvents attributes, content type and trace headers grant no authority. Require independent Vision checks and current admission.
 

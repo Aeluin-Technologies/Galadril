@@ -39,10 +39,10 @@ _CLASSPATH = [
 _ARGS = [
     "$(rootpath :dokka)",
     ";".join(["$(rootpath %s)" % jar for jar in _PLUGINS]),
-    ";".join(["$(rootpath %s)" % jar for jar in _CLASSPATH]),
+    ";".join(["$(rootpath %s)" % jar for jar in _CLASSPATH]) + ";$(rootpaths //services/intake-kotlin:worker_jars)",
 ]
 
-_DATA = [":dokka"] + _PLUGINS + _CLASSPATH
+_DATA = [":dokka", "//services/intake-kotlin:worker_jars"] + _PLUGINS + _CLASSPATH
 
 sh_test(
     name = "dokka_controls_test",

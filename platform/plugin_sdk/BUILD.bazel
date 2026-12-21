@@ -1,5 +1,5 @@
 # gazelle:ignore
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_library(
     name = "plugin_sdk",
@@ -11,5 +11,15 @@ py_library(
         "//platform/pipeline/src/galadril_pipeline/config",
         "@pip//pydantic",
         "@pip//jsonschema",
+    ],
+)
+
+py_test(
+    name = "acquisition_test",
+    srcs = ["acquisition_test.py"],
+    data = ["//platform/plugin_sdk/examples:acquisition/plugin.json"],
+    deps = [
+        ":plugin_sdk",
+        "@pip//pydantic",
     ],
 )

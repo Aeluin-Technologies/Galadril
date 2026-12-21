@@ -1,4 +1,7 @@
 # Verification protocol
+
+For source acquisition, record reader, operation, provider or simulator, runtime, limitations and BuildBuddy invocation per claim. Distinguish [route tests](../../../services/intake-kotlin/acquisition/camel/README.md), [worker image scenarios](../../../services/intake-kotlin/runtime/acquisition/README.md) and real Gateway-to-Vision evidence. A snapshot cannot establish streaming, acknowledgment or provider authentication support.
+
 Use the actual pinned toolchain and `build/quality/README.md`; no generic npm/cargo/pytest replacement for Bazel. Inspect existing commands before running.
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), verify BuildBuddy remote execution for Bazel actions. Record the invocation and distinguish remote cache hits from executed tests. Check Kotlin source mapping for inline functions, bridges and coroutine state machines before attributing coverage. Surface missing mappings and unsupported metrics.

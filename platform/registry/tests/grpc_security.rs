@@ -2134,3 +2134,145 @@ async fn operator_profile_is_revision_fenced_and_never_a_tenant() -> Result<()>
     assert!(registry.put_tenant(".platform-models").await.is_err());
     Ok(())
 }
+
+fn create_source() -> Result<proto::ChangeSourceRequest> {
+    Ok(proto::ChangeSourceRequest {
+        tenant_id: "a".into(),
+        author: "owner".into(),
+        expected_revision: "0".repeat(20),
+        change_json: serde_json::to_vec(&serde_json::json!({
+            "id": "sample", "action": "create",
+            "spec": {
+                "connector": "file", "catalog_version": "4.18.5",
+                "connection": "local", "selection": "input",
+                "interval_seconds": 60, "retention_days": 10,
+                "classification": "internal", "purpose": "analysis",
+                "group": "team", "pipeline_id": "capture",
+                "revision_id": "a".repeat(20), "source_id": "reports",
+                "ontology_id": "workspace.reports", "symbol_key": "workspace.reports::reports",
+                "file_name": "report.csv", "media_type": "text/csv"
+            }
+        }))?,
+    })
+}
+
+#[tokio::test]
+async fn source_control_plane_requires_gateway_and_tenant_head() -> Result<()>
+{
+    let registry = Arc::new(Registry::new(memory::MemoryStore::default()));
+    registry.put_tenant("a").await?;
+    registry.put_tenant("b").await?;
+    let service = RegistryGrpc::new(registry).with_gateway_key(&[7; 32])?;
+    let query = proto::GetSourcesRequest {
+        tenant_id: "a".into(),
+    };
+    assert_eq!(
+        service
+            .get_sources(Request::new(query.clone()))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let initial = service
+        .get_sources(gateway_request(query.clone())?)
+        .await?
+        .into_inner();
+    let mut change = create_source()?;
+    assert_eq!(
+        service
+            .change_source(Request::new(change.clone()))
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::PermissionDenied)
+    );
+    let result = service
+        .change_source(gateway_request(change.clone())?)
+        .await?
+        .into_inner();
+    assert_ne!(result, initial);
+    assert_eq!(
+        service
+            .change_source(gateway_request(change.clone())?)
+            .await
+            .err()
+            .map(|error| error.code()),
+        Some(Code::Aborted)
+    );
+    let sources: galadril_registry::domain::acquisition::Sources =
+        serde_json::from_slice(&result.sources_json)?;
+    assert_eq!(
+        sources.items.first().context("missing source")?.owner,
+        "owner"
+    );
+    change.expected_revision = sources.revision;
+    change.change_json = br#"{"action":"validate","id":"sample"}"#.to_vec();
+    assert!(
+        service
+            .change_source(gateway_request(change)?)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        service
+            .get_sources(gateway_request(query)?)
+            .await?
+            .into_inner(),
+        result
+    );
+    let other = proto::GetSourcesRequest {
+        tenant_id: "b".into(),
+    };
+    assert_eq!(
+        service
+            .get_sources(gateway_request(other)?)
+            .await?
+            .into_inner(),
+        initial
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_commands_race_on_the_tenant_head() -> Result<()> {
+    use galadril_registry::domain::acquisition::{SourceState, Sources};
+
+    let store = memory::MemoryStore::default();
+    let registry = Arc::new(Registry::new(store.clone()));
+    registry.put_tenant("a").await?;
+    let service = RegistryGrpc::new(registry).with_gateway_key(&[7; 32])?;
+    let initial = service
+        .change_source(gateway_request(create_source()?)?)
+        .await?
+        .into_inner();
+    let draft: Sources = serde_json::from_slice(&initial.sources_json)?;
+    let retire = proto::ChangeSourceRequest {
+        tenant_id: "a".into(),
+        author: "admin".into(),
+        expected_revision: draft.revision.clone(),
+        change_json: br#"{"action":"revoke","id":"sample"}"#.to_vec(),
+    };
+    let (left, right) = tokio::join!(
+        service.change_source(gateway_request(retire.clone())?),
+        service.change_source(gateway_request(retire)?)
+    );
+    let (success, conflict) = match (left, right) {
+        (Ok(done), Err(stale)) | (Err(stale), Ok(done)) => (done, stale),
+        _ => anyhow::bail!("Expected exactly one successful command"),
+    };
+    assert_eq!(conflict.code(), Code::Aborted);
+    let committed: Sources =
+        serde_json::from_slice(&success.into_inner().sources_json)?;
+    let latest = committed.items.first().context("missing generation")?;
+    assert_eq!(latest.version, 2);
+    assert_eq!(latest.owner, "owner");
+    assert_eq!(latest.state, SourceState::Revoked);
+    let historical = store.load("a", Some(&draft.revision)).await?;
+    let projection = serde_json::to_value(historical.state)?;
+    assert_eq!(
+        projection.pointer("/sources/sample"),
+        Some(&serde_json::to_value(draft.items.first())?)
+    );
+    Ok(())
+}

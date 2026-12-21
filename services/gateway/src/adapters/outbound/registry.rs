@@ -1,6 +1,7 @@
 //! Registry gRPC adapter with PostgreSQL retained only for execution records.
 
 use anyhow::{Context, Result};
+use galadril_registry::domain::acquisition::{SourceChange, Sources};
 use galadril_registry::domain::models::{Capability, ModelPlan, ModelProfile};
 use galadril_registry::grpc::RegistryClient;
 use galadril_registry::proto;
@@ -20,6 +21,7 @@ use crate::application::ports::embedding_profiles::{
 use crate::application::ports::pipeline_store::{
     NewPipelineRevision, PipelineDefinition, PipelineStore,
 };
+use crate::application::ports::sources::{Rejection, SourceRegistry};
 
 const HARD_LIMIT: usize = 100;
 
@@ -57,6 +59,38 @@ pub struct RegistryStore {
     client: RegistryClient,
     model_writer: RegistryClient,
     database: Database,
+}
+
+#[async_trait::async_trait]
+impl SourceRegistry for RegistryStore {
+    async fn get(&self, tenant: &str) -> Result<Sources> {
+        self.client.tenant_sources(tenant).await
+    }
+
+    async fn change(
+        &self,
+        tenant: &str,
+        author: &str,
+        expected: &str,
+        change: SourceChange,
+    ) -> Result<Sources> {
+        self.client
+            .change_tenant_source(tenant, author, expected, &change)
+            .await
+            .map_err(|error| {
+                let code = error
+                    .downcast_ref::<tonic::Status>()
+                    .map(tonic::Status::code);
+                match code {
+                    Some(Code::Aborted) => Rejection::Conflict.into(),
+                    Some(Code::ResourceExhausted) => Rejection::Quota.into(),
+                    Some(Code::FailedPrecondition) => {
+                        Rejection::Transition.into()
+                    },
+                    _ => error,
+                }
+            })
+    }
 }
 
 impl RegistryStore {

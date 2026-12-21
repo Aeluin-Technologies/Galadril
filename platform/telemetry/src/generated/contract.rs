@@ -173,6 +173,77 @@ impl IntakeEngine {
     }
 }
 
+/// Discrete worker event independent of downstream Bronze publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeEvent {
+    /// The worker attempted to reconnect.
+    Reconnect,
+    /// The worker reached its capacity.
+    Saturated,
+    /// The worker admitted an acquisition.
+    Admitted,
+    /// Authorization was refused.
+    Denied,
+    /// Gateway acknowledged a capture.
+    Delivered,
+    /// An acquisition was rejected.
+    Rejected,
+    /// An acquisition failed.
+    Failed,
+    /// The worker tested a connection without ingestion.
+    Probe,
+}
+
+impl IntakeEvent {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reconnect => "reconnect",
+            Self::Saturated => "saturated",
+            Self::Admitted => "admitted",
+            Self::Denied => "denied",
+            Self::Delivered => "delivered",
+            Self::Rejected => "rejected",
+            Self::Failed => "failed",
+            Self::Probe => "probe",
+        }
+    }
+}
+
+/// Connector family without provider or source identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeFamily {
+    /// Storage or network infrastructure.
+    Infrastructure,
+    /// Industrial systems and connected devices.
+    Industrial,
+    /// Media and edge observation.
+    Edge,
+    /// Earth observation and geospatial data.
+    Earth,
+    /// Transport and energy networks.
+    Transport,
+    /// Finance and information feeds.
+    Finance,
+    /// Approved extension adapters.
+    Plugin,
+}
+
+impl IntakeFamily {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Infrastructure => "infrastructure",
+            Self::Industrial => "industrial",
+            Self::Edge => "edge",
+            Self::Earth => "earth",
+            Self::Transport => "transport",
+            Self::Finance => "finance",
+            Self::Plugin => "plugin",
+        }
+    }
+}
+
 /// Fixed operation at the connector or process boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntakeOperation {
@@ -249,6 +320,31 @@ impl IntakeOutcome {
             Self::Absent => "absent",
             Self::Retry => "retry",
             Self::Error => "error",
+        }
+    }
+}
+
+/// Current acquisition route state within one worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntakeState {
+    /// The route is running.
+    Active,
+    /// The route failed to operate.
+    Failed,
+    /// The route is paused.
+    Suspended,
+    /// The route awaits activation.
+    Pending,
+}
+
+impl IntakeState {
+    /// Returns the canonical wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Failed => "failed",
+            Self::Suspended => "suspended",
+            Self::Pending => "pending",
         }
     }
 }
@@ -382,10 +478,16 @@ pub const ATTR_GOL_REVISION_ID: &str = "galadril.gol.revision_id";
 pub const ATTR_GOLC_VERSION: &str = "galadril.golc.version";
 /// Execution mode of the Camel workload.
 pub const ATTR_INTAKE_ENGINE: &str = "galadril.intake.engine";
+/// Discrete worker event independent of downstream Bronze publication.
+pub const ATTR_INTAKE_EVENT: &str = "galadril.intake.event";
+/// Connector family without provider or source identity.
+pub const ATTR_INTAKE_FAMILY: &str = "galadril.intake.family";
 /// Fixed operation at the connector or process boundary.
 pub const ATTR_INTAKE_OPERATION: &str = "galadril.intake.operation";
 /// Result of the measured work independent of any later replay.
 pub const ATTR_INTAKE_OUTCOME: &str = "galadril.intake.outcome";
+/// Current acquisition route state within one worker.
+pub const ATTR_INTAKE_STATE: &str = "galadril.intake.state";
 /// Zero-based attempt number from the command envelope.
 pub const ATTR_PIPELINE_ATTEMPT: &str = "galadril.pipeline.attempt";
 /// Immutable registry revision of the admitted pipeline.
@@ -413,6 +515,10 @@ pub const SPAN_GOL_PACKAGE_INSTALL: &str = "galadril.gol.package.install";
 pub const SPAN_GOL_RUNTIME_BIND: &str = "galadril.gol.runtime.bind";
 /// Evaluates a proposed information flow under the active policy.
 pub const SPAN_IFC_FLOW_EVALUATE: &str = "galadril.ifc.flow.evaluate";
+/// Dispatches one leased acquisition to an approved reader and checks its
+/// result.
+pub const SPAN_INTAKE_CONNECTOR_ACQUIRE: &str =
+    "galadril.intake.connector.acquire";
 /// Admits and normalizes a source observation before broker publication.
 pub const SPAN_INTAKE_OBSERVATION_INGEST: &str =
     "galadril.intake.observation.ingest";
@@ -446,6 +552,21 @@ pub const EVENT_VISION_STEP_FAILED: &str = "galadril.vision.step.failed";
 pub const METRIC_AUTH_ATTEMPTS: &str = "galadril.auth.attempts";
 /// Unit of measurement.
 pub const METRIC_AUTH_ATTEMPTS_UNIT: &str = "{attempt}";
+/// Elapsed time of one acquisition attempt on the worker.
+pub const METRIC_INTAKE_CONNECTOR_DURATION: &str =
+    "galadril.intake.connector.duration";
+/// Unit of measurement.
+pub const METRIC_INTAKE_CONNECTOR_DURATION_UNIT: &str = "s";
+/// Count of worker events across the acquisition lifecycle.
+pub const METRIC_INTAKE_CONNECTOR_EVENTS: &str =
+    "galadril.intake.connector.events";
+/// Unit of measurement.
+pub const METRIC_INTAKE_CONNECTOR_EVENTS_UNIT: &str = "{event}";
+/// Current acquisition route count by worker state.
+pub const METRIC_INTAKE_CONNECTOR_ROUTES: &str =
+    "galadril.intake.connector.routes";
+/// Unit of measurement.
+pub const METRIC_INTAKE_CONNECTOR_ROUTES_UNIT: &str = "{route}";
 /// Managed heap bytes committed to the Camel process at collection time.
 pub const METRIC_INTAKE_HEAP_COMMITTED: &str =
     "galadril.intake.heap.committed";

@@ -15,6 +15,36 @@ Declare source field mappings, dimensions, measures and visualization kinds.
 Studio supplies data selectors under the current actor's authority.
 The package round-trip and validation tests run in `//plugins/tests:frontend_contract_test`.
 
+## Acquisition source contributions
+
+The [sample manifest](examples/acquisition/plugin.json) declares an inert
+connector in `acquisition_sources`. The array is optional in manifest schema
+version 1 and follows the enclosing plugin release version. Empty inventories
+are omitted on serialization. Each release may declare up to 32 entries with
+distinct connector IDs. The SDK exposes each entry as `SourceContribution`.
+
+| Field | Contract |
+| --- | --- |
+| `id` | Stable connector ID used for independent operator approval. |
+| `title` | Plain label of 1–96 ASCII letters, digits, spaces, dots, underscores or hyphens, starting and ending with a letter or digit. |
+| `component` | Catalogue component ID. |
+| `kamelet` | Optional source Kamelet ID. Omit it or use null when absent. |
+| `adapter` | Name of an operator-installed adapter. |
+| `digest` | SHA-256 of the reviewed adapter bundle as 64 lowercase hex characters. The fixture uses a synthetic digest. |
+
+All four identifiers use `[a-z][a-z0-9_-]{0,62}`. Keep route definitions,
+expressions, endpoints, credentials and tenant configuration outside the
+manifest. Adding a definition does not install code, activate a source or
+grant data access. Operator approval must bind the exact reviewed manifest
+and adapter artifact independently. An `ingestion_requirements` slot still
+describes the destination of a plugin upload.
+
+[Registry's projection](../registry/src/domain/source_plugin.rs) checks
+declarations without executing plugin code. Archive review separately checks
+packaged resources. Exercise the SDK fixture with
+`//platform/plugin_sdk:acquisition_test` and Registry with
+`//platform/registry:registry_test`.
+
 ## Process templates
 
 An approved capability can contribute a process proposal in a dashboard.

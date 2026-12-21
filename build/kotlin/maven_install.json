@@ -11,12 +11,16 @@
     "io.quarkus.platform:quarkus-bom": 858928888,
     "io.quarkus.platform:quarkus-camel-bom": -455110943,
     "io.quarkus:quarkus-arc": -1534370659,
+    "io.quarkus:quarkus-jdbc-postgresql": -1912559183,
     "io.quarkus:quarkus-kotlin": -968751404,
     "io.quarkus:quarkus-micrometer-opentelemetry": -1696890118,
     "jakarta.enterprise:jakarta.enterprise.cdi-api": -1631130798,
     "org.apache.camel.quarkus:camel-quarkus-direct": -145254536,
+    "org.apache.camel.quarkus:camel-quarkus-ftp": -1778986469,
     "org.apache.camel.quarkus:camel-quarkus-kafka": -1067459681,
+    "org.apache.camel.quarkus:camel-quarkus-kamelet": 1564703206,
     "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": 153835122,
+    "org.apache.camel.quarkus:camel-quarkus-paho-mqtt5": -1366075381,
     "org.apache.camel:camel-api": -76168743,
     "org.apache.camel:camel-base-engine": 757533565,
     "org.apache.camel:camel-core-engine": 979322735,
@@ -24,6 +28,7 @@
     "org.apache.camel:camel-core-model": -599213954,
     "org.apache.camel:camel-direct": -1074128532,
     "org.apache.camel:camel-kafka": 449698405,
+    "org.apache.camel:camel-kamelet": -810617492,
     "org.apache.camel:camel-support": -381479986,
     "org.jetbrains.kotlin:kotlin-stdlib": 1989385006,
     "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm": 65903440,
@@ -42,6 +47,7 @@
     "com.fasterxml.jackson.module:jackson-module-parameter-names": 229094160,
     "com.github.curious-odd-man:rgxgen": -1874595451,
     "com.github.luben:zstd-jni": -1992239281,
+    "com.github.mwiede:jsch": 884990755,
     "com.google.api.grpc:proto-google-common-protos": -1066078177,
     "com.google.code.findbugs:jsr305": -1038659426,
     "com.google.code.gson:gson": 933117068,
@@ -52,6 +58,11 @@
     "com.google.j2objc:j2objc-annotations": -596695707,
     "com.google.protobuf:protobuf-java": 250155405,
     "com.tngtech.archunit:archunit": 2079040218,
+    "commons-io:commons-io": -1753838112,
+    "commons-net:commons-net": -1268087582,
+    "io.agroal:agroal-api": -760158560,
+    "io.agroal:agroal-narayana": 533965705,
+    "io.agroal:agroal-pool": -1194132491,
     "io.github.java-diff-utils:java-diff-utils": 900549404,
     "io.grpc:grpc-api": 691622524,
     "io.grpc:grpc-context": 444087830,
@@ -108,31 +119,38 @@
     "io.opentelemetry:opentelemetry-sdk-metrics": 1668935753,
     "io.opentelemetry:opentelemetry-sdk-trace": 392839669,
     "io.perfmark:perfmark-api": -752483303,
+    "io.quarkiverse.jsch:quarkus-jsch": 442089211,
     "io.quarkus.arc:arc": 2138730496,
     "io.quarkus.security:quarkus-security": -1316376753,
+    "io.quarkus:quarkus-agroal": 2061592971,
     "io.quarkus:quarkus-arc": -1915614591,
     "io.quarkus:quarkus-bootstrap-runner": -236867204,
     "io.quarkus:quarkus-classloader-commons": -463154542,
     "io.quarkus:quarkus-core": -1743451193,
     "io.quarkus:quarkus-credentials": 352294992,
+    "io.quarkus:quarkus-datasource": 774282494,
+    "io.quarkus:quarkus-datasource-common": -837369327,
     "io.quarkus:quarkus-development-mode-spi": 1602673196,
     "io.quarkus:quarkus-devservices": 998078509,
     "io.quarkus:quarkus-fs-util": 334066257,
     "io.quarkus:quarkus-grpc-common": 542093700,
     "io.quarkus:quarkus-ide-launcher": -588152387,
     "io.quarkus:quarkus-jackson": -961801655,
+    "io.quarkus:quarkus-jdbc-postgresql": 1914926616,
     "io.quarkus:quarkus-jsonp": 1323430516,
     "io.quarkus:quarkus-kafka-client": 1883084992,
     "io.quarkus:quarkus-kotlin": 1004958026,
     "io.quarkus:quarkus-micrometer": 1176914227,
     "io.quarkus:quarkus-micrometer-opentelemetry": -1656462870,
     "io.quarkus:quarkus-mutiny": -1715576353,
+    "io.quarkus:quarkus-narayana-jta": -790873890,
     "io.quarkus:quarkus-netty": -1144073181,
     "io.quarkus:quarkus-opentelemetry": 627769463,
     "io.quarkus:quarkus-security-runtime-spi": 2003990838,
     "io.quarkus:quarkus-smallrye-context-propagation": 872954314,
     "io.quarkus:quarkus-tls-registry": -882168185,
     "io.quarkus:quarkus-tls-registry-spi": -985804062,
+    "io.quarkus:quarkus-transaction-annotations": -717456465,
     "io.quarkus:quarkus-value-registry": -918572424,
     "io.quarkus:quarkus-vertx": -1479236972,
     "io.quarkus:quarkus-vertx-http": 1519671529,
@@ -157,6 +175,7 @@
     "io.smallrye.reactive:mutiny": -590043917,
     "io.smallrye.reactive:mutiny-kotlin": -220689190,
     "io.smallrye.reactive:mutiny-smallrye-context-propagation": 650192406,
+    "io.smallrye.reactive:mutiny-zero-flow-adapters": -693344635,
     "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": 1885019547,
     "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common": -522918780,
     "io.smallrye.reactive:smallrye-mutiny-vertx-core": 1254044609,
@@ -164,8 +183,11 @@
     "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template": -1900946360,
     "io.smallrye.reactive:smallrye-mutiny-vertx-web": -310112147,
     "io.smallrye.reactive:smallrye-mutiny-vertx-web-common": 923506760,
+    "io.smallrye.reactive:smallrye-reactive-converter-api": 1755241271,
+    "io.smallrye.reactive:smallrye-reactive-converter-mutiny": -291623080,
     "io.smallrye:smallrye-context-propagation": -802693792,
     "io.smallrye:smallrye-context-propagation-api": -1220714318,
+    "io.smallrye:smallrye-context-propagation-jta": 1538478559,
     "io.smallrye:smallrye-context-propagation-storage": -1395813474,
     "io.smallrye:smallrye-fault-tolerance-kotlin": 1360933479,
     "io.smallrye:smallrye-fault-tolerance-vertx": 749939353,
@@ -187,15 +209,21 @@
     "jakarta.inject:jakarta.inject-api": -1569563684,
     "jakarta.interceptor:jakarta.interceptor-api": -1996135844,
     "jakarta.json:jakarta.json-api": 1566431917,
+    "jakarta.resource:jakarta.resource-api": -150072026,
     "jakarta.transaction:jakarta.transaction-api": -319044894,
     "jakarta.xml.bind:jakarta.xml.bind-api": 1157993223,
     "org.apache.camel.quarkus:camel-quarkus-core": -229406881,
     "org.apache.camel.quarkus:camel-quarkus-direct": -35340857,
+    "org.apache.camel.quarkus:camel-quarkus-file": -618630151,
+    "org.apache.camel.quarkus:camel-quarkus-ftp": -1190975256,
     "org.apache.camel.quarkus:camel-quarkus-kafka": 700579587,
+    "org.apache.camel.quarkus:camel-quarkus-kamelet": -2066715306,
     "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": -1337832299,
+    "org.apache.camel.quarkus:camel-quarkus-paho-mqtt5": 590684788,
     "org.apache.camel:camel-api": 151603489,
     "org.apache.camel:camel-base": 1907352578,
     "org.apache.camel:camel-base-engine": 954806324,
+    "org.apache.camel:camel-cluster": 83764871,
     "org.apache.camel:camel-componentdsl": -1616071676,
     "org.apache.camel:camel-core-catalog": -810260944,
     "org.apache.camel:camel-core-engine": -712818556,
@@ -205,12 +233,16 @@
     "org.apache.camel:camel-core-reifier": -274856404,
     "org.apache.camel:camel-direct": 634419034,
     "org.apache.camel:camel-endpointdsl": -1317565235,
+    "org.apache.camel:camel-file": -1717561130,
+    "org.apache.camel:camel-ftp": -1230844394,
     "org.apache.camel:camel-health": -1299524576,
     "org.apache.camel:camel-kafka": -1612705482,
+    "org.apache.camel:camel-kamelet": -154452925,
     "org.apache.camel:camel-main": 224906149,
     "org.apache.camel:camel-management-api": 1162796183,
     "org.apache.camel:camel-microprofile-config": -467120635,
     "org.apache.camel:camel-opentelemetry2": -383830929,
+    "org.apache.camel:camel-paho-mqtt5": -628421239,
     "org.apache.camel:camel-support": 1691913597,
     "org.apache.camel:camel-telemetry": 1112220862,
     "org.apache.camel:camel-tooling-model": 914717085,
@@ -221,12 +253,18 @@
     "org.crac:crac": 329209682,
     "org.eclipse.microprofile.config:microprofile-config-api": -551165135,
     "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api": -1781302118,
+    "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api": -1357067459,
+    "org.eclipse.paho:org.eclipse.paho.mqttv5.client": 150195787,
     "org.eclipse.parsson:parsson": 972957258,
     "org.hdrhistogram:HdrHistogram": 1379183334,
+    "org.jboss.invocation:jboss-invocation": 879366324,
     "org.jboss.logging:jboss-logging": 1146671516,
     "org.jboss.logmanager:jboss-logmanager": -1311218755,
+    "org.jboss.narayana.jta:narayana-jta": -195291209,
+    "org.jboss.narayana.jts:narayana-jts-integration": -1086668056,
     "org.jboss.slf4j:slf4j-jboss-logmanager": 1621494442,
     "org.jboss.threads:jboss-threads": 1884502160,
+    "org.jboss:jboss-transaction-spi": -592919978,
     "org.jctools:jctools-core": 837915356,
     "org.jetbrains.kotlin:kotlin-reflect": 1975230431,
     "org.jetbrains.kotlin:kotlin-stdlib": 2044927725,
@@ -239,6 +277,8 @@
     "org.jspecify:jspecify": -1402924792,
     "org.latencyutils:LatencyUtils": 1082471286,
     "org.opentest4j:opentest4j": 793813175,
+    "org.postgresql:postgresql": 1479867479,
+    "org.reactivestreams:reactive-streams": -1996658890,
     "org.slf4j:slf4j-api": -2086218377,
     "org.wildfly.common:wildfly-common": -1410357344,
     "org.xerial.snappy:snappy-java": -1382175952
@@ -321,6 +361,12 @@
       },
       "version": "1.5.7-25"
     },
+    "com.github.mwiede:jsch": {
+      "shasums": {
+        "jar": "b279e8cfe83b4d681b9d6e35b030131eaa6edb466c84c0aae554c98610d53fd8"
+      },
+      "version": "2.28.2"
+    },
     "com.google.api.grpc:proto-google-common-protos": {
       "shasums": {
         "jar": "a37b117a271adc145c67c7de40f1fd62621e6398c22217c942ce26b618a93adf"
@@ -380,6 +426,36 @@
         "jar": "6a92458c544308e42ca534cfcbdb6f1947ea4a9ca8717e087cd671d31f2d9b0c"
       },
       "version": "1.4.1"
+    },
+    "commons-io:commons-io": {
+      "shasums": {
+        "jar": "7d643a2afea8b058b762aa6fb90e5b256f6c729739f8b3784c3370ddc609e88d"
+      },
+      "version": "2.21.0"
+    },
+    "commons-net:commons-net": {
+      "shasums": {
+        "jar": "8f6a541c47ac169761c1004e00a82ab4d3ebb1746553dd43d4625f20da288faf"
+      },
+      "version": "3.12.0"
+    },
+    "io.agroal:agroal-api": {
+      "shasums": {
+        "jar": "39d2446e439963f2556add24891c2db9d1fcfbefb79d2c9b112e0d843a508603"
+      },
+      "version": "3.0.1"
+    },
+    "io.agroal:agroal-narayana": {
+      "shasums": {
+        "jar": "ed57f1b2cf6b201f16b8dead3abd9274decb2cea527b943321ea2d57b2d5a8eb"
+      },
+      "version": "3.0.1"
+    },
+    "io.agroal:agroal-pool": {
+      "shasums": {
+        "jar": "5333a2b77541ba172649de223d9c67418d6819c268d4f2790ec7aea76205710e"
+      },
+      "version": "3.0.1"
     },
     "io.github.java-diff-utils:java-diff-utils": {
       "shasums": {
@@ -717,6 +793,12 @@
       },
       "version": "0.27.0"
     },
+    "io.quarkiverse.jsch:quarkus-jsch": {
+      "shasums": {
+        "jar": "40ba97e93e173d125010ce0afdcf41aef3ddf6f5f16debb961ae0bade5f6bea4"
+      },
+      "version": "3.2.0"
+    },
     "io.quarkus.arc:arc": {
       "shasums": {
         "jar": "1652d964b5e6261e0554240d06a2f7ce4a05073552ed12de9496f93da13a7367"
@@ -728,6 +810,12 @@
         "jar": "9176a0e5b88d7b29ab28b5137d5702d44a248da3d7e7fa80f1b89d4ec64f929a"
       },
       "version": "2.3.2"
+    },
+    "io.quarkus:quarkus-agroal": {
+      "shasums": {
+        "jar": "536eea2e1dccf638ac012cd8cbb825dced84239f83301d1460bf9f887c6cc443"
+      },
+      "version": "3.33.5"
     },
     "io.quarkus:quarkus-arc": {
       "shasums": {
@@ -756,6 +844,18 @@
     "io.quarkus:quarkus-credentials": {
       "shasums": {
         "jar": "85bcded2586efad26c83b02d77f0861643ad55482f3753064345bd050128167e"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-datasource": {
+      "shasums": {
+        "jar": "7bcb50da070dce917b143653c26a9db57941ed1150ad3dbbf96b748534a419fd"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-datasource-common": {
+      "shasums": {
+        "jar": "e7adf11c7896b4b45a88cc31b3a963a7338a5f137cdc74bd382deac7b24ba584"
       },
       "version": "3.33.5"
     },
@@ -795,6 +895,12 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-jdbc-postgresql": {
+      "shasums": {
+        "jar": "6acf6783722b11306840da27e8366c1fe66e09a1412365711b78ede0dd43b0bc"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-jsonp": {
       "shasums": {
         "jar": "181340b5e464b26d2fff8f1a7136dbba1305689e2cd4e5624f22c2515211b60c"
@@ -831,6 +937,12 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-narayana-jta": {
+      "shasums": {
+        "jar": "3ccc8e92990f296c16d6df13daec97286c18e7e0c329d85cde791a878363644c"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-netty": {
       "shasums": {
         "jar": "4073ec6c98974e626930198c77c96f42b90df27bf2011baf88cc14a80b9fb772"
@@ -864,6 +976,12 @@
     "io.quarkus:quarkus-tls-registry-spi": {
       "shasums": {
         "jar": "144107539a907b298f9f3e9df547a60a5995318b3dd26c782e3a80863bfc6cb3"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-transaction-annotations": {
+      "shasums": {
+        "jar": "8271b231bceff3cd3051afd11399d1c07b9b4439c006d9b0bef058c105f6aa52"
       },
       "version": "3.33.5"
     },
@@ -1011,6 +1129,12 @@
       },
       "version": "3.1.1"
     },
+    "io.smallrye.reactive:mutiny-zero-flow-adapters": {
+      "shasums": {
+        "jar": "7e2576e235bcd277c52d67e11d70d1922040bc1b769883d985d68c60597a1ab2"
+      },
+      "version": "1.1.1"
+    },
     "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": {
       "shasums": {
         "jar": "d4defd33cf294ac695d7817b764f52626d7690d0bee944ba4b84ffa02278faab"
@@ -1053,6 +1177,18 @@
       },
       "version": "3.23.1"
     },
+    "io.smallrye.reactive:smallrye-reactive-converter-api": {
+      "shasums": {
+        "jar": "8f47b3cbdef72c5875836011beb02f485918febbb73c15d51738c566eb669253"
+      },
+      "version": "3.0.3"
+    },
+    "io.smallrye.reactive:smallrye-reactive-converter-mutiny": {
+      "shasums": {
+        "jar": "5255e5e77d38b0bc166511c3ce7af3a97cf1edeaa19d2946102f929d99273111"
+      },
+      "version": "3.0.3"
+    },
     "io.smallrye:smallrye-context-propagation": {
       "shasums": {
         "jar": "bc7d83a626d92d223c9f479c24c80e09df4c801781134ace9d826803b8f8eaff"
@@ -1062,6 +1198,12 @@
     "io.smallrye:smallrye-context-propagation-api": {
       "shasums": {
         "jar": "da0bc273588cefb478e98c4e137f65cc394a54253e35684d5d917060fdc4147c"
+      },
+      "version": "2.3.0"
+    },
+    "io.smallrye:smallrye-context-propagation-jta": {
+      "shasums": {
+        "jar": "40fdf6411e8cd7cdb493d1fdcf884d9304b72db58bc4efd077dfc960f8f1684a"
       },
       "version": "2.3.0"
     },
@@ -1191,6 +1333,12 @@
       },
       "version": "2.1.3"
     },
+    "jakarta.resource:jakarta.resource-api": {
+      "shasums": {
+        "jar": "4d26ad86a5f72cd2f9c4a31cc4524f7bf3ec0ff74416f081f8642b7ce8041067"
+      },
+      "version": "2.1.0"
+    },
     "jakarta.transaction:jakarta.transaction-api": {
       "shasums": {
         "jar": "50c0a7c760c13ae6c042acf182b28f0047413db95b4636fb8879bcffab5ba875"
@@ -1215,15 +1363,39 @@
       },
       "version": "3.33.4"
     },
+    "org.apache.camel.quarkus:camel-quarkus-file": {
+      "shasums": {
+        "jar": "d9a9a613b867a6c4e0facf97b28965501d34fd41a01a85a315fa88171eac55b0"
+      },
+      "version": "3.33.4"
+    },
+    "org.apache.camel.quarkus:camel-quarkus-ftp": {
+      "shasums": {
+        "jar": "5b0380af854c9d21a1ed7b0dc645778c5fb63309fa6a7f998b0910b58ee6bee1"
+      },
+      "version": "3.33.4"
+    },
     "org.apache.camel.quarkus:camel-quarkus-kafka": {
       "shasums": {
         "jar": "9cc5fd343d308619c9db00f4873e1bd6cbee9fca3bcc5bae79a07134f5ea073b"
       },
       "version": "3.33.4"
     },
+    "org.apache.camel.quarkus:camel-quarkus-kamelet": {
+      "shasums": {
+        "jar": "8e647125c7292ca7a0d5d78dcb6916a6ecf4e6ed66207bbb93b7d92f699b80da"
+      },
+      "version": "3.33.4"
+    },
     "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": {
       "shasums": {
         "jar": "776e1a28fc066242e404a47abdeb45bd301140d096abf088162754ee303ef34d"
+      },
+      "version": "3.33.4"
+    },
+    "org.apache.camel.quarkus:camel-quarkus-paho-mqtt5": {
+      "shasums": {
+        "jar": "86db407d4ac3f36580f914a10cafa88eacf1483a0ffeef134cc8cc4802c00874"
       },
       "version": "3.33.4"
     },
@@ -1242,6 +1414,12 @@
     "org.apache.camel:camel-base-engine": {
       "shasums": {
         "jar": "bb35964df724b0ef1ebff62aa59ca29462d0ace7383b832407c3881a655d3246"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-cluster": {
+      "shasums": {
+        "jar": "12d2181e2dfc6ea5c2d22c0e5d304fa24166f513919ef06dd8031884aebc5772"
       },
       "version": "4.18.5"
     },
@@ -1299,6 +1477,18 @@
       },
       "version": "4.18.5"
     },
+    "org.apache.camel:camel-file": {
+      "shasums": {
+        "jar": "8b9534848dc51cd04f84bedaf919ec557b76e7ab7b0bc53634effb199405d898"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-ftp": {
+      "shasums": {
+        "jar": "9690a84e85cdcfd5c8878934b516eab462d88b13083440702245621621b2d895"
+      },
+      "version": "4.18.5"
+    },
     "org.apache.camel:camel-health": {
       "shasums": {
         "jar": "8141e01bca50b09eb375d95ea36f752510f7ec031bb14e814ef82a068e268de3"
@@ -1308,6 +1498,12 @@
     "org.apache.camel:camel-kafka": {
       "shasums": {
         "jar": "6734ed060fef379b4315d6e6eb0e944724ebed7611596534bcbf8d4931db8472"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-kamelet": {
+      "shasums": {
+        "jar": "c863dc1c14a464146eccdf44d3d95b56d2e3b44ea2fb091306811df47fd2c081"
       },
       "version": "4.18.5"
     },
@@ -1332,6 +1528,12 @@
     "org.apache.camel:camel-opentelemetry2": {
       "shasums": {
         "jar": "b187fe24e3e6753a1badb7cd5365eed818dca8d511582cd01fa0b6f71d73a6fd"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-paho-mqtt5": {
+      "shasums": {
+        "jar": "7c2348a7a740c46d5bcbdd5c00c299b132136212a142dcc547bf95500c73938b"
       },
       "version": "4.18.5"
     },
@@ -1395,6 +1597,18 @@
       },
       "version": "1.3"
     },
+    "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api": {
+      "shasums": {
+        "jar": "2eb30081f2674e674c6587592747a81a4d92d2da1a735be5f645901de60f9f8d"
+      },
+      "version": "3.0.1"
+    },
+    "org.eclipse.paho:org.eclipse.paho.mqttv5.client": {
+      "shasums": {
+        "jar": "d71fe7fcd63dbeb5241b415c25af621acc55fc5e6ec65c036115d16a8e790188"
+      },
+      "version": "1.2.5"
+    },
     "org.eclipse.parsson:parsson": {
       "shasums": {
         "jar": "03dc4dc834a928730d52a50952de0f30c35e0daf048889132be19ee1e5053a6c"
@@ -1406,6 +1620,12 @@
         "jar": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
       },
       "version": "2.2.2"
+    },
+    "org.jboss.invocation:jboss-invocation": {
+      "shasums": {
+        "jar": "ef9beb3bff85930710b367b6f84d40bf72128898ca6ccdf3775537793b74b067"
+      },
+      "version": "2.0.0.Final"
     },
     "org.jboss.logging:jboss-logging": {
       "shasums": {
@@ -1419,6 +1639,18 @@
       },
       "version": "3.2.1.Final"
     },
+    "org.jboss.narayana.jta:narayana-jta": {
+      "shasums": {
+        "jar": "02acd3d1c8adbf558cba4ab10e816097fa783e1b0f77eef1ce05321e03b4b1dd"
+      },
+      "version": "7.3.3.Final"
+    },
+    "org.jboss.narayana.jts:narayana-jts-integration": {
+      "shasums": {
+        "jar": "5a88eead14ad4cd2a2142fe7ab618cda20450de1f7d6e9c4092395fcdde478f5"
+      },
+      "version": "7.3.3.Final"
+    },
     "org.jboss.slf4j:slf4j-jboss-logmanager": {
       "shasums": {
         "jar": "ba469a975e9d1e79f34a8baa1a0afa8b01bbd8cf080537c0e0899476d31db84b"
@@ -1430,6 +1662,12 @@
         "jar": "ac0fd044686122014143267d3688245852ca07c6c4474320c9172062a5af6634"
       },
       "version": "3.9.2"
+    },
+    "org.jboss:jboss-transaction-spi": {
+      "shasums": {
+        "jar": "07e4e62ceae075a8c11a715d89b19992c879f505b48be6b2727f5be798562ae1"
+      },
+      "version": "8.0.0.Final"
     },
     "org.jctools:jctools-core": {
       "shasums": {
@@ -1503,6 +1741,18 @@
       },
       "version": "1.3.0"
     },
+    "org.postgresql:postgresql": {
+      "shasums": {
+        "jar": "73914527305a40cce504b0d3d90b23caf565136912d607ae8ae7c5895512332c"
+      },
+      "version": "42.7.14"
+    },
+    "org.reactivestreams:reactive-streams": {
+      "shasums": {
+        "jar": "f75ca597789b3dac58f61857b9ac2e1034a68fa672db35055a8fb4509e325f28"
+      },
+      "version": "1.0.4"
+    },
     "org.slf4j:slf4j-api": {
       "shasums": {
         "jar": "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832"
@@ -1559,6 +1809,16 @@
     ],
     "com.tngtech.archunit:archunit": [
       "org.slf4j:slf4j-api"
+    ],
+    "commons-net:commons-net": [
+      "commons-io:commons-io"
+    ],
+    "io.agroal:agroal-narayana": [
+      "io.agroal:agroal-api",
+      "org.jboss:jboss-transaction-spi"
+    ],
+    "io.agroal:agroal-pool": [
+      "io.agroal:agroal-api"
     ],
     "io.grpc:grpc-api": [
       "com.google.errorprone:error_prone_annotations",
@@ -1812,6 +2072,10 @@
       "io.opentelemetry:opentelemetry-api",
       "io.opentelemetry:opentelemetry-sdk-common"
     ],
+    "io.quarkiverse.jsch:quarkus-jsch": [
+      "com.github.mwiede:jsch",
+      "io.quarkus:quarkus-arc"
+    ],
     "io.quarkus.arc:arc": [
       "io.smallrye.reactive:mutiny",
       "jakarta.annotation:jakarta.annotation-api",
@@ -1823,6 +2087,16 @@
       "io.smallrye.reactive:mutiny",
       "jakarta.enterprise:jakarta.enterprise.cdi-api",
       "org.jboss.logging:jboss-logging"
+    ],
+    "io.quarkus:quarkus-agroal": [
+      "io.agroal:agroal-api",
+      "io.agroal:agroal-narayana",
+      "io.agroal:agroal-pool",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-datasource",
+      "io.quarkus:quarkus-narayana-jta"
     ],
     "io.quarkus:quarkus-arc": [
       "io.quarkus.arc:arc",
@@ -1857,6 +2131,16 @@
     "io.quarkus:quarkus-credentials": [
       "io.quarkus.arc:arc"
     ],
+    "io.quarkus:quarkus-datasource": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-datasource-common",
+      "io.quarkus:quarkus-devservices"
+    ],
+    "io.quarkus:quarkus-datasource-common": [
+      "io.quarkus:quarkus-core"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.smallrye.common:smallrye-common-os",
       "org.jboss.logging:jboss-logging"
@@ -1878,6 +2162,11 @@
       "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
       "com.fasterxml.jackson.module:jackson-module-parameter-names",
       "io.quarkus:quarkus-arc"
+    ],
+    "io.quarkus:quarkus-jdbc-postgresql": [
+      "io.quarkus:quarkus-agroal",
+      "io.quarkus:quarkus-arc",
+      "org.postgresql:postgresql"
     ],
     "io.quarkus:quarkus-jsonp": [
       "io.quarkus:quarkus-core",
@@ -1921,6 +2210,20 @@
       "io.quarkus:quarkus-smallrye-context-propagation",
       "io.smallrye.reactive:mutiny",
       "io.smallrye.reactive:mutiny-smallrye-context-propagation"
+    ],
+    "io.quarkus:quarkus-narayana-jta": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-datasource-common",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-transaction-annotations",
+      "io.smallrye.reactive:mutiny-zero-flow-adapters",
+      "io.smallrye.reactive:smallrye-reactive-converter-api",
+      "io.smallrye.reactive:smallrye-reactive-converter-mutiny",
+      "io.smallrye:smallrye-context-propagation-jta",
+      "jakarta.transaction:jakarta.transaction-api",
+      "org.jboss.narayana.jta:narayana-jta",
+      "org.jboss.narayana.jts:narayana-jts-integration"
     ],
     "io.quarkus:quarkus-netty": [
       "io.netty:netty-codec",
@@ -2077,6 +2380,9 @@
       "io.smallrye:smallrye-context-propagation",
       "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
     ],
+    "io.smallrye.reactive:mutiny-zero-flow-adapters": [
+      "org.reactivestreams:reactive-streams"
+    ],
     "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": [
       "io.smallrye.reactive:smallrye-mutiny-vertx-core",
       "io.vertx:vertx-auth-common"
@@ -2110,6 +2416,14 @@
       "io.smallrye.reactive:smallrye-mutiny-vertx-core",
       "io.vertx:vertx-web-common"
     ],
+    "io.smallrye.reactive:smallrye-reactive-converter-api": [
+      "org.reactivestreams:reactive-streams"
+    ],
+    "io.smallrye.reactive:smallrye-reactive-converter-mutiny": [
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye.reactive:mutiny-zero-flow-adapters",
+      "io.smallrye.reactive:smallrye-reactive-converter-api"
+    ],
     "io.smallrye:smallrye-context-propagation": [
       "io.smallrye:smallrye-context-propagation-api",
       "io.smallrye:smallrye-context-propagation-storage",
@@ -2118,6 +2432,9 @@
       "org.jboss.threads:jboss-threads"
     ],
     "io.smallrye:smallrye-context-propagation-api": [
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
+    ],
+    "io.smallrye:smallrye-context-propagation-jta": [
       "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
     ],
     "io.vertx:vertx-auth-common": [
@@ -2180,6 +2497,9 @@
       "jakarta.inject:jakarta.inject-api",
       "jakarta.interceptor:jakarta.interceptor-api"
     ],
+    "jakarta.resource:jakarta.resource-api": [
+      "jakarta.transaction:jakarta.transaction-api"
+    ],
     "jakarta.xml.bind:jakarta.xml.bind-api": [
       "jakarta.activation:jakarta.activation-api"
     ],
@@ -2201,6 +2521,16 @@
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel:camel-direct"
     ],
+    "org.apache.camel.quarkus:camel-quarkus-file": [
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-file"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-ftp": [
+      "io.quarkiverse.jsch:quarkus-jsch",
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel.quarkus:camel-quarkus-file",
+      "org.apache.camel:camel-ftp"
+    ],
     "org.apache.camel.quarkus:camel-quarkus-kafka": [
       "at.yawk.lz4:lz4-java",
       "io.quarkus:quarkus-kafka-client",
@@ -2208,10 +2538,18 @@
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel:camel-kafka"
     ],
+    "org.apache.camel.quarkus:camel-quarkus-kamelet": [
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-kamelet"
+    ],
     "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": [
       "io.quarkus:quarkus-opentelemetry",
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel:camel-opentelemetry2"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-paho-mqtt5": [
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-paho-mqtt5"
     ],
     "org.apache.camel:camel-api": [
       "jakarta.xml.bind:jakarta.xml.bind-api",
@@ -2227,6 +2565,11 @@
     ],
     "org.apache.camel:camel-base-engine": [
       "org.apache.camel:camel-base",
+      "org.slf4j:slf4j-api"
+    ],
+    "org.apache.camel:camel-cluster": [
+      "org.apache.camel:camel-base-engine",
+      "org.apache.camel:camel-core-model",
       "org.slf4j:slf4j-api"
     ],
     "org.apache.camel:camel-componentdsl": [
@@ -2276,6 +2619,17 @@
       "org.apache.camel:camel-core-engine",
       "org.slf4j:slf4j-api"
     ],
+    "org.apache.camel:camel-file": [
+      "org.apache.camel:camel-cluster",
+      "org.apache.camel:camel-support"
+    ],
+    "org.apache.camel:camel-ftp": [
+      "com.github.mwiede:jsch",
+      "commons-net:commons-net",
+      "org.apache.camel:camel-core-catalog",
+      "org.apache.camel:camel-file",
+      "org.apache.camel:camel-health"
+    ],
     "org.apache.camel:camel-health": [
       "org.apache.camel:camel-core-engine",
       "org.slf4j:slf4j-api"
@@ -2286,6 +2640,10 @@
       "org.apache.camel:camel-health",
       "org.apache.camel:camel-support",
       "org.apache.kafka:kafka-clients"
+    ],
+    "org.apache.camel:camel-kamelet": [
+      "org.apache.camel:camel-core-model",
+      "org.apache.camel:camel-core-reifier"
     ],
     "org.apache.camel:camel-main": [
       "org.apache.camel:camel-api",
@@ -2310,6 +2668,10 @@
       "io.opentelemetry:opentelemetry-sdk",
       "org.apache.camel:camel-telemetry"
     ],
+    "org.apache.camel:camel-paho-mqtt5": [
+      "org.apache.camel:camel-support",
+      "org.eclipse.paho:org.eclipse.paho.mqttv5.client"
+    ],
     "org.apache.camel:camel-support": [
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-management-api",
@@ -2333,6 +2695,9 @@
       "org.slf4j:slf4j-api",
       "org.xerial.snappy:snappy-java"
     ],
+    "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api": [
+      "org.reactivestreams:reactive-streams"
+    ],
     "org.eclipse.parsson:parsson": [
       "jakarta.json:jakarta.json-api"
     ],
@@ -2347,6 +2712,18 @@
       "org.eclipse.parsson:parsson",
       "org.jboss.logging:jboss-logging"
     ],
+    "org.jboss.narayana.jta:narayana-jta": [
+      "jakarta.el:jakarta.el-api",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api",
+      "jakarta.inject:jakarta.inject-api",
+      "jakarta.interceptor:jakarta.interceptor-api",
+      "jakarta.resource:jakarta.resource-api",
+      "jakarta.transaction:jakarta.transaction-api",
+      "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api",
+      "org.jboss.invocation:jboss-invocation",
+      "org.jboss:jboss-transaction-spi",
+      "org.reactivestreams:reactive-streams"
+    ],
     "org.jboss.threads:jboss-threads": [
       "io.smallrye.common:smallrye-common-annotation",
       "io.smallrye.common:smallrye-common-constraint",
@@ -2354,6 +2731,10 @@
       "io.smallrye.common:smallrye-common-function",
       "org.jboss.logging:jboss-logging",
       "org.wildfly.common:wildfly-common"
+    ],
+    "org.jboss:jboss-transaction-spi": [
+      "jakarta.resource:jakarta.resource-api",
+      "jakarta.transaction:jakarta.transaction-api"
     ],
     "org.jetbrains.kotlin:kotlin-reflect": [
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -2481,6 +2862,17 @@
       "com.github.luben.zstd",
       "com.github.luben.zstd.util"
     ],
+    "com.github.mwiede:jsch": [
+      "com.jcraft.jsch",
+      "com.jcraft.jsch.annotations",
+      "com.jcraft.jsch.asn1",
+      "com.jcraft.jsch.bc",
+      "com.jcraft.jsch.jbcrypt",
+      "com.jcraft.jsch.jce",
+      "com.jcraft.jsch.jgss",
+      "com.jcraft.jsch.juz",
+      "com.jcraft.jsch.jzlib"
+    ],
     "com.google.api.grpc:proto-google-common-protos": [
       "com.google.api",
       "com.google.apps.card.v1",
@@ -2589,6 +2981,62 @@
       "com.tngtech.archunit.thirdparty.com.google.thirdparty.publicsuffix",
       "com.tngtech.archunit.thirdparty.org.objectweb.asm",
       "com.tngtech.archunit.thirdparty.org.objectweb.asm.signature"
+    ],
+    "commons-io:commons-io": [
+      "org.apache.commons.io",
+      "org.apache.commons.io.build",
+      "org.apache.commons.io.channels",
+      "org.apache.commons.io.charset",
+      "org.apache.commons.io.comparator",
+      "org.apache.commons.io.file",
+      "org.apache.commons.io.file.attribute",
+      "org.apache.commons.io.file.spi",
+      "org.apache.commons.io.filefilter",
+      "org.apache.commons.io.function",
+      "org.apache.commons.io.input",
+      "org.apache.commons.io.input.buffer",
+      "org.apache.commons.io.monitor",
+      "org.apache.commons.io.output",
+      "org.apache.commons.io.serialization"
+    ],
+    "commons-net:commons-net": [
+      "org.apache.commons.net",
+      "org.apache.commons.net.bsd",
+      "org.apache.commons.net.chargen",
+      "org.apache.commons.net.daytime",
+      "org.apache.commons.net.discard",
+      "org.apache.commons.net.echo",
+      "org.apache.commons.net.finger",
+      "org.apache.commons.net.ftp",
+      "org.apache.commons.net.ftp.parser",
+      "org.apache.commons.net.imap",
+      "org.apache.commons.net.io",
+      "org.apache.commons.net.nntp",
+      "org.apache.commons.net.ntp",
+      "org.apache.commons.net.pop3",
+      "org.apache.commons.net.smtp",
+      "org.apache.commons.net.telnet",
+      "org.apache.commons.net.tftp",
+      "org.apache.commons.net.time",
+      "org.apache.commons.net.util",
+      "org.apache.commons.net.whois"
+    ],
+    "io.agroal:agroal-api": [
+      "io.agroal.api",
+      "io.agroal.api.cache",
+      "io.agroal.api.configuration",
+      "io.agroal.api.configuration.supplier",
+      "io.agroal.api.exceptionsorter",
+      "io.agroal.api.security",
+      "io.agroal.api.transaction"
+    ],
+    "io.agroal:agroal-narayana": [
+      "io.agroal.narayana"
+    ],
+    "io.agroal:agroal-pool": [
+      "io.agroal.pool",
+      "io.agroal.pool.util",
+      "io.agroal.pool.wrapper"
     ],
     "io.github.java-diff-utils:java-diff-utils": [
       "com.github.difflib",
@@ -3023,6 +3471,9 @@
     "io.perfmark:perfmark-api": [
       "io.perfmark"
     ],
+    "io.quarkiverse.jsch:quarkus-jsch": [
+      "io.quarkus.jsch.runtime"
+    ],
     "io.quarkus.arc:arc": [
       "io.quarkus.arc",
       "io.quarkus.arc.impl",
@@ -3033,6 +3484,13 @@
       "io.quarkus.security.credential",
       "io.quarkus.security.identity",
       "io.quarkus.security.identity.request"
+    ],
+    "io.quarkus:quarkus-agroal": [
+      "io.quarkus.agroal",
+      "io.quarkus.agroal.runtime",
+      "io.quarkus.agroal.runtime.graal",
+      "io.quarkus.agroal.runtime.health",
+      "io.quarkus.agroal.runtime.metrics"
     ],
     "io.quarkus:quarkus-arc": [
       "io.quarkus.arc.log",
@@ -3082,6 +3540,12 @@
       "io.quarkus.credentials",
       "io.quarkus.credentials.runtime"
     ],
+    "io.quarkus:quarkus-datasource": [
+      "io.quarkus.datasource.runtime"
+    ],
+    "io.quarkus:quarkus-datasource-common": [
+      "io.quarkus.datasource.common.runtime"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.quarkus.dev",
       "io.quarkus.dev.appstate",
@@ -3110,6 +3574,10 @@
     "io.quarkus:quarkus-jackson": [
       "io.quarkus.jackson",
       "io.quarkus.jackson.runtime"
+    ],
+    "io.quarkus:quarkus-jdbc-postgresql": [
+      "io.quarkus.jdbc.postgresql.runtime",
+      "io.quarkus.jdbc.postgresql.runtime.graal"
     ],
     "io.quarkus:quarkus-jsonp": [
       "io.quarkus.jsonp"
@@ -3146,6 +3614,15 @@
     ],
     "io.quarkus:quarkus-mutiny": [
       "io.quarkus.mutiny.runtime"
+    ],
+    "io.quarkus:quarkus-narayana-jta": [
+      "io.quarkus.narayana.jta",
+      "io.quarkus.narayana.jta.runtime",
+      "io.quarkus.narayana.jta.runtime.context",
+      "io.quarkus.narayana.jta.runtime.graal",
+      "io.quarkus.narayana.jta.runtime.interceptor",
+      "io.quarkus.narayana.jta.runtime.internal.tsr",
+      "io.quarkus.narayana.jta.runtime.test"
     ],
     "io.quarkus:quarkus-netty": [
       "io.quarkus.netty",
@@ -3201,6 +3678,9 @@
     ],
     "io.quarkus:quarkus-tls-registry-spi": [
       "io.quarkus.tls"
+    ],
+    "io.quarkus:quarkus-transaction-annotations": [
+      "io.quarkus.transaction.annotations"
     ],
     "io.quarkus:quarkus-value-registry": [
       "io.quarkus.value.registry"
@@ -3324,6 +3804,12 @@
     "io.smallrye.reactive:mutiny-smallrye-context-propagation": [
       "io.smallrye.mutiny.context"
     ],
+    "io.smallrye.reactive:mutiny-zero-flow-adapters": [
+      "mutiny.zero.flow.adapters",
+      "mutiny.zero.flow.adapters.common",
+      "mutiny.zero.flow.adapters.toflow",
+      "mutiny.zero.flow.adapters.tors"
+    ],
     "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": [
       "io.vertx.mutiny.ext.auth",
       "io.vertx.mutiny.ext.auth.authentication",
@@ -3369,6 +3855,12 @@
       "io.vertx.mutiny.ext.web.common.template",
       "io.vertx.mutiny.ext.web.multipart"
     ],
+    "io.smallrye.reactive:smallrye-reactive-converter-api": [
+      "io.smallrye.reactive.converters"
+    ],
+    "io.smallrye.reactive:smallrye-reactive-converter-mutiny": [
+      "io.smallrye.reactive.converters.mutiny"
+    ],
     "io.smallrye:smallrye-context-propagation": [
       "io.smallrye.context",
       "io.smallrye.context.impl",
@@ -3377,6 +3869,9 @@
     ],
     "io.smallrye:smallrye-context-propagation-api": [
       "io.smallrye.context.api"
+    ],
+    "io.smallrye:smallrye-context-propagation-jta": [
+      "io.smallrye.context.jta.context.propagation"
     ],
     "io.smallrye:smallrye-context-propagation-storage": [
       "io.smallrye.context.storage.impl",
@@ -3559,6 +4054,14 @@
       "jakarta.json.spi",
       "jakarta.json.stream"
     ],
+    "jakarta.resource:jakarta.resource-api": [
+      "jakarta.resource",
+      "jakarta.resource.cci",
+      "jakarta.resource.spi",
+      "jakarta.resource.spi.endpoint",
+      "jakarta.resource.spi.security",
+      "jakarta.resource.spi.work"
+    ],
     "jakarta.transaction:jakarta.transaction-api": [
       "jakarta.transaction"
     ],
@@ -3584,6 +4087,9 @@
     ],
     "org.apache.camel.quarkus:camel-quarkus-kafka": [
       "org.apache.camel.quarkus.component.kafka"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-kamelet": [
+      "org.apache.camel.quarkus.component.kamelet"
     ],
     "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": [
       "org.apache.camel.quarkus.component.opentelemetry2"
@@ -3617,6 +4123,9 @@
     "org.apache.camel:camel-base-engine": [
       "org.apache.camel.impl.debugger",
       "org.apache.camel.impl.engine"
+    ],
+    "org.apache.camel:camel-cluster": [
+      "org.apache.camel.impl.cluster"
     ],
     "org.apache.camel:camel-componentdsl": [
       "org.apache.camel.builder.component",
@@ -3686,6 +4195,17 @@
       "org.apache.camel.builder.endpoint",
       "org.apache.camel.builder.endpoint.dsl"
     ],
+    "org.apache.camel:camel-file": [
+      "org.apache.camel.component.file",
+      "org.apache.camel.component.file.cluster",
+      "org.apache.camel.component.file.consumer",
+      "org.apache.camel.component.file.consumer.adapters",
+      "org.apache.camel.component.file.strategy"
+    ],
+    "org.apache.camel:camel-ftp": [
+      "org.apache.camel.component.file.remote",
+      "org.apache.camel.component.file.remote.strategy"
+    ],
     "org.apache.camel:camel-health": [
       "org.apache.camel.impl.health"
     ],
@@ -3708,6 +4228,11 @@
       "org.apache.camel.processor.idempotent.kafka",
       "org.apache.camel.processor.resume.kafka"
     ],
+    "org.apache.camel:camel-kamelet": [
+      "org.apache.camel.component.kamelet",
+      "org.apache.camel.component.kamelet.utils.format",
+      "org.apache.camel.component.kamelet.utils.format.schema"
+    ],
     "org.apache.camel:camel-main": [
       "org.apache.camel.main",
       "org.apache.camel.main.fatjar"
@@ -3721,6 +4246,9 @@
     ],
     "org.apache.camel:camel-opentelemetry2": [
       "org.apache.camel.opentelemetry2"
+    ],
+    "org.apache.camel:camel-paho-mqtt5": [
+      "org.apache.camel.component.paho.mqtt5"
     ],
     "org.apache.camel:camel-support": [
       "org.apache.camel.component",
@@ -3855,6 +4383,25 @@
       "org.eclipse.microprofile.context",
       "org.eclipse.microprofile.context.spi"
     ],
+    "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api": [
+      "org.eclipse.microprofile.reactive.streams.operators",
+      "org.eclipse.microprofile.reactive.streams.operators.spi"
+    ],
+    "org.eclipse.paho:org.eclipse.paho.mqttv5.client": [
+      "org.eclipse.paho.mqttv5.client",
+      "org.eclipse.paho.mqttv5.client.internal",
+      "org.eclipse.paho.mqttv5.client.logging",
+      "org.eclipse.paho.mqttv5.client.persist",
+      "org.eclipse.paho.mqttv5.client.security",
+      "org.eclipse.paho.mqttv5.client.spi",
+      "org.eclipse.paho.mqttv5.client.util",
+      "org.eclipse.paho.mqttv5.client.websocket",
+      "org.eclipse.paho.mqttv5.client.wire",
+      "org.eclipse.paho.mqttv5.common",
+      "org.eclipse.paho.mqttv5.common.packet",
+      "org.eclipse.paho.mqttv5.common.packet.util",
+      "org.eclipse.paho.mqttv5.common.util"
+    ],
     "org.eclipse.parsson:parsson": [
       "org.eclipse.parsson",
       "org.eclipse.parsson.api"
@@ -3862,6 +4409,12 @@
     "org.hdrhistogram:HdrHistogram": [
       "org.HdrHistogram",
       "org.HdrHistogram.packedarray"
+    ],
+    "org.jboss.invocation:jboss-invocation": [
+      "org.jboss.invocation",
+      "org.jboss.invocation.proxy",
+      "org.jboss.invocation.proxy.classloading",
+      "org.jboss.invocation.proxy.reflection"
     ],
     "org.jboss.logging:jboss-logging": [
       "org.jboss.logging"
@@ -3875,12 +4428,113 @@
       "org.jboss.logmanager.formatters",
       "org.jboss.logmanager.handlers"
     ],
+    "org.jboss.narayana.jta:narayana-jta": [
+      "com.arjuna.ats.arjuna",
+      "com.arjuna.ats.arjuna.common",
+      "com.arjuna.ats.arjuna.coordinator",
+      "com.arjuna.ats.arjuna.coordinator.abstractrecord",
+      "com.arjuna.ats.arjuna.coordinator.internal",
+      "com.arjuna.ats.arjuna.coordinator.listener",
+      "com.arjuna.ats.arjuna.exceptions",
+      "com.arjuna.ats.arjuna.logging",
+      "com.arjuna.ats.arjuna.objectstore",
+      "com.arjuna.ats.arjuna.objectstore.jdbc",
+      "com.arjuna.ats.arjuna.recovery",
+      "com.arjuna.ats.arjuna.state",
+      "com.arjuna.ats.arjuna.tools",
+      "com.arjuna.ats.arjuna.tools.log",
+      "com.arjuna.ats.arjuna.tools.osb.annotation",
+      "com.arjuna.ats.arjuna.tools.osb.api.mbeans",
+      "com.arjuna.ats.arjuna.tools.osb.api.proxy",
+      "com.arjuna.ats.arjuna.tools.osb.mbean",
+      "com.arjuna.ats.arjuna.tools.osb.util",
+      "com.arjuna.ats.arjuna.utils",
+      "com.arjuna.ats.internal.arjuna",
+      "com.arjuna.ats.internal.arjuna.abstractrecords",
+      "com.arjuna.ats.internal.arjuna.common",
+      "com.arjuna.ats.internal.arjuna.coordinator",
+      "com.arjuna.ats.internal.arjuna.objectstore",
+      "com.arjuna.ats.internal.arjuna.objectstore.hornetq",
+      "com.arjuna.ats.internal.arjuna.objectstore.jdbc",
+      "com.arjuna.ats.internal.arjuna.objectstore.jdbc.accessors",
+      "com.arjuna.ats.internal.arjuna.objectstore.jdbc.drivers",
+      "com.arjuna.ats.internal.arjuna.objectstore.slot",
+      "com.arjuna.ats.internal.arjuna.recovery",
+      "com.arjuna.ats.internal.arjuna.thread",
+      "com.arjuna.ats.internal.arjuna.tools.log",
+      "com.arjuna.ats.internal.arjuna.utils",
+      "com.arjuna.ats.internal.jdbc",
+      "com.arjuna.ats.internal.jdbc.drivers",
+      "com.arjuna.ats.internal.jdbc.drivers.modifiers",
+      "com.arjuna.ats.internal.jdbc.recovery",
+      "com.arjuna.ats.internal.jta",
+      "com.arjuna.ats.internal.jta.recovery.arjunacore",
+      "com.arjuna.ats.internal.jta.resources",
+      "com.arjuna.ats.internal.jta.resources.arjunacore",
+      "com.arjuna.ats.internal.jta.resources.errorhandlers",
+      "com.arjuna.ats.internal.jta.resources.spi",
+      "com.arjuna.ats.internal.jta.tools.osb.mbean.jta",
+      "com.arjuna.ats.internal.jta.transaction.arjunacore",
+      "com.arjuna.ats.internal.jta.transaction.arjunacore.jca",
+      "com.arjuna.ats.internal.jta.transaction.arjunacore.subordinate",
+      "com.arjuna.ats.internal.jta.transaction.arjunacore.subordinate.jca",
+      "com.arjuna.ats.internal.jta.utils",
+      "com.arjuna.ats.internal.jta.utils.arjunacore",
+      "com.arjuna.ats.internal.jta.xa",
+      "com.arjuna.ats.internal.txoj",
+      "com.arjuna.ats.internal.txoj.abstractrecords",
+      "com.arjuna.ats.internal.txoj.lockstore",
+      "com.arjuna.ats.internal.txoj.recovery",
+      "com.arjuna.ats.jdbc",
+      "com.arjuna.ats.jdbc.common",
+      "com.arjuna.ats.jdbc.logging",
+      "com.arjuna.ats.jta",
+      "com.arjuna.ats.jta.cdi",
+      "com.arjuna.ats.jta.cdi.async",
+      "com.arjuna.ats.jta.cdi.transactional",
+      "com.arjuna.ats.jta.common",
+      "com.arjuna.ats.jta.exceptions",
+      "com.arjuna.ats.jta.logging",
+      "com.arjuna.ats.jta.recovery",
+      "com.arjuna.ats.jta.resources",
+      "com.arjuna.ats.jta.transaction",
+      "com.arjuna.ats.jta.utils",
+      "com.arjuna.ats.jta.xa",
+      "com.arjuna.ats.txoj",
+      "com.arjuna.ats.txoj.common",
+      "com.arjuna.ats.txoj.exceptions",
+      "com.arjuna.ats.txoj.lockstore",
+      "com.arjuna.ats.txoj.logging",
+      "com.arjuna.common.internal.util",
+      "com.arjuna.common.internal.util.propertyservice",
+      "com.arjuna.common.logging",
+      "com.arjuna.common.util",
+      "com.arjuna.common.util.propertyservice",
+      "org.jboss.narayana.jta.jms"
+    ],
+    "org.jboss.narayana.jts:narayana-jts-integration": [
+      "com.arjuna.ats.internal.jbossatx.jta",
+      "com.arjuna.ats.internal.jbossatx.jta.jca",
+      "com.arjuna.ats.internal.jbossatx.jts",
+      "com.arjuna.ats.internal.jbossatx.jts.jca",
+      "com.arjuna.ats.jbossatx",
+      "com.arjuna.ats.jbossatx.jta",
+      "com.arjuna.ats.jbossatx.jts",
+      "com.arjuna.ats.jbossatx.logging",
+      "org.jboss.iiop.tm"
+    ],
     "org.jboss.slf4j:slf4j-jboss-logmanager": [
       "org.slf4j.impl"
     ],
     "org.jboss.threads:jboss-threads": [
       "org.jboss.threads",
       "org.jboss.threads.management"
+    ],
+    "org.jboss:jboss-transaction-spi": [
+      "org.jboss.tm",
+      "org.jboss.tm.listener",
+      "org.jboss.tm.usertx",
+      "org.jboss.tm.usertx.client"
     ],
     "org.jctools:jctools-core": [
       "org.jctools.counters",
@@ -4041,6 +4695,49 @@
     "org.opentest4j:opentest4j": [
       "org.opentest4j"
     ],
+    "org.postgresql:postgresql": [
+      "org.postgresql",
+      "org.postgresql.copy",
+      "org.postgresql.core",
+      "org.postgresql.core.v3",
+      "org.postgresql.core.v3.adaptivefetch",
+      "org.postgresql.core.v3.replication",
+      "org.postgresql.ds",
+      "org.postgresql.ds.common",
+      "org.postgresql.fastpath",
+      "org.postgresql.geometric",
+      "org.postgresql.gss",
+      "org.postgresql.hostchooser",
+      "org.postgresql.jdbc",
+      "org.postgresql.jdbc2",
+      "org.postgresql.jdbc2.optional",
+      "org.postgresql.jdbc3",
+      "org.postgresql.jdbcurlresolver",
+      "org.postgresql.largeobject",
+      "org.postgresql.osgi",
+      "org.postgresql.plugin",
+      "org.postgresql.replication",
+      "org.postgresql.replication.fluent",
+      "org.postgresql.replication.fluent.logical",
+      "org.postgresql.replication.fluent.physical",
+      "org.postgresql.shaded.com.ongres.saslprep",
+      "org.postgresql.shaded.com.ongres.scram.client",
+      "org.postgresql.shaded.com.ongres.scram.common",
+      "org.postgresql.shaded.com.ongres.scram.common.exception",
+      "org.postgresql.shaded.com.ongres.scram.common.util",
+      "org.postgresql.shaded.com.ongres.stringprep",
+      "org.postgresql.ssl",
+      "org.postgresql.ssl.jdbc4",
+      "org.postgresql.sspi",
+      "org.postgresql.translation",
+      "org.postgresql.util",
+      "org.postgresql.util.internal",
+      "org.postgresql.xa",
+      "org.postgresql.xml"
+    ],
+    "org.reactivestreams:reactive-streams": [
+      "org.reactivestreams"
+    ],
     "org.slf4j:slf4j-api": [
       "org.slf4j",
       "org.slf4j.event",
@@ -4091,6 +4788,7 @@
       "com.fasterxml.jackson.module:jackson-module-parameter-names",
       "com.github.curious-odd-man:rgxgen",
       "com.github.luben:zstd-jni",
+      "com.github.mwiede:jsch",
       "com.google.api.grpc:proto-google-common-protos",
       "com.google.code.findbugs:jsr305",
       "com.google.code.gson:gson",
@@ -4101,6 +4799,11 @@
       "com.google.j2objc:j2objc-annotations",
       "com.google.protobuf:protobuf-java",
       "com.tngtech.archunit:archunit",
+      "commons-io:commons-io",
+      "commons-net:commons-net",
+      "io.agroal:agroal-api",
+      "io.agroal:agroal-narayana",
+      "io.agroal:agroal-pool",
       "io.github.java-diff-utils:java-diff-utils",
       "io.grpc:grpc-api",
       "io.grpc:grpc-context",
@@ -4157,31 +4860,38 @@
       "io.opentelemetry:opentelemetry-sdk-metrics",
       "io.opentelemetry:opentelemetry-sdk-trace",
       "io.perfmark:perfmark-api",
+      "io.quarkiverse.jsch:quarkus-jsch",
       "io.quarkus.arc:arc",
       "io.quarkus.security:quarkus-security",
+      "io.quarkus:quarkus-agroal",
       "io.quarkus:quarkus-arc",
       "io.quarkus:quarkus-bootstrap-runner",
       "io.quarkus:quarkus-classloader-commons",
       "io.quarkus:quarkus-core",
       "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-datasource",
+      "io.quarkus:quarkus-datasource-common",
       "io.quarkus:quarkus-development-mode-spi",
       "io.quarkus:quarkus-devservices",
       "io.quarkus:quarkus-fs-util",
       "io.quarkus:quarkus-grpc-common",
       "io.quarkus:quarkus-ide-launcher",
       "io.quarkus:quarkus-jackson",
+      "io.quarkus:quarkus-jdbc-postgresql",
       "io.quarkus:quarkus-jsonp",
       "io.quarkus:quarkus-kafka-client",
       "io.quarkus:quarkus-kotlin",
       "io.quarkus:quarkus-micrometer",
       "io.quarkus:quarkus-micrometer-opentelemetry",
       "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-narayana-jta",
       "io.quarkus:quarkus-netty",
       "io.quarkus:quarkus-opentelemetry",
       "io.quarkus:quarkus-security-runtime-spi",
       "io.quarkus:quarkus-smallrye-context-propagation",
       "io.quarkus:quarkus-tls-registry",
       "io.quarkus:quarkus-tls-registry-spi",
+      "io.quarkus:quarkus-transaction-annotations",
       "io.quarkus:quarkus-value-registry",
       "io.quarkus:quarkus-vertx",
       "io.quarkus:quarkus-vertx-http",
@@ -4206,6 +4916,7 @@
       "io.smallrye.reactive:mutiny",
       "io.smallrye.reactive:mutiny-kotlin",
       "io.smallrye.reactive:mutiny-smallrye-context-propagation",
+      "io.smallrye.reactive:mutiny-zero-flow-adapters",
       "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common",
       "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common",
       "io.smallrye.reactive:smallrye-mutiny-vertx-core",
@@ -4213,8 +4924,11 @@
       "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template",
       "io.smallrye.reactive:smallrye-mutiny-vertx-web",
       "io.smallrye.reactive:smallrye-mutiny-vertx-web-common",
+      "io.smallrye.reactive:smallrye-reactive-converter-api",
+      "io.smallrye.reactive:smallrye-reactive-converter-mutiny",
       "io.smallrye:smallrye-context-propagation",
       "io.smallrye:smallrye-context-propagation-api",
+      "io.smallrye:smallrye-context-propagation-jta",
       "io.smallrye:smallrye-context-propagation-storage",
       "io.smallrye:smallrye-fault-tolerance-kotlin",
       "io.smallrye:smallrye-fault-tolerance-vertx",
@@ -4236,15 +4950,21 @@
       "jakarta.inject:jakarta.inject-api",
       "jakarta.interceptor:jakarta.interceptor-api",
       "jakarta.json:jakarta.json-api",
+      "jakarta.resource:jakarta.resource-api",
       "jakarta.transaction:jakarta.transaction-api",
       "jakarta.xml.bind:jakarta.xml.bind-api",
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel.quarkus:camel-quarkus-direct",
+      "org.apache.camel.quarkus:camel-quarkus-file",
+      "org.apache.camel.quarkus:camel-quarkus-ftp",
       "org.apache.camel.quarkus:camel-quarkus-kafka",
+      "org.apache.camel.quarkus:camel-quarkus-kamelet",
       "org.apache.camel.quarkus:camel-quarkus-opentelemetry2",
+      "org.apache.camel.quarkus:camel-quarkus-paho-mqtt5",
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-base",
       "org.apache.camel:camel-base-engine",
+      "org.apache.camel:camel-cluster",
       "org.apache.camel:camel-componentdsl",
       "org.apache.camel:camel-core-catalog",
       "org.apache.camel:camel-core-engine",
@@ -4254,12 +4974,16 @@
       "org.apache.camel:camel-core-reifier",
       "org.apache.camel:camel-direct",
       "org.apache.camel:camel-endpointdsl",
+      "org.apache.camel:camel-file",
+      "org.apache.camel:camel-ftp",
       "org.apache.camel:camel-health",
       "org.apache.camel:camel-kafka",
+      "org.apache.camel:camel-kamelet",
       "org.apache.camel:camel-main",
       "org.apache.camel:camel-management-api",
       "org.apache.camel:camel-microprofile-config",
       "org.apache.camel:camel-opentelemetry2",
+      "org.apache.camel:camel-paho-mqtt5",
       "org.apache.camel:camel-support",
       "org.apache.camel:camel-telemetry",
       "org.apache.camel:camel-tooling-model",
@@ -4270,12 +4994,18 @@
       "org.crac:crac",
       "org.eclipse.microprofile.config:microprofile-config-api",
       "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api",
+      "org.eclipse.microprofile.reactive-streams-operators:microprofile-reactive-streams-operators-api",
+      "org.eclipse.paho:org.eclipse.paho.mqttv5.client",
       "org.eclipse.parsson:parsson",
       "org.hdrhistogram:HdrHistogram",
+      "org.jboss.invocation:jboss-invocation",
       "org.jboss.logging:jboss-logging",
       "org.jboss.logmanager:jboss-logmanager",
+      "org.jboss.narayana.jta:narayana-jta",
+      "org.jboss.narayana.jts:narayana-jts-integration",
       "org.jboss.slf4j:slf4j-jboss-logmanager",
       "org.jboss.threads:jboss-threads",
+      "org.jboss:jboss-transaction-spi",
       "org.jctools:jctools-core",
       "org.jetbrains.kotlin:kotlin-reflect",
       "org.jetbrains.kotlin:kotlin-stdlib",
@@ -4288,6 +5018,8 @@
       "org.jspecify:jspecify",
       "org.latencyutils:LatencyUtils",
       "org.opentest4j:opentest4j",
+      "org.postgresql:postgresql",
+      "org.reactivestreams:reactive-streams",
       "org.slf4j:slf4j-api",
       "org.wildfly.common:wildfly-common",
       "org.xerial.snappy:snappy-java"
@@ -4317,6 +5049,11 @@
     "com.fasterxml.jackson.module:jackson-module-parameter-names": {
       "com.fasterxml.jackson.databind.Module": [
         "com.fasterxml.jackson.module.paramnames.ParameterNamesModule"
+      ]
+    },
+    "io.agroal:agroal-pool": {
+      "io.agroal.api.AgroalDataSourceProvider": [
+        "io.agroal.pool.DataSourceProvider"
       ]
     },
     "io.grpc:grpc-core": {
@@ -4418,6 +5155,11 @@
         "io.quarkus.runtime.configuration.ZoneIdConverter",
         "io.quarkus.runtime.logging.InheritableLevelConverter",
         "io.quarkus.runtime.logging.LevelConverter"
+      ]
+    },
+    "io.quarkus:quarkus-jdbc-postgresql": {
+      "io.quarkus.kubernetes.service.binding.runtime.ServiceBindingConverter": [
+        "io.quarkus.jdbc.postgresql.runtime.PostgreSQLServiceBindingConverter"
       ]
     },
     "io.quarkus:quarkus-kafka-client": {
@@ -4533,9 +5275,20 @@
         "io.smallrye.mutiny.context.MutinyContextManagerExtension"
       ]
     },
+    "io.smallrye.reactive:smallrye-reactive-converter-mutiny": {
+      "io.smallrye.reactive.converters.ReactiveTypeConverter": [
+        "io.smallrye.reactive.converters.mutiny.MultiConverter",
+        "io.smallrye.reactive.converters.mutiny.UniConverter"
+      ]
+    },
     "io.smallrye:smallrye-context-propagation": {
       "org.eclipse.microprofile.context.spi.ContextManagerProvider": [
         "io.smallrye.context.SmallRyeContextManagerProvider"
+      ]
+    },
+    "io.smallrye:smallrye-context-propagation-jta": {
+      "org.eclipse.microprofile.context.spi.ThreadContextProvider": [
+        "io.smallrye.context.jta.context.propagation.JtaContextProvider"
       ]
     },
     "io.smallrye:smallrye-fault-tolerance-kotlin": {
@@ -4697,6 +5450,19 @@
       ],
       "org/apache/camel/resource-resolver/source": [
         "class=org.apache.camel.impl.engine.DefaultResourceResolvers$SourceResolver"
+      ]
+    },
+    "org.apache.camel:camel-cluster": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/other.properties": [
+        "artifactId=camel-cluster",
+        "groupId=org.apache.camel",
+        "name=cluster",
+        "projectDescription=CamelClusterSupport",
+        "projectName=Camel::Cluster",
+        "version=4.18.5-SNAPSHOT"
       ]
     },
     "org.apache.camel:camel-componentdsl": {
@@ -5409,6 +6175,160 @@
         "version=4.18.5"
       ]
     },
+    "org.apache.camel:camel-file": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/TypeConverterLoader": [
+        "org.apache.camel.component.file.GenericFileConverterLoader"
+      ],
+      "org/apache/camel/bean.properties": [
+        "artifactId=camel-file",
+        "bean=FileLockClusterService",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelFilecomponent",
+        "projectName=Camel::File",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/bean/": [],
+      "org/apache/camel/bean/FileLockClusterService.json": [
+        "\"artifactId\":\"camel-file\",",
+        "\"bean\":{",
+        "\"deprecated\":false,",
+        "\"description\":\"Afilebasedclusterlocking(readdocumentationtounderstandlimitations)\",",
+        "\"groupId\":\"org.apache.camel\",",
+        "\"interfaceType\":\"org.apache.camel.cluster.CamelClusterService\",",
+        "\"javaType\":\"org.apache.camel.component.file.cluster.FileLockClusterService\",",
+        "\"kind\":\"bean\",",
+        "\"name\":\"FileLockClusterService\",",
+        "\"properties\":{\"root\":{\"index\":0,\"kind\":\"property\",\"displayName\":\"Root\",\"required\":true,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"Therootfilepath\"},\"acquireLockDelay\":{\"index\":1,\"kind\":\"property\",\"displayName\":\"AcquireLockDelay\",\"required\":false,\"type\":\"integer\",\"javaType\":\"long\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":1,\"description\":\"Thetimetowaitbeforestartingtotrytoacquiretheclusterlock.NotethatifFileLockClusterServicedeterminesnoclustermembersarerunningorcannotreliablydeterminetheclusterstate,theinitialdelayiscomputedfromtheacquireLockInterval.\"},\"acquireLockDelayUnit\":{\"index\":2,\"kind\":\"property\",\"displayName\":\"AcquireLockDelayUnit\",\"required\":false,\"type\":\"object\",\"javaType\":\"java.util.concurrent.TimeUnit\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":\"SECONDS\",\"description\":\"ThetimeunitfortheacquireLockDelay\"},\"acquireLockInterval\":{\"index\":3,\"kind\":\"property\",\"displayName\":\"AcquireLockInterval\",\"required\":false,\"type\":\"integer\",\"javaType\":\"long\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":10,\"description\":\"Thetimetowaitbetweenattemptstotrytoacquiretheclusterlockevaluatedusingwall-clocktime.Allclustermembersmustusethesamevaluesoleadershipchecksandleaderlivenessdetectionremainconsistent.\"},\"acquireLockIntervalUnit\":{\"index\":4,\"kind\":\"property\",\"displayName\":\"AcquireLockIntervalUnit\",\"required\":false,\"type\":\"object\",\"javaType\":\"java.util.concurrent.TimeUnit\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":\"SECONDS\",\"description\":\"ThetimeunitfortheacquireLockInterval\"},\"heartbeatTimeoutMultiplier\":{\"index\":5,\"kind\":\"property\",\"displayName\":\"HeartbeatTimeoutMultiplier\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":5,\"description\":\"MultiplierappliedtotheclusterleaderacquireLockIntervaltodeterminehowlongfollowersshouldwaitbeforeconsideringtheleaderstale.Forexample,iftheleaderupdatesitsheartbeatevery2secondsandtheheartbeatTimeoutMultiplieris3,followerswilltolerateupto2s*3=6sofsilencebeforedeclaringtheleaderunavailable.\"},\"clusterDataTaskMaxAttempts\":{\"index\":6,\"kind\":\"property\",\"displayName\":\"ClusterDataTaskMaxAttempts\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":5,\"description\":\"Setshowmanytimesaclusterdatataskwillrun,countingboththefirstexecutionandsubsequentretriesincaseoffailureortimeout.Thedefaultis5attempts.Thiscanbeusefulwhentheclusterdatarootisonnetworkbasedfilestorage,whereI\\/Ooperationsmayoccasionallyblockforlongorunpredictableperiods.\"},\"clusterDataTaskTimeout\":{\"index\":7,\"kind\":\"property\",\"displayName\":\"ClusterDataTaskTimeout\",\"required\":false,\"type\":\"integer\",\"javaType\":\"long\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":10,\"description\":\"Setsthetimeoutforaclusterdatatask(readingorwritingclusterdata).Thedefaultis10seconds.Timeoutsareusefulwhentheclusterdatarootisonnetworkstorage,whereI\\/Ooperationsmayoccasionallyblockforlongorunpredictableperiods.\"},\"clusterDataTaskTimeoutUnit\":{\"index\":8,\"kind\":\"property\",\"displayName\":\"ClusterDataTaskTimeoutUnit\",\"required\":false,\"type\":\"object\",\"javaType\":\"java.util.concurrent.TimeUnit\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":\"SECONDS\",\"description\":\"ThetimeunitfortheclusterDataTaskTimeoutUnit\"}}",
+        "\"title\":\"FileLockClusterService\",",
+        "\"version\":\"4.18.5\",",
+        "{",
+        "}"
+      ],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-file",
+        "components=file",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelFilecomponent",
+        "projectName=Camel::File",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/file": [
+        "class=org.apache.camel.component.file.FileComponent"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/file-component": [
+        "class=org.apache.camel.component.file.FileComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/file-endpoint": [
+        "class=org.apache.camel.component.file.FileEndpointConfigurer"
+      ],
+      "org/apache/camel/configurer/org.apache.camel.component.file.cluster.FileLockClusterService": [
+        "class=org.apache.camel.component.file.cluster.FileLockClusterServiceConfigurer"
+      ],
+      "org/apache/camel/file-adapter-factory": [
+        "class=org.apache.camel.component.file.consumer.adapters.FileResumeAdapterDelegate"
+      ],
+      "org/apache/camel/poll-dynamic/": [],
+      "org/apache/camel/poll-dynamic/file": [
+        "class=org.apache.camel.component.file.FilePollDynamicAware"
+      ],
+      "org/apache/camel/send-dynamic/": [],
+      "org/apache/camel/send-dynamic/file": [
+        "class=org.apache.camel.component.file.FileSendDynamicAware"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/file-endpoint": [
+        "class=org.apache.camel.component.file.FileEndpointUriFactory"
+      ]
+    },
+    "org.apache.camel:camel-ftp": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-ftp",
+        "components=ftpftpssftp",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelFTPsupport",
+        "projectName=Camel::FTP",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/ftp": [
+        "class=org.apache.camel.component.file.remote.FtpComponent"
+      ],
+      "org/apache/camel/component/ftps": [
+        "class=org.apache.camel.component.file.remote.FtpsComponent"
+      ],
+      "org/apache/camel/component/sftp": [
+        "class=org.apache.camel.component.file.remote.SftpComponent"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/ftp-component": [
+        "class=org.apache.camel.component.file.remote.FtpComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/ftp-endpoint": [
+        "class=org.apache.camel.component.file.remote.FtpEndpointConfigurer"
+      ],
+      "org/apache/camel/configurer/ftps-component": [
+        "class=org.apache.camel.component.file.remote.FtpsComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/ftps-endpoint": [
+        "class=org.apache.camel.component.file.remote.FtpsEndpointConfigurer"
+      ],
+      "org/apache/camel/configurer/sftp-component": [
+        "class=org.apache.camel.component.file.remote.SftpComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/sftp-endpoint": [
+        "class=org.apache.camel.component.file.remote.SftpEndpointConfigurer"
+      ],
+      "org/apache/camel/dev-console/": [],
+      "org/apache/camel/dev-console/sftp": [
+        "class=org.apache.camel.component.file.remote.SftpDevConsole"
+      ],
+      "org/apache/camel/dev-consoles.properties": [
+        "artifactId=camel-ftp",
+        "dev-consoles=sftp",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelFTPsupport",
+        "projectName=Camel::FTP",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/poll-dynamic/": [],
+      "org/apache/camel/poll-dynamic/ftp": [
+        "class=org.apache.camel.component.file.remote.FtpPollDynamicAware"
+      ],
+      "org/apache/camel/poll-dynamic/ftps": [
+        "class=org.apache.camel.component.file.remote.FtpsPollDynamicAware"
+      ],
+      "org/apache/camel/poll-dynamic/sftp": [
+        "class=org.apache.camel.component.file.remote.SftpPollDynamicAware"
+      ],
+      "org/apache/camel/send-dynamic/": [],
+      "org/apache/camel/send-dynamic/ftp": [
+        "class=org.apache.camel.component.file.remote.FtpSendDynamicAware"
+      ],
+      "org/apache/camel/send-dynamic/ftps": [
+        "class=org.apache.camel.component.file.remote.FtpsSendDynamicAware"
+      ],
+      "org/apache/camel/send-dynamic/sftp": [
+        "class=org.apache.camel.component.file.remote.SftpSendDynamicAware"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/ftp-endpoint": [
+        "class=org.apache.camel.component.file.remote.FtpEndpointUriFactory"
+      ],
+      "org/apache/camel/urifactory/ftps-endpoint": [
+        "class=org.apache.camel.component.file.remote.FtpsEndpointUriFactory"
+      ],
+      "org/apache/camel/urifactory/sftp-endpoint": [
+        "class=org.apache.camel.component.file.remote.SftpEndpointUriFactory"
+      ]
+    },
     "org.apache.camel:camel-health": {
       "org/": [],
       "org/apache/": [],
@@ -5517,6 +6437,38 @@
       "org/apache/camel/urifactory/": [],
       "org/apache/camel/urifactory/kafka-endpoint": [
         "class=org.apache.camel.component.kafka.KafkaEndpointUriFactory"
+      ]
+    },
+    "org.apache.camel:camel-kamelet": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-kamelet",
+        "components=kamelet",
+        "groupId=org.apache.camel",
+        "projectDescription=TocallKamelets",
+        "projectName=Camel::Kamelet",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/kamelet": [
+        "class=org.apache.camel.component.kamelet.KameletComponent"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/kamelet-component": [
+        "class=org.apache.camel.component.kamelet.KameletComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/kamelet-endpoint": [
+        "class=org.apache.camel.component.kamelet.KameletEndpointConfigurer"
+      ],
+      "org/apache/camel/model/": [],
+      "org/apache/camel/model/KameletDefinition": [
+        "class=org.apache.camel.component.kamelet.KameletProcessorFactory"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/kamelet-endpoint": [
+        "class=org.apache.camel.component.kamelet.KameletEndpointUriFactory"
       ]
     },
     "org.apache.camel:camel-main": {
@@ -5706,6 +6658,38 @@
         "projectDescription=ImplementationofCamelOpentelemetrybasedontheCamelTelemetryspec",
         "projectName=Camel::Opentelemetry2",
         "version=4.18.5-SNAPSHOT"
+      ]
+    },
+    "org.apache.camel:camel-paho-mqtt5": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-paho-mqtt5",
+        "components=paho-mqtt5",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelEclipsePahosupportforMQTTv5",
+        "projectName=Camel::PahoMQTT5",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/paho-mqtt5": [
+        "class=org.apache.camel.component.paho.mqtt5.PahoMqtt5Component"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/paho-mqtt5-component": [
+        "class=org.apache.camel.component.paho.mqtt5.PahoMqtt5ComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/paho-mqtt5-endpoint": [
+        "class=org.apache.camel.component.paho.mqtt5.PahoMqtt5EndpointConfigurer"
+      ],
+      "org/apache/camel/send-dynamic/": [],
+      "org/apache/camel/send-dynamic/paho-mqtt5": [
+        "class=org.apache.camel.component.paho.mqtt5.PahoMqtt5SendDynamicAware"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/paho-mqtt5-endpoint": [
+        "class=org.apache.camel.component.paho.mqtt5.PahoMqtt5EndpointUriFactory"
       ]
     },
     "org.apache.camel:camel-support": {
@@ -5944,6 +6928,14 @@
         "org.apache.kafka.common.config.provider.FileConfigProvider"
       ]
     },
+    "org.eclipse.paho:org.eclipse.paho.mqttv5.client": {
+      "org.eclipse.paho.mqttv5.client.spi.NetworkModuleFactory": [
+        "org.eclipse.paho.mqttv5.client.internal.SSLNetworkModuleFactory",
+        "org.eclipse.paho.mqttv5.client.internal.TCPNetworkModuleFactory",
+        "org.eclipse.paho.mqttv5.client.websocket.WebSocketNetworkModuleFactory",
+        "org.eclipse.paho.mqttv5.client.websocket.WebSocketSecureNetworkModuleFactory"
+      ]
+    },
     "org.eclipse.parsson:parsson": {
       "jakarta.json.spi.JsonProvider": [
         "org.eclipse.parsson.JsonProviderImpl"
@@ -5958,6 +6950,11 @@
       ],
       "org.jboss.logmanager.ConfiguratorFactory": [
         "org.jboss.logmanager.configuration.DefaultConfiguratorFactory"
+      ]
+    },
+    "org.jboss.narayana.jta:narayana-jta": {
+      "jakarta.enterprise.inject.spi.Extension": [
+        "com.arjuna.ats.jta.cdi.TransactionExtension"
       ]
     },
     "org.jboss.slf4j:slf4j-jboss-logmanager": {
@@ -5976,6 +6973,11 @@
         "kotlin.reflect.jvm.internal.impl.load.java.ErasedOverridabilityCondition",
         "kotlin.reflect.jvm.internal.impl.load.java.FieldOverridabilityCondition",
         "kotlin.reflect.jvm.internal.impl.load.java.JavaIncompatibilityRulesOverridabilityCondition"
+      ]
+    },
+    "org.postgresql:postgresql": {
+      "java.sql.Driver": [
+        "org.postgresql.Driver"
       ]
     }
   },

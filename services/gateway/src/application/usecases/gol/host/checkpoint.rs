@@ -421,7 +421,8 @@ pub(super) fn current_admission(
             .sealed
             .lock()
             .map_err(|_| anyhow::anyhow!("GOL checkpoint unavailable"))?;
-        let same_authority = worker.facts == pending.authority.facts &&
+        let same_authority = worker
+            .matches_background(&pending.authority.facts) &&
             worker.admission.actor.clearance ==
                 pending.authority.actor.clearance &&
             worker.admission.actor.subject_id ==

@@ -35,7 +35,7 @@ public final class IntakeTelemetry implements AutoConfiguredOpenTelemetrySdkBuil
             for (String scope : List.of("io.opentelemetry.sdk.trace", "io.opentelemetry.sdk.logs")) {
                 provider.registerView(InstrumentSelector.builder().setMeterName(scope).build(), drop);
             }
-            for (String name : List.of(IntakeMeters.DURATION, IntakeMeters.ROUTE)) {
+            for (String name : List.of(IntakeMeters.DURATION, IntakeMeters.ROUTE, ConnectorMeters.DURATION)) {
                 provider.registerView(InstrumentSelector.builder().setName(name)
                                 .setType(InstrumentType.HISTOGRAM).build(),
                         View.builder().setAggregation(Aggregation.explicitBucketHistogram(SECONDS)).build());

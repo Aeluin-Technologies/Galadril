@@ -64,6 +64,7 @@ from confluent_kafka.admin import AdminClient
 from galadril_pipeline.config import StepType
 from galadril_pipeline.events import (
     EventStatus,
+    Failure,
     PipelineCommand,
     ResourceClass,
     StepResult,
@@ -715,6 +716,17 @@ async def read_pipeline_state() -> DerivedPipelineState | None:
     )
 
 
+def _trial_failure_reason(error: object) -> str:
+    """Keep the diagnostic phase without exposing occurrence IDs or payloads."""
+    if not isinstance(error, str) or not error.lstrip().startswith("{"):
+        return "unspecified error" if error is None else str(error)
+    try:
+        failure = Failure.model_validate_json(error)
+    except ValidationError:
+        return "invalid failure diagnostic"
+    return f"{failure.code.value} phase={failure.phase.value}"
+
+
 async def read_trial_states(
     expected: int,
 ) -> tuple[tuple[str, str, str, Mapping[str, object]], ...]:
@@ -748,16 +760,21 @@ async def read_trial_states(
             (TENANT_ID, f"%/{PIPELINE_ID}/%"),
         )
         failure: tuple[object, ...] | None = await failures.fetchone()
+    pending = outbox_row[0] if outbox_row is not None else None
+    progress = (
+        f"states={len(rows)}/{expected} "
+        f"authz_outbox={pending if type(pending) is int else 'unknown'}"
+    )
     if failure is not None:
         step, status, error = failure
-        require_pipeline_execution_not_failed(((step, status, error),))
+        reason = _trial_failure_reason(error)
+        require_pipeline_execution_not_failed(
+            ((step, status, f"{reason} {progress}"),)
+        )
     if len(rows) > expected:
         raise PipelineExecutionError("Vision duplicated randomized-trial rows")
-    pending = _database_count(outbox_row[0]) if outbox_row is not None else -1
-    if len(rows) < expected or pending != 0:
-        raise RuntimeError(
-            f"Trial progress: states={len(rows)}/{expected}, authz_outbox={pending}"
-        )
+    if len(rows) < expected or _database_count(pending) != 0:
+        raise RuntimeError(f"Trial progress: {progress}")
     return tuple(
         (
             str(entity),

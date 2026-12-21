@@ -1,0 +1,19 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+_API = ["//services/intake-kotlin/acquisition/api"]
+
+java_library(
+    name = "profile",
+    srcs = glob(["*.java"], exclude = ["*Test.java"]),
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = _API,
+)
+
+java_test(
+    name = "profile_test",
+    size = "small",
+    srcs = ["ProfileTest.java"],
+    main_class = "galadril.acquisition.ProfileTest",
+    use_testrunner = False,
+    deps = _API + [":profile"],
+)

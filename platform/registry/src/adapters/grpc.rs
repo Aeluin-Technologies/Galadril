@@ -1,5 +1,6 @@
 //! Typed gRPC boundary for Registry callers and the service binary.
 
+mod acquisition;
 mod models;
 
 use std::collections::BTreeSet;
@@ -28,6 +29,7 @@ use crate::application::ports::revision::RevisionStore;
 use crate::application::registry::{
     EmbeddingSelection, PipelineView, PutPipeline, Registry, TenantView,
 };
+use crate::domain::acquisition::SourceError;
 use crate::domain::activation::{
     CapabilityResolution, CapabilityState, PipelineReleaseRetired,
 };
@@ -656,6 +658,42 @@ where
             head_revision_id: request.revision_id,
             record,
         })?))
+    }
+
+    async fn get_sources(
+        &self,
+        request: Request<proto::GetSourcesRequest>,
+    ) -> Result<Response<proto::SourcesResponse>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        let sources = self
+            .registry
+            .sources(&request.tenant_id)
+            .await
+            .map_err(domain_status)?;
+        acquisition::reply(&sources)
+    }
+
+    async fn change_source(
+        &self,
+        request: Request<proto::ChangeSourceRequest>,
+    ) -> Result<Response<proto::SourcesResponse>, Status> {
+        let request = self.checked_gateway_request(request)?;
+        if request.change_json.len() > 8192 {
+            return Err(Status::invalid_argument("Oversized source command"));
+        }
+        let change = serde_json::from_slice(&request.change_json)
+            .map_err(|_| Status::invalid_argument("Invalid source command"))?;
+        let sources = self
+            .registry
+            .change_source(
+                &request.tenant_id,
+                &request.author,
+                &request.expected_revision,
+                change,
+            )
+            .await
+            .map_err(domain_status)?;
+        acquisition::reply(&sources)
     }
 
     async fn get_model_profile(
@@ -1420,6 +1458,15 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, Status> {
     reason = "Result::map_err consumes the source error at this transport boundary"
 )]
 fn domain_status(error: anyhow::Error) -> Status {
+    if let Some(reason) = error.downcast_ref::<SourceError>() {
+        let code = match reason {
+            SourceError::Conflict => Code::Aborted,
+            SourceError::Quota => Code::ResourceExhausted,
+            SourceError::Transition => Code::FailedPrecondition,
+            SourceError::Unknown => Code::NotFound,
+        };
+        return Status::new(code, reason.to_string());
+    }
     if error.is::<PipelineReleaseRetired>() {
         return Status::failed_precondition(error.to_string());
     }

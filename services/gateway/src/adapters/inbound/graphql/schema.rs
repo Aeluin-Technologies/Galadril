@@ -1828,6 +1828,13 @@ pub struct Query;
 
 #[graphql_object(context = AppContext)]
 impl Query {
+    /// Tenant-scoped discovery of approved logical acquisition bindings.
+    async fn acquisition_sources(
+        #[graphql(context)] ctx: &AppContext,
+    ) -> FieldResult<super::sources::AcquisitionView> {
+        super::sources::Principal::authenticate(ctx)?.view().await
+    }
+
     /// Returns up to 100 tenant-owned groups from the last thirty days.
     async fn model_usage(
         #[graphql(context)] ctx: &AppContext,
@@ -3802,6 +3809,19 @@ pub struct Mutation;
 
 #[graphql_object(context = AppContext)]
 impl Mutation {
+    /// Compare-and-swap a source or queue a private connection test.
+    async fn change_acquisition_source(
+        #[graphql(context)] ctx: &AppContext,
+        id: String,
+        expected_revision: String,
+        action: String,
+        spec: Option<super::sources::AcquisitionSpecInput>,
+    ) -> FieldResult<super::sources::AcquisitionView> {
+        super::sources::Principal::authenticate(ctx)?
+            .change(id, expected_revision, action, spec)
+            .await
+    }
+
     /// Compare and swap a complete validated model profile.
     async fn save_model_profile(
         #[graphql(context)] ctx: &AppContext,
@@ -5634,6 +5654,75 @@ mod tests {
         assert!(
             format!("{:?}", internal.extensions()).contains("INTERNAL_ERROR")
         );
+    }
+
+    #[test]
+    fn acquisition_studio_documents_validate_against_the_schema()
+    -> anyhow::Result<()> {
+        let schema = create_schema();
+        let source = include_str!(
+            "../../../../../../front/dashboard/app/services/acquisition.ts"
+        );
+        let mut templates = source.split('`').skip(1).step_by(2);
+        let projection = templates
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Missing acquisition fields"))?;
+        let mut checked = 0;
+        for template in templates.filter(|s| s.contains("${projection}")) {
+            let operation = template.replace("${projection}", projection);
+            let document = juniper::parser::parse_document_source(
+                &operation,
+                &schema.schema,
+            )
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut context = juniper::validation::ValidatorContext::new(
+                &schema.schema,
+                &document,
+            );
+            juniper::validation::rules::visit_all_rules(
+                &mut context,
+                &document,
+            );
+            let errors = context.into_errors();
+            anyhow::ensure!(errors.is_empty(), "{errors:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn acquisition_exposes_only_typed_logical_bindings() {
+        let schema = create_schema().as_sdl();
+        for field in [
+            "acquisitionSources: AcquisitionView!",
+            "changeAcquisitionSource(",
+            "spec: AcquisitionSpecInput",
+            "catalog: [Connector!]!",
+            "destinations: [AcquisitionDestination!]!",
+            "items: [AcquisitionSource!]!",
+            "connections: [AcquisitionConnection!]!",
+            "intervalSeconds: Int!",
+            "retentionDays: Int!",
+        ] {
+            assert!(schema.contains(field), "Missing {field}");
+        }
+        for kind in [
+            "type AcquisitionConnection",
+            "input AcquisitionSpecInput",
+            "type AcquisitionSource",
+        ] {
+            let body = schema
+                .split(&format!("{kind} {{"))
+                .nth(1)
+                .and_then(|tail| tail.split('}').next())
+                .unwrap_or_default();
+            assert!(!body.is_empty());
+            for private in ["worker", "owner", "endpoint", "tenant", "secret"]
+            {
+                assert!(!body.contains(private));
+            }
+        }
     }
 
     #[test]

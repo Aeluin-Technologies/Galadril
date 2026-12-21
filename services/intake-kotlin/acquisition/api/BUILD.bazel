@@ -1,0 +1,23 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+java_library(
+    name = "api",
+    srcs = [
+        "Control.java",
+        "Job.java",
+        "Observation.java",
+        "Reader.java",
+        "Workload.java",
+    ],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = ["@maven//:org_jetbrains_annotations"],
+)
+
+java_test(
+    name = "api_test",
+    size = "small",
+    srcs = ["ApiTest.java"],
+    main_class = "galadril.acquisition.ApiTest",
+    use_testrunner = False,
+    deps = [":api"],
+)

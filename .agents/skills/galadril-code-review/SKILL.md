@@ -18,6 +18,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace the acknowledged send through Gateway completion and manual commit. Check fencing, channel cleanup, unchecked interop, KDoc and independent tests for shared Rust defects. Reject premature cutover or dual live processing.
 
+For [acquisition](../../../services/intake-kotlin/ACQUISITION.md), check the exact reader operation and runtime evidence behind each Studio capability. Trace stale leases and revoked owner grants through capture, promotion and permits.
+
 ## Load on demand
 
 - [CODE_REVIEW.md](../../references/engineering/CODE_REVIEW.md)

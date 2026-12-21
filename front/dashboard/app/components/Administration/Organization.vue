@@ -85,6 +85,14 @@ const { saveOrganization, organizationName, busy } = toRefs(props.controller);
       >
     </NuxtLink>
     <UiNavigationLink variant="section">
+      <NuxtLink to="/settings/sources">
+        <span class="font-medium">{{ $t("sources.title") }}</span>
+        <span class="mt-1 block text-xs text-muted">{{
+          $t("sources.intro")
+        }}</span>
+      </NuxtLink>
+    </UiNavigationLink>
+    <UiNavigationLink variant="section">
       <NuxtLink to="/settings/models">
         <span class="font-medium">{{ $t("models.title") }}</span>
         <span class="mt-1 block text-xs text-muted">{{

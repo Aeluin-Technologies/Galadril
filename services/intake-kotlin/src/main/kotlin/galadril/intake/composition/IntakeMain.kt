@@ -1,12 +1,19 @@
 package galadril.intake.composition
 
+import galadril.acquisition.Routes
+import galadril.acquisition.Worker
+import galadril.acquisition.Workload
 import galadril.bindings.Channel
 import galadril.bindings.MeasuredChannel
+import galadril.intake.adapter.AcquisitionAdapter
 import galadril.intake.adapter.KafkaLane
 import galadril.intake.adapter.NativeAcquisition
 import galadril.intake.adapter.verifyProjection
+import galadril.intake.application.Reconcile
+import galadril.telemetry.ConnectorMeters
 import galadril.telemetry.IntakeMeters
 import io.micrometer.core.instrument.MeterRegistry
+import io.quarkus.runtime.ApplicationLifecycleManager
 import io.quarkus.runtime.ImageMode
 import io.quarkus.runtime.Quarkus
 import io.quarkus.runtime.QuarkusApplication
@@ -15,6 +22,34 @@ import jakarta.inject.Inject
 import org.apache.camel.CamelContext
 import org.apache.camel.quarkus.core.CamelRuntime
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.function.BooleanSupplier
+import java.util.function.LongConsumer
+
+private class WorkerClock(
+    private val context: CamelContext,
+) : BooleanSupplier,
+    LongConsumer {
+    /**
+     * Permit another worker iteration until the host begins shutdown.
+     *
+     * Invariant: Both the VM and Camel are running before a new lease.
+     * Errors: A stopped context terminates the polling loop.
+     * Safety: No new consumer outlives the managed application context.
+     */
+    override fun getAsBoolean(): Boolean = context.isStarted && !ApplicationLifecycleManager.isVmShuttingDown()
+
+    /**
+     * Pace the application thread between acquisitions.
+     *
+     * Invariant: The delay is a bounded policy value in milliseconds.
+     * Errors: Interruption propagates through the owner for teardown.
+     * Safety: The application calls this outside any event loop.
+     */
+    override fun accept(value: Long) {
+        TimeUnit.MILLISECONDS.sleep(value)
+    }
+}
 
 private object Shutdown : Runnable {
     /**
@@ -30,9 +65,9 @@ private object Shutdown : Runnable {
 }
 
 /**
- * Runs a single supervised Bronze consumer or an isolated qualification command.
+ * Runs a Bronze consumer, an isolated acquisition worker or a qualification command.
  *
- * Invariant: The service starts only with no arguments and a validated binding.
+ * Invariant: A worker never opens the Bronze binding or its publication keys.
  * Errors: Failed startup or uncertain settlement terminates the workload for replay.
  * Safety: The calling thread owns the runtime and joins the polling lane before teardown.
  *
@@ -43,12 +78,12 @@ public class IntakeMain
     @Inject
     constructor(
         private val runtime: CamelRuntime,
-        registry: MeterRegistry,
+        private val registry: MeterRegistry,
     ) : QuarkusApplication {
         private val meters = IntakeMeters(registry, ImageMode.current().isNativeImage)
 
         /**
-         * Selects only the two fixed checks or the operator-provisioned service.
+         * Selects the two fixed checks and the operator-provisioned service roles.
          *
          * Invariant: Arguments never reach Camel or determine network addresses.
          * Errors: Unknown arguments and channel failures yield a nonzero exit status.
@@ -58,6 +93,7 @@ public class IntakeMain
             try {
                 when (args.toList()) {
                     emptyList<String>() -> consume(Channel.start())
+                    listOf("--acquire") -> acquire(Worker.open())
                     listOf("--preview") -> PreviewMain(runtime).run()
                     listOf("--verify-gol") -> probe(Channel.probe())
                     else -> 1
@@ -98,6 +134,49 @@ public class IntakeMain
                 channel.close()
             }
         }
+
+        /**
+         * Run one operator-provisioned acquisition session on a private Camel context.
+         *
+         * Invariant: The worker reads only under fresh control-plane leases.
+         * Errors: Missing runtime context or failed teardown prevents further acquisition.
+         * Safety: Takes ownership of the session until all routes have stopped.
+         */
+        public fun acquire(worker: Workload?): Int {
+            if (worker == null) return 1
+            return try {
+                supervise(worker)
+            } finally {
+                worker.close()
+            }
+        }
+
+        private fun supervise(worker: Workload): Int =
+            try {
+                runtime.start()
+                val context: CamelContext? = runtime.camelContext
+                runWorker(context, worker)
+            } finally {
+                runtime.stop()
+            }
+
+        private fun runWorker(
+            context: CamelContext?,
+            worker: Workload,
+        ): Int =
+            if (context == null) {
+                1
+            } else {
+                val routes = Routes(context, worker)
+                try {
+                    val metrics = ConnectorMeters(registry, ImageMode.current().isNativeImage)
+                    val port = AcquisitionAdapter(worker, routes, metrics)
+                    val clock = WorkerClock(context)
+                    AcquisitionLoop(Reconcile(port)).run(clock, clock)
+                } finally {
+                    routes.close()
+                }
+            }
 
         private fun supervise(acquisition: NativeAcquisition): Int =
             try {

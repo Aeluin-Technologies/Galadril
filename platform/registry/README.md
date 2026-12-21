@@ -195,3 +195,36 @@ SHA-256 of the companion `ingestion.json` projection. Update both files as
 one reviewed release, rebuild the Registry and Gateway, then publish the
 new package. A modified, plugin-owned or outdated publication is unavailable
 for document admissions. Re-resolve the live GOL authority before each effect.
+
+## Acquisition source publications
+
+Only an authenticated Gateway may call `GetSources` and `ChangeSource`.
+Gateway checks the actor, operator profiles and live grants. Registry stores
+opaque connection and selection handles in the tenant pipeline artifact.
+Every command compares the tenant head returned by the last read and creates
+one immutable lakeFS commit. A stale writer must reload the snapshot before
+making another decision. The independent generation counter advances on
+every successful transition and fences old workers across unrelated commits.
+
+| Command | Accepted previous states | Result |
+| --- | --- | --- |
+| Create | Unused identity | Draft |
+| Update | Draft, validated, suspended | Draft |
+| Validate | Draft | Validated |
+| Activate | Validated, suspended | Active |
+| Suspend | Active | Suspended |
+| Revoke | Draft, validated, active, suspended | Revoked |
+| Delete | Revoked | Deleted tombstone |
+
+Creation and update take the author as owner. Other transitions preserve
+ownership. At most 32 live sources and 512 lifetime identities, including
+tombstones, fit in a tenant snapshot. Retiring a source frees a live slot.
+Deletion preserves the identity fence and historical commits. Tenant erasure
+remains a separate operation.
+
+Validation and activation both require an exact deployed pipeline revision,
+one primary ingestion route and an active GOL generation with matching
+provenance and symbol. A representative upload key checks the group,
+filename and MIME declaration against the published matcher. Every actual
+upload still requires independent inspection, exact key matching and a
+live authorization decision. A committed desired state grants no permit.

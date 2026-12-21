@@ -181,6 +181,8 @@ spec:
         - /galadril.registry.v1.Registry/GetAnalyticArtifact
         - /galadril.registry.v1.Registry/ListAnalyticArtifacts
         - /galadril.registry.v1.Registry/GetModelProfile
+        - /galadril.registry.v1.Registry/GetSources
+        - /galadril.registry.v1.Registry/ChangeSource
         - /galadril.registry.v1.Registry/PutModelProfile
         - /galadril.registry.v1.Registry/ResolveModel
         - /galadril.registry.v1.Registry/ListEmbeddingProfiles

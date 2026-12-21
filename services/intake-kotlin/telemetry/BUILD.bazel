@@ -11,7 +11,7 @@ _CAMEL = [
 
 java_library(
     name = "signals",
-    srcs = ["CamelTrace.java", "IntakeMeters.java", "IntakeTelemetry.java"],
+    srcs = ["CamelTrace.java", "ConnectorMeters.java", "IntakeMeters.java", "IntakeTelemetry.java"],
     resource_strip_prefix = "services/intake-kotlin/telemetry",
     resources = ["application.properties"],
     visibility = [
@@ -29,6 +29,33 @@ java_library(
         "@maven//:jakarta_annotation_jakarta_annotation_api",
         "@maven//:jakarta_inject_jakarta_inject_api",
         "@maven//:org_jetbrains_annotations",
+    ],
+)
+
+java_test(
+    name = "connector_meters_test",
+    size = "small",
+    srcs = ["ConnectorMetersTest.java"],
+    env = {
+        "DEPLOYMENT_ENVIRONMENT": "test",
+        "HOSTNAME": "connector-test",
+        "OTEL_LOGS_EXPORTER": "none",
+        "OTEL_METRICS_EXPORTER": "none",
+        "OTEL_TRACES_EXPORTER": "none",
+    },
+    main_class = "galadril.telemetry.ConnectorMetersTest",
+    use_testrunner = False,
+    deps = [
+        ":signals",
+        "@maven//:io_micrometer_micrometer_core",
+        "@maven//:io_opentelemetry_instrumentation_opentelemetry_micrometer_1_5",
+        "@maven//:io_opentelemetry_opentelemetry_api",
+        "@maven//:io_opentelemetry_opentelemetry_sdk",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_common",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_extension_autoconfigure",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_extension_autoconfigure_spi",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_metrics",
+        "@maven//:io_quarkus_quarkus_opentelemetry",
     ],
 )
 
@@ -54,6 +81,9 @@ java_test(
     runtime_deps = ["@maven//:org_apache_camel_camel_core_languages"],
     deps = _CAMEL + [
         ":signals",
+        "//services/intake-kotlin/acquisition/api",
+        "//services/intake-kotlin/acquisition/camel:routes",
+        "//services/intake-kotlin/acquisition/profile",
         "@maven//:io_opentelemetry_opentelemetry_sdk_common",
         "@maven//:io_opentelemetry_opentelemetry_sdk_trace",
         "@maven//:org_apache_camel_camel_base_engine",

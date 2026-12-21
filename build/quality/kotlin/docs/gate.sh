@@ -3,7 +3,7 @@ set -euo pipefail
 
 dokka="$1"
 plugins="$2"
-classpath="$3"
+classpath="${3// /;}"
 shift 3
 if (( $# == 0 )); then
     echo "Dokka requires at least one Kotlin source" >&2

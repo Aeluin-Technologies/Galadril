@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "sample",
+  "version": "1.0.0",
+  "capabilities": [],
+  "bindings": {},
+  "acquisition_sources": [
+    {
+      "id": "sample_feed",
+      "title": "Sample feed",
+      "component": "kafka",
+      "kamelet": "kafka-source",
+      "adapter": "sample_reader",
+      "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}

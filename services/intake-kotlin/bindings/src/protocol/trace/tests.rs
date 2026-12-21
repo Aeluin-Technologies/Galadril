@@ -55,6 +55,8 @@ impl SyncInstrument<f64> for Capture {
 
 #[test]
 fn settlement_closes_spans_and_drop_accounts_for_failure() -> Result<()> {
+    let _fixture =
+        TRACE_FIXTURE.lock().unwrap_or_else(PoisonError::into_inner);
     let events = Capture::default();
     let registry = tracing_subscriber::registry().with(events.clone());
     let _guard = tracing::subscriber::set_default(registry);

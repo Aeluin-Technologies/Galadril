@@ -68,3 +68,57 @@ profile or a profile without a vector. Existing pairs remain unread by search
 and are cleared when the passage is next written. Vision owns its separate
 entity migration. See [embedding profiles](../../docs/src/architecture/embedding-profiles.md)
 for the reindexing sequence and search implications.
+
+## Acquisition lease recovery
+
+Migration `202612200002` stores a scheduling row for each tenant and source.
+A new Registry generation invalidates previous work when Gateway observes it,
+including on suspension or deletion. Keep the generation watermark so a
+delayed poll cannot overwrite a newer decision. Registry and PostgreSQL have
+separate transactions. Callers must recheck Registry and live authorization
+before acting on work, including during upload recovery.
+
+The first active source may start immediately. Settlement schedules the next poll
+after the configured interval, including on failure. The database clock
+limits a worker claim to 60 seconds. If the worker or Gateway disappears,
+another replica may reclaim expired active work once the minimum interval
+from the previous claim has also elapsed. An explicitly requested
+probe on a validated or suspended source runs once. A lost probe requires
+a new request. Only the digest of the worker, replica and random token is
+persisted. A single conditional update reserves completion before any
+capture. Settlement cannot extend an expired lease or replace another
+worker's result. Capture still needs the upload journal's idempotency
+check because external effects can outlive a reservation.
+
+The Gateway test `source_status_survives_restart_and_serializes_replicas`
+covers pool reuse, missing tenant context, rollback, concurrent replicas,
+restart, probe admission, lease expiry and stale generation rejection.
+
+Migration `202612200003` fences worker request replay across Gateway replicas.
+Each signed request needs a fresh 64-character lowercase hexadecimal nonce.
+Verify the proof and 30-second clock tolerance before reserving it, and
+recheck freshness after waiting for database access. All replicas of one
+tenant worker share a budget of 4,096 live nonces. Gateway serializes
+admission with a transaction-scoped lock, stores only nonce digests and
+rejects additional requests at capacity. Digests expire after 90 seconds
+and are reclaimed on that worker's next successful reservation. A worker
+must remain bound to its authenticated tenant.
+
+The Gateway test `source_status_bounds_worker_replay_across_replicas`
+covers concurrent reuse, competition for the final slot, expiry, restart
+and isolation between workers and tenants.
+
+Migration `202612200004` serializes acquisition starts for each tenant,
+connection and selection. Gateway checks the operator's minimum interval
+when queueing a probe and again when granting a lease. Only a granted
+lease consumes the shared budget. A separate source schedule still applies
+within a generation. Replacing, suspending or reactivating a source cannot
+reset the shared budget. The longer of the previous and current operator
+intervals applies after a policy change.
+
+Queued probes expire after 60 seconds without a claim. An expired probe
+reports an error and cannot start when a worker comes back online.
+Operators can explicitly request another probe. The Gateway tests
+`source_status_budget_stops_aliases_and_reactivation`,
+`source_status_budget_blocks_repeated_successful_probe` and
+`source_status_expires_an_offline_probe` exercise these boundaries.

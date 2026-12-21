@@ -1,0 +1,28 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+java_library(
+    name = "edge",
+    srcs = ["Edge.java"],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = [
+        "//services/intake-kotlin/acquisition/api",
+        "//services/intake-kotlin/acquisition/document",
+        "//services/intake-kotlin/acquisition/profile",
+        "//services/intake-kotlin/acquisition/web",
+        "@maven//:com_fasterxml_jackson_core_jackson_core",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+    ],
+)
+
+java_test(
+    name = "edge_test",
+    size = "small",
+    srcs = ["EdgeTest.java"],
+    main_class = "galadril.acquisition.EdgeTest",
+    use_testrunner = False,
+    deps = [
+        ":edge",
+        "//services/intake-kotlin/acquisition/api",
+        "//services/intake-kotlin/acquisition/profile",
+    ],
+)

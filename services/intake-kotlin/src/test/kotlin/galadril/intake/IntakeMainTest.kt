@@ -1,5 +1,9 @@
 package galadril.intake
 
+import galadril.acquisition.Control
+import galadril.acquisition.Job
+import galadril.acquisition.Observation
+import galadril.acquisition.Workload
 import galadril.bindings.Channel
 import galadril.bindings.Reply
 import galadril.intake.composition.IntakeMain
@@ -15,8 +19,10 @@ import org.apache.camel.quarkus.core.CamelRuntime
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CancellationException
 
 internal class IntakeMainTest {
     private class Runtime(
@@ -75,9 +81,13 @@ internal class IntakeMainTest {
         val app = IntakeMain(runtime, meters)
         assertEquals(1, app.probe(null))
         assertEquals(1, app.consume(null))
+        assertEquals(1, app.acquire(null))
         assertEquals(1, app.run("kafka:unknown"))
         assertEquals(1, app.run("--preview", "extra"))
+        assertEquals(1, app.run("--acquire", "extra"))
+        assertEquals(1, app.run("--acquire"))
         assertTrue(runtime.actions.isEmpty())
+        assertTrue(meters.find("galadril.intake.connector.routes").gauges().isEmpty())
         assertEquals(1, app.run())
         assertEquals(0, app.run("--verify-gol"))
         assertEquals(1, app.consume(NativeAcquisitionTest.Binding()))
@@ -87,6 +97,84 @@ internal class IntakeMainTest {
         assertEquals(listOf(-1), denied.calls.takeLast(1))
         val operation = meters.get("galadril.intake.operation.duration").tag("galadril.intake.operation", "binding")
         assertEquals(1L, operation.tag("galadril.intake.outcome", "retry").summary().count())
+    }
+
+    @Test
+    fun cancellationClosesPrivateRoutesBeforeTheSession() {
+        DefaultCamelContext().use { context ->
+            context.start()
+            val runtime = Runtime(context)
+            val worker =
+                object : Workload {
+                    override fun poll(): List<Job> = Result.failure<List<Job>>(CancellationException()).getOrThrow()
+
+                    override fun finish(
+                        job: Job,
+                        outcome: String,
+                        result: Observation?,
+                    ) = Unit
+
+                    override fun read(job: Job): Observation = Observation("a".repeat(64), byteArrayOf(1))
+
+                    override fun close() {
+                        runtime.actions += "closed"
+                    }
+                }
+            val app = IntakeMain(runtime, SimpleMeterRegistry())
+            val cancellation =
+                assertThrows(CancellationException::class.java) {
+                    assertEquals(1, app.acquire(worker))
+                }
+            assertNull(cancellation.message)
+            assertEquals(listOf("start", "stop", "closed"), runtime.actions)
+            assertNull(context.getRoute("galadril-bridge"))
+        }
+    }
+
+    @Test
+    fun acquisitionFencesMissingOrStoppingCamelContext() {
+        DefaultCamelContext().use { context ->
+            context.start()
+            val control =
+                object : Control {
+                    var polls = 0
+                    var stopped = 0L
+
+                    override fun poll(): List<Job> {
+                        assertEquals(0, polls++)
+                        return listOf(Job("air", 1, "service", "pilot", "http", "b".repeat(64), false, 16))
+                    }
+
+                    override fun finish(
+                        job: Job,
+                        outcome: String,
+                        result: Observation?,
+                    ) {
+                        assertEquals("success", outcome)
+                        assertNotNull(result)
+                        context.stop()
+                        stopped = System.nanoTime()
+                    }
+                }
+            for (missing in listOf(true, false)) {
+                val runtime = Runtime(if (missing) null else context)
+                val app = IntakeMain(runtime, SimpleMeterRegistry())
+                val worker =
+                    object : Workload, Control by control {
+                        override fun read(job: Job): Observation = Observation("a".repeat(64), byteArrayOf(1))
+
+                        override fun close() {
+                            runtime.actions += "closed"
+                        }
+                    }
+                assertEquals(if (missing) 1 else 0, app.acquire(worker))
+                assertEquals(listOf("start", "stop", "closed"), runtime.actions)
+            }
+            assertEquals(1, control.polls)
+            assertTrue(System.nanoTime() - control.stopped >= 90_000_000L)
+            val model = context.camelContextExtension.getContextPlugin(org.apache.camel.model.Model::class.java)
+            assertNull(model.getRouteTemplateDefinition("galadril-acquire"))
+        }
     }
 
     @Test

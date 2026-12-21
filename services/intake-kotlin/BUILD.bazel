@@ -1,5 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_import", "java_test")
-load("//build/kotlin:defs.bzl", "kt_jvm_library", "original_jars")
+load("//build/kotlin:defs.bzl", "kt_jvm_library", "original_jars", "worker_jars")
 load(":runfiles.bzl", "binding_fixture")
 
 package(default_visibility = ["//visibility:private"])
@@ -7,6 +7,12 @@ package(default_visibility = ["//visibility:private"])
 _MAIN = "src/main/kotlin/galadril/intake/"
 
 _GATES = ["//build:__subpackages__"]
+
+_ACQUISITION = [
+    "//services/intake-kotlin/acquisition/api",
+    "//services/intake-kotlin/acquisition/camel:routes",
+    "//services/intake-kotlin/acquisition/profile",
+]
 
 filegroup(
     name = "production_sources",
@@ -44,7 +50,7 @@ kt_jvm_library(
     name = "adapter",
     srcs = glob([_MAIN + "adapter/*.kt"]),
     visibility = _GATES,
-    deps = [
+    deps = _ACQUISITION + [
         ":application",
         ":domain",
         "//services/intake-kotlin/bindings/java:channel",
@@ -64,10 +70,12 @@ kt_jvm_library(
         "@maven//:io_quarkus_quarkus_micrometer_opentelemetry",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_direct",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_kafka",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_kamelet",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_opentelemetry2",
     ],
     visibility = _GATES + ["//services/intake-kotlin:__subpackages__"],
-    deps = [
+    deps = _ACQUISITION + [
+        "//services/intake-kotlin/acquisition/worker",
         ":adapter",
         ":application",
         "//services/intake-kotlin/bindings/java:channel",
@@ -93,9 +101,19 @@ original_jars(
     visibility = _GATES,
 )
 
+worker_jars(
+    name = "worker_jars",
+    roots = [
+        "//services/intake-kotlin/acquisition/camel:routes",
+        "//services/intake-kotlin/acquisition/worker",
+    ],
+    visibility = _GATES,
+)
+
 original_jars(
     name = "binding_jar",
     srcs = [
+        ":worker_jars",
         "//services/intake-kotlin/bindings/java:channel",
         "//services/intake-kotlin/telemetry:signals",
     ],
@@ -112,11 +130,13 @@ kt_jvm_library(
     testonly = True,
     srcs = [":test_sources"],
     runtime_deps = [
+        "@maven//:org_apache_camel_camel_kamelet",
         "@maven//:org_apache_camel_camel_core_languages",
         "@maven//:org_apache_camel_camel_direct",
     ],
     visibility = _GATES,
-    deps = [
+    deps = _ACQUISITION + [
+        "//services/intake-kotlin/acquisition/worker",
         ":adapter",
         ":application",
         ":composition",

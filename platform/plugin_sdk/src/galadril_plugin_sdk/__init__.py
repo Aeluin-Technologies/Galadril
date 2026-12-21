@@ -28,6 +28,7 @@ from galadril_plugin_sdk.contracts import (
     IngestionRequirement,
     PluginManifest,
     PluginScope,
+    SourceContribution,
 )
 from galadril_plugin_sdk.frontend import (
     BusinessContext,
@@ -83,6 +84,7 @@ __all__ = [
     "MarketplaceIllustration",
     "MarketplaceInstallation",
     "PluginManifest",
+    "SourceContribution",
     "PluginScope",
     "ProcessRole",
     "ProcessTemplate",

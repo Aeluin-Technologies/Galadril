@@ -20,6 +20,17 @@
     ]
   },
   {
+    "id": "acquisitions",
+    "administrator": true,
+    "href": "/settings/sources",
+    "labels": { "fr": "Sources de données", "en": "Data sources" },
+    "descriptions": {
+      "fr": "Gérer les connexions et les acquisitions",
+      "en": "Manage source connections and acquisition"
+    },
+    "aliases": ["intake", "connectors", "connecteurs", "acquisition"]
+  },
+  {
     "id": "models",
     "administrator": true,
     "href": "/settings/models",

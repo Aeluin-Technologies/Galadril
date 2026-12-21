@@ -1,0 +1,57 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+_CONTEXT = [
+    "//services/intake-kotlin/acquisition/api",
+    "//services/intake-kotlin/acquisition/profile",
+]
+
+java_library(
+    name = "profiles",
+    srcs = ["Profiles.java"],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = _CONTEXT + [
+        "//services/intake-kotlin/acquisition/document",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+    ],
+)
+
+java_test(
+    name = "profiles_test",
+    size = "small",
+    srcs = ["ProfilesTest.java"],
+    main_class = "galadril.acquisition.ProfilesTest",
+    use_testrunner = False,
+    deps = _CONTEXT + [":profiles"],
+)
+
+java_library(
+    name = "worker",
+    srcs = ["Worker.java"],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = _CONTEXT + [
+        ":profiles",
+        "//services/intake-kotlin/acquisition/broker",
+        "//services/intake-kotlin/acquisition/client",
+        "//services/intake-kotlin/acquisition/earth",
+        "//services/intake-kotlin/acquisition/edge",
+        "//services/intake-kotlin/acquisition/finance",
+        "//services/intake-kotlin/acquisition/industrial",
+        "//services/intake-kotlin/acquisition/storage",
+        "//services/intake-kotlin/acquisition/transport",
+        "//services/intake-kotlin/acquisition/web",
+        "@maven//:io_quarkus_quarkus_core",
+        "@maven//:org_jetbrains_annotations",
+    ],
+)
+
+java_test(
+    name = "worker_test",
+    size = "small",
+    srcs = ["WorkerTest.java"],
+    main_class = "galadril.acquisition.WorkerTest",
+    use_testrunner = False,
+    deps = _CONTEXT + [
+        ":profiles",
+        ":worker",
+    ],
+)

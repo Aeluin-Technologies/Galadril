@@ -155,6 +155,18 @@ js_test(
 )
 
 js_test(
+    name = "acquisition_test",
+    data = [
+        "app/utils/acquisition.ts",
+        "package.json",
+        "shared/records.ts",
+        "tests/acquisition-fixture.ts",
+        "tests/support.ts",
+    ],
+    entry_point = "tests/acquisition.test.ts",
+)
+
+js_test(
     name = "administration_test",
     data = ["tests/support.ts", "shared/records.ts", "package.json"] + glob([
         "app/utils/*.ts",
@@ -181,6 +193,7 @@ filegroup(
         "app/composables/useAdministration.ts",
         "app/composables/usePermissions.ts",
         "app/pages/settings/sso.vue",
+        "app/services/acquisition.ts",
     ],
 )
 
@@ -345,6 +358,8 @@ js_test(
         "tests/extension-fixture.ts",
         "tests/extension-ui.spec.ts",
         "tests/models-ui.spec.ts",
+        "tests/acquisition-ui.spec.ts",
+        "tests/acquisition-fixture.ts",
         "tests/marketplace.spec.ts",
         "tests/email-profile.spec.ts",
         "tests/email-ui.spec.ts",

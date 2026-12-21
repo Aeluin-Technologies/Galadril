@@ -16,6 +16,7 @@ use crate::domain::capabilities::{
 use crate::domain::frontend::FrontendDescriptor;
 use crate::domain::gol::GolPackageOrigin;
 use crate::domain::ontology_binding::OntologyBinding;
+use crate::domain::source_plugin::SourceContribution;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +31,8 @@ struct Manifest {
     model_requirements: Vec<crate::domain::models::ModelRequirement>,
     #[serde(default)]
     ingestion_requirements: Vec<IngestionRequirement>,
+    #[serde(default)]
+    acquisition_sources: Vec<SourceContribution>,
     capabilities: Vec<Capability>,
     bindings: BTreeMap<String, Binding>,
     #[serde(default)]
@@ -200,8 +203,7 @@ pub(super) fn validate_manifest(
     manifest_text: &str,
     files: &BTreeMap<String, String>,
 ) -> Result<ManifestInventory> {
-    let _: UniqueJson = serde_json::from_str(manifest_text)?;
-    let manifest: Manifest = serde_json::from_str(manifest_text)?;
+    let manifest = Manifest::parse(manifest_text.as_bytes())?;
     let external_contexts = manifest.validate(files)?;
     Ok(ManifestInventory {
         plugin_id: manifest.id,
@@ -215,11 +217,22 @@ pub(super) fn validate_manifest(
     })
 }
 
+pub(super) fn reviewed_sources(
+    bytes: &[u8],
+) -> Result<Vec<SourceContribution>> {
+    Ok(Manifest::parse(bytes)?.acquisition_sources)
+}
+
 impl Manifest {
-    fn validate(
-        &self,
-        files: &BTreeMap<String, String>,
-    ) -> Result<BTreeMap<String, OntologyBinding>> {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= 2 * 1024 * 1024, "Oversized plugin manifest");
+        let _: UniqueJson = serde_json::from_slice(bytes)?;
+        let manifest: Self = serde_json::from_slice(bytes)?;
+        manifest.validate_inventory()?;
+        Ok(manifest)
+    }
+
+    fn validate_inventory(&self) -> Result<()> {
         ensure!(
             self.schema_version == 1 &&
                 valid_plugin(&self.id) &&
@@ -231,10 +244,23 @@ impl Manifest {
                 self.bindings.len() <= 128 &&
                 self.frontend.len() <= 32 &&
                 self.services.len() <= 16 &&
+                self.acquisition_sources.len() <= 32 &&
                 self.ontologies.len() <= 32 &&
                 self.document_templates.len() <= 32,
             "Invalid plugin manifest identity or inventory"
         );
+        let mut sources = BTreeSet::new();
+        for source in &self.acquisition_sources {
+            source.validate()?;
+            ensure!(sources.insert(&source.id), "Repeated acquisition source");
+        }
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        files: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, OntologyBinding>> {
         let mut slots = BTreeSet::new();
         ensure!(
             self.model_requirements.len() <= 32 &&
@@ -727,4 +753,23 @@ fn windows_device(segment: &str) -> bool {
             name.as_bytes(),
             [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
         )
+}
+
+#[cfg(test)]
+mod acquisition_tests {
+    use super::*;
+
+    #[test]
+    fn reviews_inert_acquisition_sources() -> Result<()> {
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": "sample", "version": "1.0.0",
+            "capabilities": [], "bindings": {},
+            "acquisition_sources": [{
+                "id": "sample_feed", "title": "Sample feed", "component": "kafka",
+                "adapter": "sample_reader", "digest": "a".repeat(64)
+            }]
+        });
+        validate_manifest(&manifest.to_string(), &BTreeMap::new())?;
+        Ok(())
+    }
 }

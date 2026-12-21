@@ -82,12 +82,18 @@ quarkus_app(
     version = "0.1.0",
     deps = [
         "//services/intake-kotlin:packaged_classes",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+        "@maven//:com_google_protobuf_protobuf_java",
         "@maven//:io_quarkus_quarkus_arc",
+        "@maven//:io_quarkus_quarkus_jdbc_postgresql",
         "@maven//:io_quarkus_quarkus_kotlin",
         "@maven//:io_quarkus_quarkus_micrometer_opentelemetry",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_direct",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_ftp",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_kafka",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_kamelet",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_opentelemetry2",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_paho_mqtt5",
     ],
 )
 
@@ -157,7 +163,10 @@ _IMAGES = {
         testonly = True,
         image = ":" + image,
         repo_tags = ["local/intake-layout:" + image],
-        visibility = ["//services/intake-kotlin/runtime/observability:__pkg__"],
+        visibility = [
+            "//services/intake-kotlin/runtime/acquisition:__pkg__",
+            "//services/intake-kotlin/runtime/observability:__pkg__",
+        ],
     )
     for image in _IMAGES
 ]

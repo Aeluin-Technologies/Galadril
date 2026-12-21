@@ -73,7 +73,7 @@ fn metadata_field(field: &str) -> bool {
     ) || field.strip_prefix("custom.").is_some_and(name)
 }
 
-fn valid_media_type(mime: &str) -> bool {
+pub(crate) fn valid_media_type(mime: &str) -> bool {
     let token = |s: &str| {
         !s.is_empty() &&
             s.bytes().all(|b| {

@@ -415,7 +415,7 @@ impl GolService {
             .signed_study(
                 &actor.tenant,
                 &actor.subject_id,
-                &worker.facts,
+                &worker.current_facts(),
                 entity,
                 Some(run),
             )
@@ -469,7 +469,7 @@ impl GolService {
                         Permission::View,
                         "pipeline",
                         pipeline,
-                        Some(&worker.facts)
+                        Some(&worker.current_facts())
                     )
                     .await?,
             "Pipeline unavailable"
@@ -483,7 +483,7 @@ impl GolService {
         // several nested selectors. Keep each pass off the caller's stack.
         let origin = Box::pin(self.verify_partition_origin(
             (&actor.tenant, &actor.subject_id),
-            &worker.facts,
+            &worker.current_facts(),
             (&event, evidence.key, evidence.encoded),
             evidence.value,
             (pipeline, step),
@@ -678,7 +678,7 @@ impl GolService {
                     let context = self
                         .stored_instance(
                             actor,
-                            &worker.facts,
+                            &worker.current_facts(),
                             installation,
                             id,
                         )
@@ -696,7 +696,7 @@ impl GolService {
                     );
                     self.include_instance(
                         (&actor.tenant, &actor.subject_id),
-                        &worker.facts,
+                        &worker.current_facts(),
                         &record,
                         &worker.admission.context,
                     )
@@ -715,7 +715,7 @@ impl GolService {
                             &Principal {
                                 tenant: &actor.tenant,
                                 user: &actor.subject_id,
-                                context: &worker.facts,
+                                context: &worker.current_facts(),
                             },
                             installation,
                             &record,

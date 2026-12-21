@@ -1,16 +1,19 @@
 //! Authorized and durably audited tenant upload orchestration.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use galadril_registry::domain::acquisition::{Source, SourceState};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::application::ports::upload_journal::UploadJournal;
+use crate::application::ports::upload_journal::{
+    Delivery, DeliveryLocator, UploadJournal,
+};
 use crate::application::ports::upload_policy::{
     DestinationUnavailable, UploadPolicy, context_hash,
 };
@@ -28,6 +31,125 @@ use crate::application::usecases::identity::{
 };
 use crate::domain::key::{sanitize_upload_group, sanitize_upload_request};
 use crate::domain::upload::{Declaration, Session, State};
+
+const SOURCE_PREFIX: &str = "acquisition:";
+const MAX_CAPTURE_BYTES: i64 = 8 * 1024 * 1024;
+
+/// Checks current Registry ownership, generation, route and operator policy.
+#[async_trait::async_trait]
+pub(crate) trait SourceGuard: Send + Sync {
+    /// Returns false for a stale source and propagates authority failures.
+    async fn active(&self, session: &Session) -> Result<bool>;
+}
+
+async fn source_active(
+    guard: Option<&dyn SourceGuard>,
+    session: &Session,
+) -> Result<bool> {
+    if !session.issuer.starts_with(SOURCE_PREFIX) {
+        return Ok(true);
+    }
+    match guard {
+        Some(authority) if !session.extension => {
+            authority.active(session).await
+        },
+        _ => Ok(false),
+    }
+}
+
+/// Read-only journal for authorization, attachments and GOL recovery.
+/// Acquisition objects are invisible until the live authority is bound.
+pub(crate) struct GuardedJournal {
+    inner: Arc<dyn UploadJournal>,
+    guard: OnceLock<Arc<dyn SourceGuard>>,
+}
+
+impl GuardedJournal {
+    /// Create a restricted view before constructing dependent services.
+    pub(crate) fn new(inner: Arc<dyn UploadJournal>) -> Self {
+        Self {
+            inner,
+            guard: OnceLock::new(),
+        }
+    }
+
+    /// Bind source validation exactly once during startup.
+    ///
+    /// # Errors
+    ///
+    /// Rejects replacement of a previously installed authority.
+    pub(crate) fn bind(&self, guard: Arc<dyn SourceGuard>) -> Result<()> {
+        self.guard
+            .set(guard)
+            .map_err(|_| anyhow::anyhow!("Source guard already bound"))
+    }
+
+    async fn visible(&self, session: &Session) -> Result<bool> {
+        source_active(self.guard.get().map(Arc::as_ref), session).await
+    }
+}
+
+#[async_trait::async_trait]
+impl UploadJournal for GuardedJournal {
+    async fn delivery(
+        &self,
+        locator: DeliveryLocator<'_>,
+    ) -> Result<Delivery> {
+        let delivery = self.inner.delivery(locator).await?;
+        let session = match &delivery {
+            Delivery::Current(ticket) => &ticket.0,
+            Delivery::Pending(session) => session.as_ref(),
+            Delivery::Denied | Delivery::Retired => return Ok(delivery),
+        };
+        if session.issuer.starts_with(SOURCE_PREFIX) {
+            if session.extension {
+                return Ok(Delivery::Denied);
+            }
+            let guard =
+                self.guard.get().context("Source authority unavailable")?;
+            if !guard.active(session).await? {
+                return Ok(Delivery::Retired);
+            }
+        }
+        Ok(delivery)
+    }
+
+    async fn find(&self, tenant: &str, key: &str) -> Result<Option<Session>> {
+        let row = self.inner.find(tenant, key).await?;
+        if let Some(session) = &row &&
+            !self.visible(session).await?
+        {
+            return Ok(None);
+        }
+        Ok(row)
+    }
+
+    async fn by_object(
+        &self,
+        tenant: &str,
+        object: &str,
+    ) -> Result<Option<(Session, QueryContext)>> {
+        let row = self.inner.by_object(tenant, object).await?;
+        if let Some((session, _)) = &row &&
+            !self.visible(session).await?
+        {
+            return Ok(None);
+        }
+        Ok(row)
+    }
+
+    async fn reserve(&self, _: &Session, _: &QueryContext) -> Result<Session> {
+        bail!("Read-only upload journal")
+    }
+
+    async fn claim_expired(&self, _: i64) -> Result<Option<Session>> {
+        bail!("Read-only upload journal")
+    }
+
+    async fn save(&self, _: &mut Session) -> Result<()> {
+        bail!("Read-only upload journal")
+    }
+}
 
 fn now_ms() -> Result<i64> {
     Ok(i64::try_from(
@@ -63,6 +185,14 @@ pub struct Origin<'a> {
 }
 
 impl<'a> Origin<'a> {
+    fn external(self) -> Result<Self> {
+        ensure!(
+            !self.issuer.trim().starts_with(SOURCE_PREFIX),
+            "Reserved upload issuer"
+        );
+        Ok(self)
+    }
+
     pub fn direct(issuer: &'a str) -> Self {
         Self {
             issuer,
@@ -112,6 +242,7 @@ pub struct UploadDestination<'a> {
 /// Coordinates for a single immutable transfer, derived before its first
 /// audit.
 struct Reservation<'a> {
+    source: Option<&'a Source>,
     group: &'a str,
     staging: String,
     object: String,
@@ -119,6 +250,70 @@ struct Reservation<'a> {
 }
 
 impl<'a> Reservation<'a> {
+    fn for_source(
+        tenant: &str,
+        source: &'a Source,
+        observation: &str,
+        bytes: &[u8],
+    ) -> Result<Self> {
+        let spec = &source.spec;
+        spec.validate()?;
+        ensure!(
+            source.state == SourceState::Active &&
+                source.version > 0 &&
+                !source.owner.trim().is_empty() &&
+                source.id.len() <= 63 &&
+                source
+                    .id
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_lowercase) &&
+                source.id.bytes().all(|c| c.is_ascii_lowercase() ||
+                    c.is_ascii_digit() ||
+                    matches!(c, b'_' | b'-')),
+            "Invalid source"
+        );
+        let group = sanitize_upload_group(Some(&spec.group))?;
+        let size = i64::try_from(bytes.len())?;
+        ensure!(
+            group == spec.group &&
+                (1..=MAX_CAPTURE_BYTES).contains(&size) &&
+                observation.len() == 64 &&
+                observation
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')),
+            "Invalid observation"
+        );
+
+        // Bind the retry key to the upstream identity, independently of
+        // the bytes. A changed checksum must conflict with the first write.
+        let key = Sha256::digest(serde_json::to_vec(&(
+            "galadril.acquisition.v1",
+            tenant,
+            &source.id,
+            source.version,
+            &spec.revision_id,
+            observation,
+        ))?);
+        let id = Uuid::from_slice(
+            key.get(..16).context("Invalid source reference")?,
+        )?;
+        let file = Declaration {
+            name: spec.file_name.clone(),
+            mime: spec.media_type.clone(),
+            size,
+            checksum: STANDARD.encode(Sha256::digest(bytes)),
+            idempotency_key: id.to_string(),
+            pipeline_id: Some(spec.pipeline_id.clone()),
+            revision_id: Some(spec.revision_id.clone()),
+            source_id: Some(spec.source_id.clone()),
+            metadata: BTreeMap::new(),
+        };
+        let mut reservation = Self::new(tenant, &source.owner, group, file)?;
+        reservation.source = Some(source);
+        Ok(reservation)
+    }
+
     fn new(
         tenant: &str,
         user: &str,
@@ -141,6 +336,7 @@ impl<'a> Reservation<'a> {
             format!("{tenant}/{}/{group}/{nonce}", urlencoding::encode(user));
         let object = format!("{tenant}/raw/{group}/{nonce}/{}", file.name);
         Ok(Self {
+            source: None,
             group,
             staging,
             object,
@@ -164,6 +360,7 @@ pub struct UploadService {
     admission: Arc<dyn UploadAdmission>,
     journal: Arc<dyn UploadJournal>,
     policy: Arc<dyn UploadPolicy>,
+    source_guard: Option<Arc<dyn SourceGuard>>,
 }
 
 impl UploadService {
@@ -185,7 +382,21 @@ impl UploadService {
             admission,
             journal,
             policy,
+            source_guard: None,
         }
+    }
+
+    /// Bind the live authority for server-only acquisition sessions.
+    pub(crate) fn with_source_guard(
+        mut self,
+        guard: Arc<dyn SourceGuard>,
+    ) -> Self {
+        self.source_guard = Some(guard);
+        self
+    }
+
+    async fn source_active(&self, session: &Session) -> Result<bool> {
+        source_active(self.source_guard.as_deref(), session).await
     }
 
     /// Persists an attempt before checking live identity and ingest access.
@@ -273,11 +484,15 @@ impl UploadService {
         reservation: Reservation<'_>,
     ) -> Result<Session> {
         let Reservation {
+            source,
             group,
             staging,
             object,
             file,
         } = reservation;
+        if source.is_none() {
+            origin.external()?;
+        }
         let route = self
             .policy
             .resolve(tenant, user, context, group, &file, &object)
@@ -306,6 +521,19 @@ impl UploadService {
             extension: origin.capability.is_some(),
             reason: None,
         };
+        if let Some(source) = source {
+            let spec = &source.spec;
+            ensure!(
+                !proposed.route.attach_only &&
+                    proposed.route.pipeline_id == spec.pipeline_id &&
+                    proposed.route.revision_id == spec.revision_id &&
+                    proposed.route.source_id == spec.source_id &&
+                    proposed.route.ontology_id == spec.ontology_id &&
+                    proposed.route.symbol_key == spec.symbol_key,
+                "Source route changed"
+            );
+            ensure!(self.source_active(&proposed).await?, "Source inactive");
+        }
         let mut background = context.clone();
         background.mfa_verified = false;
         let session = self.journal.reserve(&proposed, &background).await?;
@@ -322,6 +550,67 @@ impl UploadService {
             "Upload no longer transferable"
         );
         Ok(session)
+    }
+
+    /// Quarantine one observation under its active Registry generation, then
+    /// promote it through the same audit and GOL gates as a direct upload.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale authority, mismatched routes and conflicting replays.
+    /// Storage and audit failures propagate without acknowledging delivery.
+    pub(crate) async fn capture(
+        &self,
+        tenant: &str,
+        source: &Source,
+        context: &QueryContext,
+        observation: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let reservation =
+            Reservation::for_source(tenant, source, observation, &bytes)?;
+        let issuer =
+            format!("{SOURCE_PREFIX}{}:{}", source.id, source.version);
+        let origin = Origin::direct(&issuer);
+        let owner = source.owner.as_str();
+        let group = reservation.group;
+        let operation = self
+            .begin_authorized(
+                tenant,
+                owner,
+                context,
+                AuditAction::RequestStagingUpload,
+                &reservation.staging,
+                group,
+            )
+            .await?;
+        let result = async {
+            let session = self
+                .reserve(tenant, owner, context, origin, reservation)
+                .await?;
+            if session.state == State::Reserved {
+                self.store
+                    .stage_bytes(&session.staging, &session.file.mime, bytes)
+                    .await?;
+            }
+            Ok(session.staging)
+        }
+        .await;
+        let staging =
+            audit_result(operation, result, "source_staging_failed").await?;
+        self.complete_bound(
+            tenant,
+            owner,
+            origin,
+            context,
+            UploadDestination {
+                staging_key: &staging,
+                target_name: &source.spec.file_name,
+                group_id: Some(group),
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     /// Stages a validated inline control under the same reservation rules.
@@ -511,6 +800,7 @@ impl UploadService {
             )
             .await?;
         ensure!(live == s.route, "Upload contract changed");
+        ensure!(self.source_active(s).await?, "Source inactive");
         Ok(())
     }
 
@@ -527,7 +817,7 @@ impl UploadService {
         context: &QueryContext,
         key: &str,
     ) -> Result<(Session, bool)> {
-        let mut s = self.owned(tenant, user, origin, key).await?;
+        let mut s = self.owned(tenant, user, origin.external()?, key).await?;
         self.revalidate(&s, context).await?;
         if matches!(
             s.state,
@@ -555,7 +845,7 @@ impl UploadService {
         context: &QueryContext,
         key: &str,
     ) -> Result<()> {
-        let mut s = self.owned(tenant, user, origin, key).await?;
+        let mut s = self.owned(tenant, user, origin.external()?, key).await?;
         let operation = self
             .begin_authorized(
                 tenant,
@@ -590,6 +880,24 @@ impl UploadService {
     ///
     /// Unavailable dependencies, stale claims and denied effects fail closed.
     pub async fn complete_upload(
+        &self,
+        tenant: &str,
+        user: &str,
+        origin: Origin<'_>,
+        context: &QueryContext,
+        destination: UploadDestination<'_>,
+    ) -> Result<String> {
+        self.complete_bound(
+            tenant,
+            user,
+            origin.external()?,
+            context,
+            destination,
+        )
+        .await
+    }
+
+    async fn complete_bound(
         &self,
         tenant: &str,
         user: &str,
@@ -708,6 +1016,7 @@ impl UploadService {
             s.state = State::Promoting;
             ensure!(s.expires > now_ms()?, "Upload expired");
             self.journal.save(s).await?;
+            ensure!(self.source_active(s).await?, "Source inactive");
             let destination = self
                 .store
                 .finalize_upload(UploadFinalization {
@@ -862,7 +1171,8 @@ impl UploadService {
             evidence.size != s.file.size ||
             evidence.media_type != s.file.mime ||
             evidence.sha256 != s.file.digest_hex()? ||
-            Uuid::parse_str(&evidence.attempt_id).is_err()
+            Uuid::parse_str(&evidence.attempt_id).is_err() ||
+            !self.source_active(&s).await?
         {
             return Ok(Decision::Refused);
         }
@@ -876,7 +1186,7 @@ impl UploadService {
                 self.store.promoted(&s).await?.as_deref() ==
                     Some(evidence.etag.as_str())
             {
-                self.complete_upload(
+                self.complete_bound(
                     &s.tenant,
                     &s.owner,
                     Origin {
@@ -943,7 +1253,9 @@ impl UploadService {
                 return Ok(Decision::Retry);
             }
         }
-        if !self.admission.authorize_dispatch(&s, &facts).await? {
+        if !self.admission.authorize_dispatch(&s, &facts).await? ||
+            !self.source_active(&s).await?
+        {
             return Ok(Decision::Refused);
         }
         let token = match evidence.phase {
@@ -996,6 +1308,10 @@ impl UploadService {
 #[cfg(test)]
 #[path = "../../../tests/support/gol_upload.rs"]
 mod gol_upload_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/support/source_upload.rs"]
+mod source_upload_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1052,24 +1368,25 @@ mod tests {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    struct FinalizationRecord {
+    pub(super) struct FinalizationRecord {
         staging_key: String,
-        destination_key: String,
+        pub(super) destination_key: String,
         tenant_id: String,
         user_id: String,
-        authn_issuer: String,
+        pub(super) authn_issuer: String,
         delegation_id: String,
         tagging_query: Option<String>,
     }
 
     #[derive(Default)]
-    struct MemoryUploadStore {
+    pub(super) struct MemoryUploadStore {
+        pub(super) observations: Mutex<Vec<(String, Vec<u8>)>>,
         controls: Mutex<Vec<(String, String)>>,
-        presigned_keys: Mutex<Vec<String>>,
-        finalizations: Mutex<Vec<FinalizationRecord>>,
+        pub(super) presigned_keys: Mutex<Vec<String>>,
+        pub(super) finalizations: Mutex<Vec<FinalizationRecord>>,
     }
 
-    struct PermittedAdmission;
+    pub(super) struct PermittedAdmission;
     #[async_trait::async_trait]
     impl UploadAdmission for PermittedAdmission {
         fn validate_scenario_replay(&self, control: &str) -> Result<()> {
@@ -1079,10 +1396,11 @@ mod tests {
 
         async fn authorize_dispatch(
             &self,
-            _: &crate::domain::upload::Session,
+            session: &crate::domain::upload::Session,
             _: &QueryContext,
         ) -> Result<bool> {
-            bail!("Unexpected dispatch")
+            ensure!(session.issuer.starts_with(SOURCE_PREFIX));
+            Ok(true)
         }
 
         async fn issue_ingress(
@@ -1096,6 +1414,19 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UploadStore for MemoryUploadStore {
+        async fn stage_bytes(
+            &self,
+            _: &str,
+            mime: &str,
+            bytes: Vec<u8>,
+        ) -> Result<()> {
+            self.observations
+                .lock()
+                .map_err(|_| anyhow!("poisoned"))?
+                .push((mime.to_owned(), bytes));
+            Ok(())
+        }
+
         async fn stage_control(
             &self,
             key: &str,
@@ -1170,6 +1501,52 @@ mod tests {
                 });
             Ok(request.destination_key.to_owned())
         }
+    }
+
+    #[tokio::test]
+    async fn direct_stage_cannot_forge_a_source_issuer() -> Result<()> {
+        use crate::application::ports::upload_journal::fixture::{
+            Journal, Policy,
+        };
+        let store = Arc::new(MemoryUploadStore::default());
+        let service = UploadService::new(
+            Arc::clone(&store) as _,
+            identity(true),
+            TestAuthorization::new(AuthorizationDecision::Allow),
+            audit().0,
+            Arc::new(PermittedAdmission),
+            Arc::new(Journal::default()),
+            Arc::new(Policy),
+        );
+        for capability in [None, Some(("fixture.observe", "1"))] {
+            let scope = StageScope {
+                group: None,
+                origin: Origin {
+                    issuer: "acquisition:weather:1",
+                    capability,
+                },
+            };
+            ensure!(
+                service
+                    .request_staging_upload(
+                        "tenant_a",
+                        "user_a",
+                        &QueryContext::default(),
+                        scope,
+                        Declaration::fixture("weather.txt"),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        ensure!(
+            store
+                .presigned_keys
+                .lock()
+                .map_err(|_| anyhow!("poisoned"))?
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[tokio::test]

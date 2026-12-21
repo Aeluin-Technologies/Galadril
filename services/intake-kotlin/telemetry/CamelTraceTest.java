@@ -1,6 +1,12 @@
 package galadril.telemetry;
 
+import galadril.acquisition.Absent;
+import galadril.acquisition.Job;
+import galadril.acquisition.Observation;
+import galadril.acquisition.Rejected;
+import galadril.acquisition.Routes;
 import io.opentelemetry.api.baggage.Baggage;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
@@ -11,6 +17,7 @@ import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -106,6 +113,69 @@ public final class CamelTraceTest {
         verify(Context.current() == before);
     }
 
+    private static void verifyDispatch(SpanData span, String selection) {
+        verify(span.getName().equals("galadril.intake.connector.acquire"));
+        verify(span.getKind() == SpanKind.INTERNAL && !span.getParentSpanContext().isValid());
+        verify(span.getEvents().isEmpty() && span.getStatus().getDescription().isEmpty());
+        if (selection.equals("item") || selection.equals("empty")) {
+            verify(span.getStatus().getStatusCode() != StatusCode.ERROR && span.getAttributes().isEmpty());
+            return;
+        }
+        var code = switch (selection) {
+            case "invalid" -> "invalid_result";
+            case "offline" -> "unavailable";
+            case "cancel" -> "internal";
+            default -> throw new AssertionError("Unexpected test case");
+        };
+        verify(span.getStatus().getStatusCode() == StatusCode.ERROR && span.getAttributes().size() == 2);
+        verify(code.equals(span.getAttributes().get(AttributeKey.stringKey("galadril.error.code"))));
+        verify("true".equals(span.getAttributes().get(AttributeKey.stringKey("error"))));
+    }
+
+    private static void verifyAcquisition(DefaultCamelContext context, Capture capture) throws IOException {
+        var before = Context.current();
+        capture.finished.clear();
+        try (var routes = new Routes(context, job -> switch (job.selection()) {
+            case "empty" -> throw new Absent();
+            case "invalid" -> throw new Rejected();
+            case "offline" -> throw new IOException("private://unavailable");
+            case "cancel" -> throw new CancellationException("private");
+            default -> new Observation("a".repeat(64), new byte[] {1});
+        })) {
+            try {
+                routes.acquire(new Job("private", 1, "account", "item", "file", "", false, 16));
+                throw new AssertionError("Dispatched without a lease");
+            } catch (IOException expected) {
+                verify(capture.finished.isEmpty());
+            }
+            int count = 0;
+            for (var selection : List.of("item", "empty", "invalid", "offline", "cancel")) {
+                var job = new Job("private", ++count, "account", selection, "file", "b".repeat(64), false, 16);
+                try {
+                    routes.acquire(job);
+                    verify(selection.equals("item"));
+                } catch (Absent empty) {
+                    verify(selection.equals("empty"));
+                } catch (Rejected rejected) {
+                    verify(selection.equals("invalid"));
+                } catch (IOException unavailable) {
+                    verify(selection.equals("offline"));
+                } catch (CancellationException cancelled) {
+                    verify(selection.equals("cancel"));
+                }
+                verify(Context.current() == before && capture.finished.size() == count);
+                verifyDispatch(capture.finished.getLast(), selection);
+            }
+            try {
+                routes.acquire(new Job("private", 1, "account", "item", "file", "b".repeat(64), false, 16));
+                throw new AssertionError("Stale revision dispatched");
+            } catch (IOException stale) {
+                verify(capture.finished.size() == count);
+            }
+        }
+        verify(capture.finished.size() == 5);
+    }
+
     private static void verifyRecovery(DefaultCamelContext context, OpenTelemetryTracer tracer) {
         var before = Context.current();
         var original = tracer.getSpanLifecycleManager();
@@ -170,6 +240,7 @@ public final class CamelTraceTest {
                 verifyExport(context, capture);
                 verifyRecovery(context, tracer);
                 verifyBusinessFailure(context, tracer);
+                verifyAcquisition(context, capture);
             }
             System.out.println("Camel OTel parent, privacy, status, cancellation and cleanup verified");
         }

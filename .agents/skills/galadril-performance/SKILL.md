@@ -19,6 +19,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), compare isolated Rust, JVM and Native runs only after matching outputs, admission and settlement. Include binding process memory and CPU. Separate startup, JVM warm-up, GC and steady-state throughput. Test slow sinks and cancellation.
 
+Measure [acquisition](../../../services/intake-kotlin/runtime/acquisition/README.md) separately under route churn, withdrawal and slow reads. Record workload, lease outcomes, latency, CPU and memory per image. Identify synthetic peers explicitly.
+
 ## Load on demand
 
 - [CONCURRENCY.md](../../references/CONCURRENCY.md)
