@@ -31,9 +31,17 @@ must open the corresponding Gateway calculation.
 Set `start.profile` to the profile key and `execute.entrypoint` to the pinned
 step ID. The load operation accepts the exact published model ID for inference
 and the reserved `no-model` ID for other supported steps. The execute input
-for inference, Regex and Resolve is a `PipelineCommand` object with the
-resumed GOL admission. Sink input has an additional private execution fence
-from the Rust ledger.
+for inference, Regex and read-only Resolve is a `PipelineCommand` object
+with the resumed GOL admission. Sink, causal and identity-enabled Resolve
+use an envelope with a private execution fence from the Rust ledger.
+
+Local and managed Ray accept optional top-level `trace_context` metadata
+on both forms. The host injects W3C `traceparent` and `tracestate` from
+the active consumer span. The worker extracts them into a fresh context
+for one call, then restores its ambient context. Baggage, tenant identity,
+authorization, receipt verification and execution fencing stay independent
+of these headers. The carrier is removed before validating the business
+input. Use matched worker and dispatcher builds for this private protocol.
 
 ```json
 {
@@ -117,23 +125,19 @@ reuses physical capacity. If drain fails, callers can retry destroy or
 observe the generation as unknown. Execute stays closed during drain. Unknown
 IDs never prove termination.
 
-Supported step kinds are built-in inference, fenced database sinks,
-read-only Regex classification and read-only entity resolution with LI-ESKG
-disabled. Set
-`identity_resolution.enabled: false` in the operator's connector settings
-for read-only Resolve. It ranks candidates using the existing signed evidence path. LI-ESKG needs a tenant-wide
-allocation owner across revisions and writes an identity prototype in a
-separate confirmation transaction. The native worker rejects LI-ESKG profiles
-until that ownership and confirmation path are enforced.
+Read-only Resolve ranks signed candidates with
+`identity_resolution.enabled: false`. With LI-ESKG enabled, Resolve uses
+an execution fence and confirms the candidate snapshot under the catalogue
+lock. The transfer to `identity_compute` and a new prototype write to
+`identity_state` have independent GOL checks. An existing prototype may only
+contribute after its signed value and current read permission are checked.
+A missing receipt on a new write is distinct from a missing receipt on
+a stored candidate. The former still requires an authorized destination
+that preserves the calculation's effective information flow.
 
-Amarth remains on the existing Python Vision path. Its causal runner commits
-edges individually and separately records successful, skipped and failed
-runs in the causal cache. The native worker rejects a causal profile until
-both write paths participate in its lease. Plugin step handlers and the
-HippoRAG memory sink also retain their Python Vision entries. Scribe
-classification retains its existing external-transfer path. Its GOL permit
-lifetime and provider-call recovery need a native execution contract.
-Vision owns successor selection and forwarding. The current monorepo lock does not specify a
+The worker also dispatches causal steps through `CausalStep` and the
+private memory sink through `MemorySink`. Approved plugin algorithms use
+the separate execution service. Vision owns successor selection and forwarding. The current monorepo lock does not specify a
 TensorFlow Vision runtime.
 
 The worker test uses a deterministic PyTorch model with local fixture weights

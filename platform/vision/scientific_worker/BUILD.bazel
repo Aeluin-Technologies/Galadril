@@ -1,4 +1,5 @@
 # gazelle:python_root
+# gazelle:resolve py opentelemetry @pip//opentelemetry_api
 # gazelle:resolve py tests.e2e.empirical_data //tests/e2e:empirical_data_support
 # gazelle:resolve py tests.e2e.fixtures.e2e_inference_model //tests/e2e/fixtures:trial_inference
 # gazelle:resolve py tests.e2e.pipeline_definition //tests/e2e:pipeline_definition
@@ -34,6 +35,7 @@ py_library(
         "//platform/vision/src/galadril_vision/common",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "@pip//jsonschema",
+        "@pip//opentelemetry_api",
         "@pip//pydantic",
         "@pip//structlog",
     ],
@@ -231,6 +233,7 @@ py_test(
         "//platform/vision/src/galadril_vision/compute",
         "//platform/vision/src/galadril_vision/connectors/postgres",
         "//platform/vision/src/galadril_vision/connectors/s3",
+        "@pip//opentelemetry_api",
         "@pip//pydantic",
         "@pip//httpx",
         "@pip//pytest",

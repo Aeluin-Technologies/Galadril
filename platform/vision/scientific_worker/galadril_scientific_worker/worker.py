@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from contextvars import copy_context
+from contextvars import Context, copy_context
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Protocol
@@ -46,6 +47,10 @@ from galadril_vision.connectors.postgres.fence import (
     ExecutionFenceLost,
 )
 from jsonschema.exceptions import ValidationError
+from opentelemetry import context
+from opentelemetry.trace.propagation.tracecontext import (
+    TraceContextTextMapPropagator,
+)
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from structlog.contextvars import bound_contextvars
 
@@ -65,6 +70,45 @@ _SUPPORTED = frozenset(
         StepType.SINK,
     }
 )
+
+
+_TRACE = TraceContextTextMapPropagator()
+# The SDK warns with the raw member on malformed tracestate. Only forward
+# well-formed members to its W3C extractor, including multi-tenant keys.
+_STATE_MEMBER = re.compile(
+    r"(?:[a-z][_0-9a-z*/-]{0,255}|[a-z0-9][_0-9a-z*/-]{0,240}@[a-z][_0-9a-z*/-]{0,13})"
+    r"=[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]"
+)
+
+
+def _remote_parent(value: JsonValue) -> context.Context:
+    empty = context.Context()
+    if not isinstance(value, dict):
+        return empty
+    parent = value.get("traceparent")
+    if not isinstance(parent, str) or len(parent) > 512 or not parent.isascii():
+        return empty
+    headers = {"traceparent": parent}
+    state = value.get("tracestate")
+    if isinstance(state, str) and len(state) <= 8192:
+        members = [
+            entry.strip(" \t")
+            for entry in state.split(",")
+            if entry.strip(" \t")
+        ]
+        if len(members) <= 32 and all(
+            _STATE_MEMBER.fullmatch(entry) for entry in members
+        ):
+            headers["tracestate"] = state
+    return _TRACE.extract(carrier=headers, context=empty)
+
+
+def _invocation_context(value: JsonValue) -> Context:
+    token = context.attach(_remote_parent(value))
+    try:
+        return copy_context()
+    finally:
+        context.detach(token)
 
 
 class WorkerBindingError(ValueError):
@@ -291,15 +335,13 @@ class PublishedWorker:
             raise WorkerBindingError(
                 "Entrypoint is outside the loaded capability"
             )
+        body = payload.copy()
+        carrier = body.pop("trace_context", None)
         fenced = (
-            _FencedInput.model_validate(payload)
-            if self._requires_fence
-            else None
+            _FencedInput.model_validate(body) if self._requires_fence else None
         )
         command = (
-            fenced.command
-            if fenced
-            else PipelineCommand.model_validate(payload)
+            fenced.command if fenced else PipelineCommand.model_validate(body)
         )
         if (
             command.tenant_id != self._profile.tenant_id
@@ -362,7 +404,7 @@ class PublishedWorker:
                         pipeline_id=self._profile.pipeline_id,
                         revision_id=self._profile.revision_id,
                     ),
-                    context=copy_context(),
+                    context=_invocation_context(carrier),
                 )
             except Exception as error:
                 failure = (
