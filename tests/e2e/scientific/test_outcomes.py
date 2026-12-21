@@ -161,14 +161,14 @@ class _Journal:
         self.progress: tuple[object, ...] = (None, None, False, False, 1)
         self.event: dict[str, object] = {
             "kind": "measurement",
-            "sample_index": 8,
+            "sample_index": "8",
             "coordinate": "one",
         }
         self.signed: dict[str, object] = {
             "tenant_id": "river",
             "entity_id": "subject",
             "event_id": "event1",
-            "licorne_identity_id": 7,
+            "licorne_identity_id": "7",
             "scalar_names": ["x0"],
             "scalar_values": [1.0],
         }
@@ -517,6 +517,25 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
                 check=check,
                 denial=denial,
             )
+
+    async def test_measurement_requires_canonical_unsigned_decimal(
+        self,
+    ) -> None:
+        for index in (
+            8,
+            True,
+            "08",
+            "+8",
+            "٨",
+            "8.0",
+            "8\n",
+            "-1",
+            str(2**64),
+            "9" * 6000,
+        ):
+            self.db.event["sample_index"] = index
+            with self.assertRaisesRegex(AssertionError, "measurement index"):
+                await self._collect()
 
     async def test_resolve_probe_scopes_success_to_current_bronze_object(
         self,

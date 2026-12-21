@@ -85,6 +85,12 @@ and its hash separately. The CSV parser emits one `text.avsc` record per
 row. Each content field carries a JSON object with an unsigned sample index,
 a timestamp string and opaque channels x0 through x95.
 
+Observer 1.0.1 retains a numeric index in the input envelope and emits an
+exact decimal string in the GOL event proposal. The worker contract requires
+this representation for every u64, including zero. The [wire-contract
+test](publication_test.rs) checks both declarations under worker JSON
+options. An old release marker is invalid for this model.
+
 The deterministic encoder has no weights. It emits three components per
 channel in numeric alias order. Missing values map to three zeros, categorical
 values (including boolean text) to presence only, and numeric values to

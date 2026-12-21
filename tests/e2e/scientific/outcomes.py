@@ -130,14 +130,19 @@ def _reading(result: tuple[object, ...], lane: Lane) -> Reading:
     measurement = require_mapping(raw, "measurement")
     body = require_mapping(state, "observed state")
     signed = require_mapping(body.get("gol_state_value"), "signed state")
-    index = measurement.get("sample_index")
+    encoded = measurement.get("sample_index")
+    if (
+        not isinstance(encoded, str)
+        or not re.fullmatch(r"0|[1-9][0-9]{0,19}", encoded)
+        or (index := int(encoded)) >= 2**64
+    ):
+        raise AssertionError("Invalid signed measurement index")
     if (
         measurement.get("kind") != "measurement"
         or signed.get("tenant_id") != lane.tenant
         or signed.get("entity_id") != entity
         or signed.get("event_id") != event
-        or str(signed.get("licorne_identity_id")) != identity
-        or type(index) is not int
+        or signed.get("licorne_identity_id") != identity
     ):
         raise AssertionError("Measurement and identity evidence disagree")
     scalars = require_mapping(body.get("scalar_evidence", {}), "scalars")

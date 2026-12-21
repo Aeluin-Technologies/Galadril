@@ -93,7 +93,7 @@ class _Observer(BaseModel):
     @override
     def meta(self) -> ModelMeta:
         """Identify the operator-installed model without resolving a provider."""
-        return ModelMeta(name=self.owner.replace(".", "_"), version="1.0.0")
+        return ModelMeta(name=self.owner.replace(".", "_"), version="1.0.1")
 
     def _release(self) -> bytes:
         return f"{self.owner}/{self.meta().version}\n".encode("ascii")
@@ -130,7 +130,7 @@ class _Observer(BaseModel):
             "gol_value": {"display_name": "measurement"},
             "gol_event_value": {
                 "kind": "measurement",
-                "sample_index": row.index,
+                "sample_index": str(row.index),
                 "coordinate": row.timestamp,
             },
         }

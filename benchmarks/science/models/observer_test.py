@@ -40,6 +40,29 @@ class ObserverTest(TestCase):
         model.download(directory)
         model.load(directory)
 
+    def test_measurement_proposal_encodes_u64_as_exact_decimal_text(
+        self,
+    ) -> None:
+        for model in (MachineObserver(), RiverObserver()):
+            self._loaded(model)
+            for index in (0, 42, 2**53 + 1, 2**64 - 1):
+                output = model.predict(
+                    _request(model.meta().name, index=index, x1="1")
+                )
+                self.assertEqual(
+                    output.prediction["gol_event_value"],
+                    {
+                        "kind": "measurement",
+                        "coordinate": "0.001",
+                        "sample_index": str(index),
+                    },
+                )
+            for invalid in (-1, 2**64, "42", True):
+                with self.assertRaises(ValueError):
+                    model.predict(
+                        _request(model.meta().name, index=invalid, x1="1")
+                    )
+
     def test_artifact_binds_ontology(self) -> None:
         with TemporaryDirectory() as directory:
             MachineObserver().download(directory)
