@@ -8,6 +8,11 @@ offsets or change to deployed images in this package.
 
 ## Runtime and ownership
 
+For external sources, run a separate [governed acquisition worker](ACQUISITION.md)
+with `--acquire`. It reconciles leased source revisions and submits bounded
+observations to Gateway. The ordinary command runs the Bronze consumer
+described below. The two roles have distinct credentials and lifecycles.
+
 | Bazel library | Responsibility |
 | --- | --- |
 | [Domain](src/main/kotlin/galadril/intake/domain) | Validated tenant, pipeline, revision, source, observation key and delivery |
@@ -16,12 +21,12 @@ offsets or change to deployed images in this package.
 | [Composition](src/main/kotlin/galadril/intake/composition) | Start Quarkus, own the Camel runtime, supervise one polling lane and shut down on uncertainty |
 | [Process binding](bindings/README.md) | Retain object evidence, live GOL coordinates, prepared frames and signing keys. Use the [shared Rust implementation](../../platform/ingestion/bronze/README.md) for all content and schema operations |
 
-The [acquisition port](src/main/kotlin/galadril/intake/application/Acquisition.kt)
+The [Bronze acquisition port](src/main/kotlin/galadril/intake/application/Acquisition.kt)
 defines an exclusive session, including inspection, admission, resolution,
-whole-batch preparation and release. A new connector must implement these
+whole-batch preparation and release. A new Bronze storage adapter must implement these
 operations and supply an equivalent authority and settlement contract.
 It cannot inject an exchange, endpoint URI, processor, credential or
-arbitrary bytes into the signing path. The current connector is S3.
+arbitrary bytes into the signing path. The current storage adapter is S3.
 There is no public Camel listener or plugin route loader.
 
 The consumer uses the synchronous [Camel Kafka component](https://camel.apache.org/components/4.18.x/kafka-component.html)

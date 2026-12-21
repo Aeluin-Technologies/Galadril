@@ -4803,3 +4803,110 @@ the small cohort preclude attributing changes to instrumentation alone.
   [workspace coverage](https://app.buildbuddy.io/invocation/ccb91bf9-0a26-4a10-9537-472812738bc1) were stopped. The passing focused
   checks establish neither global regression success nor readiness
   to remove Rust or deploy to production.
+
+## Governed source acquisition
+
+The [worker and operator contract](../../services/intake-kotlin/ACQUISITION.md)
+covers the changes from `3b74288c9` through `4fea6e064`. The BuildBuddy
+runs here use scoped patches on that base, pinned Linux tools and synthetic
+credentials. The following checks qualify individual boundaries. They do
+not establish a live production deployment or a full presubmit.
+
+### Discovery and admission
+
+| Boundary | Evidence and limits |
+| --- | --- |
+| [Catalog](../../platform/ingestion/catalog/README.md) | [Projection and reproducibility](https://app.buildbuddy.io/invocation/8876391a-4829-4ec6-a04c-c27e60cf8b25) cover 393 Camel 4.18.5 components and 94 source Kamelets 4.18.3. [Python checks](https://app.buildbuddy.io/invocation/343bb87b-e8b4-4f13-a848-4a7b34a7b62b) cover the generator. Discovery includes components without read support. |
+| Registry and SDK | [Registry checks](https://app.buildbuddy.io/invocation/59169763-da87-43e0-bcb9-38dff3424b84), [Rust gates](https://app.buildbuddy.io/invocation/a4146e16-dcd5-4b8a-ac0d-37f217da3525) and [SDK contracts](https://app.buildbuddy.io/invocation/1b4b2718-7109-4642-bc4a-b381191ad001) cover source lifecycle, tenant isolation, concurrent edits, GOL semantics and inert contributions. The repository fixture uses in-memory persistence. It cannot certify a deployed lakeFS instance or a third-party adapter. |
+| Gateway | [All three Gateway targets](https://app.buildbuddy.io/invocation/304b799d-6640-4128-9e36-031b84d47dcf) passed together. [PostgreSQL](https://app.buildbuddy.io/invocation/08950605-195a-434e-a637-a01c85d2d372) exercises contention, lease expiry, replay, generation changes and a shared selection budget. [Admission checks](https://app.buildbuddy.io/invocation/9354b071-d5dd-4e9b-b3ad-19448dd1e058) include current owner, group classification, publication, worker and tenant checks. [Rustfmt and Clippy](https://app.buildbuddy.io/invocation/b262bc74-a353-4336-981b-594629e62440) cover the binary and three test targets. |
+| Delivery | [A regression](https://app.buildbuddy.io/invocation/6c083ea9-df7d-4d5a-adaa-43034c1bed5b) exposed a revoked source waiting indefinitely between publishing attempts. [34 upload tests](https://app.buildbuddy.io/invocation/888402c9-152f-4010-aa60-82b85445cee3) check quarantine, idempotency, locator authentication, revocation and subsequent valid delivery. Invalid locators remain denied. An authority outage remains retryable. |
+| Studio | [Frontend gates](https://app.buildbuddy.io/invocation/62e83eb3-a914-4f96-8d80-bcbcf37c0bd6), [four browser cases](https://app.buildbuddy.io/invocation/3f750bd7-67ae-4488-af89-1c974b48065e) and [final copy and controls](https://app.buildbuddy.io/invocation/9bea811c-dcbd-47a0-bb80-658133a3338c) cover desktop and mobile, field limits, denial and emergency revocation. Browser responses are simulated. [Juniper](https://app.buildbuddy.io/invocation/1253009c-9a5c-4c2b-8574-cc1f87d945c1) separately executes the resolvers with synthetic principals, including hidden coordinates and a stale edit. |
+| Workload isolation | [Kustomize](https://app.buildbuddy.io/invocation/0f210e47-824d-42ec-afdd-85fca975b687) and [policy checks](https://app.buildbuddy.io/invocation/2d8ddd75-bf1a-469a-9b5d-2a47a7451f37) cover an opt-in manifest. Verify the [network and mount prerequisites](../../infrastructure/kubernetes/acquisition/README.md) on the destination cluster before activation. |
+
+Studio configures logical connections and selection aliases from typed
+grants. Upstream parameters are discovery information. Only operators
+provision credentials, endpoints, approved selections and private workloads.
+A retention declaration needs enforcement in the storage lifecycle.
+A successful probe authorizes no downstream operation.
+
+### Reader, runtime and quality checks
+
+- [39 uncached targets](https://app.buildbuddy.io/invocation/07d77218-ee04-4331-a341-b0a7dc4a9584) cover the
+  38 built-in reader profiles, generic adapter, worker, reconciliation,
+  telemetry, strict Kotlin rules, ArchUnit, Detekt, ktlint, KDoc, Dryer,
+  JaCoCo, PIT and negative controls. [Compiler diagnostics and inventory](https://app.buildbuddy.io/invocation/1442221d-152d-4322-bf38-9f79202c7b78)
+  check the mandatory targets. The inventory includes E2E targets without
+  executing them. [Architecture](https://app.buildbuddy.io/invocation/5bcbfaaa-2937-4c02-be62-2a2dc7cc86c9)
+  checks dependency direction.
+- [JaCoCo](https://app.buildbuddy.io/invocation/8ebfca7e-1d04-43d3-9058-262f3a584bd4) ran 67 tests,
+  measured 168 Kotlin methods, missed zero executable method lines and
+  [ten branches](https://app.buildbuddy.io/invocation/d2ed4c63-a98c-4b0d-b98e-81753c4d25c1), with maximum CRAP 9. PIT killed 461 of 461 generated
+  mutations. The four Kotlin libraries are the measurement boundary.
+  Java protocol adapters, Rust, the generated image and external
+  processes have separate tests. These figures cannot describe their coverage.
+- [Control channel fuzzing](https://app.buildbuddy.io/invocation/907086a9-f3d9-48c4-a924-fb906a9af116)
+  mutates and truncates assignment bytes with a fixed seed. Independent
+  Rust and Java fixtures agree on request and response vectors.
+  [WebSocket](https://app.buildbuddy.io/invocation/f0e972bf-f856-473f-af00-2939082a0de9)
+  passed 20 repetitions after fixing premature peer closure.
+  [MQTT](https://app.buildbuddy.io/invocation/066f081e-46e3-4d87-b6b0-10dbb02b689f)
+  reproduced a Paho teardown race in five trials. [Ten repetitions](https://app.buildbuddy.io/invocation/fccb1364-0b16-4422-809f-780d20af89ad)
+  passed after joining receiver tasks before closing the session.
+- [Redpanda](https://app.buildbuddy.io/invocation/ee575a6e-081f-4e58-a703-ff42d6a40069) exercises
+  Snappy snapshots on a fixed partition without a group commit.
+  [Storage](https://app.buildbuddy.io/invocation/f8235e03-9811-4c7d-b318-548c78f6e3e1)
+  uses disposable PostgreSQL and SFTP servers and a simulated S3 HTTP peer.
+  [GTFS](https://app.buildbuddy.io/invocation/7dd5765c-f9c6-411b-a564-407fb51dabd8)
+  rejects inconsistent ZIP offsets, sizes and checksums. These are JVM
+  reader tests. No production provider, industrial device, financial
+  consent, media license or live plugin was supplied.
+- [Weaver and signal tests](https://app.buildbuddy.io/invocation/1fd8093e-9253-4210-81d6-4864721f6353)
+  and the [dashboard contract](https://app.buildbuddy.io/invocation/4ebd2050-aa18-4c1b-98d0-a8f255c37c2f)
+  cover the existing pipeline. [Skill references and fixtures](https://app.buildbuddy.io/invocation/af8599d2-c8ac-434d-a1b9-606c4f753f2a)
+  check 21 skills and 31 evaluation definitions. The evaluation scenarios
+  themselves were not run.
+
+### Dynamic routes in the packaged worker
+
+The [JVM](https://app.buildbuddy.io/invocation/cea11046-168e-4d2e-a64b-8789a2cc129e)
+and [Native](https://app.buildbuddy.io/invocation/c5d66933-cd2c-4d8d-836c-eee5fba03f5b)
+fixtures ran the actual non-root entry point against a signed simulator
+and seven families of HTTP snapshots. Both filled 32 route slots, replaced
+generations, withdrew routes and recovered after errors. Each run verified
+70 leases, 65 confirmed captures, 70 traces in Tempo and eight provisioned
+Grafana panels. The [fixture contract](../../services/intake-kotlin/runtime/acquisition/README.md)
+specifies the exact drivers and negative cases.
+
+| Engine | First lease (ms) | Receipt p50 / p95 / p99 (ms) | Leases/s | Largest memory sample (MiB) | Collector points / spans at first check |
+| --- | ---: | --- | ---: | ---: | ---: |
+| JVM | 2397 | 10.13 / 20.57 / 80.10 | 2.51 | 178 | 141 / 68 |
+| Native | 482 | 4.77 / 19.47 / 92.49 | 2.55 | 58.71 | 143 / 69 |
+| JVM after MQTT cleanup | 2324 | 8.56 / 18.48 / 76.21 | 2.53 | 178 | 141 / 68 |
+| Native after MQTT cleanup | 380 | 3.79 / 8.80 / 15.82 | 2.59 | 58.65 | 143 / 69 |
+
+The Collector counters were sampled while the exporter was still
+flushing. The trace check ran later. Throughput includes idle sampling
+and retries. Memory samples include the whole worker container.
+These paced, single-worker observations do not establish peak RSS,
+capacity or a consistent tail-latency advantage. The [final paired rerun](https://app.buildbuddy.io/invocation/74dfa0b5-7d50-4efb-95e1-69d924160dd2)
+also passed the GOL entry point checks. MQTT does not participate in this
+workload. The change in tail latency cannot be attributed to its cleanup.
+
+### Bronze and remaining evidence limits
+
+[Ten targeted tests](https://app.buildbuddy.io/invocation/fce508c9-96b3-43fb-8b21-d0c9c11d984d)
+cover the Rust oracle, Redpanda rebalances, shared Bronze preparation,
+authenticated delivery, GOL, bindings and Vision. [Four image tests](https://app.buildbuddy.io/invocation/9a514a32-b73d-46dd-a662-70ead73fe5aa)
+check compressed input, offset progress during Collector loss and renewed
+telemetry in both modes. Panels 30–33 and 36 remain empty in that
+missing-object fixture. A positive Grafana result for real permits,
+rejection receipts and frame transfer still needs an admitted object.
+
+The extended Rust CSV failure at `empirical_resolve` above remains open.
+[Five targeted checks](https://app.buildbuddy.io/invocation/312c7e1b-d5c8-45a6-93a6-753a443c29e6)
+validate sanitized phase and authorization diagnostics. Vision refused
+the handler after GOL admission opened. The checks do not establish the
+cause of the denial. No long E2E comparison or workspace suite was
+restarted. The path from Studio through Gateway, storage and Kafka to
+Vision was checked in parts. Retain the Rust oracle and one Bronze writer
+per installation.
