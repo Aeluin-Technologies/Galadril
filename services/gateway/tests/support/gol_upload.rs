@@ -682,9 +682,12 @@ async fn only_matching_promoted_bytes_and_one_publisher_are_permitted()
         Decision::Refused
     ));
     evidence.phase = Phase::Read;
-    assert!(
-        matches!(service.permit(&evidence).await?,Decision::Granted{route,token} if route.pipeline_id=="pipeline" && !token.is_empty())
-    );
+    assert!(matches!(
+        service.permit(&evidence).await?,
+        Decision::Granted { tenant, route, token }
+            if tenant == "tenant_a" && route.pipeline_id == "pipeline" &&
+                !token.is_empty()
+    ));
     evidence.phase = Phase::Publish;
     assert!(matches!(
         service.permit(&evidence).await?,
