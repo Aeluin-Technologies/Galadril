@@ -8,11 +8,10 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 use secrecy::zeroize::Zeroizing;
 
-use crate::domain::source_policy::SourcePolicy;
+use crate::domain::source_policy::{POLICY_LIMIT, SourcePolicy};
 
 const POLICY: &str = "/run/acquisition/policy.json";
 const KEYS: &str = "/run/acquisition/keys";
-const POLICY_LIMIT: u64 = 2 * 1024 * 1024;
 
 type WorkerKeys = BTreeMap<String, Zeroizing<[u8; 32]>>;
 
@@ -32,11 +31,8 @@ pub(super) fn load() -> Result<(SourcePolicy, WorkerKeys)> {
     let file = File::open(POLICY)?;
     ensure!(file.metadata()?.is_file(), "Invalid acquisition policy");
     let mut buffer = Vec::new();
-    let size = file.take(POLICY_LIMIT + 1).read_to_end(&mut buffer)?;
-    ensure!(
-        u64::try_from(size)? <= POLICY_LIMIT,
-        "Oversize acquisition policy"
-    );
+    file.take(u64::try_from(POLICY_LIMIT)? + 1)
+        .read_to_end(&mut buffer)?;
     let policy = SourcePolicy::parse(&buffer)?;
     let mut keys = WorkerKeys::new();
     for connection in &policy.connections {

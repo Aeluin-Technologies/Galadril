@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 const CATALOG: &[u8] =
     include_bytes!("../../../../platform/ingestion/catalog/catalog.json");
 
+/// Maximum encoded size of the complete operator policy, including whitespace.
+pub(crate) const POLICY_LIMIT: usize = 2 * 1024 * 1024;
+
 /// Catalog metadata describes discovery. Only the compiled reader set
 /// below has an execution path. A projected feed is never a device client.
 const READERS: &[(&str, &[&str])] = &[
@@ -234,14 +237,25 @@ impl Connection {
 }
 
 impl SourcePolicy {
-    /// Build a public catalog with no grants when acquisition is disabled.
+    /// Validate one bounded operator document before installing any grants.
     ///
     /// # Errors
     /// Invalid compiled metadata or ambiguous operator bindings prevent
     /// startup.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
-        let config: Deployment = serde_json::from_slice(bytes)
-            .map_err(|_| anyhow::anyhow!("Invalid acquisition policy"))?;
+        ensure!(bytes.len() <= POLICY_LIMIT, "Oversize acquisition policy");
+        let invalid = || anyhow::anyhow!("Invalid acquisition policy");
+        let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+        // Serde also accepts positional arrays for structs. Operator grants
+        // require named fields and a single complete JSON document.
+        ensure!(
+            text.trim_ascii_start().starts_with('{'),
+            "Expected acquisition policy object"
+        );
+        let mut decoder = serde_json::Deserializer::from_str(text);
+        let config =
+            Deployment::deserialize(&mut decoder).map_err(|_| invalid())?;
+        decoder.end().map_err(|_| invalid())?;
         ensure!(
             config.version == 1 &&
                 config.connections.len() <= 1024 &&

@@ -8,6 +8,21 @@ use galadril_registry::domain::acquisition::SourceSpec;
 use policy::SourcePolicy;
 use serde_json::{Value, json};
 
+#[test]
+fn acquisition_policy_requires_one_bounded_json_object() {
+    let valid = br#"{"version":1,"connections":[],"plugins":[]}"#;
+    let mut oversized = valid.to_vec();
+    oversized.resize(2 * 1024 * 1024 + 1, b' ');
+    for invalid in [
+        oversized.as_slice(),
+        b"[1,[],[]]",
+        br#"{"version":1,"version":1,"connections":[],"plugins":[]}"#,
+        br#"{"version":1,"connections":[],"plugins":[]} {}"#,
+    ] {
+        assert!(SourcePolicy::parse(invalid).is_err());
+    }
+}
+
 fn grant() -> Value {
     json!({
         "worker": "north-a", "tenant": "north", "id": "public-feed",
