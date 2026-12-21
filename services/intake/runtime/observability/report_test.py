@@ -1,12 +1,26 @@
 """Negative controls for the Bronze load report."""
 
 import unittest
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from report import Point, Receipt, elapsed, resources
+from report import Point, Receipt, elapsed, read_receipts, resources
 
 
 class ReportTest(unittest.TestCase):
     """Refuse to report performance unless the private receipt log is complete."""
+
+    def test_receipt_link_is_not_evidence(self) -> None:
+        """A valid marker from a different file cannot replace the log."""
+        with TemporaryDirectory() as work, chdir(work):
+            Path("marker").write_bytes(b"ready\n")
+            Path("receipts").symlink_to("marker")
+            with self.assertRaises(OSError):
+                read_receipts()
+            Path("receipts").unlink()
+            Path("receipts").write_bytes(b"ready\n")
+            self.assertEqual(read_receipts(), [])
 
     def test_journal(self) -> None:
         """A missing, premature or duplicate receipt invalidates the run."""

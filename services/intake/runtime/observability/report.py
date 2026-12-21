@@ -1,8 +1,10 @@
 """Bound the load measurement to confirmed, independently verified deliveries."""
 
+import os
+import stat
 import sys
 from itertools import pairwise
-from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -96,23 +98,31 @@ def resources(points: list[Point], start: int, end: int) -> tuple[float, int]:
     return (last.ticks - first.ticks) / first.hz, rss
 
 
-def _receipts(path: Path) -> list[Receipt]:
+def _lines(
+    name: Literal["receipts", "before-replay", "samples"],
+) -> list[bytes]:
+    """Read only regular files in the harness's private working directory."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Expected a regular observation log")
+        return stream.read().splitlines()
+
+
+def read_receipts(*, before_replay: bool = False) -> list[Receipt]:
+    """Load the checkpoint or final journal from the private run directory."""
     return [
         Receipt.model_validate_json(line)
-        for line in path.read_bytes().splitlines()
+        for line in _lines("before-replay" if before_replay else "receipts")
         if line != b"ready"
     ]
 
 
 def _main() -> None:
-    work = Path(sys.argv[1])
-    rows = _receipts(work / "receipts")
-    samples = [
-        Point.model_validate_json(line)
-        for line in (work / "samples").read_bytes().splitlines()
-    ]
-    timings = sorted(elapsed(rows, _receipts(work / "before-replay")))
-    start = int(sys.argv[2])
+    start = int(sys.argv[1])
+    rows = read_receipts()
+    samples = [Point.model_validate_json(line) for line in _lines("samples")]
+    timings = sorted(elapsed(rows, read_receipts(before_replay=True)))
     end = next(
         row.ms for row in rows if row.slot == 39 and row.phase == "published"
     )

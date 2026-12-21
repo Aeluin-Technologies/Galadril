@@ -139,5 +139,6 @@ verify_admission() {
         --entrypoint /verify "$image" --ignored --exact --nocapture --test-threads=1 \
         adapters::kafka::ingress::tests::signed_broker_snapshot 2>/dev/null |
         grep -Fx 'Verified 82 signed Vision observations'
-    services/intake/runtime/observability/report "$work" "$burst"
+    local report="$PWD/services/intake/runtime/observability/report"
+    (cd -- "$work" && "$report" "$burst")
 }
