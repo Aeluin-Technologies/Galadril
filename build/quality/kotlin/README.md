@@ -1,6 +1,6 @@
 # Kotlin engineering gates
 
-The [Intake preview](../../../services/intake-kotlin/README.md) is the
+The [Intake service](../../../services/intake-kotlin/README.md) is the
 first Kotlin package. Run these commands at the repository root inside
 a Linux x86-64 BuildBuddy runner with the workspace remote configuration.
 The [engineering job](../../../.github/workflows/bazel.yaml) runs the
@@ -12,7 +12,7 @@ bash build/quality/kotlin/verify.sh --config=ci --config=ci-test
 bazel test --config=ci --config=ci-test --keep_going --nocache_test_results \
   //build/quality/kotlin/... //services/intake-kotlin/... \
   //services/intake:intake_test //services/intake:pipeline_integration_test \
-  //services/intake:redpanda_test \
+  //services/intake:redpanda_test //platform/ingestion/bronze:bronze_test \
   //platform/ingestion/delivery:delivery_test //platform/ingestion/structured:all
 bazel test //... --config=ci --config=ci-test --keep_going
 ```
@@ -35,7 +35,7 @@ platform overrides, and should be upgraded together.
 | Layer | Selection and reason |
 | --- | --- |
 | Java and Kotlin | `rules_java` 9.6.1, [rules_kotlin](https://github.com/bazel-contrib/rules_kotlin) 2.3.20, Kotlin compiler and stdlib 2.3.20, JVM target 21 and downloaded JDK 21 for application and tool transitions. The platform resolves Kotlin reflection at 2.3.10. |
-| Runtime | [Quarkus platform 3.33.5](https://repo.maven.apache.org/maven2/io/quarkus/platform/quarkus-camel-bom/3.33.5/quarkus-camel-bom-3.33.5.pom) aligns [Camel Quarkus 3.33](https://camel.apache.org/camel-quarkus/3.33.x/index.html) at 3.33.4 with Camel 4.18.5. Use the exact platform BOM for patch versions. Only the direct component is required for the preview. |
+| Runtime | [Quarkus platform 3.33.5](https://repo.maven.apache.org/maven2/io/quarkus/platform/quarkus-camel-bom/3.33.5/quarkus-camel-bom-3.33.5.pom) aligns [Camel Quarkus 3.33](https://camel.apache.org/camel-quarkus/3.33.x/index.html) at 3.33.4 with Camel 4.18.5. Use the exact platform BOM for patch versions. The consumer uses Kafka. The synthetic preview uses Direct. |
 | Packaging | [rules_quarkus 1.0.2](https://github.com/quarkusio/quarkus-bazel-rules/tree/v1.0.2) performs augmentation. [rules_graalvm 0.12.0](https://registry.bazel.build/modules/rules_graalvm/0.12.0/) supplies GraalVM Community JDK 25.0.3 for Native Image. The native action uses the Linux execution image's C compiler. |
 | Classpaths | `rules_jvm_external` 6.10 locks application, Dokka and test graphs individually. Keeping JUnit Jupiter 5.12.2 and Platform 1.12.2 separate avoids the platform upgrade to JUnit 6. Kotest Property 5.9.1 runs inside Jupiter. |
 | Static analysis | ktlint 1.5.0 and Detekt 2.0.0-alpha.3. Detekt is a **prerelease build tool**. The [compatibility table](https://detekt.dev/docs/introduction/compatibility/) places stable 1.23.8 on Kotlin 2.0.21. The listener requires the K2 analysis API and [full type resolution](https://detekt.dev/docs/gettingstarted/type-resolution/). Requalify all fixtures before replacing it. |
@@ -57,7 +57,11 @@ the diagnostic controls are complementary.
 The policy rejects unsafe null assertions, explicit casts, unchecked narrowing,
 discarded values, suppression directives, detached work, uncontrolled exception
 patterns, dangerous process and reflection APIs, direct native entry points
-and dynamic routing calls. The sole process probe is a test-only Rust caller.
+and dynamic routing calls. The only parameterized endpoint lookups permitted
+by the policy are two typed Kafka literals in `KafkaLane.kt`. A separate
+negative control supplies a variable URI. Kotlin may start the Rust compiler
+probe only in the interop fixture. The production child lifecycle belongs
+to the reviewed Java channel.
 The checks have a finite API vocabulary. Review new libraries, inherited Java
 methods, route builders and exception boundaries for equivalent operations.
 
@@ -66,6 +70,21 @@ and [ArchUnit 1.4.1 rules](../../../services/intake-kotlin/src/test/kotlin/galad
 The core has an explicit dependency allowlist. Negative fixtures exercise
 outward dependencies, filesystem and environment access. Separate targets
 launch the JVM and native packages and exercise the [Rust GOL boundary](../../../services/intake-kotlin/interop/README.md).
+
+The [runtime observation tests](../../../services/intake-kotlin/runtime/observability/BUILD.bazel)
+exercise the normal OTLP chain, including Grafana, with both packaged
+images. The Java bridge tests cover the W3C span lifetime, registry and
+channel failures. These are separate from Kotlin JaCoCo and PIT. Compare
+the [full Vision scenarios](../../../tests/e2e/README.md#bronze-comparison)
+for real admission, broker and projection evidence.
+
+The JVM package uses [a checked fast-jar layout](../../../services/intake-kotlin/runtime/fast_jar.bzl).
+The trace SDK contains an embedded POM for its shaded JCTools classes.
+The [1.0.2 assembler](https://github.com/quarkusio/quarkus-bazel-rules/blob/v1.0.2/quarkifier/src/main/java/io/quarkus/quarkifier/augmentation/FastJarAssembler.java)
+can mistake that archive for the separate JCTools dependency of Mutiny.
+Compare both outputs with Bazel's locked runtime inputs. Repair only an
+exact duplicate of the SDK jar. Fail on any other mismatch. Repeat the
+identity and export checks when upgrading the bridge or packaging rules.
 
 ## Reading measurements
 

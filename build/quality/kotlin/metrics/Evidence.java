@@ -25,9 +25,25 @@ final class Evidence {
     var arithmetic = new Method("galadril.intake.domain.RowCount", "batches", "()I");
     var planning = new Method("galadril.intake.application.PreviewBatches", "plan",
         "(Ljava/lang/Integer;)Lgaladril/intake/application/Preview;");
+    String publication = "Lgaladril/intake/domain/Publication;";
+    String outcome = "Lgaladril/intake/application/Outcome;";
+    String ingestion = "galadril.intake.application.Ingest";
+    var sameRoute = new Method("galadril.intake.domain.Publication", "sameRoute", "(" + publication + ")Z");
+    var frame = new Method("galadril.intake.domain.Delivery$Companion", "parse",
+        "(" + publication + "Ljava/lang/String;Ljava/lang/String;[B[B)Lgaladril/intake/domain/Delivery;");
+    var confirm = new Method(ingestion, "confirm",
+        "(" + publication + "Lgaladril/intake/application/Phase;)" + outcome);
+    var deliver = new Method(ingestion, "deliver", "(" + publication + "I)" + outcome);
+    String negate = mutators + "NegateConditionalsMutator";
     var required = new HashSet<>(Set.of(
         new Mutation(arithmetic, mutators + "MathMutator"),
-        new Mutation(planning, mutators + "NegateConditionalsMutator")));
+        new Mutation(planning, negate),
+        new Mutation(sameRoute, negate),
+        new Mutation(frame, negate),
+        new Mutation(confirm, negate),
+        new Mutation(deliver, negate),
+        new Mutation(deliver, mutators + "MathMutator"),
+        new Mutation(deliver, mutators + "ConditionalsBoundaryMutator")));
     required.removeAll(killed);
     if (!required.isEmpty()) {
       throw new IllegalStateException("missing baseline mutations " + required);

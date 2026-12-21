@@ -21,6 +21,7 @@
 
 - [Operations](operations/telemetry.md)
   - [Observability Contracts](operations/observability_contracts.md)
+  - [Intake delivery in Grafana](operations/intake_dashboard.md)
   - [Performance and Incident Diagnostics](operations/observability_instrumentation.md)
   - [API Proxies](operations/proxies.md)
   - [Enterprise SSO](operations/enterprise_sso.md)

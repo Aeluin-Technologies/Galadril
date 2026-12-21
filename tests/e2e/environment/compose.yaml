@@ -535,6 +535,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
       OTEL_TRACES_SAMPLER: always_on
+      OTEL_METRIC_EXPORT_INTERVAL: "1000"
+      QUARKUS_OTEL_METRIC_EXPORT_INTERVAL: 1s
       DEPLOYMENT_ENVIRONMENT: test
     volumes: !override
       - type: volume

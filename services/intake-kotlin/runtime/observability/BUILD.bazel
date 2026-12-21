@@ -1,0 +1,41 @@
+# gazelle:ignore
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build:testing.bzl", "DOCKER_E2E_TEST_EXEC_PROPERTIES")
+
+py_binary(
+    name = "probe",
+    testonly = True,
+    srcs = ["probe.py"],
+    deps = ["@pip//pydantic"],
+)
+
+[
+    sh_test(
+        name = engine + "_test",
+        size = "large",
+        timeout = "eternal",
+        srcs = ["//services/intake-kotlin/runtime:image.sh"],
+        args = [
+            "$(rootpath //services/intake-kotlin/runtime:load_%s)" % image,
+            "local/intake-layout:" + image,
+            "$(rootpath :hooks.sh)",
+        ],
+        data = [
+            "hooks.sh",
+            ":probe",
+            "//infrastructure/docker:compose_configuration",
+            "//infrastructure/observability:collector_configuration",
+            "//schemas:avro_schema",
+            "//services/intake-kotlin/runtime:load_" + image,
+        ],
+        exec_properties = DOCKER_E2E_TEST_EXEC_PROPERTIES,
+        tags = [
+            "integration",
+            "no-cache",
+            "no-sandbox",
+            "requires-docker",
+        ],
+    )
+    for engine, image in [("native", "linux"), ("jvm", "linux_jvm")]
+]

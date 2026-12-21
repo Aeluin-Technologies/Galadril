@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -61,6 +62,9 @@ final class Inventory {
       throw new IllegalStateException("duplicate class " + owner);
     }
     reader.accept(new ClassVisitor(Opcodes.ASM9) {
+      private final boolean enumeration = (reader.getAccess() & Opcodes.ACC_ENUM) != 0
+          && "java/lang/Enum".equals(reader.getSuperName());
+      private final ArrayList<String> constants = new ArrayList<>();
       private Input source;
       private boolean singleton;
 
@@ -68,6 +72,10 @@ final class Inventory {
       public org.objectweb.asm.FieldVisitor visitField(int flags, String name, String descriptor,
           String signature, Object value) {
         int constant = Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
+        if (enumeration && (flags & (constant | Opcodes.ACC_ENUM)) == (constant | Opcodes.ACC_ENUM)
+            && descriptor.equals("L" + owner + ";")) {
+          constants.add(name);
+        }
         if ((flags & constant) == constant && ((name.equals("INSTANCE")
             && descriptor.equals("L" + owner + ";")) || (name.equals("Companion")
             && descriptor.equals("L" + owner + "$Companion;")))) {
@@ -113,7 +121,9 @@ final class Inventory {
             boolean initializer = (lines.isEmpty() || (descriptor.equals("()V") && name.equals("<init>")))
                 && Initializers.trivial(owner, singleton, this);
             boolean accessor = synthetic && name.startsWith("access$");
-            if (initializer || (!name.startsWith("<") && (Evidence.bridge(flags) || accessor))) {
+            boolean enumMethod = enumeration && source != null
+                && EnumMethods.generated(owner, constants, this, lines.isEmpty());
+            if (initializer || enumMethod || (!name.startsWith("<") && (Evidence.bridge(flags) || accessor))) {
               generated.add(method);
               System.out.println("compiler plumbing " + method);
             } else if (!lines.isEmpty()) {

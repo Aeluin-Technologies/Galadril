@@ -93,6 +93,7 @@ public final class LintTest {
             test.inspect(fixture("Missing"), 1, "UNRESOLVED_REFERENCE");
             test.inspect(fixture("Documentation"), 1, "policy.kdoc");
             test.inspect(fixture("DynamicProducer"), 1, "policy.route");
+            test.inspect(fixture("DynamicEndpoint"), 1, "policy.route");
             test.inspect(fixture("Violations"), 1, "policy.null", "policy.cast", "policy.loss",
                     "policy.result", "policy.suppress", "policy.task", "policy.exception",
                     "policy.danger", "policy.ffi", "policy.kdoc", "policy.any",

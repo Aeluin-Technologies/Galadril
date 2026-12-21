@@ -15,6 +15,7 @@ import tarfile
 from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
+    Callable,
     Iterable,
     Iterator,
     Mapping,
@@ -28,7 +29,12 @@ from time import monotonic
 from typing import Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
 
-from assertions import is_json_object, iter_json_objects, require_mapping
+from assertions import (
+    eventually,
+    is_json_object,
+    iter_json_objects,
+    require_mapping,
+)
 from embedding_fixture import replay_profiles
 from galadril_pipeline.telemetry_contract import (
     ATTR_ERROR_CODE,
@@ -40,6 +46,13 @@ from galadril_pipeline.telemetry_contract import (
     EVENT_VISION_STEP_FAILED,
     ErrorCode,
     VisionPhase,
+)
+from intake_telemetry import (
+    IntakeCheckpoint,
+    Signal,
+    expected_signals,
+    intake_signals,
+    telemetry_id,
 )
 from pydantic import ConfigDict, JsonValue, TypeAdapter, ValidationError
 from vision_cpu_fixture import (
@@ -147,21 +160,6 @@ _PIPELINE_EXECUTION_PROGRESS = """
 
 class CommandFailure(RuntimeError):
     """Reports a failed environment command with its bounded output."""
-
-
-def _trace_id(value: object) -> str | None:
-    """Normalizes OTLP JSON trace identifiers without exporting arbitrary strings."""
-    if not isinstance(value, str):
-        return None
-    try:
-        raw = (
-            bytes.fromhex(value)
-            if len(value) == 32
-            else base64.b64decode(value, validate=True)
-        )
-    except ValueError:
-        return None
-    return raw.hex() if len(raw) == 16 and any(raw) else None
 
 
 class PipelineFailureEvent(TypedDict):
@@ -288,7 +286,7 @@ def _failure_event(record: Mapping[str, object]) -> PipelineFailureEvent | None:
                 UUID(_otlp_string(attributes.get(ATTR_ERROR_OCCURRENCE_ID, {})))
             ),
         )
-        trace_id = _trace_id(record.get("traceId"))
+        trace_id = telemetry_id(record.get("traceId"), 16)
         if trace_id is not None:
             details["trace_id"] = trace_id
         if event == EVENT_VISION_STEP_FAILED:
@@ -766,6 +764,7 @@ class ComposeEnvironment:
         "_config_volume",
         "_environment",
         "_images",
+        "_loaders",
         "_markers",
         "_scribe_plugins",
         "_qualification_key",
@@ -788,7 +787,13 @@ class ComposeEnvironment:
         compose_file = runfile("tests/e2e/environment/compose.yaml")
         project = f"galadril-e2e-{uuid4().hex}"
         self._markers: dict[str, str] = {}
-        self._images = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
+        self._loaders = tuple(os.environ.get("GALADRIL_E2E_IMAGES", "").split())
+        self._images = tuple(
+            "intake" if image in ("intake_jvm", "intake_native") else image
+            for image in self._loaders
+        )
+        if self._images.count("intake") > 1:
+            raise ValueError("A Compose project must use one Intake engine")
         self._scribe_plugins = scribe_plugins
         self._config_volume = f"{project}-config"
         self._command = (
@@ -943,7 +948,7 @@ class ComposeEnvironment:
         """Loads the application images and bounded inference protocol fixture."""
         if self._qualification_key is not None:
             await asyncio.to_thread(self._mount_models, self._qualification_key)
-        for service in self._images:
+        for service in self._loaders:
             if service == "chat_model" and self._qualification_key is not None:
                 continue
             target = f"tests/e2e/load_{service}.sh"
@@ -1265,6 +1270,14 @@ class ComposeEnvironment:
             environment=self._environment,
             timeout_seconds=1200.0,
         )
+        if {"intake_jvm", "intake_native"}.intersection(self._loaders):
+            # The Camel workload has no topic administration responsibility.
+            await _run(
+                (*self._command, "up", "--detach", "--wait", "redpanda"),
+                environment=self._environment,
+                timeout_seconds=1200.0,
+            )
+            await self._create_cpu_topics(("s3-notification",), 1)
         services = ("gateway", "hydra", "kratos", "studio") + tuple(
             service
             for service in ("intake", "scribe")
@@ -2078,12 +2091,66 @@ sys.stdout.buffer.write(response.read(100_000))
             f"\nIntake and Vision consumer offsets:\n{consumer_offsets}"
         )
 
-    async def _copy_collector_log(self, log_path: Path) -> bool:
+    async def _read_intake_metrics[T](
+        self, parse: Callable[[Iterable[str], str], T]
+    ) -> T:
+        engine = os.environ["GALADRIL_E2E_INTAKE"]
+
+        async def measured() -> T | None:
+            with TemporaryDirectory() as temporary:
+                path = Path(temporary) / "metrics.jsonl"
+                if not await self._copy_collector_log(path, intake=True):
+                    return None
+
+                def snapshot() -> T:
+                    with path.open(encoding="utf-8") as lines:
+                        return parse(lines, engine)
+
+                return await asyncio.to_thread(snapshot)
+
+        return await eventually(
+            measured,
+            timeout_seconds=60.0,
+            description="Intake OTLP metrics",
+        )
+
+    async def intake_checkpoint(self) -> IntakeCheckpoint:
+        """Save the current operation counts before inducing a failure."""
+        return await self._read_intake_metrics(IntakeCheckpoint.capture)
+
+    async def require_intake_metrics(
+        self,
+        signal: Signal | None = None,
+        *,
+        checkpoint: IntakeCheckpoint | None = None,
+    ) -> None:
+        """Wait for validated Intake samples from the real OTLP Collector."""
+
+        def measured(lines: Iterable[str], engine: str) -> bool:
+            required = {signal} if signal else expected_signals(engine)
+            observed = intake_signals(
+                lines,
+                engine,
+                checkpoint.since if checkpoint else 0,
+                baseline=checkpoint.counts if checkpoint else None,
+            )
+            if missing := required - observed:
+                raise AssertionError(
+                    f"Missing Intake metrics {sorted(missing)}"
+                )
+            return True
+
+        await self._read_intake_metrics(measured)
+
+    async def _copy_collector_log(
+        self, log_path: Path, *, intake: bool = False
+    ) -> bool:
+        stream = "intake" if intake else "logs"
         await _run(
             (
                 *self._command,
                 "cp",
-                "otel-collector:/tmp/galadril-e2e-logs.jsonl",
+                f"otel-collector:/tmp/galadril-e2e-{stream}.jsonl",
                 str(log_path),
             ),
             environment=self._environment,
@@ -2100,6 +2167,19 @@ sys.stdout.buffer.write(response.read(100_000))
                 with log_path.open(encoding="utf-8") as logs:
                     return _pipeline_failure_events(logs)
         return []
+
+    async def set_intake_running(self, *, running: bool) -> None:
+        """Interrupt or resume only the fixture consumer, preserving offsets."""
+        await _run(
+            (*self._command, "start" if running else "stop", "intake"),
+            environment=self._environment,
+            timeout_seconds=60.0,
+        )
+        state = await self.intake_process_state()
+        if state.get("status") != ("running" if running else "exited"):
+            raise AssertionError(
+                "Unexpected Intake state after lifecycle change"
+            )
 
     async def intake_process_state(self) -> dict[str, object]:
         """Reads this project's Intake process state and restart evidence."""

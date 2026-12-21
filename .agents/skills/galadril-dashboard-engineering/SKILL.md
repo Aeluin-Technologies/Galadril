@@ -19,6 +19,8 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 
 ## Load on demand
 
+For provisioned service dashboards, follow [Intake diagnostics](../../../docs/src/operations/intake_dashboard.md) and [observability](../galadril-observability/SKILL.md). Reuse the service UID, data sources, grid and panel conventions. Translate community examples to measured OTLP names, units and labels. Test the deployed queries through Grafana with real traffic and a collection gap.
+
 - [DASHBOARDS.md](../../references/analytics/DASHBOARDS.md)
 - [QUERY_EXECUTION.md](../../references/analytics/QUERY_EXECUTION.md)
 - [DATA_VISUALIZATION.md](../../references/analytics/DATA_VISUALIZATION.md)

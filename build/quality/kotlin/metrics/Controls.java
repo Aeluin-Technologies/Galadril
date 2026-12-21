@@ -38,6 +38,14 @@ public final class Controls {
         """;
     var killedMutants = Evidence.checkMutations(Files.writeString(file, killed), methods);
     rejects("missing baseline", () -> Evidence.requireBaseline(killedMutants));
+    String mutators = "org.pitest.mutationtest.engine.gregor.mutators.";
+    var previewOnly = Set.of(
+        new Evidence.Mutation(new Evidence.Method("galadril.intake.domain.RowCount", "batches", "()I"),
+            mutators + "MathMutator"),
+        new Evidence.Mutation(new Evidence.Method("galadril.intake.application.PreviewBatches", "plan",
+            "(Ljava/lang/Integer;)Lgaladril/intake/application/Preview;"),
+            mutators + "NegateConditionalsMutator"));
+    rejects("missing baseline", () -> Evidence.requireBaseline(previewOnly));
     rejects("empty campaign", () -> Evidence.checkMutations(
         Files.writeString(file, "<mutations/>"), methods));
     rejects("source identity", () -> Evidence.checkMutations(
@@ -114,6 +122,69 @@ public final class Controls {
     rejects("source identity", () -> inventory.addClass(example("Other", "Foreign.kt", 2)));
     rejects("unmapped bytecode", () -> inventory.addClass(example("Extra", "Demo.kt", 3)));
     rejects("missing measurement", () -> inventory.addClass(example("NoLines", "Demo.kt", 0)));
+    inventory.addClass(enumValues("Decision", true, false));
+    rejects("missing measurement", () -> inventory.addClass(enumValues("Impostor", false, false)));
+    rejects("missing measurement", () -> inventory.addClass(enumValues("Effect", true, true)));
+    checkEnumInitialization(file);
+  }
+
+  private static void checkEnumInitialization(Path file) throws Exception {
+    var inventory = new Inventory();
+    inventory.addSource(file);
+    inventory.addClass(enumConstructor("Action", true));
+    inventory.addClass(enumConstructor("Status", false));
+    var action = new Evidence.Method("demo.Action", "<init>", "(Ljava/lang/String;I)V");
+    if (!inventory.methods().keySet().equals(Set.of(action))) {
+      throw new AssertionError("Only the plain enum super call may be classified as generated");
+    }
+  }
+
+  private static byte[] enumConstructor(String name, boolean effect) {
+    var writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+    String owner = "demo/" + name;
+    writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_ENUM, owner, null, "java/lang/Enum", null);
+    writer.visitSource("Demo.kt", null);
+    String descriptor = "(Ljava/lang/String;I)V";
+    var method = writer.visitMethod(Opcodes.ACC_PRIVATE, "<init>", descriptor, null, null);
+    method.visitCode();
+    var label = new Label();
+    method.visitLabel(label);
+    method.visitLineNumber(2, label);
+    method.visitVarInsn(Opcodes.ALOAD, 0);
+    method.visitVarInsn(Opcodes.ALOAD, 1);
+    method.visitVarInsn(Opcodes.ILOAD, 2);
+    method.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Enum", "<init>", descriptor, false);
+    if (effect) {
+      method.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "publish", "()V", false);
+    }
+    method.visitInsn(Opcodes.RETURN);
+    method.visitMaxs(0, 0);
+    method.visitEnd();
+    writer.visitEnd();
+    return writer.toByteArray();
+  }
+
+  private static byte[] enumValues(String name, boolean enumeration, boolean effect) {
+    var writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+    String owner = "demo/" + name;
+    String array = "[L" + owner + ";";
+    writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | (enumeration ? Opcodes.ACC_ENUM : 0), owner,
+        null, enumeration ? "java/lang/Enum" : "java/lang/Object", null);
+    writer.visitSource("Demo.kt", null);
+    var method = writer.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "values", "()" + array,
+        null, null);
+    method.visitCode();
+    if (effect) {
+      method.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "publish", "()V", false);
+    }
+    method.visitFieldInsn(Opcodes.GETSTATIC, owner, "$VALUES", array);
+    method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Object", "clone", "()Ljava/lang/Object;", false);
+    method.visitTypeInsn(Opcodes.CHECKCAST, array);
+    method.visitInsn(Opcodes.ARETURN);
+    method.visitMaxs(0, 0);
+    method.visitEnd();
+    writer.visitEnd();
+    return writer.toByteArray();
   }
 
   private static byte[] constructor(String name, boolean branching, boolean mapped) {

@@ -2,7 +2,6 @@ package galadril.intake.composition
 
 import galadril.intake.application.Preview
 import io.quarkus.runtime.QuarkusApplication
-import io.quarkus.runtime.annotations.QuarkusMain
 import jakarta.inject.Inject
 import org.apache.camel.ProducerTemplate
 import org.apache.camel.quarkus.core.CamelRuntime
@@ -20,7 +19,6 @@ private const val EXPECTED_BATCHES = 2
  *
  * @constructor Receives the Camel Quarkus runtime from CDI.
  */
-@QuarkusMain
 public class PreviewMain
     @Inject
     constructor(

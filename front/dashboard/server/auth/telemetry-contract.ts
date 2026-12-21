@@ -43,6 +43,38 @@ export const errorCodeValues = [
 
 export type ErrorCode = (typeof errorCodeValues)[number];
 
+export const intakeEngineValues = ["jvm", "native"] as const;
+
+export type IntakeEngine = (typeof intakeEngineValues)[number];
+
+export const intakeOperationValues = [
+  "binding",
+  "notification",
+  "inspect",
+  "read",
+  "resolve",
+  "prepare",
+  "reserve",
+  "reject",
+  "complete",
+  "transfer",
+  "publish",
+  "commit",
+] as const;
+
+export type IntakeOperation = (typeof intakeOperationValues)[number];
+
+export const intakeOutcomeValues = [
+  "success",
+  "denied",
+  "rejected",
+  "absent",
+  "retry",
+  "error",
+] as const;
+
+export type IntakeOutcome = (typeof intakeOutcomeValues)[number];
+
 export const visionOutcomeValues = [
   "completed",
   "failed",
@@ -87,6 +119,9 @@ export const ATTR_ERROR_CODE = "galadril.error.code";
 export const ATTR_ERROR_OCCURRENCE_ID = "galadril.error.occurrence_id";
 export const ATTR_GOL_REVISION_ID = "galadril.gol.revision_id";
 export const ATTR_GOLC_VERSION = "galadril.golc.version";
+export const ATTR_INTAKE_ENGINE = "galadril.intake.engine";
+export const ATTR_INTAKE_OPERATION = "galadril.intake.operation";
+export const ATTR_INTAKE_OUTCOME = "galadril.intake.outcome";
 export const ATTR_PIPELINE_ATTEMPT = "galadril.pipeline.attempt";
 export const ATTR_PIPELINE_REVISION_ID = "galadril.pipeline.revision_id";
 export const ATTR_VISION_OUTCOME = "galadril.vision.outcome";
@@ -120,6 +155,15 @@ export const EVENT_GOL_WORKER_FAILED = "galadril.gol.worker.failed";
 export const EVENT_VISION_STEP_FAILED = "galadril.vision.step.failed";
 export const METRIC_AUTH_ATTEMPTS = "galadril.auth.attempts";
 export const METRIC_AUTH_ATTEMPTS_UNIT = "{attempt}";
+export const METRIC_INTAKE_HEAP_COMMITTED = "galadril.intake.heap.committed";
+export const METRIC_INTAKE_HEAP_COMMITTED_UNIT = "By";
+export const METRIC_INTAKE_HEAP_USED = "galadril.intake.heap.used";
+export const METRIC_INTAKE_HEAP_USED_UNIT = "By";
+export const METRIC_INTAKE_OPERATION_DURATION =
+  "galadril.intake.operation.duration";
+export const METRIC_INTAKE_OPERATION_DURATION_UNIT = "s";
+export const METRIC_INTAKE_ROUTE_DURATION = "galadril.intake.route.duration";
+export const METRIC_INTAKE_ROUTE_DURATION_UNIT = "s";
 export const METRIC_VISION_PHASE_DURATION = "galadril.vision.phase.duration";
 export const METRIC_VISION_PHASE_DURATION_UNIT = "s";
 export const METRIC_VISION_STEP_DURATION = "galadril.vision.step.duration";
@@ -301,6 +345,42 @@ export type AuthAttemptsAttributes = {
 export const authAttemptsAttributeKeys = [
   "galadril.auth.operation",
   "galadril.auth.outcome",
+] as const;
+
+export type IntakeHeapCommittedAttributes = {
+  "galadril.intake.engine": IntakeEngine;
+};
+
+export const intakeHeapCommittedAttributeKeys = [
+  "galadril.intake.engine",
+] as const;
+
+export type IntakeHeapUsedAttributes = {
+  "galadril.intake.engine": IntakeEngine;
+};
+
+export const intakeHeapUsedAttributeKeys = ["galadril.intake.engine"] as const;
+
+export type IntakeOperationDurationAttributes = {
+  "galadril.intake.engine": IntakeEngine;
+  "galadril.intake.operation": IntakeOperation;
+  "galadril.intake.outcome": IntakeOutcome;
+};
+
+export const intakeOperationDurationAttributeKeys = [
+  "galadril.intake.engine",
+  "galadril.intake.operation",
+  "galadril.intake.outcome",
+] as const;
+
+export type IntakeRouteDurationAttributes = {
+  "galadril.intake.engine": IntakeEngine;
+  "galadril.intake.outcome": IntakeOutcome;
+};
+
+export const intakeRouteDurationAttributeKeys = [
+  "galadril.intake.engine",
+  "galadril.intake.outcome",
 ] as const;
 
 export type VisionPhaseDurationAttributes = {

@@ -56,6 +56,9 @@ test_suite(
         "//schemas/spicedb:validate_spicedb_contract",
         "//services/gateway:gateway_test",
         "//services/intake:intake_test",
+        "//platform/ingestion/bronze:bronze_test",
+        "//services/intake-kotlin:foundation_test",
+        "//services/intake-kotlin/bindings:bindings_test",
     ],
     visibility = ["//visibility:public"],
 )

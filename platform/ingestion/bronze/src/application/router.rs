@@ -122,7 +122,12 @@ impl PipelineRouter {
         self.select(tenant, s3_key, content_type, None).await
     }
 
-    pub(super) async fn admitted(
+    /// Re-read the unique source for an admitted object without cache reuse.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale pins, ambiguous matches and unavailable publications.
+    pub async fn admitted(
         &self,
         tenant: &str,
         key: &str,

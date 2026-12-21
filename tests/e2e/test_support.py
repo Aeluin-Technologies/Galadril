@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -26,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Literal, cast
-from uuid import uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import authentication as e2e_authentication
 import clients as e2e_clients
@@ -1781,6 +1782,316 @@ def test_tempo_trace_requires_the_exact_dispatch_for_each_ray_execution() -> (
     require_tempo_ray_spans(trace, expected)
 
 
+def _attributes(values: Mapping[str, str]) -> list[dict[str, object]]:
+    return [
+        {"key": key, "value": {"stringValue": value}}
+        for key, value in values.items()
+    ]
+
+
+def _resource(language: str, instance: str = "fixture") -> dict[str, object]:
+    return {
+        "attributes": _attributes(
+            {
+                "service.name": "galadril-intake",
+                "service.version": "1",
+                "service.instance.id": instance,
+                "deployment.environment.name": "test",
+                "telemetry.sdk.language": language,
+            }
+        )
+    }
+
+
+def test_intake_trace_requires_connected_w3c_handoffs() -> None:
+    """A shared trace alone cannot prove a Camel to Bronze handoff."""
+    from intake_telemetry import require_intake_trace
+
+    trace_id = "ab" * 16
+
+    def span(name: str, identity: str, parent: str) -> dict[str, object]:
+        return {
+            "name": name,
+            "traceId": trace_id,
+            "spanId": identity * 8,
+            "parentSpanId": parent * 8,
+        }
+
+    route = span("galadril.intake.observation.ingest", "01", "")
+    route["kind"] = "SPAN_KIND_INTERNAL"
+    routes = [route]
+    message = span("kafka.message.process", "02", "01")
+    observation = span("intake.process_object", "cd", "02")
+    ingress = span("vision.ingress.kafka", "04", "cd")
+    trace = {
+        "batches": [
+            {
+                "resource": _resource("java"),
+                "scopeSpans": [{"spans": routes}],
+            },
+            {
+                "resource": _resource("rust"),
+                "scopeSpans": [{"spans": [message, observation]}],
+            },
+            {
+                "resource": {
+                    "attributes": _attributes(
+                        {"service.name": "galadril-vision"}
+                    )
+                },
+                "scopeSpans": [{"spans": [ingress, dict(route)]}],
+            },
+        ]
+    }
+    require_intake_trace(trace, "native", trace_id, "cd" * 8)
+    for identity in ("01", "cd", "05"):
+        routes.append({**route, "spanId": identity * 8})
+        with pytest.raises(AssertionError, match="Duplicate|Camel"):
+            require_intake_trace(trace, "native", trace_id, "cd" * 8)
+        routes.pop()
+    with pytest.raises(AssertionError):
+        require_intake_trace(trace, "native", trace_id, "ef" * 8)
+    for link in (message, observation, ingress):
+        original = link["parentSpanId"]
+        link["parentSpanId"] = "ee" * 8
+        with pytest.raises(AssertionError):
+            require_intake_trace(trace, "native", trace_id)
+        link["parentSpanId"] = original
+    message["parentSpanId"] = ""
+    require_intake_trace(trace, "rust", trace_id)
+    message["parentSpanId"] = base64.b64encode(bytes.fromhex("01" * 8)).decode()
+    require_intake_trace(trace, "jvm", trace_id)
+    for field in ("attributes", "events", "links"):
+        route[field] = _attributes({"private": "secret"})
+        with pytest.raises(AssertionError, match="Camel") as violation:
+            require_intake_trace(trace, "jvm", trace_id)
+        assert "secret" not in str(violation.value)
+        del route[field]
+    route["traceId"] = "ab" * 15 + "ac"
+    with pytest.raises(AssertionError):
+        require_intake_trace(trace, "native", trace_id)
+
+
+def test_intake_metrics_accept_reexports_and_reject_unbounded_tags() -> None:
+    """Prove the sampled histogram, owner, units and exact dimension set."""
+    from intake_telemetry import intake_signals
+
+    labels = {
+        "galadril.intake.engine": "jvm",
+        "galadril.intake.operation": "read",
+        "galadril.intake.outcome": "denied",
+    }
+    point: dict[str, object] = {
+        "attributes": _attributes(labels),
+        "startTimeUnixNano": "80",
+        "timeUnixNano": "100",
+        "count": "1",
+        "sum": 0.003,
+        "explicitBounds": [0.01],
+        "bucketCounts": ["1", "0"],
+    }
+    metric: dict[str, object] = {
+        "name": "galadril.intake.operation.duration",
+        "unit": "s",
+        "histogram": {"dataPoints": [point]},
+    }
+    scope = {"scope": {"name": "io.micrometer"}, "metrics": [metric]}
+    batch: dict[str, object] = {
+        "resource": _resource("java"),
+        "scopeMetrics": [scope],
+    }
+
+    def signals() -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line, line], "jvm", 90)
+
+    assert signals() == {("read", "denied")}
+    for key in (*labels, "tenant"):
+        point["attributes"] = _attributes({**labels, key: "secret"})
+        with pytest.raises(AssertionError) as failure:
+            signals()
+        assert "secret" not in str(failure.value)
+    point["attributes"] = _attributes(labels)
+    for record, field, invalid in (
+        (point, "count", "0"),
+        (point, "bucketCounts", ["2", "0"]),
+        (metric, "unit", "ms"),
+        (metric, "name", "messaging.process.duration"),
+        (batch, "resource", _resource("rust")),
+    ):
+        original = record[field]
+        record[field] = invalid
+        with pytest.raises(AssertionError):
+            signals()
+        record[field] = original
+    point["timeUnixNano"] = "89"
+    assert not signals()
+
+
+def test_only_new_attempts_prove_recovery_even_across_rotation() -> None:
+    """Compare cumulative counts per process, series start and dimension set."""
+    from intake_telemetry import IntakeCheckpoint, intake_signals
+
+    def export(
+        end: int,
+        count: int,
+        *,
+        instance: str = "fixture",
+        start: int = 10,
+        outcome: str = "retry",
+    ) -> str:
+        point = {
+            "attributes": _attributes(
+                {
+                    "galadril.intake.engine": "native",
+                    "galadril.intake.operation": "inspect",
+                    "galadril.intake.outcome": outcome,
+                }
+            ),
+            "startTimeUnixNano": str(start),
+            "timeUnixNano": str(end),
+            "count": str(count),
+            "sum": count * 0.1,
+            "bucketCounts": [str(count)],
+        }
+        metric = {
+            "name": "galadril.intake.operation.duration",
+            "unit": "s",
+            "histogram": {"dataPoints": [point]},
+        }
+        batch = {
+            "resource": _resource("java", instance),
+            "scopeMetrics": [{"metrics": [metric]}],
+        }
+        return json.dumps({"resourceMetrics": [batch]})
+
+    before, repeated, increase = export(80, 1), export(110, 1), export(120, 2)
+    assert not intake_signals([repeated, before], "native", 100)
+    checkpoint = IntakeCheckpoint.capture([before], "native")
+    baseline = checkpoint.counts
+
+    def fresh(*lines: str) -> set[tuple[str, str]]:
+        return intake_signals(lines, "native", 100, baseline=baseline)
+
+    assert not fresh(repeated)
+    assert not fresh(export(90, 2), increase)
+    assert fresh(increase, repeated) == {("inspect", "retry")}
+    assert fresh(export(110, 1, start=101)) == {("inspect", "retry")}
+    assert fresh(export(110, 1, instance="other")) == {("inspect", "retry")}
+    assert fresh(export(110, 1, outcome="absent")) == {("inspect", "absent")}
+
+
+def test_only_rust_owns_broker_metrics_in_every_runtime() -> None:
+    """The bridge must never emit a second messaging counter or duration."""
+    from intake_telemetry import expected_signals, intake_signals
+
+    labels = _attributes({"messaging.process.status": "success"})
+    counter: dict[str, object] = {
+        "attributes": labels,
+        "timeUnixNano": "100",
+        "asInt": "2",
+    }
+    duration = {
+        "attributes": labels,
+        "timeUnixNano": "100",
+        "count": "2",
+        "sum": 0.1,
+        "bucketCounts": ["2"],
+    }
+    owner = {"name": "galadril.intake.kafka"}
+    scope = {
+        "scope": owner,
+        "metrics": [
+            {
+                "name": "messaging.process.duration",
+                "unit": "s",
+                "histogram": {"dataPoints": [duration]},
+            },
+            {
+                "name": "messaging.process.count",
+                "sum": {"isMonotonic": True, "dataPoints": [counter]},
+            },
+        ],
+    }
+    batch = {"resource": _resource("rust"), "scopeMetrics": [scope]}
+
+    def signals(engine: str) -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line], engine)
+
+    for engine in ("rust", "jvm", "native"):
+        assert signals(engine) == expected_signals("rust")
+    counter["asInt"] = "0"
+    with pytest.raises(AssertionError):
+        signals("rust")
+    counter["asInt"] = "1"
+    owner["name"] = "duplicate"
+    with pytest.raises(AssertionError):
+        signals("native")
+
+
+def test_native_heap_gauges_and_route_histogram_are_distinct() -> None:
+    """Reject missing samples, engine substitutions and excess dimensions."""
+    from intake_telemetry import expected_signals, intake_signals
+
+    tags = {"galadril.intake.engine": "native"}
+    gauge: dict[str, object] = {
+        "attributes": _attributes(tags),
+        "timeUnixNano": "100",
+        "asDouble": 1024.0,
+    }
+    duration = {
+        "attributes": _attributes(
+            {**tags, "galadril.intake.outcome": "success"}
+        ),
+        "timeUnixNano": "100",
+        "count": "1",
+        "sum": 0.1,
+        "bucketCounts": ["1"],
+    }
+    metrics: list[dict[str, object]] = [
+        {
+            "name": "galadril.intake.heap." + name,
+            "unit": "By",
+            "gauge": {"dataPoints": [gauge]},
+        }
+        for name in ("used", "committed")
+    ]
+    metrics.append(
+        {
+            "name": "galadril.intake.route.duration",
+            "unit": "s",
+            "histogram": {"dataPoints": [duration]},
+        }
+    )
+    batch = {
+        "resource": _resource("java"),
+        "scopeMetrics": [{"metrics": metrics}],
+    }
+
+    def signals(engine: str) -> set[tuple[str, str]]:
+        line = json.dumps({"resourceMetrics": [batch]})
+        return intake_signals([line], engine)
+
+    assert signals("native") == {
+        ("heap.used", "sample"),
+        ("heap.committed", "sample"),
+        ("route", "success"),
+    }
+    assert signals("native") < expected_signals("native")
+    for engine in ("jvm", "rust"):
+        with pytest.raises(AssertionError):
+            signals(engine)
+    for value in (0, -1, True, "123"):
+        gauge["asDouble"] = value
+        with pytest.raises(AssertionError):
+            signals("native")
+    gauge["asDouble"] = 1024
+    gauge["attributes"] = _attributes({**tags, "extra": "value"})
+    with pytest.raises(AssertionError):
+        signals("native")
+
+
 def test_tempo_native_commands_require_kafka_and_gateway_parents() -> None:
     """Rejects missing, misplaced, and reordered native command relationships."""
     from assertions import require_tempo_native_spans
@@ -1978,6 +2289,39 @@ def test_control_plane_imports_and_starts_only_declared_application_services(
     assert commands[-1][-4:] == ("gateway", "hydra", "kratos", "studio")
 
 
+@pytest.mark.parametrize("engine", ["jvm", "native"])
+def test_candidate_replaces_the_only_intake_loader(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """Consumer group and Compose service stay fixed across binaries."""
+    commands: list[tuple[str, ...]] = []
+
+    async def record_run(command: tuple[str, ...], **_kwargs: object) -> str:
+        commands.append(command)
+        return ""
+
+    monkeypatch.setattr(e2e_environment, "_run", record_run)
+    monkeypatch.setattr(e2e_environment, "runfile", Path)
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", f"intake_{engine}")
+
+    async def exercise() -> None:
+        environment = ComposeEnvironment()
+        await environment.load_images()
+        await environment.start_core()
+
+    asyncio.run(exercise())
+    assert [cmd for cmd in commands if cmd[0] == "/bin/bash"] == [
+        ("/bin/bash", f"tests/e2e/load_intake_{engine}.sh")
+    ]
+    assert commands[-1][-1] == "intake"
+    assert "s3-notification" in commands[-2]
+    assert "create" in commands[-2]
+    assert commands[-3][-1] == "redpanda"
+    monkeypatch.setenv("GALADRIL_E2E_IMAGES", f"intake intake_{engine}")
+    with pytest.raises(ValueError, match="one Intake"):
+        ComposeEnvironment()
+
+
 def test_compose_startup_includes_cold_image_pull_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2137,6 +2481,314 @@ def test_cpu_ingress_proof_requires_released_kafka_lineage(
             e2e_clients.require_cpu_ingress_command(command, identity, key)
     else:
         e2e_clients.require_cpu_ingress_command(command, identity, key)
+
+
+_PROMOTED_KEY = "debug_tenant/raw/default/observation.txt"
+_PROMOTION = (
+    b'{"Records":[{"eventName":"s3:ObjectCreated:Copy","s3":'
+    b'{"bucket":{"name":"lake"},"object":'
+    b'{"key":"debug_tenant%2Fraw%2Fdefault%2Fobservation.txt"}}}]}'
+)
+_TRACE_PARENT = "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"
+_PREVIOUS = e2e_clients.CpuIngressEvidence(50, 7, 9, 3, 35)
+_DELIVERY_HEADERS = (
+    ("galadril-tenant-id", b"debug_tenant"),
+    ("galadril-pipeline-id", b"e2e_pipeline"),
+    ("galadril-pipeline-revision", b"revision"),
+    ("galadril-ingestion-mac", bytes(32)),
+)
+
+
+@dataclass(frozen=True)
+class _BrokerRecord:
+    position: int | None
+    body: bytes | None
+    stream: str = "s3-notification"
+    milliseconds: int = 100
+    observation: bytes | None = None
+    failure: str | None = None
+
+    def offset(self) -> int | None:
+        return self.position
+
+    def value(self) -> bytes | None:
+        return self.body
+
+    def error(self) -> str | None:
+        return self.failure
+
+    def topic(self) -> str:
+        return self.stream
+
+    def timestamp(self) -> tuple[int, int]:
+        return 1, self.milliseconds
+
+    def key(self) -> bytes | None:
+        return self.observation
+
+    def headers(self) -> list[tuple[str, bytes]]:
+        return [*_DELIVERY_HEADERS, ("traceparent", _TRACE_PARENT.encode())]
+
+
+class _PartitionProbe:
+    """Provide one finite stream and capture seeks without contacting Kafka."""
+
+    def __init__(
+        self,
+        records: Sequence[_BrokerRecord | None],
+        *,
+        window: tuple[int, int] | None = (0, 100),
+        raw: int = 10,
+        commands: int = 4,
+    ) -> None:
+        self.records = iter(records)
+        self.bounds: dict[str, tuple[int, int] | None] = {
+            "s3-notification": window,
+            "e2e.raw": (0, raw),
+            "pipeline.commands.gpu.v1": (0, commands),
+        }
+        self.seeks: dict[str, int] = {}
+        self.closed = False
+
+    def connect(self, options: Mapping[str, object]) -> _PartitionProbe:
+        assert options["enable.auto.commit"] is False
+        assert options["allow.auto.create.topics"] is False
+        return self
+
+    def get_watermark_offsets(
+        self, partition: e2e_clients.TopicPartition, timeout: float
+    ) -> tuple[int, int] | None:
+        assert partition.partition == 0 and timeout > 0
+        return self.bounds.get(partition.topic)
+
+    def assign(self, partitions: Sequence[e2e_clients.TopicPartition]) -> None:
+        assert all(p.partition == 0 for p in partitions)
+        self.seeks = {p.topic: p.offset for p in partitions}
+
+    def poll(self, timeout: float) -> _BrokerRecord | None:
+        assert 0 < timeout <= 0.5
+        try:
+            return next(self.records)
+        except StopIteration:
+            pytest.fail("Consumer read past the fixture evidence")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_notification_boundary_tracks_the_exact_message(
+    monkeypatch: pytest.MonkeyPatch, initial: bool
+) -> None:
+    """Ignore errors, tombstones and unrelated copies in a bounded window."""
+    broker = _PartitionProbe(
+        [
+            None,
+            _BrokerRecord(36, _PROMOTION, failure="unavailable"),
+            _BrokerRecord(None, _PROMOTION),
+            _BrokerRecord(37, None),
+            _BrokerRecord(51, _PROMOTION.replace(b"default", b"foreign")),
+            _BrokerRecord(52, _PROMOTION),
+        ],
+        raw=0 if initial else 10,
+        commands=0 if initial else 4,
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    previous = None if initial else _PREVIOUS
+    end = asyncio.run(
+        e2e_clients.notification_boundary(_PROMOTED_KEY, previous)
+    )
+    assert end == 53
+    assert broker.seeks == {"s3-notification": 36}
+    assert broker.closed
+
+
+@pytest.mark.parametrize(
+    ("window", "first"),
+    [(None, None), ((5, 5), None), ((8, 10), 8), ((0, 100), 36)],
+)
+def test_notification_boundary_rejects_missing_or_late_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    window: tuple[int, int] | None,
+    first: int | None,
+) -> None:
+    """A later arrival cannot retroactively satisfy the earlier snapshot."""
+    records: list[_BrokerRecord] = []
+    if first is not None and window is not None:
+        records.append(_BrokerRecord(window[1], _PROMOTION))
+    broker = _PartitionProbe(records, window=window)
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    with pytest.raises(LookupError, match="Missing test notification"):
+        asyncio.run(e2e_clients.notification_boundary(_PROMOTED_KEY, None))
+    assert broker.seeks == ({} if first is None else {"s3-notification": first})
+    assert broker.closed
+
+
+@pytest.mark.parametrize(("raw", "commands"), [(11, 4), (10, 5), (9, 4)])
+def test_notification_boundary_rejects_changed_output_watermarks(
+    monkeypatch: pytest.MonkeyPatch, raw: int, commands: int
+) -> None:
+    broker = _PartitionProbe(
+        [_BrokerRecord(52, _PROMOTION)], raw=raw, commands=commands
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    with pytest.raises(AssertionError, match="Unexpected delivery"):
+        asyncio.run(e2e_clients.notification_boundary(_PROMOTED_KEY, _PREVIOUS))
+    assert broker.closed
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        None,
+        "record_id",
+        "tenant_id",
+        "source",
+        "lineage.idempotency_key",
+        "lineage.correlation_id",
+        "lineage.traceparent",
+        "raw_payload.content",
+        "raw_payload.authz.gol_admission",
+        "payload_ref.hash_algorithm",
+        "payload_ref.content_hash",
+        "payload_ref.size_bytes",
+    ],
+)
+def test_ingress_proof_requires_the_original_bytes_and_lineage(
+    monkeypatch: pytest.MonkeyPatch, changed: str | None
+) -> None:
+    """Verify every recorded claim independently, including UTF-8 byte length."""
+    pipeline = "debug_tenant/e2e_pipeline/revision"
+    content = "mesure étalon"
+    body = content.encode()
+    source = uuid5(NAMESPACE_URL, f"source-object:s3://lake/{_PROMOTED_KEY}#v1")
+    key = str(uuid5(NAMESPACE_URL, f"observation:{source}:0"))
+
+    async def head(path: str) -> e2e_clients.S3ObjectEvidence:
+        assert path == _PROMOTED_KEY
+        return e2e_clients.S3ObjectEvidence({}, {}, '"v1"')
+
+    command = e2e_clients.PipelineCommand(
+        correlation_id=uuid4(),
+        tenant_id="debug_tenant",
+        pipeline=pipeline,
+        step="infer",
+        step_type=StepType.INFERENCE,
+        resource_class=ResourceClass.GPU,
+        lineage="durable-handoff",
+        payload={
+            "record": {
+                "storage_path": f"s3://lake/{_PROMOTED_KEY}",
+                "record_id": key,
+                "tenant_id": "debug_tenant",
+                "source": "e2e_text",
+                "raw_payload": {"content": content, "authz": {}},
+                "lineage": {
+                    "idempotency_key": key,
+                    "correlation_id": str(source),
+                    "traceparent": _TRACE_PARENT,
+                },
+                "payload_ref": {
+                    "hash_algorithm": "SHA256",
+                    "content_hash": hashlib.sha256(body).hexdigest(),
+                    "size_bytes": len(body),
+                },
+            }
+        },
+    )
+    if changed:
+        *parents, field = changed.split(".")
+        target = require_mapping(command.payload["record"], "record")
+        for parent in parents:
+            target = require_mapping(target[parent], parent)
+        target[field] = len(content) if field == "size_bytes" else "other"
+
+    broker = _PartitionProbe(
+        [
+            _BrokerRecord(52, _PROMOTION),
+            _BrokerRecord(
+                10, b"\0\0\0\0\x07\xff", "e2e.raw", 125, key.encode()
+            ),
+            _BrokerRecord(
+                4,
+                command.model_dump_json().encode(),
+                "pipeline.commands.gpu.v1",
+            ),
+        ]
+    )
+    monkeypatch.setattr(e2e_clients, "Consumer", broker.connect)
+    monkeypatch.setattr(e2e_clients, "read_s3_object", head)
+    operation = e2e_clients.consume_cpu_ingress(
+        pipeline, _PROMOTED_KEY, body, cloud_events=False, previous=_PREVIOUS
+    )
+    if changed:
+        with pytest.raises(
+            e2e_clients.PipelineExecutionError, match="changed the observation"
+        ):
+            asyncio.run(operation)
+    else:
+        assert asyncio.run(operation) == e2e_clients.CpuIngressEvidence(
+            52, 7, 10, 4, 25
+        )
+    assert broker.seeks == {
+        "s3-notification": 51,
+        "e2e.raw": 10,
+        "pipeline.commands.gpu.v1": 4,
+    }
+    assert broker.closed
+
+
+def test_bronze_wire_requires_exact_binary_cloud_event() -> None:
+    """Reject ambiguous trust, cross-tenant inputs and JSON transport changes."""
+    identity = "debug_tenant/e2e_pipeline/revision"
+    key = b"39a9b829-1662-5e55-b21c-23228a28f553"
+    value = b"\0\0\0\0\x01\xff"
+    legacy = list(_DELIVERY_HEADERS)
+    headers = [
+        *legacy,
+        ("ce_specversion", b"1.0"),
+        ("ce_id", key),
+        ("ce_source", b"urn:galadril:intake"),
+        ("ce_type", b"io.galadril.ingestion.observation.v1"),
+        ("content-type", b"application/avro"),
+    ]
+
+    def validate(
+        entries: list[tuple[str, bytes]], payload: bytes = value
+    ) -> int:
+        return e2e_clients.require_bronze_frame(
+            identity, key, key, payload, entries, cloud_events=True
+        )
+
+    assert validate(headers) == 1
+    assert (
+        e2e_clients.require_bronze_frame(
+            identity, key, key, value, legacy, cloud_events=False
+        )
+        == 1
+    )
+    with pytest.raises(e2e_clients.PipelineExecutionError):
+        e2e_clients.require_bronze_frame(
+            identity, key, key, value, dict(headers), cloud_events=True
+        )
+    for index, (name, data) in enumerate(headers):
+        before, after = headers[:index], headers[index + 1 :]
+        for entries in (
+            before + after,
+            [*before, (name, b"other"), *after],
+            [*headers, (name.upper(), data)],
+        ):
+            with pytest.raises(e2e_clients.PipelineExecutionError):
+                validate(entries)
+    for payload in (b"", b"{}", b"AAAAAAH/", bytes(6)):
+        with pytest.raises(e2e_clients.PipelineExecutionError):
+            validate(headers, payload)
+    with pytest.raises(e2e_clients.PipelineExecutionError):
+        validate([*headers, ("ce_other", b"untrusted")])
+    with pytest.raises(e2e_clients.PipelineExecutionError):
+        e2e_clients.require_bronze_frame(
+            identity, key, b"foreign", value, headers, cloud_events=True
+        )
 
 
 def test_cpu_intake_group_progress_limits_fields() -> None:

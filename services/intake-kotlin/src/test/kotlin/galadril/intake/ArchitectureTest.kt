@@ -13,14 +13,23 @@ import java.nio.file.Path
 
 private val runtimeTypes =
     setOf(
+        "[B",
+        "java.lang.CharSequence",
+        "java.lang.Enum",
         "java.lang.Exception",
         "java.lang.Object",
         "java.lang.Integer",
         "java.lang.Number",
         "java.lang.String",
         "kotlin.Metadata",
+        "kotlin.NoWhenBranchMatchedException",
+        "kotlin.collections.ArraysKt",
+        "kotlin.enums.EnumEntries",
+        "kotlin.enums.EnumEntriesKt",
         "kotlin.jvm.internal.DefaultConstructorMarker",
         "kotlin.jvm.internal.Intrinsics",
+        "kotlin.text.Regex",
+        "kotlin.text.StringsKt",
         "org.jetbrains.annotations.NotNull",
         "org.jetbrains.annotations.Nullable",
     )
@@ -55,8 +64,16 @@ internal class ArchitectureTest {
             .resideInAnyPackage(
                 "galadril.intake.application..",
                 "galadril.intake.adapter..",
+                "galadril.intake.domain..",
                 "org.apache.camel..",
+                "org.apache.kafka..",
                 "java.lang..",
+                "java.util",
+                "java.util.concurrent",
+                "java.io",
+                "java.nio",
+                "galadril.bindings",
+                "galadril.telemetry",
                 "kotlin..",
                 "org.jetbrains.annotations..",
             ).check(production)

@@ -24,7 +24,7 @@ rust_library(
     ) + [
         "//platform/ingestion/delivery",
         "//platform/registry",
-        "//platform/ingestion/structured",
+        "//platform/ingestion/bronze",
         "//platform/telemetry",
     ],
 )

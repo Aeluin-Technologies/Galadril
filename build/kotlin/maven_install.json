@@ -12,44 +12,134 @@
     "io.quarkus.platform:quarkus-camel-bom": -455110943,
     "io.quarkus:quarkus-arc": -1534370659,
     "io.quarkus:quarkus-kotlin": -968751404,
+    "io.quarkus:quarkus-micrometer-opentelemetry": -1696890118,
     "jakarta.enterprise:jakarta.enterprise.cdi-api": -1631130798,
     "org.apache.camel.quarkus:camel-quarkus-direct": -145254536,
+    "org.apache.camel.quarkus:camel-quarkus-kafka": -1067459681,
+    "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": 153835122,
     "org.apache.camel:camel-api": -76168743,
     "org.apache.camel:camel-base-engine": 757533565,
     "org.apache.camel:camel-core-engine": 979322735,
     "org.apache.camel:camel-core-languages": 396354544,
     "org.apache.camel:camel-core-model": -599213954,
     "org.apache.camel:camel-direct": -1074128532,
+    "org.apache.camel:camel-kafka": 449698405,
     "org.apache.camel:camel-support": -381479986,
     "org.jetbrains.kotlin:kotlin-stdlib": 1989385006,
     "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm": 65903440,
     "repositories": 514854214
   },
   "__RESOLVED_ARTIFACTS_HASH": {
+    "at.yawk.lz4:lz4-java": 226114284,
+    "com.aayushatharva.brotli4j:brotli4j": -1249285981,
+    "com.aayushatharva.brotli4j:native-linux-x86_64": -1525673256,
+    "com.aayushatharva.brotli4j:service": 925297334,
+    "com.fasterxml.jackson.core:jackson-annotations": 1407322119,
+    "com.fasterxml.jackson.core:jackson-core": 1910734232,
+    "com.fasterxml.jackson.core:jackson-databind": -1648336698,
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": 1834123297,
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": 806463615,
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": 229094160,
     "com.github.curious-odd-man:rgxgen": -1874595451,
+    "com.github.luben:zstd-jni": -1992239281,
+    "com.google.api.grpc:proto-google-common-protos": -1066078177,
     "com.google.code.findbugs:jsr305": -1038659426,
-    "com.google.code.gson:gson": 1618556651,
+    "com.google.code.gson:gson": 933117068,
     "com.google.errorprone:error_prone_annotations": -338833547,
     "com.google.guava:failureaccess": -268223546,
-    "com.google.guava:guava": -182858489,
+    "com.google.guava:guava": -944119697,
     "com.google.guava:listenablefuture": 1588902908,
     "com.google.j2objc:j2objc-annotations": -596695707,
+    "com.google.protobuf:protobuf-java": 250155405,
     "com.tngtech.archunit:archunit": 2079040218,
     "io.github.java-diff-utils:java-diff-utils": 900549404,
+    "io.grpc:grpc-api": 691622524,
+    "io.grpc:grpc-context": 444087830,
+    "io.grpc:grpc-core": 1132088501,
+    "io.grpc:grpc-netty": -1755278807,
+    "io.grpc:grpc-protobuf": 1898966011,
+    "io.grpc:grpc-protobuf-lite": 631267702,
+    "io.grpc:grpc-stub": -1575746333,
+    "io.grpc:grpc-util": -984030218,
     "io.kotest:kotest-assertions-api-jvm": -1650004345,
     "io.kotest:kotest-assertions-shared-jvm": 459828970,
     "io.kotest:kotest-common-jvm": -1346380762,
     "io.kotest:kotest-property-jvm": -1906646886,
+    "io.micrometer:micrometer-commons": 2118640730,
+    "io.micrometer:micrometer-core": 2120905528,
+    "io.micrometer:micrometer-observation": -170193192,
+    "io.netty:netty-buffer": 400981386,
+    "io.netty:netty-codec": -1149031428,
+    "io.netty:netty-codec-dns": 261796501,
+    "io.netty:netty-codec-haproxy": 1035966802,
+    "io.netty:netty-codec-http": -1030141827,
+    "io.netty:netty-codec-http2": -1845771570,
+    "io.netty:netty-codec-socks": -949383299,
+    "io.netty:netty-common": 1281549881,
+    "io.netty:netty-handler": -1920860683,
+    "io.netty:netty-handler-proxy": 382507108,
+    "io.netty:netty-resolver": -1654654584,
+    "io.netty:netty-resolver-dns": -1088023451,
+    "io.netty:netty-tcnative-classes": -1778109514,
+    "io.netty:netty-transport": -2026135801,
+    "io.netty:netty-transport-native-unix-common": 1522584117,
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations": -28576495,
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support": -1751616439,
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api": 476857451,
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator": -1525547074,
+    "io.opentelemetry.instrumentation:opentelemetry-jdbc": 1488692940,
+    "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5": 1262821665,
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17": 1849324110,
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8": 104534235,
+    "io.opentelemetry.semconv:opentelemetry-semconv": 1195624836,
+    "io.opentelemetry.semconv:opentelemetry-semconv-incubating": 468293601,
+    "io.opentelemetry:opentelemetry-api": -530105190,
+    "io.opentelemetry:opentelemetry-api-incubator": 632320328,
+    "io.opentelemetry:opentelemetry-common": -231516460,
+    "io.opentelemetry:opentelemetry-context": 2098980083,
+    "io.opentelemetry:opentelemetry-exporter-common": -347273553,
+    "io.opentelemetry:opentelemetry-exporter-otlp": -65319348,
+    "io.opentelemetry:opentelemetry-exporter-otlp-common": -1756626389,
+    "io.opentelemetry:opentelemetry-sdk": -770298494,
+    "io.opentelemetry:opentelemetry-sdk-common": 1986238356,
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure": -1704925233,
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi": -383712376,
+    "io.opentelemetry:opentelemetry-sdk-logs": 429507521,
+    "io.opentelemetry:opentelemetry-sdk-metrics": 1668935753,
+    "io.opentelemetry:opentelemetry-sdk-trace": 392839669,
+    "io.perfmark:perfmark-api": -752483303,
     "io.quarkus.arc:arc": 2138730496,
+    "io.quarkus.security:quarkus-security": -1316376753,
     "io.quarkus:quarkus-arc": -1915614591,
     "io.quarkus:quarkus-bootstrap-runner": -236867204,
     "io.quarkus:quarkus-classloader-commons": -463154542,
     "io.quarkus:quarkus-core": -1743451193,
+    "io.quarkus:quarkus-credentials": 352294992,
     "io.quarkus:quarkus-development-mode-spi": 1602673196,
+    "io.quarkus:quarkus-devservices": 998078509,
     "io.quarkus:quarkus-fs-util": 334066257,
+    "io.quarkus:quarkus-grpc-common": 542093700,
     "io.quarkus:quarkus-ide-launcher": -588152387,
+    "io.quarkus:quarkus-jackson": -961801655,
+    "io.quarkus:quarkus-jsonp": 1323430516,
+    "io.quarkus:quarkus-kafka-client": 1883084992,
     "io.quarkus:quarkus-kotlin": 1004958026,
+    "io.quarkus:quarkus-micrometer": 1176914227,
+    "io.quarkus:quarkus-micrometer-opentelemetry": -1656462870,
+    "io.quarkus:quarkus-mutiny": -1715576353,
+    "io.quarkus:quarkus-netty": -1144073181,
+    "io.quarkus:quarkus-opentelemetry": 627769463,
+    "io.quarkus:quarkus-security-runtime-spi": 2003990838,
+    "io.quarkus:quarkus-smallrye-context-propagation": 872954314,
+    "io.quarkus:quarkus-tls-registry": -882168185,
+    "io.quarkus:quarkus-tls-registry-spi": -985804062,
     "io.quarkus:quarkus-value-registry": -918572424,
+    "io.quarkus:quarkus-vertx": -1479236972,
+    "io.quarkus:quarkus-vertx-http": 1519671529,
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": -310936857,
+    "io.quarkus:quarkus-virtual-threads": 986549493,
+    "io.quarkus:quarkus-websockets-next-spi": 1215039245,
+    "io.smallrye.certs:smallrye-private-key-pem-parser": -400164799,
     "io.smallrye.common:smallrye-common-annotation": -1048195589,
     "io.smallrye.common:smallrye-common-classloader": 1733682806,
     "io.smallrye.common:smallrye-common-constraint": 334649494,
@@ -60,12 +150,35 @@
     "io.smallrye.common:smallrye-common-net": -1003561928,
     "io.smallrye.common:smallrye-common-os": 1453004196,
     "io.smallrye.common:smallrye-common-ref": -377290739,
+    "io.smallrye.common:smallrye-common-vertx-context": -1602329942,
     "io.smallrye.config:smallrye-config": 798386762,
     "io.smallrye.config:smallrye-config-common": -436233777,
     "io.smallrye.config:smallrye-config-core": 70158998,
     "io.smallrye.reactive:mutiny": -590043917,
     "io.smallrye.reactive:mutiny-kotlin": -220689190,
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": 650192406,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": 1885019547,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common": -522918780,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": 1254044609,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": 1620426640,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template": -1900946360,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web": -310112147,
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web-common": 923506760,
+    "io.smallrye:smallrye-context-propagation": -802693792,
+    "io.smallrye:smallrye-context-propagation-api": -1220714318,
+    "io.smallrye:smallrye-context-propagation-storage": -1395813474,
     "io.smallrye:smallrye-fault-tolerance-kotlin": 1360933479,
+    "io.smallrye:smallrye-fault-tolerance-vertx": 749939353,
+    "io.vertx:vertx-auth-common": -189763797,
+    "io.vertx:vertx-bridge-common": -1122049816,
+    "io.vertx:vertx-core": -823904362,
+    "io.vertx:vertx-grpc": -2134978080,
+    "io.vertx:vertx-grpc-client": -2020776999,
+    "io.vertx:vertx-grpc-common": -982218685,
+    "io.vertx:vertx-grpc-server": 1194994228,
+    "io.vertx:vertx-uri-template": -502440737,
+    "io.vertx:vertx-web": 8911968,
+    "io.vertx:vertx-web-common": 1130528375,
     "jakarta.activation:jakarta.activation-api": -1560267684,
     "jakarta.annotation:jakarta.annotation-api": -1904975463,
     "jakarta.el:jakarta.el-api": 604143121,
@@ -78,6 +191,8 @@
     "jakarta.xml.bind:jakarta.xml.bind-api": 1157993223,
     "org.apache.camel.quarkus:camel-quarkus-core": -229406881,
     "org.apache.camel.quarkus:camel-quarkus-direct": -35340857,
+    "org.apache.camel.quarkus:camel-quarkus-kafka": 700579587,
+    "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": -1337832299,
     "org.apache.camel:camel-api": 151603489,
     "org.apache.camel:camel-base": 1907352578,
     "org.apache.camel:camel-base-engine": 954806324,
@@ -90,19 +205,24 @@
     "org.apache.camel:camel-core-reifier": -274856404,
     "org.apache.camel:camel-direct": 634419034,
     "org.apache.camel:camel-endpointdsl": -1317565235,
+    "org.apache.camel:camel-health": -1299524576,
+    "org.apache.camel:camel-kafka": -1612705482,
     "org.apache.camel:camel-main": 224906149,
     "org.apache.camel:camel-management-api": 1162796183,
     "org.apache.camel:camel-microprofile-config": -467120635,
+    "org.apache.camel:camel-opentelemetry2": -383830929,
     "org.apache.camel:camel-support": 1691913597,
+    "org.apache.camel:camel-telemetry": 1112220862,
     "org.apache.camel:camel-tooling-model": 914717085,
     "org.apache.camel:camel-util": 812272907,
     "org.apache.camel:camel-util-json": 862454740,
     "org.apache.camel:camel-xml-jaxp-util": -2111391007,
-    "org.checkerframework:checker-qual": 1259504752,
+    "org.apache.kafka:kafka-clients": 1958974790,
     "org.crac:crac": 329209682,
     "org.eclipse.microprofile.config:microprofile-config-api": -551165135,
     "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api": -1781302118,
     "org.eclipse.parsson:parsson": 972957258,
+    "org.hdrhistogram:HdrHistogram": 1379183334,
     "org.jboss.logging:jboss-logging": 1146671516,
     "org.jboss.logmanager:jboss-logmanager": -1311218755,
     "org.jboss.slf4j:slf4j-jboss-logmanager": 1621494442,
@@ -116,19 +236,96 @@
     "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm": -744245755,
     "org.jetbrains.kotlinx:kotlinx-coroutines-jdk8": -684068849,
     "org.jetbrains:annotations": 1790906152,
+    "org.jspecify:jspecify": -1402924792,
+    "org.latencyutils:LatencyUtils": 1082471286,
     "org.opentest4j:opentest4j": 793813175,
     "org.slf4j:slf4j-api": -2086218377,
-    "org.wildfly.common:wildfly-common": -1410357344
+    "org.wildfly.common:wildfly-common": -1410357344,
+    "org.xerial.snappy:snappy-java": -1382175952
   },
   "conflict_resolution": {
-    "com.google.errorprone:error_prone_annotations:2.5.1": "com.google.errorprone:error_prone_annotations:2.47.0"
+    "com.google.code.gson:gson:2.8.9": "com.google.code.gson:gson:2.13.2",
+    "com.google.errorprone:error_prone_annotations:2.5.1": "com.google.errorprone:error_prone_annotations:2.47.0",
+    "com.google.guava:guava:32.0.1-jre": "com.google.guava:guava:33.7.2-jre"
   },
   "artifacts": {
+    "at.yawk.lz4:lz4-java": {
+      "shasums": {
+        "jar": "58c8e0b813960d2a248e050c353baea73139b48a2ffc55382d42c69707e17325"
+      },
+      "version": "1.11.4"
+    },
+    "com.aayushatharva.brotli4j:brotli4j": {
+      "shasums": {
+        "jar": "cd0ac4425d2c8449723c93d66ec4379faf1093eb6609ede83e49947f90a772e8"
+      },
+      "version": "1.24.0"
+    },
+    "com.aayushatharva.brotli4j:native-linux-x86_64": {
+      "shasums": {
+        "jar": "49e5c5bcefb2d4247d3a2859d15ae90086b4c4089e08f2a560b8ac011e61ab06"
+      },
+      "version": "1.24.0"
+    },
+    "com.aayushatharva.brotli4j:service": {
+      "shasums": {
+        "jar": "2fee8a977d617c4904f3260eca8a294927ec5364026478f82014484e96e8bfa5"
+      },
+      "version": "1.24.0"
+    },
+    "com.fasterxml.jackson.core:jackson-annotations": {
+      "shasums": {
+        "jar": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b"
+      },
+      "version": "2.21"
+    },
+    "com.fasterxml.jackson.core:jackson-core": {
+      "shasums": {
+        "jar": "604ef7765013daf5cde192e40bc4c8412c4ca93f4aaf7bf8e9a62fad1e1026bb"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.core:jackson-databind": {
+      "shasums": {
+        "jar": "ad77f2285717e2f34c319d988b7c85783a47d0b33f33a501d1fcbf196e61bbaa"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": {
+      "shasums": {
+        "jar": "a7b796d0ec9d0a8d5cb683a01f2a70638dc968444c66031ed366b0ab70911d84"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": {
+      "shasums": {
+        "jar": "63a0854504aa90ed8f34f891aaa5259f9bd622bac115323559a38abdc1e81632"
+      },
+      "version": "2.21.8"
+    },
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": {
+      "shasums": {
+        "jar": "e85e512d196bb3cc0a7c86ec98d4e22998e81dc84021cb02064eec1c5ce88bed"
+      },
+      "version": "2.21.8"
+    },
     "com.github.curious-odd-man:rgxgen": {
       "shasums": {
         "jar": "b13b074bf04578a39100417087446648a079e2d626cd841f9794e34e68a6e8ec"
       },
       "version": "1.4"
+    },
+    "com.github.luben:zstd-jni": {
+      "shasums": {
+        "jar": "1ff04cfd265453102c700ba2634b9eb50a3455fee27145c7a6e8a5d0563b1d5f"
+      },
+      "version": "1.5.7-25"
+    },
+    "com.google.api.grpc:proto-google-common-protos": {
+      "shasums": {
+        "jar": "a37b117a271adc145c67c7de40f1fd62621e6398c22217c942ce26b618a93adf"
+      },
+      "version": "2.65.1"
     },
     "com.google.code.findbugs:jsr305": {
       "shasums": {
@@ -138,9 +335,9 @@
     },
     "com.google.code.gson:gson": {
       "shasums": {
-        "jar": "d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e"
+        "jar": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0"
       },
-      "version": "2.8.9"
+      "version": "2.13.2"
     },
     "com.google.errorprone:error_prone_annotations": {
       "shasums": {
@@ -156,9 +353,9 @@
     },
     "com.google.guava:guava": {
       "shasums": {
-        "jar": "bd7fa227591fb8509677d0d1122cf95158f3b8a9f45653f58281d879f6dc48c5"
+        "jar": "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c"
       },
-      "version": "32.0.1-jre"
+      "version": "33.7.2-jre"
     },
     "com.google.guava:listenablefuture": {
       "shasums": {
@@ -172,6 +369,12 @@
       },
       "version": "2.8"
     },
+    "com.google.protobuf:protobuf-java": {
+      "shasums": {
+        "jar": "c5b582aa127fb62c5fc3077329d522dfb7930b4e9a625c08760b681b2ba5aab7"
+      },
+      "version": "4.33.2"
+    },
     "com.tngtech.archunit:archunit": {
       "shasums": {
         "jar": "6a92458c544308e42ca534cfcbdb6f1947ea4a9ca8717e087cd671d31f2d9b0c"
@@ -183,6 +386,54 @@
         "jar": "9990a2039778f6b4cc94790141c2868864eacee0620c6c459451121a901cd5b5"
       },
       "version": "4.12"
+    },
+    "io.grpc:grpc-api": {
+      "shasums": {
+        "jar": "3e6a659ba3edcdac730c857b27725e2e4d985c2241055e8326eb4fe0f9573d53"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-context": {
+      "shasums": {
+        "jar": "05de695306f90ded01d41b083b7500eb13dc53763097ac8c5b0264842df06679"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-core": {
+      "shasums": {
+        "jar": "3ffe1a91dedf0603269ce597469bf82f93477b12968a9e0d80fbd407e5ba6e99"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-netty": {
+      "shasums": {
+        "jar": "d76542efc61631ff23dcf0790edfe5bb02eea286d4f974a80f3d2be38cb90cd0"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-protobuf": {
+      "shasums": {
+        "jar": "d274af74b76a7846194e0279708d48900c19070f069241a4034bacd42918df1d"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-protobuf-lite": {
+      "shasums": {
+        "jar": "1bf6294b09925cc6aa82b1fd8750650010e45e0c88972670bdc3135c74aaab4c"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-stub": {
+      "shasums": {
+        "jar": "963e75cc63c3659ee8e4cb956436cefdd511761f4e85a674caeeb3052744e39d"
+      },
+      "version": "1.81.0"
+    },
+    "io.grpc:grpc-util": {
+      "shasums": {
+        "jar": "5ef3f554329ebc18b7ca65de15289acf723a26b8c0bd4e502f41e41abe5a347f"
+      },
+      "version": "1.81.0"
     },
     "io.kotest:kotest-assertions-api-jvm": {
       "shasums": {
@@ -208,11 +459,275 @@
       },
       "version": "5.9.1"
     },
+    "io.micrometer:micrometer-commons": {
+      "shasums": {
+        "jar": "cd1ad64a94650a2ed3988a4ab48c9a7fad40c4986a81e328194dd757b5170273"
+      },
+      "version": "1.16.7"
+    },
+    "io.micrometer:micrometer-core": {
+      "shasums": {
+        "jar": "6a1971bc92310cf8e387118a79d0b9146695d6f8d89d03990e180f9dcb374284"
+      },
+      "version": "1.16.7"
+    },
+    "io.micrometer:micrometer-observation": {
+      "shasums": {
+        "jar": "74f9e4d51ef30c141de8a2409879282e572eef98665e033e8922c2fbee16862d"
+      },
+      "version": "1.16.7"
+    },
+    "io.netty:netty-buffer": {
+      "shasums": {
+        "jar": "d79b3012f1cce4052cf18a89132a839019807e52c4db21bb5bc34e6e3a5248fc"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec": {
+      "shasums": {
+        "jar": "80d2ea6050ec628464c3beea6549a09544e4c19fd7579543e1a658e1caae7e41"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-dns": {
+      "shasums": {
+        "jar": "665cda522d815ebe99c542be694f692ce7cad13d2df2e31712b10f260ba180ed"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-haproxy": {
+      "shasums": {
+        "jar": "c0e93e7051d7a9886b260cf428b31fde942f4137dcf3eae0b42f5df1a29767fc"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-http": {
+      "shasums": {
+        "jar": "8d8fc6746f2db2aad9339e7001a8c8b254ede3b47e0440cdef9df19af100d61f"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-http2": {
+      "shasums": {
+        "jar": "2bceb360c9dd7e6299caa005d742d92afb85cd3d0ccb28a0a0dd35876e783c48"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-codec-socks": {
+      "shasums": {
+        "jar": "3e314ab2a8f9d2b1d7f03e1c61d01a2ff741756368aa7f69355c858c803b6205"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-common": {
+      "shasums": {
+        "jar": "298e6c4ac1e01362c8be9db30728b8ab4c93e32fd5d916bbe15170df6321b97c"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-handler": {
+      "shasums": {
+        "jar": "ed825f76a081de170ce6224f5a1807846db86236f4943394a7e7a1a379c41bf9"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-handler-proxy": {
+      "shasums": {
+        "jar": "7f0548d5bf28a798452d02fd1d247326a7ecd60a257bc06ad5d83d1adb8cdb23"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-resolver": {
+      "shasums": {
+        "jar": "02513f495dcb4400b4b9df700c462b831c7efa3f2d0515c7ede496fb8852cc92"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-resolver-dns": {
+      "shasums": {
+        "jar": "9ecc45643673e9cfeec87119d5dd7756dccc6320d82f77154f59c0759ce62ea5"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-tcnative-classes": {
+      "shasums": {
+        "jar": "3c1bcba8d80d7002277effe67509979b3a7bd22341bab276b946837f0b76f831"
+      },
+      "version": "2.0.85.Final"
+    },
+    "io.netty:netty-transport": {
+      "shasums": {
+        "jar": "bfb7a296c1dceaeee706e1330ecf1cb324b32badb68098f70b663717aacfe8b0"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.netty:netty-transport-native-unix-common": {
+      "shasums": {
+        "jar": "612226327f45efc42fe9e7864c0115d8a3f7281aea8c554afc1fc40d9a41d554"
+      },
+      "version": "4.1.140.Final"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations": {
+      "shasums": {
+        "jar": "1df2d2e7e05fac5a1a7b76f5fbdd868949717c2da5628698a639ddb9a93b6554"
+      },
+      "version": "2.23.0"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support": {
+      "shasums": {
+        "jar": "be0ae8530db1c87f3e4b5ac161de6145bcb804f59387b40853d8aff2f4c9815f"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api": {
+      "shasums": {
+        "jar": "c6b86acc7ccb2a6a0979ae73ae686ea4ac8a24e656912bc169216bcfd87f44b1"
+      },
+      "version": "2.23.0"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator": {
+      "shasums": {
+        "jar": "4f068fad9ea65cb1f2213ca50ba154878e7e12c87291f2f2182137e26ab25c31"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-jdbc": {
+      "shasums": {
+        "jar": "d72f573219ef3c6b6129b492673e1b238e223071fcb1269a7dce1b1ad8905efd"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5": {
+      "shasums": {
+        "jar": "787813be47c4572be966d8114ba483abd593f2d442003f18ef375bcb1e0f3e94"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17": {
+      "shasums": {
+        "jar": "4489144d20e9ea67405e340f399b840db6a89dcbf1ecd85ee7a8beef81629667"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8": {
+      "shasums": {
+        "jar": "71df1c056b9dca5c41077c70d4028a0f4b45c2b089509727fcfd8672afb5504e"
+      },
+      "version": "2.23.0-alpha"
+    },
+    "io.opentelemetry.semconv:opentelemetry-semconv": {
+      "shasums": {
+        "jar": "693ad6f04f29b4b593a04adef5f575d28b3a91ea3449ab5b1e1e2e5c6efc6cdc"
+      },
+      "version": "1.37.0"
+    },
+    "io.opentelemetry.semconv:opentelemetry-semconv-incubating": {
+      "shasums": {
+        "jar": "0ce785cab9b23fd3d64bab3c86d7c60572325df85184b759d6069ca9f316fc09"
+      },
+      "version": "1.37.0-alpha"
+    },
+    "io.opentelemetry:opentelemetry-api": {
+      "shasums": {
+        "jar": "88bbfc3fcc81af3299e7f69cddcc9672e410ffcf7435e8b50a474cf2e454b410"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-api-incubator": {
+      "shasums": {
+        "jar": "1e2fe498522d00b674d42b9db8819f46d455bd541937fbd44a5a920b8bb6e91e"
+      },
+      "version": "1.57.0-alpha"
+    },
+    "io.opentelemetry:opentelemetry-common": {
+      "shasums": {
+        "jar": "bec7709546fa12afe2921d369859d5c0d9766ff9a7e286f441241b8e65c15789"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-context": {
+      "shasums": {
+        "jar": "dc3c6b64970c245f760e8af5233d4862f829c88a0a1f013578035a7390dcd290"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-exporter-common": {
+      "shasums": {
+        "jar": "4ba0aba874a88aaaee6209144b5f1485eb4867c2b3ea90372367ed611fad1bb4"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-exporter-otlp": {
+      "shasums": {
+        "jar": "29433b7d7ba22a9d17702e98d6acd71f7a774543283ba5e131e605517723a897"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-exporter-otlp-common": {
+      "shasums": {
+        "jar": "b3d7f8bfaa74c2dad9809e51a122b45f458dcba86884b8964e4cfba66d3646e1"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk": {
+      "shasums": {
+        "jar": "9fcde781eee79516a9a0e1a159ae0fa0432e85ea6ee7cdfc5144e5a1f3e929ed"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-common": {
+      "shasums": {
+        "jar": "3ee09309d6ba5310169019b0c976f2e2ba1da32eaf3f0731f1684cc2f03aff7a"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure": {
+      "shasums": {
+        "jar": "17f91454a3125cd596816f7e3920ca6cdfff5377c23d8a012e5accbeb73981d3"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi": {
+      "shasums": {
+        "jar": "aed5ef968aaeb77e6db4993b430573bedda0bee2df1fb62f66c0e239b149551c"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-logs": {
+      "shasums": {
+        "jar": "b56ffd6ad94650c6fb61a4f25c7cbdfeba36d742d4e47e541cc34c3c0c233703"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-metrics": {
+      "shasums": {
+        "jar": "e7420d33d86a29491c1d120bd632cc7cfcce49977a99654982f6d83c9c974142"
+      },
+      "version": "1.57.0"
+    },
+    "io.opentelemetry:opentelemetry-sdk-trace": {
+      "shasums": {
+        "jar": "5aa99314bb2fb530eff0c2407a4f0f4452c85353a43a6ec199dd5c2f9b3d8268"
+      },
+      "version": "1.57.0"
+    },
+    "io.perfmark:perfmark-api": {
+      "shasums": {
+        "jar": "c7b478503ec524e55df19b424d46d27c8a68aeb801664fadd4f069b71f52d0f6"
+      },
+      "version": "0.27.0"
+    },
     "io.quarkus.arc:arc": {
       "shasums": {
         "jar": "1652d964b5e6261e0554240d06a2f7ce4a05073552ed12de9496f93da13a7367"
       },
       "version": "3.33.5"
+    },
+    "io.quarkus.security:quarkus-security": {
+      "shasums": {
+        "jar": "9176a0e5b88d7b29ab28b5137d5702d44a248da3d7e7fa80f1b89d4ec64f929a"
+      },
+      "version": "2.3.2"
     },
     "io.quarkus:quarkus-arc": {
       "shasums": {
@@ -238,9 +753,21 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-credentials": {
+      "shasums": {
+        "jar": "85bcded2586efad26c83b02d77f0861643ad55482f3753064345bd050128167e"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-development-mode-spi": {
       "shasums": {
         "jar": "7f70c969569679fd8216b750e2ddd20c6d804ee3527ec0dad8de3b17268cba37"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-devservices": {
+      "shasums": {
+        "jar": "d92c968dc3852c9157d61902e22208a60b697ec06e9f8b5dae15dd01bcf26bd4"
       },
       "version": "3.33.5"
     },
@@ -250,9 +777,33 @@
       },
       "version": "1.4.2"
     },
+    "io.quarkus:quarkus-grpc-common": {
+      "shasums": {
+        "jar": "b6fecd670430359348e06f0252fd503050fd2fdec4e47f8e9fc16fb80a3493b6"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-ide-launcher": {
       "shasums": {
         "jar": "2e5151b51a8f5d30a565dec2dc77dfd1668b6f800303e18df3c868d2d1e7403d"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-jackson": {
+      "shasums": {
+        "jar": "3be2e0843862407a16b9e6bd60519b2dcf7345c75fd001ad592d067ebecc54f3"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-jsonp": {
+      "shasums": {
+        "jar": "181340b5e464b26d2fff8f1a7136dbba1305689e2cd4e5624f22c2515211b60c"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-kafka-client": {
+      "shasums": {
+        "jar": "4f83b043b51154dc011dc35dd1c7c5183d6007649410453df55a20692c18eadf"
       },
       "version": "3.33.5"
     },
@@ -262,11 +813,101 @@
       },
       "version": "3.33.5"
     },
+    "io.quarkus:quarkus-micrometer": {
+      "shasums": {
+        "jar": "6891e05eb0a5f6e3af67a036981b3b2fdde410ed62ae5905f4cc8f0e1f84d971"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-micrometer-opentelemetry": {
+      "shasums": {
+        "jar": "8e904ccb3ab9ddeb821ebaea00f4ef82eea29e1da4a1ea2a6616e56c8cc318f0"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-mutiny": {
+      "shasums": {
+        "jar": "66c17f2f9af19dc62e9802701ec81953f5291f95ef2ca812353d65be3b0caa2f"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-netty": {
+      "shasums": {
+        "jar": "4073ec6c98974e626930198c77c96f42b90df27bf2011baf88cc14a80b9fb772"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-opentelemetry": {
+      "shasums": {
+        "jar": "714a78a1514ae9d6a9ad794e192324b0828166f924c109322a5bfae8bc0f86f8"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-security-runtime-spi": {
+      "shasums": {
+        "jar": "0b65135faf424dd3b940c7f8317afb81fd7a0de7f2c607fb69f32db0a24f4af1"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-smallrye-context-propagation": {
+      "shasums": {
+        "jar": "d7e8250b908654e145145e764c5e1efa76a21846b1f03e853c65af5d6f263615"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-tls-registry": {
+      "shasums": {
+        "jar": "49bd15408796952623370ba7bec01ff3b06ef8272e63f4c79963c28a10e3011d"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-tls-registry-spi": {
+      "shasums": {
+        "jar": "144107539a907b298f9f3e9df547a60a5995318b3dd26c782e3a80863bfc6cb3"
+      },
+      "version": "3.33.5"
+    },
     "io.quarkus:quarkus-value-registry": {
       "shasums": {
         "jar": "0a532832e3bb53cc9104e35924636fba3e17cf4f47791dcde397847394a278f5"
       },
       "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-vertx": {
+      "shasums": {
+        "jar": "9df98429fd3b35ca56b050606636c18d45916c64a137d69843914bb9e76b9e39"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-vertx-http": {
+      "shasums": {
+        "jar": "053ef26c067e8357638b37c99510968ef1c4d9792aec3000e0a81d475e8701d9"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": {
+      "shasums": {
+        "jar": "9b50a44500d91068f814d9a7327e2bd8b87eb5bc9eb08af39031bb6c250ef358"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-virtual-threads": {
+      "shasums": {
+        "jar": "1d9f46503ab482a7f297a3a5679a2ce294a8c7db1a4b1258957cd354f575bda4"
+      },
+      "version": "3.33.5"
+    },
+    "io.quarkus:quarkus-websockets-next-spi": {
+      "shasums": {
+        "jar": "b91c588f44cad2369c2d990646f88dde9a16b6a6d5e7fe356badad08eb740dd1"
+      },
+      "version": "3.33.5"
+    },
+    "io.smallrye.certs:smallrye-private-key-pem-parser": {
+      "shasums": {
+        "jar": "2444ab1430505d1a8a9f6c9797fba60e14948bfe27cf8c98ae012c37bf768c15"
+      },
+      "version": "0.9.4"
     },
     "io.smallrye.common:smallrye-common-annotation": {
       "shasums": {
@@ -328,6 +969,12 @@
       },
       "version": "2.16.0"
     },
+    "io.smallrye.common:smallrye-common-vertx-context": {
+      "shasums": {
+        "jar": "21c49d8f53f13ea0d5fe1e04df9098662a7301a6464785c421ad70174612c42d"
+      },
+      "version": "2.16.0"
+    },
     "io.smallrye.config:smallrye-config": {
       "shasums": {
         "jar": "70524e786e691af7f88cfc5e40f5289f5fa30b8f79c979df0ca4f10b03d826b4"
@@ -358,11 +1005,143 @@
       },
       "version": "3.1.1"
     },
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": {
+      "shasums": {
+        "jar": "6ff915c658e8f14bdd59425e697c2bf3c7e409a09f9eb68446af32157f5152e1"
+      },
+      "version": "3.1.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": {
+      "shasums": {
+        "jar": "d4defd33cf294ac695d7817b764f52626d7690d0bee944ba4b84ffa02278faab"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common": {
+      "shasums": {
+        "jar": "8b14169047ddbb2e5da91de00b37d62ff8b2ca49ae4553a0742660c50fe91065"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": {
+      "shasums": {
+        "jar": "dc5578295b8e5dc10f9fd8028ecb3ac3ed8b2ccc54b8b80172181188f577372e"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": {
+      "shasums": {
+        "jar": "ab996413864654f8977a4459154d36b093dabd661e8d17c3854d2ca20616bf8c"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template": {
+      "shasums": {
+        "jar": "95b798fd11f3d199593388c85aea6f9ffbae178a2d48444d9d79b4ca3714fa57"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web": {
+      "shasums": {
+        "jar": "106413b6575604c1eff68a1ad6bbe890d635a7c55ee198858ce4bd8012189da0"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web-common": {
+      "shasums": {
+        "jar": "05e78bf89604a2653ede8cdad2f540aa63e5e97d1304188a86769db9a57e7558"
+      },
+      "version": "3.23.1"
+    },
+    "io.smallrye:smallrye-context-propagation": {
+      "shasums": {
+        "jar": "bc7d83a626d92d223c9f479c24c80e09df4c801781134ace9d826803b8f8eaff"
+      },
+      "version": "2.3.0"
+    },
+    "io.smallrye:smallrye-context-propagation-api": {
+      "shasums": {
+        "jar": "da0bc273588cefb478e98c4e137f65cc394a54253e35684d5d917060fdc4147c"
+      },
+      "version": "2.3.0"
+    },
+    "io.smallrye:smallrye-context-propagation-storage": {
+      "shasums": {
+        "jar": "0fb685500b833b819c934147f0d2f0ab00397df196442aa3fa0b1a6d962dedd0"
+      },
+      "version": "2.3.0"
+    },
     "io.smallrye:smallrye-fault-tolerance-kotlin": {
       "shasums": {
         "jar": "b9e7b2ac4a4fa697d690d968c863d01f678c808fc35ef6f37e29d39c0e161244"
       },
       "version": "6.10.2"
+    },
+    "io.smallrye:smallrye-fault-tolerance-vertx": {
+      "shasums": {
+        "jar": "0df8e9ddaeec5fb85c57b07969b6ee489528ddb95a67cb25ce4369b57dca928a"
+      },
+      "version": "6.10.2"
+    },
+    "io.vertx:vertx-auth-common": {
+      "shasums": {
+        "jar": "e55e970c9b3a593a6db7034391823a5f2366af209e6a1873b2fc1dababbe7fae"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-bridge-common": {
+      "shasums": {
+        "jar": "2690600142c1a3f96fcdc9dca1aa661dcb3de1c62c3f95d3b980c86b4ce94864"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-core": {
+      "shasums": {
+        "jar": "073b4d6b8c03c83e18161486a7c975899b5ad0f7110685fcf9bf683b28392441"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-grpc": {
+      "shasums": {
+        "jar": "674207bbba3e5d6aeb6f946adeece396a29cc43d79a62061d9938fd9334104b7"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-grpc-client": {
+      "shasums": {
+        "jar": "e4401b3cf6d31f47678de900338dc5ee0e859c73498e190639692b52805f7bb8"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-grpc-common": {
+      "shasums": {
+        "jar": "64e0dba639e8113bc7c46751b374117b25b1a618db9ed8c1e43e688e771485ee"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-grpc-server": {
+      "shasums": {
+        "jar": "954348bcaf3dd2662bea8cd0e465f3db8b356008e8eb37889720c38af2def8a1"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-uri-template": {
+      "shasums": {
+        "jar": "a2cc73ea6db6e7925071f61c14d42028e5ddf93cb9e4cafd620ed504b3ac9cca"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-web": {
+      "shasums": {
+        "jar": "7a0ca1be325c0709df5fbf4ad6ed2dd6286e77cf9afe62cf85952bf420cf275e"
+      },
+      "version": "4.5.36"
+    },
+    "io.vertx:vertx-web-common": {
+      "shasums": {
+        "jar": "8c0f8ebbf78db198f7d3d7d63ab87e1f84d792f688adab20827b053954818a13"
+      },
+      "version": "4.5.36"
     },
     "jakarta.activation:jakarta.activation-api": {
       "shasums": {
@@ -433,6 +1212,18 @@
     "org.apache.camel.quarkus:camel-quarkus-direct": {
       "shasums": {
         "jar": "b62d80c4acfbe187a0b1a225fdf93a332e5a2f7895813a3c7eb18dc171e53ccb"
+      },
+      "version": "3.33.4"
+    },
+    "org.apache.camel.quarkus:camel-quarkus-kafka": {
+      "shasums": {
+        "jar": "9cc5fd343d308619c9db00f4873e1bd6cbee9fca3bcc5bae79a07134f5ea073b"
+      },
+      "version": "3.33.4"
+    },
+    "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": {
+      "shasums": {
+        "jar": "776e1a28fc066242e404a47abdeb45bd301140d096abf088162754ee303ef34d"
       },
       "version": "3.33.4"
     },
@@ -508,6 +1299,18 @@
       },
       "version": "4.18.5"
     },
+    "org.apache.camel:camel-health": {
+      "shasums": {
+        "jar": "8141e01bca50b09eb375d95ea36f752510f7ec031bb14e814ef82a068e268de3"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-kafka": {
+      "shasums": {
+        "jar": "6734ed060fef379b4315d6e6eb0e944724ebed7611596534bcbf8d4931db8472"
+      },
+      "version": "4.18.5"
+    },
     "org.apache.camel:camel-main": {
       "shasums": {
         "jar": "79c1997b378bd128e7b932067717f105dd77bf30d697a162216ca6c05c159ba8"
@@ -526,9 +1329,21 @@
       },
       "version": "4.18.5"
     },
+    "org.apache.camel:camel-opentelemetry2": {
+      "shasums": {
+        "jar": "b187fe24e3e6753a1badb7cd5365eed818dca8d511582cd01fa0b6f71d73a6fd"
+      },
+      "version": "4.18.5"
+    },
     "org.apache.camel:camel-support": {
       "shasums": {
         "jar": "b4559622e7982eb797e38565385f2362862b8d68a31c305d9897733808007f13"
+      },
+      "version": "4.18.5"
+    },
+    "org.apache.camel:camel-telemetry": {
+      "shasums": {
+        "jar": "e9286d7b5afc15233c3fd9bc91ff1d8ccee3af674e64ddf5447d805ab64f39b5"
       },
       "version": "4.18.5"
     },
@@ -556,11 +1371,11 @@
       },
       "version": "4.18.5"
     },
-    "org.checkerframework:checker-qual": {
+    "org.apache.kafka:kafka-clients": {
       "shasums": {
-        "jar": "befe4b15773dc92ccc88ecb5ab1607786a10c3b889813cb39ef21c7f5e3643dc"
+        "jar": "afe861c05067f4018a3148d73c1ed1e5fc90808757c15b043527d7e535a5d431"
       },
-      "version": "3.53.1"
+      "version": "4.1.2"
     },
     "org.crac:crac": {
       "shasums": {
@@ -585,6 +1400,12 @@
         "jar": "03dc4dc834a928730d52a50952de0f30c35e0daf048889132be19ee1e5053a6c"
       },
       "version": "1.1.9"
+    },
+    "org.hdrhistogram:HdrHistogram": {
+      "shasums": {
+        "jar": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
+      },
+      "version": "2.2.2"
     },
     "org.jboss.logging:jboss-logging": {
       "shasums": {
@@ -664,6 +1485,18 @@
       },
       "version": "26.0.2"
     },
+    "org.jspecify:jspecify": {
+      "shasums": {
+        "jar": "1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab"
+      },
+      "version": "1.0.0"
+    },
+    "org.latencyutils:LatencyUtils": {
+      "shasums": {
+        "jar": "a32a9ffa06b2f4e01c5360f8f9df7bc5d9454a5d373cd8f361347fa5a57165ec"
+      },
+      "version": "2.0.3"
+    },
     "org.opentest4j:opentest4j": {
       "shasums": {
         "jar": "48e2df636cab6563ced64dcdff8abb2355627cb236ef0bf37598682ddf742f1b"
@@ -681,19 +1514,89 @@
         "jar": "fa4a710db7ae3e598a5f41639eb54e9f7b09de5fd0f58f56bd6070f21d956374"
       },
       "version": "2.0.1"
+    },
+    "org.xerial.snappy:snappy-java": {
+      "shasums": {
+        "jar": "58d245ec749fc608ecb175e934a16f2840442c5742aed91002cfd4cb9c6c7aee"
+      },
+      "version": "1.1.10.11"
     }
   },
   "dependencies": {
+    "com.aayushatharva.brotli4j:brotli4j": [
+      "com.aayushatharva.brotli4j:native-linux-x86_64",
+      "com.aayushatharva.brotli4j:service"
+    ],
+    "com.fasterxml.jackson.core:jackson-databind": [
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": [
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind"
+    ],
+    "com.google.api.grpc:proto-google-common-protos": [
+      "com.google.protobuf:protobuf-java"
+    ],
+    "com.google.code.gson:gson": [
+      "com.google.errorprone:error_prone_annotations"
+    ],
     "com.google.guava:guava": [
-      "com.google.code.findbugs:jsr305",
       "com.google.errorprone:error_prone_annotations",
       "com.google.guava:failureaccess",
       "com.google.guava:listenablefuture",
       "com.google.j2objc:j2objc-annotations",
-      "org.checkerframework:checker-qual"
+      "org.jspecify:jspecify"
     ],
     "com.tngtech.archunit:archunit": [
       "org.slf4j:slf4j-api"
+    ],
+    "io.grpc:grpc-api": [
+      "com.google.errorprone:error_prone_annotations",
+      "com.google.guava:guava"
+    ],
+    "io.grpc:grpc-context": [
+      "io.grpc:grpc-api"
+    ],
+    "io.grpc:grpc-core": [
+      "com.google.code.gson:gson",
+      "com.google.errorprone:error_prone_annotations",
+      "com.google.guava:guava",
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-context",
+      "io.perfmark:perfmark-api"
+    ],
+    "io.grpc:grpc-netty": [
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-core",
+      "io.grpc:grpc-util",
+      "io.perfmark:perfmark-api"
+    ],
+    "io.grpc:grpc-protobuf": [
+      "com.google.api.grpc:proto-google-common-protos",
+      "com.google.protobuf:protobuf-java",
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-protobuf-lite"
+    ],
+    "io.grpc:grpc-protobuf-lite": [
+      "io.grpc:grpc-api"
+    ],
+    "io.grpc:grpc-stub": [
+      "com.google.guava:guava",
+      "io.grpc:grpc-api"
+    ],
+    "io.grpc:grpc-util": [
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-core"
     ],
     "io.kotest:kotest-assertions-api-jvm": [
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -722,11 +1625,203 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm"
     ],
+    "io.micrometer:micrometer-commons": [
+      "org.jspecify:jspecify"
+    ],
+    "io.micrometer:micrometer-core": [
+      "io.micrometer:micrometer-commons",
+      "io.micrometer:micrometer-observation",
+      "org.hdrhistogram:HdrHistogram",
+      "org.jspecify:jspecify",
+      "org.latencyutils:LatencyUtils"
+    ],
+    "io.micrometer:micrometer-observation": [
+      "io.micrometer:micrometer-commons",
+      "org.jspecify:jspecify"
+    ],
+    "io.netty:netty-buffer": [
+      "io.netty:netty-common"
+    ],
+    "io.netty:netty-codec": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-dns": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-haproxy": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-http": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-http2": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-codec-socks": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-handler": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-common",
+      "io.netty:netty-resolver",
+      "io.netty:netty-transport",
+      "io.netty:netty-transport-native-unix-common"
+    ],
+    "io.netty:netty-handler-proxy": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-socks",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-resolver": [
+      "io.netty:netty-common"
+    ],
+    "io.netty:netty-resolver-dns": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-dns",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-resolver",
+      "io.netty:netty-transport"
+    ],
+    "io.netty:netty-transport": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-resolver"
+    ],
+    "io.netty:netty-transport-native-unix-common": [
+      "io.netty:netty-buffer",
+      "io.netty:netty-common",
+      "io.netty:netty-transport"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations": [
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.semconv:opentelemetry-semconv",
+      "io.opentelemetry.semconv:opentelemetry-semconv-incubating",
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api": [
+      "io.opentelemetry.semconv:opentelemetry-semconv",
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-api-incubator"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.semconv:opentelemetry-semconv",
+      "io.opentelemetry:opentelemetry-api-incubator"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-jdbc": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8",
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry.semconv:opentelemetry-semconv-incubating": [
+      "io.opentelemetry.semconv:opentelemetry-semconv"
+    ],
+    "io.opentelemetry:opentelemetry-api": [
+      "io.opentelemetry:opentelemetry-context"
+    ],
+    "io.opentelemetry:opentelemetry-api-incubator": [
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry:opentelemetry-context": [
+      "io.opentelemetry:opentelemetry-common"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-common": [
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-otlp": [
+      "io.opentelemetry:opentelemetry-exporter-otlp-common",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi",
+      "io.opentelemetry:opentelemetry-sdk-logs",
+      "io.opentelemetry:opentelemetry-sdk-metrics",
+      "io.opentelemetry:opentelemetry-sdk-trace"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-otlp-common": [
+      "io.opentelemetry:opentelemetry-exporter-common"
+    ],
+    "io.opentelemetry:opentelemetry-sdk": [
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-sdk-common",
+      "io.opentelemetry:opentelemetry-sdk-logs",
+      "io.opentelemetry:opentelemetry-sdk-metrics",
+      "io.opentelemetry:opentelemetry-sdk-trace"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-common": [
+      "io.opentelemetry:opentelemetry-api"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure": [
+      "io.opentelemetry:opentelemetry-sdk",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi": [
+      "io.opentelemetry:opentelemetry-sdk"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-logs": [
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-sdk-common"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-metrics": [
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-sdk-common"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-trace": [
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-sdk-common"
+    ],
     "io.quarkus.arc:arc": [
       "io.smallrye.reactive:mutiny",
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.enterprise:jakarta.enterprise.cdi-api",
       "jakarta.transaction:jakarta.transaction-api",
+      "org.jboss.logging:jboss-logging"
+    ],
+    "io.quarkus.security:quarkus-security": [
+      "io.smallrye.reactive:mutiny",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api",
       "org.jboss.logging:jboss-logging"
     ],
     "io.quarkus:quarkus-arc": [
@@ -759,9 +1854,42 @@
       "org.slf4j:slf4j-api",
       "org.wildfly.common:wildfly-common"
     ],
+    "io.quarkus:quarkus-credentials": [
+      "io.quarkus.arc:arc"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.smallrye.common:smallrye-common-os",
       "org.jboss.logging:jboss-logging"
+    ],
+    "io.quarkus:quarkus-devservices": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core"
+    ],
+    "io.quarkus:quarkus-grpc-common": [
+      "io.grpc:grpc-core",
+      "io.quarkus:quarkus-vertx",
+      "io.vertx:vertx-grpc",
+      "io.vertx:vertx-grpc-client",
+      "io.vertx:vertx-grpc-server"
+    ],
+    "io.quarkus:quarkus-jackson": [
+      "com.fasterxml.jackson.core:jackson-databind",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jdk8",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
+      "com.fasterxml.jackson.module:jackson-module-parameter-names",
+      "io.quarkus:quarkus-arc"
+    ],
+    "io.quarkus:quarkus-jsonp": [
+      "io.quarkus:quarkus-core",
+      "org.eclipse.parsson:parsson"
+    ],
+    "io.quarkus:quarkus-kafka-client": [
+      "at.yawk.lz4:lz4-java",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-devservices",
+      "io.quarkus:quarkus-jackson",
+      "io.quarkus:quarkus-tls-registry",
+      "org.apache.kafka:kafka-clients"
     ],
     "io.quarkus:quarkus-kotlin": [
       "io.quarkus:quarkus-core",
@@ -772,6 +1900,123 @@
       "org.jetbrains.kotlin:kotlin-stdlib-jdk8",
       "org.jetbrains.kotlinx:kotlinx-coroutines-jdk8",
       "org.jetbrains:annotations"
+    ],
+    "io.quarkus:quarkus-micrometer": [
+      "io.micrometer:micrometer-core",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-jsonp",
+      "io.quarkus:quarkus-vertx-http",
+      "org.jboss.slf4j:slf4j-jboss-logmanager"
+    ],
+    "io.quarkus:quarkus-micrometer-opentelemetry": [
+      "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-micrometer",
+      "io.quarkus:quarkus-opentelemetry"
+    ],
+    "io.quarkus:quarkus-mutiny": [
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-smallrye-context-propagation",
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye.reactive:mutiny-smallrye-context-propagation"
+    ],
+    "io.quarkus:quarkus-netty": [
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-handler",
+      "io.quarkus:quarkus-arc",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api"
+    ],
+    "io.quarkus:quarkus-opentelemetry": [
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry.instrumentation:opentelemetry-jdbc",
+      "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17",
+      "io.opentelemetry.semconv:opentelemetry-semconv",
+      "io.opentelemetry.semconv:opentelemetry-semconv-incubating",
+      "io.opentelemetry:opentelemetry-api-incubator",
+      "io.opentelemetry:opentelemetry-exporter-otlp",
+      "io.opentelemetry:opentelemetry-exporter-otlp-common",
+      "io.opentelemetry:opentelemetry-sdk",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-grpc-common",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-tls-registry",
+      "io.quarkus:quarkus-vertx",
+      "io.quarkus:quarkus-websockets-next-spi",
+      "io.smallrye.common:smallrye-common-vertx-context",
+      "io.vertx:vertx-grpc-client"
+    ],
+    "io.quarkus:quarkus-security-runtime-spi": [
+      "io.quarkus.security:quarkus-security",
+      "io.quarkus:quarkus-core"
+    ],
+    "io.quarkus:quarkus-smallrye-context-propagation": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.smallrye:smallrye-context-propagation",
+      "jakarta.enterprise:jakarta.enterprise.cdi-api"
+    ],
+    "io.quarkus:quarkus-tls-registry": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-tls-registry-spi",
+      "io.smallrye.certs:smallrye-private-key-pem-parser"
+    ],
+    "io.quarkus:quarkus-tls-registry-spi": [
+      "io.quarkus.arc:arc",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-vertx"
+    ],
+    "io.quarkus:quarkus-vertx": [
+      "io.netty:netty-codec-haproxy",
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-netty",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-vertx-latebound-mdc-provider",
+      "io.quarkus:quarkus-virtual-threads",
+      "io.smallrye.common:smallrye-common-annotation",
+      "io.smallrye.common:smallrye-common-vertx-context",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.smallrye:smallrye-fault-tolerance-vertx"
+    ],
+    "io.quarkus:quarkus-vertx-http": [
+      "com.aayushatharva.brotli4j:brotli4j",
+      "io.quarkus.security:quarkus-security",
+      "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-credentials",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-tls-registry",
+      "io.quarkus:quarkus-vertx",
+      "io.smallrye.common:smallrye-common-vertx-context",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-web",
+      "io.vertx:vertx-web",
+      "org.crac:crac"
+    ],
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": [
+      "org.jboss.logmanager:jboss-logmanager"
+    ],
+    "io.quarkus:quarkus-virtual-threads": [
+      "io.quarkus:quarkus-arc",
+      "io.quarkus:quarkus-core",
+      "io.vertx:vertx-core"
+    ],
+    "io.quarkus:quarkus-websockets-next-spi": [
+      "io.quarkus.security:quarkus-security"
+    ],
+    "io.smallrye.certs:smallrye-private-key-pem-parser": [
+      "io.smallrye.common:smallrye-common-constraint",
+      "io.vertx:vertx-core"
     ],
     "io.smallrye.common:smallrye-common-constraint": [
       "org.jboss.logging:jboss-logging"
@@ -794,6 +2039,10 @@
     ],
     "io.smallrye.common:smallrye-common-ref": [
       "io.smallrye.common:smallrye-common-constraint"
+    ],
+    "io.smallrye.common:smallrye-common-vertx-context": [
+      "io.smallrye.common:smallrye-common-constraint",
+      "io.vertx:vertx-core"
     ],
     "io.smallrye.config:smallrye-config": [
       "io.smallrye.config:smallrye-config-core",
@@ -823,6 +2072,107 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlinx:kotlinx-coroutines-core"
     ],
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": [
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye:smallrye-context-propagation",
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": [
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.vertx:vertx-auth-common"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common": [
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.vertx:vertx-bridge-common"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": [
+      "io.smallrye.reactive:mutiny",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-runtime",
+      "io.vertx:vertx-core"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": [
+      "io.smallrye.reactive:mutiny",
+      "io.vertx:vertx-core"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template": [
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.vertx:vertx-uri-template"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web": [
+      "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-web-common",
+      "io.vertx:vertx-web"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web-common": [
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.vertx:vertx-web-common"
+    ],
+    "io.smallrye:smallrye-context-propagation": [
+      "io.smallrye:smallrye-context-propagation-api",
+      "io.smallrye:smallrye-context-propagation-storage",
+      "org.eclipse.microprofile.config:microprofile-config-api",
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api",
+      "org.jboss.threads:jboss-threads"
+    ],
+    "io.smallrye:smallrye-context-propagation-api": [
+      "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api"
+    ],
+    "io.vertx:vertx-auth-common": [
+      "io.vertx:vertx-core"
+    ],
+    "io.vertx:vertx-bridge-common": [
+      "io.vertx:vertx-core"
+    ],
+    "io.vertx:vertx-core": [
+      "com.fasterxml.jackson.core:jackson-core",
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-handler-proxy",
+      "io.netty:netty-resolver",
+      "io.netty:netty-resolver-dns",
+      "io.netty:netty-tcnative-classes",
+      "io.netty:netty-transport"
+    ],
+    "io.vertx:vertx-grpc": [
+      "com.google.guava:guava",
+      "io.grpc:grpc-netty",
+      "io.grpc:grpc-protobuf",
+      "io.grpc:grpc-stub",
+      "io.vertx:vertx-core"
+    ],
+    "io.vertx:vertx-grpc-client": [
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-stub",
+      "io.vertx:vertx-grpc-common"
+    ],
+    "io.vertx:vertx-grpc-common": [
+      "com.google.guava:guava",
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-protobuf",
+      "io.vertx:vertx-core"
+    ],
+    "io.vertx:vertx-grpc-server": [
+      "io.grpc:grpc-stub",
+      "io.vertx:vertx-grpc-common"
+    ],
+    "io.vertx:vertx-uri-template": [
+      "io.vertx:vertx-core"
+    ],
+    "io.vertx:vertx-web": [
+      "io.vertx:vertx-auth-common",
+      "io.vertx:vertx-bridge-common",
+      "io.vertx:vertx-core",
+      "io.vertx:vertx-web-common"
+    ],
+    "io.vertx:vertx-web-common": [
+      "io.vertx:vertx-core"
+    ],
     "jakarta.enterprise:jakarta.enterprise.cdi-api": [
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.el:jakarta.el-api",
@@ -850,6 +2200,18 @@
     "org.apache.camel.quarkus:camel-quarkus-direct": [
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel:camel-direct"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-kafka": [
+      "at.yawk.lz4:lz4-java",
+      "io.quarkus:quarkus-kafka-client",
+      "io.quarkus:quarkus-vertx",
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-kafka"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": [
+      "io.quarkus:quarkus-opentelemetry",
+      "org.apache.camel.quarkus:camel-quarkus-core",
+      "org.apache.camel:camel-opentelemetry2"
     ],
     "org.apache.camel:camel-api": [
       "jakarta.xml.bind:jakarta.xml.bind-api",
@@ -914,6 +2276,17 @@
       "org.apache.camel:camel-core-engine",
       "org.slf4j:slf4j-api"
     ],
+    "org.apache.camel:camel-health": [
+      "org.apache.camel:camel-core-engine",
+      "org.slf4j:slf4j-api"
+    ],
+    "org.apache.camel:camel-kafka": [
+      "at.yawk.lz4:lz4-java",
+      "com.fasterxml.jackson.core:jackson-databind",
+      "org.apache.camel:camel-health",
+      "org.apache.camel:camel-support",
+      "org.apache.kafka:kafka-clients"
+    ],
     "org.apache.camel:camel-main": [
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-base",
@@ -933,6 +2306,10 @@
       "org.apache.camel:camel-support",
       "org.eclipse.microprofile.config:microprofile-config-api"
     ],
+    "org.apache.camel:camel-opentelemetry2": [
+      "io.opentelemetry:opentelemetry-sdk",
+      "org.apache.camel:camel-telemetry"
+    ],
     "org.apache.camel:camel-support": [
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-management-api",
@@ -941,11 +2318,20 @@
       "org.apache.camel:camel-xml-jaxp-util",
       "org.slf4j:slf4j-api"
     ],
+    "org.apache.camel:camel-telemetry": [
+      "org.apache.camel:camel-support"
+    ],
     "org.apache.camel:camel-tooling-model": [
       "org.apache.camel:camel-util-json"
     ],
     "org.apache.camel:camel-util": [
       "org.slf4j:slf4j-api"
+    ],
+    "org.apache.kafka:kafka-clients": [
+      "at.yawk.lz4:lz4-java",
+      "com.github.luben:zstd-jni",
+      "org.slf4j:slf4j-api",
+      "org.xerial.snappy:snappy-java"
     ],
     "org.eclipse.parsson:parsson": [
       "jakarta.json:jakarta.json-api"
@@ -1002,6 +2388,84 @@
     ]
   },
   "packages": {
+    "at.yawk.lz4:lz4-java": [
+      "net.jpountz.lz4",
+      "net.jpountz.util",
+      "net.jpountz.xxhash"
+    ],
+    "com.aayushatharva.brotli4j:brotli4j": [
+      "com.aayushatharva.brotli4j",
+      "com.aayushatharva.brotli4j.common",
+      "com.aayushatharva.brotli4j.common.annotations",
+      "com.aayushatharva.brotli4j.decoder",
+      "com.aayushatharva.brotli4j.encoder"
+    ],
+    "com.aayushatharva.brotli4j:native-linux-x86_64": [
+      "com.aayushatharva.brotli4j.linux.x86_64"
+    ],
+    "com.aayushatharva.brotli4j:service": [
+      "com.aayushatharva.brotli4j.service"
+    ],
+    "com.fasterxml.jackson.core:jackson-annotations": [
+      "com.fasterxml.jackson.annotation"
+    ],
+    "com.fasterxml.jackson.core:jackson-core": [
+      "com.fasterxml.jackson.core",
+      "com.fasterxml.jackson.core.async",
+      "com.fasterxml.jackson.core.base",
+      "com.fasterxml.jackson.core.exc",
+      "com.fasterxml.jackson.core.filter",
+      "com.fasterxml.jackson.core.format",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8.bte",
+      "com.fasterxml.jackson.core.internal.shaded.fdp.v2_21_8.chr",
+      "com.fasterxml.jackson.core.io",
+      "com.fasterxml.jackson.core.io.schubfach",
+      "com.fasterxml.jackson.core.json",
+      "com.fasterxml.jackson.core.json.async",
+      "com.fasterxml.jackson.core.sym",
+      "com.fasterxml.jackson.core.type",
+      "com.fasterxml.jackson.core.util"
+    ],
+    "com.fasterxml.jackson.core:jackson-databind": [
+      "com.fasterxml.jackson.databind",
+      "com.fasterxml.jackson.databind.annotation",
+      "com.fasterxml.jackson.databind.cfg",
+      "com.fasterxml.jackson.databind.deser",
+      "com.fasterxml.jackson.databind.deser.impl",
+      "com.fasterxml.jackson.databind.deser.std",
+      "com.fasterxml.jackson.databind.exc",
+      "com.fasterxml.jackson.databind.ext",
+      "com.fasterxml.jackson.databind.introspect",
+      "com.fasterxml.jackson.databind.jdk14",
+      "com.fasterxml.jackson.databind.json",
+      "com.fasterxml.jackson.databind.jsonFormatVisitors",
+      "com.fasterxml.jackson.databind.jsonschema",
+      "com.fasterxml.jackson.databind.jsontype",
+      "com.fasterxml.jackson.databind.jsontype.impl",
+      "com.fasterxml.jackson.databind.module",
+      "com.fasterxml.jackson.databind.node",
+      "com.fasterxml.jackson.databind.ser",
+      "com.fasterxml.jackson.databind.ser.impl",
+      "com.fasterxml.jackson.databind.ser.std",
+      "com.fasterxml.jackson.databind.type",
+      "com.fasterxml.jackson.databind.util",
+      "com.fasterxml.jackson.databind.util.internal"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": [
+      "com.fasterxml.jackson.datatype.jdk8"
+    ],
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": [
+      "com.fasterxml.jackson.datatype.jsr310",
+      "com.fasterxml.jackson.datatype.jsr310.deser",
+      "com.fasterxml.jackson.datatype.jsr310.deser.key",
+      "com.fasterxml.jackson.datatype.jsr310.ser",
+      "com.fasterxml.jackson.datatype.jsr310.ser.key",
+      "com.fasterxml.jackson.datatype.jsr310.util"
+    ],
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": [
+      "com.fasterxml.jackson.module.paramnames"
+    ],
     "com.github.curious-odd-man:rgxgen": [
       "com.github.curiousoddman.rgxgen",
       "com.github.curiousoddman.rgxgen.config",
@@ -1012,6 +2476,24 @@
       "com.github.curiousoddman.rgxgen.parsing.dflt",
       "com.github.curiousoddman.rgxgen.util",
       "com.github.curiousoddman.rgxgen.visitors"
+    ],
+    "com.github.luben:zstd-jni": [
+      "com.github.luben.zstd",
+      "com.github.luben.zstd.util"
+    ],
+    "com.google.api.grpc:proto-google-common-protos": [
+      "com.google.api",
+      "com.google.apps.card.v1",
+      "com.google.cloud",
+      "com.google.cloud.audit",
+      "com.google.cloud.location",
+      "com.google.geo.type",
+      "com.google.logging.type",
+      "com.google.longrunning",
+      "com.google.rpc",
+      "com.google.rpc.context",
+      "com.google.shopping.type",
+      "com.google.type"
     ],
     "com.google.code.findbugs:jsr305": [
       "javax.annotation",
@@ -1058,6 +2540,10 @@
     ],
     "com.google.j2objc:j2objc-annotations": [
       "com.google.j2objc.annotations"
+    ],
+    "com.google.protobuf:protobuf-java": [
+      "com.google.protobuf",
+      "com.google.protobuf.compiler"
     ],
     "com.tngtech.archunit:archunit": [
       "com.tngtech.archunit",
@@ -1112,6 +2598,28 @@
       "com.github.difflib.text",
       "com.github.difflib.unifieddiff"
     ],
+    "io.grpc:grpc-api": [
+      "io.grpc"
+    ],
+    "io.grpc:grpc-core": [
+      "io.grpc.internal"
+    ],
+    "io.grpc:grpc-netty": [
+      "io.grpc.netty"
+    ],
+    "io.grpc:grpc-protobuf": [
+      "io.grpc.protobuf"
+    ],
+    "io.grpc:grpc-protobuf-lite": [
+      "io.grpc.protobuf.lite"
+    ],
+    "io.grpc:grpc-stub": [
+      "io.grpc.stub",
+      "io.grpc.stub.annotations"
+    ],
+    "io.grpc:grpc-util": [
+      "io.grpc.util"
+    ],
     "io.kotest:kotest-assertions-api-jvm": [
       "io.kotest.matchers"
     ],
@@ -1150,10 +2658,381 @@
       "io.kotest.property.seed",
       "io.kotest.property.statistics"
     ],
+    "io.micrometer:micrometer-commons": [
+      "io.micrometer.common",
+      "io.micrometer.common.annotation",
+      "io.micrometer.common.docs",
+      "io.micrometer.common.lang",
+      "io.micrometer.common.lang.internal",
+      "io.micrometer.common.util",
+      "io.micrometer.common.util.internal.logging"
+    ],
+    "io.micrometer:micrometer-core": [
+      "io.micrometer.core.annotation",
+      "io.micrometer.core.aop",
+      "io.micrometer.core.instrument",
+      "io.micrometer.core.instrument.binder",
+      "io.micrometer.core.instrument.binder.cache",
+      "io.micrometer.core.instrument.binder.commonspool2",
+      "io.micrometer.core.instrument.binder.db",
+      "io.micrometer.core.instrument.binder.grpc",
+      "io.micrometer.core.instrument.binder.http",
+      "io.micrometer.core.instrument.binder.httpcomponents",
+      "io.micrometer.core.instrument.binder.httpcomponents.hc5",
+      "io.micrometer.core.instrument.binder.hystrix",
+      "io.micrometer.core.instrument.binder.jersey.server",
+      "io.micrometer.core.instrument.binder.jetty",
+      "io.micrometer.core.instrument.binder.jpa",
+      "io.micrometer.core.instrument.binder.jvm",
+      "io.micrometer.core.instrument.binder.jvm.convention",
+      "io.micrometer.core.instrument.binder.jvm.convention.micrometer",
+      "io.micrometer.core.instrument.binder.jvm.convention.otel",
+      "io.micrometer.core.instrument.binder.kafka",
+      "io.micrometer.core.instrument.binder.logging",
+      "io.micrometer.core.instrument.binder.mongodb",
+      "io.micrometer.core.instrument.binder.netty4",
+      "io.micrometer.core.instrument.binder.okhttp3",
+      "io.micrometer.core.instrument.binder.system",
+      "io.micrometer.core.instrument.binder.tomcat",
+      "io.micrometer.core.instrument.composite",
+      "io.micrometer.core.instrument.config",
+      "io.micrometer.core.instrument.config.validate",
+      "io.micrometer.core.instrument.cumulative",
+      "io.micrometer.core.instrument.distribution",
+      "io.micrometer.core.instrument.distribution.pause",
+      "io.micrometer.core.instrument.docs",
+      "io.micrometer.core.instrument.dropwizard",
+      "io.micrometer.core.instrument.internal",
+      "io.micrometer.core.instrument.kotlin",
+      "io.micrometer.core.instrument.logging",
+      "io.micrometer.core.instrument.noop",
+      "io.micrometer.core.instrument.observation",
+      "io.micrometer.core.instrument.push",
+      "io.micrometer.core.instrument.search",
+      "io.micrometer.core.instrument.simple",
+      "io.micrometer.core.instrument.step",
+      "io.micrometer.core.instrument.util",
+      "io.micrometer.core.ipc.http",
+      "io.micrometer.core.util.internal.logging"
+    ],
+    "io.micrometer:micrometer-observation": [
+      "io.micrometer.observation",
+      "io.micrometer.observation.annotation",
+      "io.micrometer.observation.aop",
+      "io.micrometer.observation.contextpropagation",
+      "io.micrometer.observation.docs",
+      "io.micrometer.observation.transport"
+    ],
+    "io.netty:netty-buffer": [
+      "io.netty.buffer",
+      "io.netty.buffer.search"
+    ],
+    "io.netty:netty-codec": [
+      "io.netty.handler.codec",
+      "io.netty.handler.codec.base64",
+      "io.netty.handler.codec.bytes",
+      "io.netty.handler.codec.compression",
+      "io.netty.handler.codec.json",
+      "io.netty.handler.codec.marshalling",
+      "io.netty.handler.codec.protobuf",
+      "io.netty.handler.codec.serialization",
+      "io.netty.handler.codec.string",
+      "io.netty.handler.codec.xml"
+    ],
+    "io.netty:netty-codec-dns": [
+      "io.netty.handler.codec.dns"
+    ],
+    "io.netty:netty-codec-haproxy": [
+      "io.netty.handler.codec.haproxy"
+    ],
+    "io.netty:netty-codec-http": [
+      "io.netty.handler.codec.http",
+      "io.netty.handler.codec.http.cookie",
+      "io.netty.handler.codec.http.cors",
+      "io.netty.handler.codec.http.multipart",
+      "io.netty.handler.codec.http.websocketx",
+      "io.netty.handler.codec.http.websocketx.extensions",
+      "io.netty.handler.codec.http.websocketx.extensions.compression",
+      "io.netty.handler.codec.rtsp",
+      "io.netty.handler.codec.spdy"
+    ],
+    "io.netty:netty-codec-http2": [
+      "io.netty.handler.codec.http2"
+    ],
+    "io.netty:netty-codec-socks": [
+      "io.netty.handler.codec.socks",
+      "io.netty.handler.codec.socksx",
+      "io.netty.handler.codec.socksx.v4",
+      "io.netty.handler.codec.socksx.v5"
+    ],
+    "io.netty:netty-common": [
+      "io.netty.util",
+      "io.netty.util.collection",
+      "io.netty.util.concurrent",
+      "io.netty.util.internal",
+      "io.netty.util.internal.logging",
+      "io.netty.util.internal.shaded.org.jctools.counters",
+      "io.netty.util.internal.shaded.org.jctools.maps",
+      "io.netty.util.internal.shaded.org.jctools.queues",
+      "io.netty.util.internal.shaded.org.jctools.queues.atomic",
+      "io.netty.util.internal.shaded.org.jctools.queues.atomic.unpadded",
+      "io.netty.util.internal.shaded.org.jctools.queues.unpadded",
+      "io.netty.util.internal.shaded.org.jctools.util",
+      "io.netty.util.internal.svm"
+    ],
+    "io.netty:netty-handler": [
+      "io.netty.handler.address",
+      "io.netty.handler.flow",
+      "io.netty.handler.flush",
+      "io.netty.handler.ipfilter",
+      "io.netty.handler.logging",
+      "io.netty.handler.pcap",
+      "io.netty.handler.ssl",
+      "io.netty.handler.ssl.ocsp",
+      "io.netty.handler.ssl.util",
+      "io.netty.handler.stream",
+      "io.netty.handler.timeout",
+      "io.netty.handler.traffic"
+    ],
+    "io.netty:netty-handler-proxy": [
+      "io.netty.handler.proxy"
+    ],
+    "io.netty:netty-resolver": [
+      "io.netty.resolver"
+    ],
+    "io.netty:netty-resolver-dns": [
+      "io.netty.resolver.dns"
+    ],
+    "io.netty:netty-tcnative-classes": [
+      "io.netty.internal.tcnative"
+    ],
+    "io.netty:netty-transport": [
+      "io.netty.bootstrap",
+      "io.netty.channel",
+      "io.netty.channel.embedded",
+      "io.netty.channel.group",
+      "io.netty.channel.internal",
+      "io.netty.channel.local",
+      "io.netty.channel.nio",
+      "io.netty.channel.oio",
+      "io.netty.channel.pool",
+      "io.netty.channel.socket",
+      "io.netty.channel.socket.nio",
+      "io.netty.channel.socket.oio"
+    ],
+    "io.netty:netty-transport-native-unix-common": [
+      "io.netty.channel.unix"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations": [
+      "io.opentelemetry.instrumentation.annotations"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support": [
+      "io.opentelemetry.instrumentation.api.annotation.support",
+      "io.opentelemetry.instrumentation.api.annotation.support.async"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api": [
+      "io.opentelemetry.instrumentation.api",
+      "io.opentelemetry.instrumentation.api.instrumenter",
+      "io.opentelemetry.instrumentation.api.internal",
+      "io.opentelemetry.instrumentation.api.internal.cache",
+      "io.opentelemetry.instrumentation.api.internal.cache.concurrentlinkedhashmap",
+      "io.opentelemetry.instrumentation.api.internal.cache.weaklockfree",
+      "io.opentelemetry.instrumentation.api.semconv",
+      "io.opentelemetry.instrumentation.api.semconv.http",
+      "io.opentelemetry.instrumentation.api.semconv.http.internal",
+      "io.opentelemetry.instrumentation.api.semconv.network",
+      "io.opentelemetry.instrumentation.api.semconv.network.internal",
+      "io.opentelemetry.instrumentation.api.semconv.url",
+      "io.opentelemetry.instrumentation.api.semconv.url.internal",
+      "io.opentelemetry.instrumentation.api.semconv.util",
+      "io.opentelemetry.instrumentation.api.util"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator": [
+      "io.opentelemetry.instrumentation.api.incubator.builder.internal",
+      "io.opentelemetry.instrumentation.api.incubator.config.internal",
+      "io.opentelemetry.instrumentation.api.incubator.instrumenter",
+      "io.opentelemetry.instrumentation.api.incubator.instrumenter.internal",
+      "io.opentelemetry.instrumentation.api.incubator.log",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.code",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.db",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.db.internal",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.genai",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.http",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.http.internal",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.messaging",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.net",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.net.internal",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.rpc",
+      "io.opentelemetry.instrumentation.api.incubator.semconv.util"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-jdbc": [
+      "io.opentelemetry.instrumentation.jdbc",
+      "io.opentelemetry.instrumentation.jdbc.datasource",
+      "io.opentelemetry.instrumentation.jdbc.datasource.internal",
+      "io.opentelemetry.instrumentation.jdbc.internal",
+      "io.opentelemetry.instrumentation.jdbc.internal.dbinfo"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5": [
+      "io.opentelemetry.instrumentation.micrometer.v1_5",
+      "io.opentelemetry.instrumentation.micrometer.v1_5.internal"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17": [
+      "io.opentelemetry.instrumentation.runtimemetrics.java17",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.buffer",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.classes",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.container",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.cpu",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.garbagecollection",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.memory",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.network",
+      "io.opentelemetry.instrumentation.runtimemetrics.java17.internal.threads"
+    ],
+    "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8": [
+      "io.opentelemetry.instrumentation.runtimemetrics.java8",
+      "io.opentelemetry.instrumentation.runtimemetrics.java8.internal"
+    ],
+    "io.opentelemetry.semconv:opentelemetry-semconv": [
+      "io.opentelemetry.semconv"
+    ],
+    "io.opentelemetry.semconv:opentelemetry-semconv-incubating": [
+      "io.opentelemetry.semconv.incubating"
+    ],
+    "io.opentelemetry:opentelemetry-api": [
+      "io.opentelemetry.api",
+      "io.opentelemetry.api.baggage",
+      "io.opentelemetry.api.baggage.propagation",
+      "io.opentelemetry.api.common",
+      "io.opentelemetry.api.internal",
+      "io.opentelemetry.api.logs",
+      "io.opentelemetry.api.metrics",
+      "io.opentelemetry.api.trace",
+      "io.opentelemetry.api.trace.propagation",
+      "io.opentelemetry.api.trace.propagation.internal"
+    ],
+    "io.opentelemetry:opentelemetry-api-incubator": [
+      "io.opentelemetry.api.incubator",
+      "io.opentelemetry.api.incubator.common",
+      "io.opentelemetry.api.incubator.config",
+      "io.opentelemetry.api.incubator.internal",
+      "io.opentelemetry.api.incubator.logs",
+      "io.opentelemetry.api.incubator.metrics",
+      "io.opentelemetry.api.incubator.propagation",
+      "io.opentelemetry.api.incubator.trace"
+    ],
+    "io.opentelemetry:opentelemetry-common": [
+      "io.opentelemetry.common"
+    ],
+    "io.opentelemetry:opentelemetry-context": [
+      "io.opentelemetry.context",
+      "io.opentelemetry.context.internal.shaded",
+      "io.opentelemetry.context.propagation",
+      "io.opentelemetry.context.propagation.internal"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-common": [
+      "io.opentelemetry.exporter.internal",
+      "io.opentelemetry.exporter.internal.compression",
+      "io.opentelemetry.exporter.internal.grpc",
+      "io.opentelemetry.exporter.internal.http",
+      "io.opentelemetry.exporter.internal.marshal",
+      "io.opentelemetry.exporter.internal.metrics"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-otlp": [
+      "io.opentelemetry.exporter.otlp.all.internal",
+      "io.opentelemetry.exporter.otlp.http.logs",
+      "io.opentelemetry.exporter.otlp.http.metrics",
+      "io.opentelemetry.exporter.otlp.http.trace",
+      "io.opentelemetry.exporter.otlp.internal",
+      "io.opentelemetry.exporter.otlp.logs",
+      "io.opentelemetry.exporter.otlp.metrics",
+      "io.opentelemetry.exporter.otlp.trace"
+    ],
+    "io.opentelemetry:opentelemetry-exporter-otlp-common": [
+      "io.opentelemetry.exporter.internal.otlp",
+      "io.opentelemetry.exporter.internal.otlp.logs",
+      "io.opentelemetry.exporter.internal.otlp.metrics",
+      "io.opentelemetry.exporter.internal.otlp.traces",
+      "io.opentelemetry.proto.collector.logs.v1.internal",
+      "io.opentelemetry.proto.collector.metrics.v1.internal",
+      "io.opentelemetry.proto.collector.profiles.v1development.internal",
+      "io.opentelemetry.proto.collector.trace.v1.internal",
+      "io.opentelemetry.proto.common.v1.internal",
+      "io.opentelemetry.proto.logs.v1.internal",
+      "io.opentelemetry.proto.metrics.v1.internal",
+      "io.opentelemetry.proto.profiles.v1development.internal",
+      "io.opentelemetry.proto.resource.v1.internal",
+      "io.opentelemetry.proto.trace.v1.internal"
+    ],
+    "io.opentelemetry:opentelemetry-sdk": [
+      "io.opentelemetry.sdk"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-common": [
+      "io.opentelemetry.sdk.common",
+      "io.opentelemetry.sdk.common.export",
+      "io.opentelemetry.sdk.common.internal",
+      "io.opentelemetry.sdk.internal",
+      "io.opentelemetry.sdk.resources"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure": [
+      "io.opentelemetry.sdk.autoconfigure",
+      "io.opentelemetry.sdk.autoconfigure.internal"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi": [
+      "io.opentelemetry.sdk.autoconfigure.spi",
+      "io.opentelemetry.sdk.autoconfigure.spi.internal",
+      "io.opentelemetry.sdk.autoconfigure.spi.logs",
+      "io.opentelemetry.sdk.autoconfigure.spi.metrics",
+      "io.opentelemetry.sdk.autoconfigure.spi.traces"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-logs": [
+      "io.opentelemetry.sdk.logs",
+      "io.opentelemetry.sdk.logs.data",
+      "io.opentelemetry.sdk.logs.data.internal",
+      "io.opentelemetry.sdk.logs.export",
+      "io.opentelemetry.sdk.logs.internal"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-metrics": [
+      "io.opentelemetry.sdk.metrics",
+      "io.opentelemetry.sdk.metrics.data",
+      "io.opentelemetry.sdk.metrics.export",
+      "io.opentelemetry.sdk.metrics.internal",
+      "io.opentelemetry.sdk.metrics.internal.aggregator",
+      "io.opentelemetry.sdk.metrics.internal.concurrent",
+      "io.opentelemetry.sdk.metrics.internal.data",
+      "io.opentelemetry.sdk.metrics.internal.debug",
+      "io.opentelemetry.sdk.metrics.internal.descriptor",
+      "io.opentelemetry.sdk.metrics.internal.exemplar",
+      "io.opentelemetry.sdk.metrics.internal.export",
+      "io.opentelemetry.sdk.metrics.internal.state",
+      "io.opentelemetry.sdk.metrics.internal.view"
+    ],
+    "io.opentelemetry:opentelemetry-sdk-trace": [
+      "io.opentelemetry.internal.shaded.jctools.counters",
+      "io.opentelemetry.internal.shaded.jctools.maps",
+      "io.opentelemetry.internal.shaded.jctools.queues",
+      "io.opentelemetry.internal.shaded.jctools.queues.atomic",
+      "io.opentelemetry.internal.shaded.jctools.queues.atomic.unpadded",
+      "io.opentelemetry.internal.shaded.jctools.queues.unpadded",
+      "io.opentelemetry.internal.shaded.jctools.util",
+      "io.opentelemetry.sdk.trace",
+      "io.opentelemetry.sdk.trace.data",
+      "io.opentelemetry.sdk.trace.export",
+      "io.opentelemetry.sdk.trace.internal",
+      "io.opentelemetry.sdk.trace.samplers"
+    ],
+    "io.perfmark:perfmark-api": [
+      "io.perfmark"
+    ],
     "io.quarkus.arc:arc": [
       "io.quarkus.arc",
       "io.quarkus.arc.impl",
       "io.quarkus.arc.impl.bcextensions"
+    ],
+    "io.quarkus.security:quarkus-security": [
+      "io.quarkus.security",
+      "io.quarkus.security.credential",
+      "io.quarkus.security.identity",
+      "io.quarkus.security.identity.request"
     ],
     "io.quarkus:quarkus-arc": [
       "io.quarkus.arc.log",
@@ -1199,6 +3078,10 @@
       "io.quarkus.runtime.types",
       "io.quarkus.runtime.util"
     ],
+    "io.quarkus:quarkus-credentials": [
+      "io.quarkus.credentials",
+      "io.quarkus.credentials.runtime"
+    ],
     "io.quarkus:quarkus-development-mode-spi": [
       "io.quarkus.dev",
       "io.quarkus.dev.appstate",
@@ -1209,17 +3092,160 @@
       "io.quarkus.dev.testing",
       "io.quarkus.dev.testing.results"
     ],
+    "io.quarkus:quarkus-devservices": [
+      "io.quarkus.devservice.runtime.config"
+    ],
     "io.quarkus:quarkus-fs-util": [
       "io.quarkus.fs.util",
       "io.quarkus.fs.util.base",
       "io.quarkus.fs.util.rozip",
       "io.quarkus.fs.util.sysfs"
     ],
+    "io.quarkus:quarkus-grpc-common": [
+      "io.quarkus.grpc.common.runtime.graal"
+    ],
     "io.quarkus:quarkus-ide-launcher": [
       "io.quarkus.launcher"
     ],
+    "io.quarkus:quarkus-jackson": [
+      "io.quarkus.jackson",
+      "io.quarkus.jackson.runtime"
+    ],
+    "io.quarkus:quarkus-jsonp": [
+      "io.quarkus.jsonp"
+    ],
+    "io.quarkus:quarkus-kafka-client": [
+      "io.quarkus.kafka.client.health",
+      "io.quarkus.kafka.client.runtime",
+      "io.quarkus.kafka.client.runtime.graal",
+      "io.quarkus.kafka.client.serialization",
+      "io.quarkus.kafka.client.tls"
+    ],
+    "io.quarkus:quarkus-micrometer": [
+      "io.quarkus.micrometer.runtime",
+      "io.quarkus.micrometer.runtime.binder",
+      "io.quarkus.micrometer.runtime.binder.grpc",
+      "io.quarkus.micrometer.runtime.binder.kafka",
+      "io.quarkus.micrometer.runtime.binder.netty",
+      "io.quarkus.micrometer.runtime.binder.reactivemessaging",
+      "io.quarkus.micrometer.runtime.binder.redis",
+      "io.quarkus.micrometer.runtime.binder.stork",
+      "io.quarkus.micrometer.runtime.binder.vertx",
+      "io.quarkus.micrometer.runtime.binder.virtualthreads",
+      "io.quarkus.micrometer.runtime.binder.websockets",
+      "io.quarkus.micrometer.runtime.config",
+      "io.quarkus.micrometer.runtime.config.runtime",
+      "io.quarkus.micrometer.runtime.export",
+      "io.quarkus.micrometer.runtime.export.exemplars",
+      "io.quarkus.micrometer.runtime.export.handlers",
+      "io.quarkus.micrometer.runtime.meters",
+      "io.quarkus.micrometer.runtime.registry.json"
+    ],
+    "io.quarkus:quarkus-micrometer-opentelemetry": [
+      "io.quarkus.micrometer.opentelemetry.runtime"
+    ],
+    "io.quarkus:quarkus-mutiny": [
+      "io.quarkus.mutiny.runtime"
+    ],
+    "io.quarkus:quarkus-netty": [
+      "io.quarkus.netty",
+      "io.quarkus.netty.runtime",
+      "io.quarkus.netty.runtime.graal",
+      "io.quarkus.netty.runtime.virtual"
+    ],
+    "io.quarkus:quarkus-opentelemetry": [
+      "io.quarkus.opentelemetry",
+      "io.quarkus.opentelemetry.runtime",
+      "io.quarkus.opentelemetry.runtime.config",
+      "io.quarkus.opentelemetry.runtime.config.build",
+      "io.quarkus.opentelemetry.runtime.config.build.exporter",
+      "io.quarkus.opentelemetry.runtime.config.runtime",
+      "io.quarkus.opentelemetry.runtime.config.runtime.exporter",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp.graal",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp.logs",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp.metrics",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp.sender",
+      "io.quarkus.opentelemetry.runtime.exporter.otlp.tracing",
+      "io.quarkus.opentelemetry.runtime.graal",
+      "io.quarkus.opentelemetry.runtime.logs",
+      "io.quarkus.opentelemetry.runtime.logs.spi",
+      "io.quarkus.opentelemetry.runtime.metrics.cdi",
+      "io.quarkus.opentelemetry.runtime.metrics.instrumentation",
+      "io.quarkus.opentelemetry.runtime.metrics.spi",
+      "io.quarkus.opentelemetry.runtime.propagation",
+      "io.quarkus.opentelemetry.runtime.tracing",
+      "io.quarkus.opentelemetry.runtime.tracing.cdi",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.grpc",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.reactivemessaging",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.restclient",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.resteasy",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.scheduler",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.vertx",
+      "io.quarkus.opentelemetry.runtime.tracing.instrumentation.websockets",
+      "io.quarkus.opentelemetry.runtime.tracing.mutiny",
+      "io.quarkus.opentelemetry.runtime.tracing.security",
+      "io.quarkus.opentelemetry.runtime.tracing.spi"
+    ],
+    "io.quarkus:quarkus-security-runtime-spi": [
+      "io.quarkus.security.spi.runtime"
+    ],
+    "io.quarkus:quarkus-smallrye-context-propagation": [
+      "io.quarkus.smallrye.context.runtime"
+    ],
+    "io.quarkus:quarkus-tls-registry": [
+      "io.quarkus.tls.runtime",
+      "io.quarkus.tls.runtime.config",
+      "io.quarkus.tls.runtime.keystores"
+    ],
+    "io.quarkus:quarkus-tls-registry-spi": [
+      "io.quarkus.tls"
+    ],
     "io.quarkus:quarkus-value-registry": [
       "io.quarkus.value.registry"
+    ],
+    "io.quarkus:quarkus-vertx": [
+      "io.quarkus.vertx",
+      "io.quarkus.vertx.core.runtime",
+      "io.quarkus.vertx.core.runtime.config",
+      "io.quarkus.vertx.core.runtime.context",
+      "io.quarkus.vertx.core.runtime.graal",
+      "io.quarkus.vertx.core.runtime.security",
+      "io.quarkus.vertx.runtime",
+      "io.quarkus.vertx.runtime.jackson"
+    ],
+    "io.quarkus:quarkus-vertx-http": [
+      "io.quarkus.vertx.http",
+      "io.quarkus.vertx.http.runtime",
+      "io.quarkus.vertx.http.runtime.attribute",
+      "io.quarkus.vertx.http.runtime.cors",
+      "io.quarkus.vertx.http.runtime.devmode",
+      "io.quarkus.vertx.http.runtime.filters",
+      "io.quarkus.vertx.http.runtime.filters.accesslog",
+      "io.quarkus.vertx.http.runtime.graal",
+      "io.quarkus.vertx.http.runtime.handlers",
+      "io.quarkus.vertx.http.runtime.ide",
+      "io.quarkus.vertx.http.runtime.management",
+      "io.quarkus.vertx.http.runtime.options",
+      "io.quarkus.vertx.http.runtime.security",
+      "io.quarkus.vertx.http.runtime.security.annotation",
+      "io.quarkus.vertx.http.runtime.webjar",
+      "io.quarkus.vertx.http.security"
+    ],
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": [
+      "io.quarkus.vertx.mdc.provider"
+    ],
+    "io.quarkus:quarkus-virtual-threads": [
+      "io.quarkus.virtual.threads"
+    ],
+    "io.quarkus:quarkus-websockets-next-spi": [
+      "io.quarkus.websockets.next.runtime.spi.security",
+      "io.quarkus.websockets.next.runtime.spi.telemetry"
+    ],
+    "io.smallrye.certs:smallrye-private-key-pem-parser": [
+      "io.smallrye.certs.pem.der",
+      "io.smallrye.certs.pem.parsers"
     ],
     "io.smallrye.common:smallrye-common-annotation": [
       "io.smallrye.common.annotation"
@@ -1251,6 +3277,9 @@
     ],
     "io.smallrye.common:smallrye-common-ref": [
       "io.smallrye.common.ref"
+    ],
+    "io.smallrye.common:smallrye-common-vertx-context": [
+      "io.smallrye.common.vertx"
     ],
     "io.smallrye.config:smallrye-config": [
       "io.smallrye.config.inject"
@@ -1292,8 +3321,200 @@
       "io.smallrye.mutiny",
       "io.smallrye.mutiny.coroutines"
     ],
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": [
+      "io.smallrye.mutiny.context"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common": [
+      "io.vertx.mutiny.ext.auth",
+      "io.vertx.mutiny.ext.auth.authentication",
+      "io.vertx.mutiny.ext.auth.authorization",
+      "io.vertx.mutiny.ext.auth.prng"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common": [
+      "io.vertx.mutiny.ext.bridge"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-core": [
+      "io.smallrye.mutiny.vertx.core",
+      "io.vertx.mutiny.core",
+      "io.vertx.mutiny.core.buffer",
+      "io.vertx.mutiny.core.cli",
+      "io.vertx.mutiny.core.datagram",
+      "io.vertx.mutiny.core.dns",
+      "io.vertx.mutiny.core.eventbus",
+      "io.vertx.mutiny.core.file",
+      "io.vertx.mutiny.core.http",
+      "io.vertx.mutiny.core.json.pointer",
+      "io.vertx.mutiny.core.metrics",
+      "io.vertx.mutiny.core.net",
+      "io.vertx.mutiny.core.parsetools",
+      "io.vertx.mutiny.core.shareddata",
+      "io.vertx.mutiny.core.streams"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-runtime": [
+      "io.smallrye.mutiny.vertx",
+      "io.smallrye.mutiny.vertx.impl"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template": [
+      "io.vertx.mutiny.uritemplate"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web": [
+      "io.vertx.mutiny.ext.web",
+      "io.vertx.mutiny.ext.web.handler",
+      "io.vertx.mutiny.ext.web.handler.sockjs",
+      "io.vertx.mutiny.ext.web.sstore"
+    ],
+    "io.smallrye.reactive:smallrye-mutiny-vertx-web-common": [
+      "io.vertx.mutiny.ext.web.codec",
+      "io.vertx.mutiny.ext.web.common",
+      "io.vertx.mutiny.ext.web.common.template",
+      "io.vertx.mutiny.ext.web.multipart"
+    ],
+    "io.smallrye:smallrye-context-propagation": [
+      "io.smallrye.context",
+      "io.smallrye.context.impl",
+      "io.smallrye.context.impl.cdi",
+      "io.smallrye.context.impl.wrappers"
+    ],
+    "io.smallrye:smallrye-context-propagation-api": [
+      "io.smallrye.context.api"
+    ],
+    "io.smallrye:smallrye-context-propagation-storage": [
+      "io.smallrye.context.storage.impl",
+      "io.smallrye.context.storage.spi"
+    ],
     "io.smallrye:smallrye-fault-tolerance-kotlin": [
       "io.smallrye.faulttolerance.kotlin.impl"
+    ],
+    "io.smallrye:smallrye-fault-tolerance-vertx": [
+      "io.smallrye.faulttolerance.vertx"
+    ],
+    "io.vertx:vertx-auth-common": [
+      "io.vertx.ext.auth",
+      "io.vertx.ext.auth.authentication",
+      "io.vertx.ext.auth.authorization",
+      "io.vertx.ext.auth.authorization.impl",
+      "io.vertx.ext.auth.impl",
+      "io.vertx.ext.auth.impl.asn",
+      "io.vertx.ext.auth.impl.cose",
+      "io.vertx.ext.auth.impl.hash",
+      "io.vertx.ext.auth.impl.http",
+      "io.vertx.ext.auth.impl.jose",
+      "io.vertx.ext.auth.prng"
+    ],
+    "io.vertx:vertx-bridge-common": [
+      "io.vertx.ext.bridge"
+    ],
+    "io.vertx:vertx-core": [
+      "io.vertx.core",
+      "io.vertx.core.buffer",
+      "io.vertx.core.buffer.impl",
+      "io.vertx.core.cli",
+      "io.vertx.core.cli.annotations",
+      "io.vertx.core.cli.converters",
+      "io.vertx.core.cli.impl",
+      "io.vertx.core.datagram",
+      "io.vertx.core.datagram.impl",
+      "io.vertx.core.dns",
+      "io.vertx.core.dns.impl",
+      "io.vertx.core.dns.impl.decoder",
+      "io.vertx.core.eventbus",
+      "io.vertx.core.eventbus.impl",
+      "io.vertx.core.eventbus.impl.clustered",
+      "io.vertx.core.eventbus.impl.codecs",
+      "io.vertx.core.file",
+      "io.vertx.core.file.impl",
+      "io.vertx.core.http",
+      "io.vertx.core.http.impl",
+      "io.vertx.core.http.impl.cgbystrom",
+      "io.vertx.core.http.impl.headers",
+      "io.vertx.core.http.impl.ws",
+      "io.vertx.core.impl",
+      "io.vertx.core.impl.btc",
+      "io.vertx.core.impl.cpu",
+      "io.vertx.core.impl.future",
+      "io.vertx.core.impl.launcher",
+      "io.vertx.core.impl.launcher.commands",
+      "io.vertx.core.impl.logging",
+      "io.vertx.core.impl.resolver",
+      "io.vertx.core.impl.transports",
+      "io.vertx.core.impl.utils",
+      "io.vertx.core.impl.verticle",
+      "io.vertx.core.json",
+      "io.vertx.core.json.impl",
+      "io.vertx.core.json.jackson",
+      "io.vertx.core.json.pointer",
+      "io.vertx.core.json.pointer.impl",
+      "io.vertx.core.logging",
+      "io.vertx.core.metrics",
+      "io.vertx.core.metrics.impl",
+      "io.vertx.core.net",
+      "io.vertx.core.net.impl",
+      "io.vertx.core.net.impl.pkcs1",
+      "io.vertx.core.net.impl.pool",
+      "io.vertx.core.parsetools",
+      "io.vertx.core.parsetools.impl",
+      "io.vertx.core.shareddata",
+      "io.vertx.core.shareddata.impl",
+      "io.vertx.core.spi",
+      "io.vertx.core.spi.cluster",
+      "io.vertx.core.spi.cluster.impl",
+      "io.vertx.core.spi.cluster.impl.selector",
+      "io.vertx.core.spi.context.storage",
+      "io.vertx.core.spi.file",
+      "io.vertx.core.spi.json",
+      "io.vertx.core.spi.launcher",
+      "io.vertx.core.spi.logging",
+      "io.vertx.core.spi.metrics",
+      "io.vertx.core.spi.observability",
+      "io.vertx.core.spi.resolver",
+      "io.vertx.core.spi.tls",
+      "io.vertx.core.spi.tracing",
+      "io.vertx.core.spi.transport",
+      "io.vertx.core.streams",
+      "io.vertx.core.streams.impl",
+      "io.vertx.core.tracing"
+    ],
+    "io.vertx:vertx-grpc": [
+      "io.vertx.grpc",
+      "io.vertx.grpc.stub"
+    ],
+    "io.vertx:vertx-grpc-client": [
+      "io.vertx.grpc.client",
+      "io.vertx.grpc.client.impl",
+      "io.vertx.grpcio.client"
+    ],
+    "io.vertx:vertx-grpc-common": [
+      "io.vertx.grpc.common",
+      "io.vertx.grpc.common.impl"
+    ],
+    "io.vertx:vertx-grpc-server": [
+      "io.vertx.grpc.server",
+      "io.vertx.grpc.server.impl",
+      "io.vertx.grpcio.server"
+    ],
+    "io.vertx:vertx-uri-template": [
+      "io.vertx.uritemplate",
+      "io.vertx.uritemplate.impl"
+    ],
+    "io.vertx:vertx-web": [
+      "io.vertx.ext.web",
+      "io.vertx.ext.web.handler",
+      "io.vertx.ext.web.handler.impl",
+      "io.vertx.ext.web.handler.sockjs",
+      "io.vertx.ext.web.handler.sockjs.impl",
+      "io.vertx.ext.web.impl",
+      "io.vertx.ext.web.sstore",
+      "io.vertx.ext.web.sstore.impl"
+    ],
+    "io.vertx:vertx-web-common": [
+      "io.vertx.ext.web.codec",
+      "io.vertx.ext.web.codec.impl",
+      "io.vertx.ext.web.codec.spi",
+      "io.vertx.ext.web.common",
+      "io.vertx.ext.web.common.template",
+      "io.vertx.ext.web.common.template.impl",
+      "io.vertx.ext.web.multipart",
+      "io.vertx.ext.web.multipart.impl"
     ],
     "jakarta.activation:jakarta.activation-api": [
       "jakarta.activation",
@@ -1360,6 +3581,12 @@
       "org.apache.camel.quarkus.devui",
       "org.apache.camel.quarkus.main",
       "org.apache.camel.quarkus.main.events"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-kafka": [
+      "org.apache.camel.quarkus.component.kafka"
+    ],
+    "org.apache.camel.quarkus:camel-quarkus-opentelemetry2": [
+      "org.apache.camel.quarkus.component.opentelemetry2"
     ],
     "org.apache.camel:camel-api": [
       "org.apache.camel",
@@ -1459,6 +3686,28 @@
       "org.apache.camel.builder.endpoint",
       "org.apache.camel.builder.endpoint.dsl"
     ],
+    "org.apache.camel:camel-health": [
+      "org.apache.camel.impl.health"
+    ],
+    "org.apache.camel:camel-kafka": [
+      "org.apache.camel.component.kafka",
+      "org.apache.camel.component.kafka.consumer",
+      "org.apache.camel.component.kafka.consumer.devconsole",
+      "org.apache.camel.component.kafka.consumer.errorhandler",
+      "org.apache.camel.component.kafka.consumer.support",
+      "org.apache.camel.component.kafka.consumer.support.batching",
+      "org.apache.camel.component.kafka.consumer.support.classic",
+      "org.apache.camel.component.kafka.consumer.support.interop",
+      "org.apache.camel.component.kafka.consumer.support.resume",
+      "org.apache.camel.component.kafka.consumer.support.streaming",
+      "org.apache.camel.component.kafka.consumer.support.subcription",
+      "org.apache.camel.component.kafka.producer.support",
+      "org.apache.camel.component.kafka.security",
+      "org.apache.camel.component.kafka.serde",
+      "org.apache.camel.component.kafka.transform",
+      "org.apache.camel.processor.idempotent.kafka",
+      "org.apache.camel.processor.resume.kafka"
+    ],
     "org.apache.camel:camel-main": [
       "org.apache.camel.main",
       "org.apache.camel.main.fatjar"
@@ -1469,6 +3718,9 @@
     ],
     "org.apache.camel:camel-microprofile-config": [
       "org.apache.camel.component.microprofile.config"
+    ],
+    "org.apache.camel:camel-opentelemetry2": [
+      "org.apache.camel.opentelemetry2"
     ],
     "org.apache.camel:camel-support": [
       "org.apache.camel.component",
@@ -1497,6 +3749,11 @@
       "org.apache.camel.support.task.budget.backoff",
       "org.apache.camel.throttling"
     ],
+    "org.apache.camel:camel-telemetry": [
+      "org.apache.camel.telemetry",
+      "org.apache.camel.telemetry.decorators",
+      "org.apache.camel.telemetry.propagation"
+    ],
     "org.apache.camel:camel-tooling-model": [
       "org.apache.camel.tooling.model"
     ],
@@ -1512,39 +3769,78 @@
     "org.apache.camel:camel-xml-jaxp-util": [
       "org.apache.camel.util.xml.pretty"
     ],
-    "org.checkerframework:checker-qual": [
-      "org.checkerframework.checker.builder.qual",
-      "org.checkerframework.checker.calledmethods.qual",
-      "org.checkerframework.checker.compilermsgs.qual",
-      "org.checkerframework.checker.fenum.qual",
-      "org.checkerframework.checker.formatter.qual",
-      "org.checkerframework.checker.guieffect.qual",
-      "org.checkerframework.checker.i18n.qual",
-      "org.checkerframework.checker.i18nformatter.qual",
-      "org.checkerframework.checker.index.qual",
-      "org.checkerframework.checker.initialization.qual",
-      "org.checkerframework.checker.interning.qual",
-      "org.checkerframework.checker.lock.qual",
-      "org.checkerframework.checker.mustcall.qual",
-      "org.checkerframework.checker.nonempty.qual",
-      "org.checkerframework.checker.nullness.qual",
-      "org.checkerframework.checker.optional.qual",
-      "org.checkerframework.checker.propkey.qual",
-      "org.checkerframework.checker.regex.qual",
-      "org.checkerframework.checker.signature.qual",
-      "org.checkerframework.checker.signedness.qual",
-      "org.checkerframework.checker.sqlquotes.qual",
-      "org.checkerframework.checker.tainting.qual",
-      "org.checkerframework.checker.units.qual",
-      "org.checkerframework.common.aliasing.qual",
-      "org.checkerframework.common.initializedfields.qual",
-      "org.checkerframework.common.reflection.qual",
-      "org.checkerframework.common.returnsreceiver.qual",
-      "org.checkerframework.common.subtyping.qual",
-      "org.checkerframework.common.util.count.report.qual",
-      "org.checkerframework.common.value.qual",
-      "org.checkerframework.dataflow.qual",
-      "org.checkerframework.framework.qual"
+    "org.apache.kafka:kafka-clients": [
+      "org.apache.kafka.clients",
+      "org.apache.kafka.clients.admin",
+      "org.apache.kafka.clients.admin.internals",
+      "org.apache.kafka.clients.consumer",
+      "org.apache.kafka.clients.consumer.internals",
+      "org.apache.kafka.clients.consumer.internals.events",
+      "org.apache.kafka.clients.consumer.internals.metrics",
+      "org.apache.kafka.clients.producer",
+      "org.apache.kafka.clients.producer.internals",
+      "org.apache.kafka.common",
+      "org.apache.kafka.common.acl",
+      "org.apache.kafka.common.annotation",
+      "org.apache.kafka.common.cache",
+      "org.apache.kafka.common.compress",
+      "org.apache.kafka.common.config",
+      "org.apache.kafka.common.config.internals",
+      "org.apache.kafka.common.config.provider",
+      "org.apache.kafka.common.config.types",
+      "org.apache.kafka.common.errors",
+      "org.apache.kafka.common.feature",
+      "org.apache.kafka.common.header",
+      "org.apache.kafka.common.header.internals",
+      "org.apache.kafka.common.internals",
+      "org.apache.kafka.common.memory",
+      "org.apache.kafka.common.message",
+      "org.apache.kafka.common.metrics",
+      "org.apache.kafka.common.metrics.internals",
+      "org.apache.kafka.common.metrics.stats",
+      "org.apache.kafka.common.network",
+      "org.apache.kafka.common.protocol",
+      "org.apache.kafka.common.protocol.types",
+      "org.apache.kafka.common.quota",
+      "org.apache.kafka.common.record",
+      "org.apache.kafka.common.replica",
+      "org.apache.kafka.common.requests",
+      "org.apache.kafka.common.resource",
+      "org.apache.kafka.common.security",
+      "org.apache.kafka.common.security.auth",
+      "org.apache.kafka.common.security.authenticator",
+      "org.apache.kafka.common.security.kerberos",
+      "org.apache.kafka.common.security.oauthbearer",
+      "org.apache.kafka.common.security.oauthbearer.internals",
+      "org.apache.kafka.common.security.oauthbearer.internals.expiring",
+      "org.apache.kafka.common.security.oauthbearer.internals.secured",
+      "org.apache.kafka.common.security.oauthbearer.internals.secured.assertion",
+      "org.apache.kafka.common.security.oauthbearer.internals.unsecured",
+      "org.apache.kafka.common.security.plain",
+      "org.apache.kafka.common.security.plain.internals",
+      "org.apache.kafka.common.security.scram",
+      "org.apache.kafka.common.security.scram.internals",
+      "org.apache.kafka.common.security.ssl",
+      "org.apache.kafka.common.security.token.delegation",
+      "org.apache.kafka.common.security.token.delegation.internals",
+      "org.apache.kafka.common.serialization",
+      "org.apache.kafka.common.telemetry",
+      "org.apache.kafka.common.telemetry.internals",
+      "org.apache.kafka.common.utils",
+      "org.apache.kafka.server.authorizer",
+      "org.apache.kafka.server.policy",
+      "org.apache.kafka.server.quota",
+      "org.apache.kafka.server.telemetry",
+      "org.apache.kafka.shaded.com.google.protobuf",
+      "org.apache.kafka.shaded.com.google.protobuf.compiler",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.logs.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.metrics.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.collector.trace.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.common.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.logs.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.metrics.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.resource.v1",
+      "org.apache.kafka.shaded.io.opentelemetry.proto.trace.v1"
     ],
     "org.crac:crac": [
       "org.crac",
@@ -1562,6 +3858,10 @@
     "org.eclipse.parsson:parsson": [
       "org.eclipse.parsson",
       "org.eclipse.parsson.api"
+    ],
+    "org.hdrhistogram:HdrHistogram": [
+      "org.HdrHistogram",
+      "org.HdrHistogram.packedarray"
     ],
     "org.jboss.logging:jboss-logging": [
       "org.jboss.logging"
@@ -1732,6 +4032,12 @@
       "org.intellij.lang.annotations",
       "org.jetbrains.annotations"
     ],
+    "org.jspecify:jspecify": [
+      "org.jspecify.annotations"
+    ],
+    "org.latencyutils:LatencyUtils": [
+      "org.LatencyUtils"
+    ],
     "org.opentest4j:opentest4j": [
       "org.opentest4j"
     ],
@@ -1764,11 +4070,28 @@
       "org.wildfly.common.selector",
       "org.wildfly.common.string",
       "org.wildfly.common.xml"
+    ],
+    "org.xerial.snappy:snappy-java": [
+      "org.xerial.snappy",
+      "org.xerial.snappy.buffer",
+      "org.xerial.snappy.pool"
     ]
   },
   "repositories": {
     "https://repo.maven.apache.org/maven2/": [
+      "at.yawk.lz4:lz4-java",
+      "com.aayushatharva.brotli4j:brotli4j",
+      "com.aayushatharva.brotli4j:native-linux-x86_64",
+      "com.aayushatharva.brotli4j:service",
+      "com.fasterxml.jackson.core:jackson-annotations",
+      "com.fasterxml.jackson.core:jackson-core",
+      "com.fasterxml.jackson.core:jackson-databind",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jdk8",
+      "com.fasterxml.jackson.datatype:jackson-datatype-jsr310",
+      "com.fasterxml.jackson.module:jackson-module-parameter-names",
       "com.github.curious-odd-man:rgxgen",
+      "com.github.luben:zstd-jni",
+      "com.google.api.grpc:proto-google-common-protos",
       "com.google.code.findbugs:jsr305",
       "com.google.code.gson:gson",
       "com.google.errorprone:error_prone_annotations",
@@ -1776,22 +4099,96 @@
       "com.google.guava:guava",
       "com.google.guava:listenablefuture",
       "com.google.j2objc:j2objc-annotations",
+      "com.google.protobuf:protobuf-java",
       "com.tngtech.archunit:archunit",
       "io.github.java-diff-utils:java-diff-utils",
+      "io.grpc:grpc-api",
+      "io.grpc:grpc-context",
+      "io.grpc:grpc-core",
+      "io.grpc:grpc-netty",
+      "io.grpc:grpc-protobuf",
+      "io.grpc:grpc-protobuf-lite",
+      "io.grpc:grpc-stub",
+      "io.grpc:grpc-util",
       "io.kotest:kotest-assertions-api-jvm",
       "io.kotest:kotest-assertions-shared-jvm",
       "io.kotest:kotest-common-jvm",
       "io.kotest:kotest-property-jvm",
+      "io.micrometer:micrometer-commons",
+      "io.micrometer:micrometer-core",
+      "io.micrometer:micrometer-observation",
+      "io.netty:netty-buffer",
+      "io.netty:netty-codec",
+      "io.netty:netty-codec-dns",
+      "io.netty:netty-codec-haproxy",
+      "io.netty:netty-codec-http",
+      "io.netty:netty-codec-http2",
+      "io.netty:netty-codec-socks",
+      "io.netty:netty-common",
+      "io.netty:netty-handler",
+      "io.netty:netty-handler-proxy",
+      "io.netty:netty-resolver",
+      "io.netty:netty-resolver-dns",
+      "io.netty:netty-tcnative-classes",
+      "io.netty:netty-transport",
+      "io.netty:netty-transport-native-unix-common",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-annotations-support",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+      "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+      "io.opentelemetry.instrumentation:opentelemetry-jdbc",
+      "io.opentelemetry.instrumentation:opentelemetry-micrometer-1.5",
+      "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java17",
+      "io.opentelemetry.instrumentation:opentelemetry-runtime-telemetry-java8",
+      "io.opentelemetry.semconv:opentelemetry-semconv",
+      "io.opentelemetry.semconv:opentelemetry-semconv-incubating",
+      "io.opentelemetry:opentelemetry-api",
+      "io.opentelemetry:opentelemetry-api-incubator",
+      "io.opentelemetry:opentelemetry-common",
+      "io.opentelemetry:opentelemetry-context",
+      "io.opentelemetry:opentelemetry-exporter-common",
+      "io.opentelemetry:opentelemetry-exporter-otlp",
+      "io.opentelemetry:opentelemetry-exporter-otlp-common",
+      "io.opentelemetry:opentelemetry-sdk",
+      "io.opentelemetry:opentelemetry-sdk-common",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure",
+      "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure-spi",
+      "io.opentelemetry:opentelemetry-sdk-logs",
+      "io.opentelemetry:opentelemetry-sdk-metrics",
+      "io.opentelemetry:opentelemetry-sdk-trace",
+      "io.perfmark:perfmark-api",
       "io.quarkus.arc:arc",
+      "io.quarkus.security:quarkus-security",
       "io.quarkus:quarkus-arc",
       "io.quarkus:quarkus-bootstrap-runner",
       "io.quarkus:quarkus-classloader-commons",
       "io.quarkus:quarkus-core",
+      "io.quarkus:quarkus-credentials",
       "io.quarkus:quarkus-development-mode-spi",
+      "io.quarkus:quarkus-devservices",
       "io.quarkus:quarkus-fs-util",
+      "io.quarkus:quarkus-grpc-common",
       "io.quarkus:quarkus-ide-launcher",
+      "io.quarkus:quarkus-jackson",
+      "io.quarkus:quarkus-jsonp",
+      "io.quarkus:quarkus-kafka-client",
       "io.quarkus:quarkus-kotlin",
+      "io.quarkus:quarkus-micrometer",
+      "io.quarkus:quarkus-micrometer-opentelemetry",
+      "io.quarkus:quarkus-mutiny",
+      "io.quarkus:quarkus-netty",
+      "io.quarkus:quarkus-opentelemetry",
+      "io.quarkus:quarkus-security-runtime-spi",
+      "io.quarkus:quarkus-smallrye-context-propagation",
+      "io.quarkus:quarkus-tls-registry",
+      "io.quarkus:quarkus-tls-registry-spi",
       "io.quarkus:quarkus-value-registry",
+      "io.quarkus:quarkus-vertx",
+      "io.quarkus:quarkus-vertx-http",
+      "io.quarkus:quarkus-vertx-latebound-mdc-provider",
+      "io.quarkus:quarkus-virtual-threads",
+      "io.quarkus:quarkus-websockets-next-spi",
+      "io.smallrye.certs:smallrye-private-key-pem-parser",
       "io.smallrye.common:smallrye-common-annotation",
       "io.smallrye.common:smallrye-common-classloader",
       "io.smallrye.common:smallrye-common-constraint",
@@ -1802,12 +4199,35 @@
       "io.smallrye.common:smallrye-common-net",
       "io.smallrye.common:smallrye-common-os",
       "io.smallrye.common:smallrye-common-ref",
+      "io.smallrye.common:smallrye-common-vertx-context",
       "io.smallrye.config:smallrye-config",
       "io.smallrye.config:smallrye-config-common",
       "io.smallrye.config:smallrye-config-core",
       "io.smallrye.reactive:mutiny",
       "io.smallrye.reactive:mutiny-kotlin",
+      "io.smallrye.reactive:mutiny-smallrye-context-propagation",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-auth-common",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-bridge-common",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-core",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-runtime",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-uri-template",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-web",
+      "io.smallrye.reactive:smallrye-mutiny-vertx-web-common",
+      "io.smallrye:smallrye-context-propagation",
+      "io.smallrye:smallrye-context-propagation-api",
+      "io.smallrye:smallrye-context-propagation-storage",
       "io.smallrye:smallrye-fault-tolerance-kotlin",
+      "io.smallrye:smallrye-fault-tolerance-vertx",
+      "io.vertx:vertx-auth-common",
+      "io.vertx:vertx-bridge-common",
+      "io.vertx:vertx-core",
+      "io.vertx:vertx-grpc",
+      "io.vertx:vertx-grpc-client",
+      "io.vertx:vertx-grpc-common",
+      "io.vertx:vertx-grpc-server",
+      "io.vertx:vertx-uri-template",
+      "io.vertx:vertx-web",
+      "io.vertx:vertx-web-common",
       "jakarta.activation:jakarta.activation-api",
       "jakarta.annotation:jakarta.annotation-api",
       "jakarta.el:jakarta.el-api",
@@ -1820,6 +4240,8 @@
       "jakarta.xml.bind:jakarta.xml.bind-api",
       "org.apache.camel.quarkus:camel-quarkus-core",
       "org.apache.camel.quarkus:camel-quarkus-direct",
+      "org.apache.camel.quarkus:camel-quarkus-kafka",
+      "org.apache.camel.quarkus:camel-quarkus-opentelemetry2",
       "org.apache.camel:camel-api",
       "org.apache.camel:camel-base",
       "org.apache.camel:camel-base-engine",
@@ -1832,19 +4254,24 @@
       "org.apache.camel:camel-core-reifier",
       "org.apache.camel:camel-direct",
       "org.apache.camel:camel-endpointdsl",
+      "org.apache.camel:camel-health",
+      "org.apache.camel:camel-kafka",
       "org.apache.camel:camel-main",
       "org.apache.camel:camel-management-api",
       "org.apache.camel:camel-microprofile-config",
+      "org.apache.camel:camel-opentelemetry2",
       "org.apache.camel:camel-support",
+      "org.apache.camel:camel-telemetry",
       "org.apache.camel:camel-tooling-model",
       "org.apache.camel:camel-util",
       "org.apache.camel:camel-util-json",
       "org.apache.camel:camel-xml-jaxp-util",
-      "org.checkerframework:checker-qual",
+      "org.apache.kafka:kafka-clients",
       "org.crac:crac",
       "org.eclipse.microprofile.config:microprofile-config-api",
       "org.eclipse.microprofile.context-propagation:microprofile-context-propagation-api",
       "org.eclipse.parsson:parsson",
+      "org.hdrhistogram:HdrHistogram",
       "org.jboss.logging:jboss-logging",
       "org.jboss.logmanager:jboss-logmanager",
       "org.jboss.slf4j:slf4j-jboss-logmanager",
@@ -1858,12 +4285,106 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm",
       "org.jetbrains.kotlinx:kotlinx-coroutines-jdk8",
       "org.jetbrains:annotations",
+      "org.jspecify:jspecify",
+      "org.latencyutils:LatencyUtils",
       "org.opentest4j:opentest4j",
       "org.slf4j:slf4j-api",
-      "org.wildfly.common:wildfly-common"
+      "org.wildfly.common:wildfly-common",
+      "org.xerial.snappy:snappy-java"
     ]
   },
   "services": {
+    "com.fasterxml.jackson.core:jackson-core": {
+      "com.fasterxml.jackson.core.JsonFactory": [
+        "com.fasterxml.jackson.core.JsonFactory"
+      ]
+    },
+    "com.fasterxml.jackson.core:jackson-databind": {
+      "com.fasterxml.jackson.core.ObjectCodec": [
+        "com.fasterxml.jackson.databind.ObjectMapper"
+      ]
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jdk8": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.datatype.jdk8.Jdk8Module"
+      ]
+    },
+    "com.fasterxml.jackson.datatype:jackson-datatype-jsr310": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.datatype.jsr310.JavaTimeModule"
+      ]
+    },
+    "com.fasterxml.jackson.module:jackson-module-parameter-names": {
+      "com.fasterxml.jackson.databind.Module": [
+        "com.fasterxml.jackson.module.paramnames.ParameterNamesModule"
+      ]
+    },
+    "io.grpc:grpc-core": {
+      "io.grpc.LoadBalancerProvider": [
+        "io.grpc.internal.PickFirstLoadBalancerProvider"
+      ],
+      "io.grpc.NameResolverProvider": [
+        "io.grpc.internal.DnsNameResolverProvider"
+      ]
+    },
+    "io.grpc:grpc-netty": {
+      "io.grpc.ManagedChannelProvider": [
+        "io.grpc.netty.NettyChannelProvider",
+        "io.grpc.netty.UdsNettyChannelProvider"
+      ],
+      "io.grpc.NameResolverProvider": [
+        "io.grpc.netty.UdsNameResolverProvider"
+      ],
+      "io.grpc.ServerProvider": [
+        "io.grpc.netty.NettyServerProvider"
+      ]
+    },
+    "io.grpc:grpc-util": {
+      "io.grpc.LoadBalancerProvider": [
+        "io.grpc.util.OutlierDetectionLoadBalancerProvider",
+        "io.grpc.util.RandomSubsettingLoadBalancerProvider",
+        "io.grpc.util.SecretRoundRobinLoadBalancerProvider$Provider"
+      ]
+    },
+    "io.micrometer:micrometer-observation": {
+      "io.micrometer.context.ThreadLocalAccessor": [
+        "io.micrometer.observation.contextpropagation.ObservationThreadLocalAccessor"
+      ]
+    },
+    "io.netty:netty-common": {
+      "reactor.blockhound.integration.BlockHoundIntegration": [
+        "io.netty.util.internal.Hidden$NettyBlockHoundIntegration"
+      ]
+    },
+    "io.opentelemetry.instrumentation:opentelemetry-jdbc": {
+      "java.sql.Driver": [
+        "io.opentelemetry.instrumentation.jdbc.OpenTelemetryDriver"
+      ]
+    },
+    "io.opentelemetry:opentelemetry-exporter-otlp": {
+      "io.opentelemetry.sdk.autoconfigure.spi.internal.ComponentProvider": [
+        "io.opentelemetry.exporter.otlp.internal.OtlpGrpcLogRecordExporterComponentProvider",
+        "io.opentelemetry.exporter.otlp.internal.OtlpGrpcMetricExporterComponentProvider",
+        "io.opentelemetry.exporter.otlp.internal.OtlpGrpcSpanExporterComponentProvider",
+        "io.opentelemetry.exporter.otlp.internal.OtlpHttpLogRecordExporterComponentProvider",
+        "io.opentelemetry.exporter.otlp.internal.OtlpHttpMetricExporterComponentProvider",
+        "io.opentelemetry.exporter.otlp.internal.OtlpHttpSpanExporterComponentProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.logs.ConfigurableLogRecordExporterProvider": [
+        "io.opentelemetry.exporter.otlp.internal.OtlpLogRecordExporterProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.metrics.ConfigurableMetricExporterProvider": [
+        "io.opentelemetry.exporter.otlp.internal.OtlpMetricExporterProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.traces.ConfigurableSpanExporterProvider": [
+        "io.opentelemetry.exporter.otlp.internal.OtlpSpanExporterProvider"
+      ]
+    },
+    "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure": {
+      "io.opentelemetry.sdk.autoconfigure.spi.ResourceProvider": [
+        "io.opentelemetry.sdk.autoconfigure.EnvironmentResourceProvider"
+      ]
+    },
     "io.quarkus:quarkus-arc": {
       "io.quarkus.runtime.logging.LogFilterFactory": [
         "io.quarkus.arc.runtime.logging.ArcLogFilterFactory"
@@ -1899,6 +4420,98 @@
         "io.quarkus.runtime.logging.LevelConverter"
       ]
     },
+    "io.quarkus:quarkus-kafka-client": {
+      "io.quarkus.kubernetes.service.binding.runtime.ServiceBindingConverter": [
+        "io.quarkus.kafka.client.runtime.KafkaBindingConverter"
+      ]
+    },
+    "io.quarkus:quarkus-micrometer": {
+      "org.eclipse.microprofile.rest.client.spi.RestClientBuilderListener": [
+        "io.quarkus.micrometer.runtime.binder.vertx.RestClientBuilderMetricsListener"
+      ]
+    },
+    "io.quarkus:quarkus-opentelemetry": {
+      "io.opentelemetry.context.ContextStorageProvider": [
+        "io.quarkus.opentelemetry.runtime.OpenTelemetryContextStorageProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.logs.ConfigurableLogRecordExporterProvider": [
+        "io.quarkus.opentelemetry.runtime.logs.spi.LogsExporterCDIProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.metrics.ConfigurableMetricExporterProvider": [
+        "io.quarkus.opentelemetry.runtime.metrics.spi.MetricsExporterCDIProvider"
+      ],
+      "io.opentelemetry.sdk.autoconfigure.spi.traces.ConfigurableSpanExporterProvider": [
+        "io.quarkus.opentelemetry.runtime.tracing.spi.SpanExporterCDIProvider"
+      ],
+      "io.smallrye.config.ConfigSourceInterceptorFactory": [
+        "io.quarkus.opentelemetry.runtime.config.MpTelemetryRelocateConfigSourceInterceptor"
+      ],
+      "org.jboss.resteasy.spi.concurrent.ThreadContext": [
+        "io.quarkus.opentelemetry.runtime.tracing.instrumentation.resteasy.OpenTelemetryClassicThreadContext"
+      ]
+    },
+    "io.quarkus:quarkus-vertx": {
+      "io.quarkus.arc.spi.NonBlockingProvider": [
+        "io.quarkus.vertx.runtime.VertxNonBlockingProvider"
+      ],
+      "io.quarkus.dev.spi.HotReplacementSetup": [
+        "io.quarkus.vertx.core.runtime.VertxHotReplacementSetup"
+      ],
+      "io.vertx.core.spi.JsonFactory": [
+        "io.quarkus.vertx.runtime.jackson.QuarkusJacksonFactory"
+      ]
+    },
+    "io.quarkus:quarkus-vertx-http": {
+      "io.quarkus.dev.spi.HotReplacementSetup": [
+        "io.quarkus.vertx.http.runtime.devmode.StaticResourcesHotReplacementSetup",
+        "io.quarkus.vertx.http.runtime.devmode.VertxHttpHotReplacementSetup"
+      ],
+      "io.quarkus.value.registry.RuntimeInfoProvider": [
+        "io.quarkus.vertx.http.HttpServerRuntimeInfoProvider"
+      ],
+      "io.quarkus.vertx.http.runtime.attribute.ExchangeAttributeBuilder": [
+        "io.quarkus.vertx.http.runtime.attribute.AllRequestHeadersAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.BytesSentAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.CookieAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.DateTimeAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.ExchangeDataAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.IdentUsernameAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.LocalIPAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.LocalPortAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.LocalServerNameAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.NullAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.QueryParameterAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.QueryStringAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RemoteHostAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RemoteIPAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RemoteUserAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestHeaderAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestLineAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestMethodAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestPathAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestProtocolAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestSchemeAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.RequestURLAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.ResponseCodeAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.ResponseHeaderAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.ResponseTimeAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.SecureExchangeAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.SslCipherAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.SslClientCertAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.SslSessionIdAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.ThreadNameAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.TransportProtocolAttribute$Builder",
+        "io.quarkus.vertx.http.runtime.attribute.VertxMDCDataAttribute$Builder"
+      ],
+      "org.eclipse.microprofile.config.spi.Converter": [
+        "io.quarkus.vertx.http.runtime.TrustedProxyCheckPartConverter"
+      ]
+    },
+    "io.quarkus:quarkus-vertx-latebound-mdc-provider": {
+      "org.jboss.logmanager.MDCProvider": [
+        "io.quarkus.vertx.mdc.provider.LateBoundMDCProvider"
+      ]
+    },
     "io.smallrye.config:smallrye-config": {
       "jakarta.enterprise.inject.spi.Extension": [
         "io.smallrye.config.inject.ConfigExtension"
@@ -1912,9 +4525,48 @@
         "io.smallrye.config.SmallRyeConfigProviderResolver"
       ]
     },
+    "io.smallrye.reactive:mutiny-smallrye-context-propagation": {
+      "io.smallrye.mutiny.infrastructure.CallbackDecorator": [
+        "io.smallrye.mutiny.context.DefaultContextPropagationInterceptor"
+      ],
+      "org.eclipse.microprofile.context.spi.ContextManagerExtension": [
+        "io.smallrye.mutiny.context.MutinyContextManagerExtension"
+      ]
+    },
+    "io.smallrye:smallrye-context-propagation": {
+      "org.eclipse.microprofile.context.spi.ContextManagerProvider": [
+        "io.smallrye.context.SmallRyeContextManagerProvider"
+      ]
+    },
     "io.smallrye:smallrye-fault-tolerance-kotlin": {
       "io.smallrye.faulttolerance.core.invocation.AsyncSupport": [
         "io.smallrye.faulttolerance.kotlin.impl.CoroutineSupport"
+      ]
+    },
+    "io.smallrye:smallrye-fault-tolerance-vertx": {
+      "io.smallrye.faulttolerance.core.event.loop.EventLoop": [
+        "io.smallrye.faulttolerance.vertx.VertxEventLoop"
+      ],
+      "io.smallrye.faulttolerance.core.invocation.AsyncSupport": [
+        "io.smallrye.faulttolerance.vertx.VertxFutureSupport"
+      ]
+    },
+    "io.vertx:vertx-auth-common": {
+      "io.vertx.ext.auth.HashingAlgorithm": [
+        "io.vertx.ext.auth.impl.hash.PBKDF2",
+        "io.vertx.ext.auth.impl.hash.SHA1",
+        "io.vertx.ext.auth.impl.hash.SHA256",
+        "io.vertx.ext.auth.impl.hash.SHA512"
+      ]
+    },
+    "io.vertx:vertx-core": {
+      "io.vertx.core.spi.launcher.CommandFactory": [
+        "io.vertx.core.impl.launcher.commands.BareCommandFactory",
+        "io.vertx.core.impl.launcher.commands.ListCommandFactory",
+        "io.vertx.core.impl.launcher.commands.RunCommandFactory",
+        "io.vertx.core.impl.launcher.commands.StartCommandFactory",
+        "io.vertx.core.impl.launcher.commands.StopCommandFactory",
+        "io.vertx.core.impl.launcher.commands.VersionCommandFactory"
       ]
     },
     "org.apache.camel.quarkus:camel-quarkus-core": {
@@ -2757,6 +5409,116 @@
         "version=4.18.5"
       ]
     },
+    "org.apache.camel:camel-health": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/health-check/": [],
+      "org/apache/camel/health-check/consumers-repository": [
+        "class=org.apache.camel.impl.health.ConsumersHealthCheckRepository"
+      ],
+      "org/apache/camel/health-check/context-check": [
+        "class=org.apache.camel.impl.health.ContextHealthCheck"
+      ],
+      "org/apache/camel/health-check/default-registry": [
+        "class=org.apache.camel.impl.health.DefaultHealthCheckRegistry"
+      ],
+      "org/apache/camel/health-check/producers-repository": [
+        "class=org.apache.camel.impl.health.ProducersHealthCheckRepository"
+      ],
+      "org/apache/camel/health-check/route-controller-check": [
+        "class=org.apache.camel.impl.health.RouteControllerHealthCheck"
+      ],
+      "org/apache/camel/health-check/routes-repository": [
+        "class=org.apache.camel.impl.health.RoutesHealthCheckRepository"
+      ],
+      "org/apache/camel/other.properties": [
+        "artifactId=camel-health",
+        "groupId=org.apache.camel",
+        "name=health",
+        "projectDescription=CamelHealthSupport",
+        "projectName=Camel::Health",
+        "version=4.18.5-SNAPSHOT"
+      ]
+    },
+    "org.apache.camel:camel-kafka": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/bean.properties": [
+        "artifactId=camel-kafka",
+        "bean=KafkaIdempotentRepository",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/bean/": [],
+      "org/apache/camel/bean/KafkaIdempotentRepository.json": [
+        "\"artifactId\":\"camel-kafka\",",
+        "\"bean\":{",
+        "\"deprecated\":true,",
+        "\"description\":\"IdempotentrepositorythatusesKafkatostoremessageids.UsesalocalcacheofpreviouslyseenMessageIDs.Thetopicusedmustbeuniqueperlogicalrepository(i.e.tworoutesde-duplicateusingdifferentrepositories,anddifferenttopics)Onstartup,theinstanceconsumesthefullcontentofthetopic,rebuildingthecachetothelateststate.\",",
+        "\"groupId\":\"org.apache.camel\",",
+        "\"interfaceType\":\"org.apache.camel.spi.IdempotentRepository\",",
+        "\"javaType\":\"org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepository\",",
+        "\"kind\":\"bean\",",
+        "\"name\":\"KafkaIdempotentRepository\",",
+        "\"properties\":{\"topic\":{\"index\":0,\"kind\":\"property\",\"displayName\":\"Topic\",\"required\":true,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"SetsthenameoftheKafkatopicusedbythisidempotentrepository.Eachfunctionally-separaterepositoryshoulduseadifferenttopic.\"},\"bootstrapServers\":{\"index\":1,\"kind\":\"property\",\"displayName\":\"BootstrapServers\",\"required\":true,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"TheURLforthekafkabrokerstouse\"},\"groupId\":{\"index\":2,\"kind\":\"property\",\"displayName\":\"GroupId\",\"required\":false,\"type\":\"string\",\"javaType\":\"java.lang.String\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"Astringthatuniquelyidentifiesthegroupofconsumerprocessestowhichthisconsumerbelongs.Bysettingthesamegroupid,multipleprocessescanindicatethattheyareallpartofthesameconsumergroup.\"},\"maxCacheSize\":{\"index\":3,\"kind\":\"property\",\"displayName\":\"MaxCacheSize\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":1000,\"description\":\"Setsthemaximumsizeofthelocalkeycache.Thevaluemustbegreaterthan0.\"},\"pollDurationMs\":{\"index\":4,\"kind\":\"property\",\"displayName\":\"PollDurationMs\",\"required\":false,\"type\":\"integer\",\"javaType\":\"int\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"defaultValue\":100,\"description\":\"SetsthepolldurationoftheKafkaconsumer.Thelocalcachesareupdatedimmediately;thisvaluewillaffecthowfarbehindotherpeersintheclusterare,whichareupdatingtheircachesfromthetopic,relativetotheidempotentconsumerinstanceissuedthecacheactionmessage.Thedefaultvalueofthisis100Ifsettingthisvalueexplicitly,beawarethatthereisatradeoffbetweentheremotecachelivenessandthevolumeofnetworktrafficbetweenthisrepository'sconsumerandtheKafkabrokers.Thecachewarmupprocessalsodependsontherebeingonepollthatfetchesnothing-thisindicatesthatthestreamhasbeenconsumeduptothecurrentpoint.Ifthepolldurationisexcessivelylongfortherateatwhichmessagesaresentonthetopic,thereexistsapossibilitythatthecachecannotbewarmedupandwilloperateinaninconsistentstaterelativetoitspeersuntilitcatchesup.\"},\"startupOnly\":{\"index\":5,\"kind\":\"property\",\"displayName\":\"StartupOnly\",\"required\":false,\"type\":\"boolean\",\"javaType\":\"boolean\",\"deprecated\":false,\"autowired\":false,\"secret\":false,\"description\":\"Whethertosynconstartuponly,ortocontinuesyncingwhileCamelisrunning.\"}}",
+        "\"title\":\"KafkaIdempotentRepository\",",
+        "\"version\":\"4.18.5\",",
+        "{",
+        "}"
+      ],
+      "org/apache/camel/component.properties": [
+        "artifactId=camel-kafka",
+        "components=kafka",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/component/": [],
+      "org/apache/camel/component/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaComponent"
+      ],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/kafka-component": [
+        "class=org.apache.camel.component.kafka.KafkaComponentConfigurer"
+      ],
+      "org/apache/camel/configurer/kafka-endpoint": [
+        "class=org.apache.camel.component.kafka.KafkaEndpointConfigurer"
+      ],
+      "org/apache/camel/configurer/org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepository": [
+        "class=org.apache.camel.processor.idempotent.kafka.KafkaIdempotentRepositoryConfigurer"
+      ],
+      "org/apache/camel/dev-console/": [],
+      "org/apache/camel/dev-console/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaDevConsole"
+      ],
+      "org/apache/camel/dev-consoles.properties": [
+        "artifactId=camel-kafka",
+        "dev-consoles=kafka",
+        "groupId=org.apache.camel",
+        "projectDescription=CamelKafkasupport",
+        "projectName=Camel::Kafka",
+        "version=4.18.5-SNAPSHOT"
+      ],
+      "org/apache/camel/kafka-adapter-factory": [
+        "class=org.apache.camel.component.kafka.consumer.support.resume.KafkaResumeAdapter"
+      ],
+      "org/apache/camel/kafka-resume-strategy": [
+        "class=org.apache.camel.processor.resume.kafka.SingleNodeKafkaResumeStrategy"
+      ],
+      "org/apache/camel/send-dynamic/": [],
+      "org/apache/camel/send-dynamic/kafka": [
+        "class=org.apache.camel.component.kafka.KafkaSendDynamicAware"
+      ],
+      "org/apache/camel/urifactory/": [],
+      "org/apache/camel/urifactory/kafka-endpoint": [
+        "class=org.apache.camel.component.kafka.KafkaEndpointUriFactory"
+      ]
+    },
     "org.apache.camel:camel-main": {
       "org/": [],
       "org/apache/": [],
@@ -2926,6 +5688,26 @@
         "class=org.apache.camel.component.microprofile.config.CamelMicroProfilePropertiesSource"
       ]
     },
+    "org.apache.camel:camel-opentelemetry2": {
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/configurer/": [],
+      "org/apache/camel/configurer/org.apache.camel.opentelemetry2.OpenTelemetryTracer": [
+        "class=org.apache.camel.opentelemetry2.OpenTelemetryTracerConfigurer"
+      ],
+      "org/apache/camel/opentelemetry-tracer-2": [
+        "class=org.apache.camel.opentelemetry2.OpenTelemetryTracer"
+      ],
+      "org/apache/camel/other.properties": [
+        "artifactId=camel-opentelemetry2",
+        "groupId=org.apache.camel",
+        "name=opentelemetry2",
+        "projectDescription=ImplementationofCamelOpentelemetrybasedontheCamelTelemetryspec",
+        "projectName=Camel::Opentelemetry2",
+        "version=4.18.5-SNAPSHOT"
+      ]
+    },
     "org.apache.camel:camel-support": {
       "org/": [],
       "org/apache/": [],
@@ -3071,6 +5853,64 @@
         "version=4.18.5-SNAPSHOT"
       ]
     },
+    "org.apache.camel:camel-telemetry": {
+      "org.apache.camel.telemetry.SpanDecorator": [
+        "org.apache.camel.telemetry.decorators.ActiveMQ6SpanDecorator",
+        "org.apache.camel.telemetry.decorators.ActiveMQSpanDecorator",
+        "org.apache.camel.telemetry.decorators.AhcSpanDecorator",
+        "org.apache.camel.telemetry.decorators.AmqpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.AzureServiceBusSpanDecorator",
+        "org.apache.camel.telemetry.decorators.CometdSpanDecorator",
+        "org.apache.camel.telemetry.decorators.CometdsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.CqlSpanDecorator",
+        "org.apache.camel.telemetry.decorators.DirectSpanDecorator",
+        "org.apache.camel.telemetry.decorators.DisruptorSpanDecorator",
+        "org.apache.camel.telemetry.decorators.DisruptorvmSpanDecorator",
+        "org.apache.camel.telemetry.decorators.ElasticsearchSpanDecorator",
+        "org.apache.camel.telemetry.decorators.FileSpanDecorator",
+        "org.apache.camel.telemetry.decorators.FtpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.FtpsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.HttpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.HttpsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.IronmqSpanDecorator",
+        "org.apache.camel.telemetry.decorators.JdbcSpanDecorator",
+        "org.apache.camel.telemetry.decorators.JettySpanDecorator",
+        "org.apache.camel.telemetry.decorators.JmsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.KafkaSpanDecorator",
+        "org.apache.camel.telemetry.decorators.LogSpanDecorator",
+        "org.apache.camel.telemetry.decorators.MongoDBSpanDecorator",
+        "org.apache.camel.telemetry.decorators.NatsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.NettyHttpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.Paho5SpanDecorator",
+        "org.apache.camel.telemetry.decorators.PahoSpanDecorator",
+        "org.apache.camel.telemetry.decorators.PlatformHttpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.RestOpenapiSpanDecorator",
+        "org.apache.camel.telemetry.decorators.RestSpanDecorator",
+        "org.apache.camel.telemetry.decorators.SchedulerSpanDecorator",
+        "org.apache.camel.telemetry.decorators.SedaSpanDecorator",
+        "org.apache.camel.telemetry.decorators.ServletSpanDecorator",
+        "org.apache.camel.telemetry.decorators.SftpSpanDecorator",
+        "org.apache.camel.telemetry.decorators.Sjms2SpanDecorator",
+        "org.apache.camel.telemetry.decorators.SjmsSpanDecorator",
+        "org.apache.camel.telemetry.decorators.SpringRabbitmqSpanDecorator",
+        "org.apache.camel.telemetry.decorators.SqlSpanDecorator",
+        "org.apache.camel.telemetry.decorators.StompSpanDecorator",
+        "org.apache.camel.telemetry.decorators.TimerSpanDecorator",
+        "org.apache.camel.telemetry.decorators.UndertowSpanDecorator",
+        "org.apache.camel.telemetry.decorators.VertxHttpSpanDecorator"
+      ],
+      "org/": [],
+      "org/apache/": [],
+      "org/apache/camel/": [],
+      "org/apache/camel/other.properties": [
+        "artifactId=camel-telemetry",
+        "groupId=org.apache.camel",
+        "name=telemetry",
+        "projectDescription=Distributedtelemetrycommoninterfaces",
+        "projectName=Camel::CommonTelemetry",
+        "version=4.18.5-SNAPSHOT"
+      ]
+    },
     "org.apache.camel:camel-util": {
       "org/": [],
       "org/apache/": [],
@@ -3095,6 +5935,13 @@
         "projectDescription=CamelXMLJAXPUtil",
         "projectName=Camel::XMLJAXPUtil",
         "version=4.18.5-SNAPSHOT"
+      ]
+    },
+    "org.apache.kafka:kafka-clients": {
+      "org.apache.kafka.common.config.provider.ConfigProvider": [
+        "org.apache.kafka.common.config.provider.DirectoryConfigProvider",
+        "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+        "org.apache.kafka.common.config.provider.FileConfigProvider"
       ]
     },
     "org.eclipse.parsson:parsson": {

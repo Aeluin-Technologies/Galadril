@@ -826,6 +826,7 @@ pub(crate) enum Decision {
     Refused,
     Retry,
     Granted {
+        tenant: String,
         route: Box<crate::domain::upload::Route>,
         token: String,
     },
@@ -850,7 +851,9 @@ impl UploadService {
         else {
             return Ok(Decision::Refused);
         };
-        if s.route.attach_only ||
+        if s.tenant != evidence.tenant ||
+            s.object != evidence.object_key ||
+            s.route.attach_only ||
             evidence.owner != s.owner ||
             evidence.issuer != s.issuer ||
             !evidence.viewers.is_empty() ||
@@ -983,6 +986,7 @@ impl UploadService {
             },
         };
         Ok(Decision::Granted {
+            tenant: s.tenant,
             route: Box::new(s.route),
             token,
         })

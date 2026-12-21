@@ -17,7 +17,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Improve design or assertions, not merely scores. Keep cohesive functions and meaningful failure tests. Prefer named `const` arrow bindings in TS/Vue as instructed; normal class methods remain valid. No suppression, artificial splitting, tautological test or coverage exclusion.
 6. Deliver per-function evidence, affected callers, duplicate candidates, surviving mutants, meaningful fixes, exact command/results and limitations.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), check the pinned gate’s actual Kotlin support for each metric. Trace JVM coverage to the exact Kotlin source and distinguish generated methods from unmeasured code. Report missing support explicitly.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), verify JaCoCo class IDs and Kotlin source receipts. Review synthetic method classification and PIT locations for route equality, MAC length, state transitions and renewal windows. Require independent Rust authentication tests. A killed length mutant cannot establish signature correctness.
 
 ## Load on demand
 

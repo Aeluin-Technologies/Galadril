@@ -9,6 +9,12 @@ receivers:
 processors:
   batch:
     timeout: 1s
+  filter/intake:
+    error_mode: propagate
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "galadril-intake"'
+        - 'not IsMatch(name, "^(galadril[.]intake[.]|messaging[.]process[.])")'
   filter/drop_debug:
     error_mode: ignore
     logs:
@@ -20,6 +26,12 @@ exporters:
     endpoint: tempo:4317
     tls:
       insecure: true
+  file/intake:
+    path: /tmp/galadril-e2e-intake.jsonl
+    format: json
+    rotation:
+      max_megabytes: 8
+      max_backups: 1
   file/logs:
     path: /tmp/galadril-e2e-logs.jsonl
     format: json
@@ -35,6 +47,10 @@ service:
       receivers: [otlp]
       processors: [batch]
       exporters: [otlp/tempo]
+    metrics/intake:
+      receivers: [otlp]
+      processors: [filter/intake, batch]
+      exporters: [file/intake]
     metrics:
       receivers: [otlp]
       processors: [batch]

@@ -21,11 +21,16 @@ Every signal carries these lowercase resource attributes:
 | `service.version` | `0.1.1` |
 | `deployment.environment.name` | `production` |
 | `service.instance.id` | container hostname |
-| `telemetry.sdk.language` | `rust` or `python` |
+| `telemetry.sdk.language` | `rust`, `python` or `java` |
 
 `service.name` is stable across worker roles so traces, metrics, logs, and
 profiles join on the same value. Instance and role data belong in separate
 attributes rather than in the service name.
+
+The [Camel Intake worker](intake_dashboard.md) uses `java` in both JVM
+and Native Image. The bounded engine dimension distinguishes execution
+modes on the Intake metrics. Its private Rust binding uses the existing
+Rust SDK with the same service name, deployment and instance identity.
 
 ## Signal contracts
 

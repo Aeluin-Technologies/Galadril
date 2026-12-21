@@ -1,0 +1,84 @@
+file_format: definition/1
+groups:
+  - id: registry.galadril.intake
+    type: attribute_group
+    brief: Bounded operational dimensions of the Camel Bronze consumer.
+    stability: stable
+    attributes:
+      - id: galadril.intake.engine
+        type:
+          members:
+            - {id: jvm, stability: stable, brief: Quarkus on the Java virtual machine.}
+            - {id: native, stability: stable, brief: Quarkus compiled with GraalVM Native Image.}
+        brief: Execution mode of the Camel workload.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+      - id: galadril.intake.operation
+        type:
+          members:
+            - {id: binding, stability: stable, brief: Establish the private Rust session.}
+            - {id: notification, stability: stable, brief: Decode an object notification.}
+            - {id: inspect, stability: stable, brief: Inspect S3 object metadata and confirm any absence.}
+            - {id: read, stability: stable, brief: Request a read permit from Gateway.}
+            - {id: resolve, stability: stable, brief: Resolve the immutable Registry publication.}
+            - {id: prepare, stability: stable, brief: Fetch the pinned object and prepare the entire batch.}
+            - {id: reserve, stability: stable, brief: Acquire or renew a publication reservation.}
+            - {id: reject, stability: stable, brief: Request a rejection receipt from Gateway.}
+            - {id: complete, stability: stable, brief: Request a publication receipt from Gateway.}
+            - {id: transfer, stability: stable, brief: Transfer a signed frame from the Rust session.}
+            - {id: publish, stability: stable, brief: Await a broker acknowledgement from Camel Kafka.}
+            - {id: commit, stability: stable, brief: Commit the notification offset synchronously.}
+        brief: Fixed operation at the connector or process boundary.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+      - id: galadril.intake.outcome
+        type:
+          members:
+            - {id: success, stability: stable, brief: The measured work completed successfully.}
+            - {id: denied, stability: stable, brief: Gateway explicitly refused the request.}
+            - {id: rejected, stability: stable, brief: The batch was deterministically invalid.}
+            - {id: absent, stability: stable, brief: The object was confirmed absent.}
+            - {id: retry, stability: stable, brief: An unsettled attempt requires replay.}
+            - {id: error, stability: stable, brief: An unexpected failure interrupted the work.}
+        brief: Result of the measured work independent of any later replay.
+        stability: stable
+        annotations: {galadril.cardinality: bounded, galadril.classification: operational}
+  - id: metric.galadril.intake.operation.duration
+    type: metric
+    metric_name: galadril.intake.operation.duration
+    instrument: histogram
+    unit: s
+    brief: Elapsed time of one operation including synchronous boundary waits.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+      - {ref: galadril.intake.operation, requirement_level: required}
+      - {ref: galadril.intake.outcome, requirement_level: required}
+  - id: metric.galadril.intake.route.duration
+    type: metric
+    metric_name: galadril.intake.route.duration
+    instrument: histogram
+    unit: s
+    brief: Bronze route processing time per notification before offset commit.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+      - {ref: galadril.intake.outcome, requirement_level: required}
+  - id: metric.galadril.intake.heap.used
+    type: metric
+    metric_name: galadril.intake.heap.used
+    instrument: gauge
+    unit: By
+    brief: Managed heap bytes in use by the Camel process at collection time.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}
+  - id: metric.galadril.intake.heap.committed
+    type: metric
+    metric_name: galadril.intake.heap.committed
+    instrument: gauge
+    unit: By
+    brief: Managed heap bytes committed to the Camel process at collection time.
+    stability: stable
+    attributes:
+      - {ref: galadril.intake.engine, requirement_level: required}

@@ -3,66 +3,19 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use chrono::Utc;
-use galadril_registry::adapters::lakefs::is_scope_marker;
 use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::propagation::Extractor;
 use opentelemetry::{Context as OtelContext, KeyValue, global};
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::message::{Headers, Message};
-use serde::Deserialize;
 use tracing::Instrument as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
+use super::decode_notification;
+#[cfg(test)]
 use crate::domain::models::FileEvent;
 use crate::domain::ports::IngestionServicePort;
-
-/// MinIO/S3 notification.
-///
-/// [Reference](https://min.io/docs/minio/linux/administration/monitoring/bucket-notifications.html)
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct S3EventNotification {
-    /// Array of cloud events.
-    records: Vec<S3EventRecord>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct S3EventRecord {
-    /// Event verb.
-    event_name: String,
-    /// Object-store event timestamp retained across Kafka replay.
-    #[serde(default)]
-    event_time: Option<chrono::DateTime<Utc>>,
-    /// Nested target entity.
-    s3: S3Entity,
-}
-
-#[derive(Debug, Deserialize)]
-struct S3Entity {
-    bucket: S3Bucket,
-    object: S3Object,
-}
-
-#[derive(Debug, Deserialize)]
-struct S3Bucket {
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct S3Object {
-    /// Storage key path.
-    key: String,
-    #[serde(default)]
-    size: Option<i64>,
-    #[serde(default)]
-    e_tag: String,
-    #[serde(default)]
-    content_type: String,
-}
 
 /// Consumer adapter executing tasks on brokers payloads.
 pub struct KafkaConsumerAdapter<'service> {
@@ -248,60 +201,14 @@ impl<'service> KafkaConsumerAdapter<'service> {
     }
 
     async fn handle_message(&self, payload: &[u8]) -> Result<()> {
-        let notification: S3EventNotification =
-            serde_json::from_slice(payload)
-                .context("Failed to deserialize S3 event notification")?;
-
         let mut errors = Vec::new();
-
-        for record in notification.records {
-            if !record.event_name.starts_with("s3:ObjectCreated") {
-                continue;
-            }
-
-            let bucket = record.s3.bucket.name;
-            let key = urlencoding::decode(&record.s3.object.key)
-                .map(|decoded| decoded.into_owned())
-                .unwrap_or_else(|_| record.s3.object.key.clone());
-
-            // The shared bucket also emits control-plane writes that cannot
-            // carry an ingestion delegation.
-            if is_scope_marker(&key) ||
-                key.split('/').any(|part| part == "_lakefs")
-            {
-                tracing::debug!(
-                    event.name = "storage.internal_notification.skipped"
-                );
-                continue;
-            }
-
-            let path_buf = std::path::Path::new(&key);
-            if path_buf.components().any(|c| {
-                matches!(
-                    c,
-                    std::path::Component::ParentDir |
-                        std::path::Component::RootDir
-                )
-            }) {
-                errors.push(anyhow!("Invalid storage notification path"));
-                continue;
-            }
-
-            tracing::info!(
-                event.name = "storage.object.detected",
-                "new object detected from notification"
-            );
-            let event = FileEvent {
-                bucket,
-                key,
-                size: record.s3.object.size.unwrap_or(0),
-                e_tag: record.s3.object.e_tag,
-                content_type: record.s3.object.content_type,
-                event_name: record.event_name,
-                received_at: record.event_time.unwrap_or_else(Utc::now),
+        for candidate in decode_notification(payload)? {
+            let result = match candidate {
+                Ok(event) => self.service.process(event).await,
+                Err(error) => Err(error),
             };
-            if let Err(err) = self.service.process(event).await {
-                errors.push(err);
+            if let Err(error) = result {
+                errors.push(error);
             }
         }
 

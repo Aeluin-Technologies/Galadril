@@ -18,7 +18,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 6. Test two tenants, valid foreign IDs, absent/forged scope, deny/timeout, revocation, retries, pool/cache reuse, access races and failure-closed behavior with real owning targets. Audit evidence excludes protected payloads.
 7. Deliver verified findings with `path:line`, preconditions, impact, severity justified by evidence, minimal correction and tests. Do not weaken isolation or experiment on live systems.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), treat Camel headers and endpoint values as untrusted. Test forged tenant context, revoked permits and denied reads. Verify that only authorized destinations and deployment pins can reach effects.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), exercise revoked grants, tenant substitution, stale projections, malformed channel replies and unauthorized destinations. Mutate each signed field independently. Confirm that CloudEvents and trace headers cannot replace a valid MAC or current Vision admission.
 
 ## Load on demand
 

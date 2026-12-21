@@ -19,10 +19,11 @@ from clients import (
     PipelineExecutionError,
     SpiceDBProbe,
     canonical_spicedb_object_id,
+    delivery_settled,
     read_trial_states,
     stage_upload,
 )
-from empirical_data import load_trial_rows, trial_estimate
+from empirical_data import TrialRow, load_trial_rows, trial_estimate
 from environment import EMPIRICAL_STATE_TIMEOUT_SECONDS
 from pipeline_timing import CohortTiming
 from scenario import ADMIN, encode_trial_rows
@@ -41,59 +42,7 @@ async def exercise_empirical_causal(
             tuple(row for row in rows if row.condition == 1)[:12]
             + tuple(row for row in rows if row.condition == 6)[:12]
         )
-    target = f"trial-{len(rows)}.csv"
-    staging_key = await stage_upload(
-        gateway,
-        token,
-        encode_trial_rows(rows),
-        target,
-        group="trial",
-        mime="text/csv",
-    )
-    promoted = await gateway.execute(
-        token,
-        """
-        mutation PromoteTrial($key: String!, $target: String!) {
-          completeUpload(stagingKey: $key, targetName: $target, groupId: "trial")
-        }
-        """,
-        {"key": staging_key, "target": target},
-    )
-    nonce = staging_key.rsplit("/", 1)[-1]
-    raw_key = f"{TENANT_ID}/raw/trial/{nonce}/{target}"
-    assert promoted.get("completeUpload") == raw_key
-    persisted = await eventually(
-        lambda: read_trial_states(len(rows)),
-        timeout_seconds=EMPIRICAL_STATE_TIMEOUT_SECONDS,
-        description=f"{len(rows)} randomized-trial Vision states and drained authz outbox",
-        abort_on=(PipelineExecutionError,),
-    )
-    durable = monotonic()
-    expected = {row.record_id: row for row in rows}
-    observed: dict[int, tuple[float, float]] = {}
-    event_ids: set[str] = set()
-    for _, event_id, source, state in persisted:
-        assert source.startswith("trial:")
-        record_id = int(source.removeprefix("trial:"))
-        assert record_id not in observed
-        row = expected[record_id]
-        evidence = require_mapping(
-            state.get("scalar_evidence"), "trial metrics"
-        )
-        treatment = float(evidence["treatment"])
-        outcome = float(evidence["outcome"])
-        assert treatment == (1.0 if row.condition == 1 else 0.0)
-        assert outcome == row.units_selected
-        observed[record_id] = (treatment, outcome)
-        event_ids.add(event_id)
-    assert observed.keys() == expected.keys()
-    assert len(event_ids) == len(rows)
-    source_map = await spicedb.event_sources()
-    assert all(
-        source_map.get(canonical_spicedb_object_id(f"{TENANT_ID}/{event_id}"))
-        == canonical_spicedb_object_id(raw_key)
-        for event_id in event_ids
-    )
+    observed, durable = await materialize_trial(gateway, spicedb, token, rows)
     frame = pd.DataFrame(
         {
             "treatment": [observed[index][0] for index in sorted(observed)],
@@ -120,4 +69,91 @@ async def exercise_empirical_causal(
         f"E2E trial: {len(rows)} observations and causal estimate in {verified - started:.1f}s",
         flush=True,
     )
-    return CohortTiming(len(persisted), started, durable, verified)
+    return CohortTiming(len(observed), started, durable, verified)
+
+
+def _trial_measurement(value: object) -> float:
+    """Require a finite number or its decimal storage representation."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise AssertionError("Invalid trial measurement type")
+    number = float(value)
+    if not math.isfinite(number):
+        raise AssertionError("Non-finite trial measurement")
+    return number
+
+
+async def promote_trial(
+    gateway: GatewayClient, token: str, content: bytes, target: str
+) -> str:
+    """Promote a syntactically valid table before Intake checks its schema."""
+    staging_key = await stage_upload(
+        gateway,
+        token,
+        content,
+        target,
+        group="trial",
+        mime="text/csv",
+    )
+    promoted = await gateway.execute(
+        token,
+        """
+        mutation PromoteTrial($key: String!, $target: String!) {
+          completeUpload(stagingKey: $key, targetName: $target, groupId: "trial")
+        }
+        """,
+        {"key": staging_key, "target": target},
+    )
+    nonce = staging_key.rsplit("/", 1)[-1]
+    raw_key = f"{TENANT_ID}/raw/trial/{nonce}/{target}"
+    assert promoted.get("completeUpload") == raw_key
+    return raw_key
+
+
+async def materialize_trial(
+    gateway: GatewayClient,
+    spicedb: SpiceDBProbe,
+    token: str,
+    rows: tuple[TrialRow, ...],
+) -> tuple[dict[int, tuple[float, float]], float]:
+    """Check every CSV observation and its durable authorization lineage."""
+    raw_key = await promote_trial(
+        gateway, token, encode_trial_rows(rows), f"trial-{len(rows)}.csv"
+    )
+    persisted = await eventually(
+        lambda: read_trial_states(len(rows)),
+        timeout_seconds=EMPIRICAL_STATE_TIMEOUT_SECONDS,
+        description=f"{len(rows)} randomized-trial Vision states and drained authz outbox",
+        abort_on=(PipelineExecutionError,),
+    )
+    durable = monotonic()
+    await eventually(
+        lambda: delivery_settled(TENANT_ID, raw_key),
+        timeout_seconds=90.0,
+        description="Published CSV batch in the Gateway journal",
+    )
+    expected = {row.record_id: row for row in rows}
+    observed: dict[int, tuple[float, float]] = {}
+    event_ids: set[str] = set()
+    for _, event_id, source, state in persisted:
+        assert source.startswith("trial:")
+        record_id = int(source.removeprefix("trial:"))
+        assert record_id not in observed
+        row = expected[record_id]
+        evidence = require_mapping(
+            state.get("scalar_evidence"), "trial metrics"
+        )
+        treatment = _trial_measurement(evidence["treatment"])
+        outcome = _trial_measurement(evidence["outcome"])
+        assert treatment == (1.0 if row.condition == 1 else 0.0)
+        assert outcome == row.units_selected
+        observed[record_id] = (treatment, outcome)
+        event_ids.add(event_id)
+    assert observed.keys() == expected.keys()
+    assert len(event_ids) == len(rows)
+    source_map = await spicedb.event_sources()
+    assert all(
+        source_map.get(canonical_spicedb_object_id(f"{TENANT_ID}/{event_id}"))
+        == canonical_spicedb_object_id(raw_key)
+        for event_id in event_ids
+    )
+    return observed, durable

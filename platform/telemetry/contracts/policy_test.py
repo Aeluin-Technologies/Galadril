@@ -30,6 +30,7 @@ class EnumMember(BaseModel):
     """Identifies a declared semantic-convention enum member."""
 
     id: str
+    value: str | None = None
 
 
 class EnumDefinition(BaseModel):
@@ -50,6 +51,7 @@ class AttributeReference(BaseModel):
     """References an attribute declaration by its canonical identifier."""
 
     ref: str
+    requirement_level: str | dict[str, str] | None = None
 
 
 class AttributeGroup(BaseModel):
@@ -73,6 +75,9 @@ class MetricGroup(BaseModel):
     """Identifies the referenced dimensions of a metric."""
 
     type: Literal["metric"]
+    metric_name: str
+    instrument: str
+    unit: str
     attributes: list[AttributeReference]
 
 
@@ -178,6 +183,62 @@ class ContractPolicyTest(unittest.TestCase):
                 )
                 assert isinstance(attribute.type, EnumDefinition)
                 self.assertLessEqual(len(attribute.type.members), 32)
+
+    def test_intake_dimensions_have_closed_wire_values(self) -> None:
+        expected = {
+            "engine": "jvm native",
+            "operation": (
+                "binding notification inspect read resolve prepare reserve "
+                "reject complete transfer publish commit"
+            ),
+            "outcome": "success denied rejected absent retry error",
+        }
+        for key, values in expected.items():
+            with self.subTest(dimension=key):
+                enum = self.attributes[f"galadril.intake.{key}"].type
+                assert isinstance(enum, EnumDefinition)
+                self.assertCountEqual(
+                    [member.id for member in enum.members], values.split()
+                )
+                for member in enum.members:
+                    if member.value is not None:
+                        self.assertEqual(member.id, member.value)
+
+    def test_intake_histograms_own_counts_and_heap_is_per_engine(self) -> None:
+        engine = "galadril.intake.engine"
+        operation = "galadril.intake.operation"
+        outcome = "galadril.intake.outcome"
+        expected = {
+            "galadril.intake.operation.duration": (
+                "histogram",
+                "s",
+                [engine, operation, outcome],
+            ),
+            "galadril.intake.route.duration": (
+                "histogram",
+                "s",
+                [engine, outcome],
+            ),
+            "galadril.intake.heap.used": ("gauge", "By", [engine]),
+            "galadril.intake.heap.committed": ("gauge", "By", [engine]),
+        }
+        metrics = [
+            group
+            for group in self.groups
+            if isinstance(group, MetricGroup)
+            and group.metric_name.startswith("galadril.intake.")
+        ]
+        self.assertCountEqual([m.metric_name for m in metrics], expected)
+        for metric in metrics:
+            with self.subTest(metric=metric.metric_name):
+                instrument, unit, dimensions = expected[metric.metric_name]
+                self.assertEqual(metric.instrument, instrument)
+                self.assertEqual(metric.unit, unit)
+                self.assertCountEqual(
+                    [ref.ref for ref in metric.attributes], dimensions
+                )
+                for ref in metric.attributes:
+                    self.assertEqual(ref.requirement_level, "required")
 
 
 if __name__ == "__main__":

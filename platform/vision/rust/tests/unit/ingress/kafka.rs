@@ -500,3 +500,92 @@ fn only_the_model_route_requires_an_attested_input()
     }
     Ok(())
 }
+
+type WireHeader<'a> = (&'a str, Option<&'a [u8]>);
+
+const OBSERVATION: &[u8] = b"51bfe5cd-5d50-5490-bb92-4ecfe01d0d83";
+const BINARY: [WireHeader<'static>; 5] = [
+    ("ce_specversion", Some(b"1.0")),
+    ("ce_id", Some(OBSERVATION)),
+    ("ce_source", Some(b"urn:galadril:intake")),
+    ("ce_type", Some(b"io.galadril.ingestion.observation.v1")),
+    ("content-type", Some(b"application/avro")),
+];
+
+fn accepted(key: &[u8], fields: &[WireHeader<'_>], authentic: bool) -> bool {
+    use galadril_ingestion_delivery::{DeliveryKey, Frame, HEADER};
+
+    let signer = DeliveryKey::from_bytes(&[37; 32]);
+    let frame = Frame {
+        topic: "raw",
+        key,
+        tenant: "tenant",
+        pipeline: "mail",
+        revision: REVISION,
+        payload: &[0, 0, 0, 0, 12, 14],
+    };
+    let tag = signer.sign(frame);
+    let mac = (HEADER, authentic.then_some(tag.as_ref()));
+    validate_delivery(&signer, frame, || fields.iter().copied().chain([mac]))
+        .is_ok()
+}
+
+#[test]
+fn binary_delivery_preserves_signed_legacy_and_requires_a_single_valid_mac() {
+    assert!(accepted(b"legacy", &[], true));
+    assert!(!accepted(b"legacy", &[], false));
+    let mut fields = BINARY.to_vec();
+    fields.reverse();
+    fields.push(("traceparent", Some(b"untrusted")));
+    assert!(accepted(OBSERVATION, &fields, true));
+    assert!(!accepted(OBSERVATION, &fields, false));
+    fields.push(("Galadril-Ingestion-Mac", None));
+    assert!(!accepted(OBSERVATION, &fields, true));
+}
+
+#[test]
+fn every_binary_attribute_is_unique_required_and_canonical() {
+    for (index, (name, value)) in BINARY.iter().copied().enumerate() {
+        let mut fields = BINARY.to_vec();
+        fields.remove(index);
+        assert!(!accepted(OBSERVATION, &fields, true));
+        let alias = name.to_ascii_uppercase();
+        let bad: &[u8] = &[255];
+        for changed in [(name, None), (name, Some(bad)), (&alias, value)] {
+            let mut corrupted = fields.clone();
+            corrupted.push(changed);
+            assert!(!accepted(OBSERVATION, &corrupted, true));
+        }
+        for duplicate in [name, &alias] {
+            let mut repeated = BINARY.to_vec();
+            repeated.push((duplicate, value));
+            assert!(!accepted(OBSERVATION, &repeated, true));
+        }
+    }
+}
+
+#[test]
+fn binary_delivery_rejects_extensions_and_requires_a_signed_observation_key() {
+    for extra in ["ce_tenant", "CE_AUTHZ", "ce_datacontenttype"] {
+        let mut fields = BINARY.to_vec();
+        fields.push((extra, Some(b"tenant")));
+        assert!(!accepted(OBSERVATION, &fields, true));
+    }
+    for header in BINARY {
+        assert!(!accepted(OBSERVATION, &[header], true));
+    }
+    let different = b"51bfe5cd-5d50-5490-bb92-4ecfe01d0d84";
+    assert!(!accepted(different, &BINARY, true));
+    for malformed in [
+        b"not-a-uuid".as_slice(),
+        b"51bfe5cd-5d50-4490-bb92-4ecfe01d0d83",
+        b"51bfe5cd-5d50-5490-0b92-4ecfe01d0d83",
+        b"51BFE5CD-5D50-5490-BB92-4ECFE01D0D83",
+    ] {
+        let mut fields = BINARY;
+        for (_, value) in fields.iter_mut().filter(|(k, _)| *k == "ce_id") {
+            *value = Some(malformed);
+        }
+        assert!(!accepted(malformed, &fields, true));
+    }
+}

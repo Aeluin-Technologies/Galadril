@@ -1,0 +1,7 @@
+package controls
+
+import org.apache.camel.CamelContext
+import org.apache.camel.component.kafka.KafkaEndpoint
+
+internal fun resolve(context: CamelContext, destination: String): KafkaEndpoint =
+    context.getEndpoint(destination, KafkaEndpoint::class.java)

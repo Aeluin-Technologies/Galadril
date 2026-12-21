@@ -5,6 +5,22 @@ owns the upload journal and Registry owns the published source contract.
 See [File admission and recovery](secure_uploads.md) for deployment settings
 and [Published ingestion contracts](ingestion_contracts.md) for authoring.
 
+## Migration boundary
+
+The deployed Rust service remains the comparison oracle. The Kotlin
+candidate starts Camel Kafka inside Quarkus with no public listener. A
+single poll thread owns the input, publication and synchronous offset
+commit. Its private Rust child holds storage evidence and signing keys and
+uses the same Bronze library as the oracle. Both processes run under one
+workload identity. Gateway and Loth retain authority over every transfer.
+The two engines run in separate qualification environments.
+
+Provision the input topic before starting the candidate. Limit the workload
+to consuming that topic with the provisioned group and producing to the
+approved source topics. Deny administration and command-topic access.
+The local test broker does not demonstrate production network or ACL policy.
+See `services/intake-kotlin/README.md` for operating limits.
+
 ## Event processing
 
 1. Read the actual object metadata. Validate the tenant partition, delegation,

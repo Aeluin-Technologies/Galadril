@@ -20,6 +20,12 @@ _PLUGINS = [
 ]
 
 _CLASSPATH = [
+    "//services/intake-kotlin/bindings/java:channel",
+    "//services/intake-kotlin/telemetry:signals",
+    "@maven//:io_micrometer_micrometer_core",
+    "@maven//:org_apache_camel_camel_kafka",
+    "@maven//:org_apache_camel_camel_support",
+    "@maven//:org_apache_kafka_kafka_clients",
     "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
     "@maven//:io_quarkus_quarkus_core",
     "@maven//:jakarta_inject_jakarta_inject_api",

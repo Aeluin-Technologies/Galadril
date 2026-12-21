@@ -229,6 +229,26 @@ final class Policy extends KtTreeVisitorVoid {
 
     private void inspectRoute(KtSimpleNameExpression expression, String name) {
         String method = name.substring(name.lastIndexOf('.') + 1);
+        if (method.equals("getEndpoint")) {
+            if (!(expression.getParent() instanceof KtCallExpression call)) {
+                reject(expression, "route");
+                return;
+            }
+            var args = call.getValueArguments();
+            if (!args.isEmpty() && (args.size() != 2 || !file.getVirtualFilePath()
+                    .endsWith("/services/intake-kotlin/src/main/kotlin/galadril/intake/adapter/KafkaLane.kt")
+                    || !(args.get(0).getArgumentExpression() instanceof KtStringTemplateExpression uri)
+                    || !Set.of("\"kafka:bronze-ingress\"", "\"kafka:bronze-output\"").contains(uri.getText())
+                    || args.get(1).getArgumentExpression() == null
+                    || !"KafkaEndpoint::class.java".equals(args.get(1).getArgumentExpression().getText()))) {
+                reject(expression, "route");
+            }
+            return;
+        }
+        if (!test && Set.of("resolveEndpoint", "getComponent", "addComponent", "addEndpoint",
+                "getMandatoryEndpoint", "getEndpointRegistry", "createEndpoint").contains(method)) {
+            reject(expression, "route");
+        }
         if (Set.of("toD", "recipientList", "routingSlip", "dynamicRouter", "fromF", "toF")
                 .contains(method)) reject(expression, "route");
         boolean send = method.startsWith("request") || method.startsWith("send")

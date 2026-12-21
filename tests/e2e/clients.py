@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import re
 import ssl
 import time
 from collections.abc import (
@@ -18,9 +19,9 @@ from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import Event
-from typing import Protocol, cast, runtime_checkable
+from typing import Protocol, TypedDict, cast, runtime_checkable
 from urllib.parse import unquote, urlsplit
-from uuid import UUID, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import aioboto3
 import grpc
@@ -624,6 +625,19 @@ async def prepare_ray_journal(
         POSTGRES_DSN, user=owner, password=password, dbname=database
     ) as connection:
         await connection.execute(schema, prepare=False)
+
+
+async def delivery_rejected(tenant: str, object_key: str) -> bool:
+    """Check that the Gateway recorded a terminal schema rejection."""
+    async with await psycopg.AsyncConnection.connect(
+        POSTGRES_DSN
+    ) as connection:
+        cursor = await connection.execute(
+            """SELECT ticket->>'state', ticket->>'reason'
+               FROM ingestion_uploads WHERE tenant_id=%s AND object_key=%s""",
+            (tenant, object_key),
+        )
+        return await cursor.fetchone() == ("rejected", "invalid_records")
 
 
 async def delivery_settled(tenant: str, object_key: str) -> bool | None:
@@ -1426,17 +1440,45 @@ async def stage_upload(
     return ticket.key
 
 
+class _FixtureStorage(TypedDict):
+    endpoint_url: str
+    aws_access_key_id: str
+    aws_secret_access_key: str
+    region_name: str
+
+
+_FIXTURE_STORAGE: _FixtureStorage = {
+    "endpoint_url": "http://127.0.0.1:19000",
+    "aws_access_key_id": "minioadmin",
+    "aws_secret_access_key": "minioadmin",
+    "region_name": "us-east-1",
+}
+
+
+@asynccontextmanager
+async def foreign_object_copy(source: str) -> AsyncGenerator[str, None]:
+    """Copy real delegation metadata across scopes only in the isolated bucket."""
+    if not source.startswith(f"{TENANT_ID}/raw/default/"):
+        raise ValueError("Unexpected fixture source")
+    foreign = source.replace(TENANT_ID, "isolated_e2e_tenant", 1)
+    async with aioboto3.Session().client("s3", **_FIXTURE_STORAGE) as client:
+        await client.copy_object(
+            Bucket="lake",
+            Key=foreign,
+            CopySource={"Bucket": "lake", "Key": source},
+            MetadataDirective="COPY",
+        )
+        try:
+            yield foreign
+        finally:
+            await client.delete_object(Bucket="lake", Key=foreign)
+
+
 async def read_s3_object(key: str) -> S3ObjectEvidence | None:
     """Reads final metadata and tags from the test bucket, if present."""
     session = aioboto3.Session()
     try:
-        async with session.client(
-            "s3",
-            endpoint_url="http://127.0.0.1:19000",
-            aws_access_key_id="minioadmin",
-            aws_secret_access_key="minioadmin",
-            region_name="us-east-1",
-        ) as client:
+        async with session.client("s3", **_FIXTURE_STORAGE) as client:
             head = await client.head_object(Bucket="lake", Key=key)
             tagging = await client.get_object_tagging(Bucket="lake", Key=key)
     except ClientError as error:
@@ -1602,18 +1644,18 @@ def cpu_notification_matches(payload: bytes, source_key: str) -> bool:
     return False
 
 
-def _observe_cpu_notification(
+def _notification_offset(
     consumer: Consumer,
     offsets: tuple[int, int] | None,
     source_key: str,
     stopped: Event,
-) -> bool | None:
-    """Searches a bounded recent notification window after a result timeout."""
+) -> int | None:
+    """Return an exact offset, -1 for proven absence or None for uncertainty."""
     if offsets is None:
         return None
     low, high = offsets
     if low == high:
-        return False
+        return -1
     first = max(low, high - 64)
     deadline = time.monotonic() + 3.0
     consumer.assign([TopicPartition("s3-notification", 0, first)])
@@ -1632,10 +1674,45 @@ def _observe_cpu_notification(
             and isinstance(body, bytes)
             and cpu_notification_matches(body, source_key)
         ):
-            return True
+            return offset
         if offset >= high - 1:
-            return False if first == low else None
+            return -1 if first == low else None
     return None
+
+
+async def notification_boundary(
+    source_key: str, previous: CpuIngressEvidence | None
+) -> int:
+    """Prove a notification exists and output stayed at its initial or prior offset."""
+    raw = previous.raw_offset + 1 if previous else 0
+    command = previous.command_offset + 1 if previous else 0
+
+    def inspect(stopped: Event) -> int:
+        consumer = Consumer(
+            {
+                "bootstrap.servers": "127.0.0.1:19092",
+                "group.id": f"galadril-e2e-boundary-{uuid4()}",
+                "enable.auto.commit": False,
+                "allow.auto.create.topics": False,
+            }
+        )
+        try:
+            offsets = cpu_topic_offsets(consumer)
+            window = offsets["s3-notification"]
+            offset = _notification_offset(consumer, window, source_key, stopped)
+            if offset is None or offset < 0:
+                raise LookupError("Missing test notification")
+            if offsets["e2e.raw"] != (0, raw) or offsets[
+                "pipeline.commands.gpu.v1"
+            ] != (0, command):
+                raise AssertionError(
+                    "Unexpected delivery after isolation check"
+                )
+            return offset + 1
+        finally:
+            consumer.close()
+
+    return await _run_kafka_consumer(inspect)
 
 
 def _consume_cpu_result(
@@ -1689,12 +1766,13 @@ def _consume_cpu_result(
             offsets = cpu_topic_offsets(consumer)
             error.add_note(f"CPU fixture Kafka watermarks: {offsets}")
             try:
-                observed = _observe_cpu_notification(
+                position = _notification_offset(
                     consumer,
                     offsets.get("s3-notification"),
                     source_key,
                     stopped,
                 )
+                observed = position >= 0 if position is not None else None
             except KafkaException:
                 observed = None
             error.add_note(
@@ -1723,11 +1801,14 @@ async def consume_cpu_result(
 
 @dataclass(frozen=True, slots=True)
 class CpuIngressEvidence:
-    """Numeric broker evidence from one real promoted object and Vision command."""
+    """Broker evidence and a private trace join key for a promoted object."""
 
     notification_offset: int
     raw_schema_id: int
+    raw_offset: int
     command_offset: int
+    broker_ms: int
+    traceparent: str = field(default="", compare=False, repr=False)
 
 
 def require_cpu_ingress_command(
@@ -1751,8 +1832,98 @@ def require_cpu_ingress_command(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _TextObservation:
+    source: UUID
+    content: bytes = field(repr=False)
+
+    @property
+    def key(self) -> str:
+        return str(uuid5(NAMESPACE_URL, f"observation:{self.source}:0"))
+
+    def verify(self, command: PipelineCommand) -> str:
+        """Check the released identity, lineage, bytes and absence of live grants."""
+        record = require_mapping(command.payload.get("record"), "record")
+        raw = require_mapping(record.get("raw_payload"), "raw payload")
+        evidence = require_mapping(record.get("payload_ref"), "evidence")
+        authz = require_mapping(raw.get("authz"), "authorization")
+        lineage = require_mapping(record.get("lineage"), "lineage")
+        parent = lineage.get("traceparent")
+        if (
+            not isinstance(parent, str)
+            or not re.fullmatch("00-[a-f0-9]{32}-[a-f0-9]{16}-01", parent)
+            or parent[3:35] == "0" * 32
+            or parent[36:52] == "0" * 16
+            or record.get("record_id") != self.key
+            or record.get("tenant_id") != TENANT_ID
+            or record.get("source") != "e2e_text"
+            or lineage.get("idempotency_key") != self.key
+            or lineage.get("correlation_id") != str(self.source)
+            or raw.get("content") != self.content.decode("utf-8")
+            or "gol_admission" in authz
+            or evidence.get("hash_algorithm") != "SHA256"
+            or evidence.get("content_hash")
+            != hashlib.sha256(self.content).hexdigest()
+            or evidence.get("size_bytes") != len(self.content)
+        ):
+            raise PipelineExecutionError("Vision changed the observation")
+        return parent
+
+
+def require_bronze_frame(
+    pipeline: str,
+    expected_key: bytes,
+    key: bytes | None,
+    payload: bytes,
+    headers: Sequence[tuple[str, str | bytes | None]]
+    | Mapping[str, str | bytes | None]
+    | None,
+    *,
+    cloud_events: bool,
+) -> int:
+    """Check raw bytes independently of Vision's MAC and full Avro verification."""
+    tenant, pipeline_id, revision = pipeline.split("/")
+    expected = {
+        "galadril-tenant-id": tenant.encode(),
+        "galadril-pipeline-id": pipeline_id.encode(),
+        "galadril-pipeline-revision": revision.encode(),
+    }
+    if cloud_events:
+        expected.update(
+            {
+                "ce_specversion": b"1.0",
+                "ce_id": expected_key,
+                "ce_source": b"urn:galadril:intake",
+                "ce_type": b"io.galadril.ingestion.observation.v1",
+                "content-type": b"application/avro",
+            }
+        )
+    if isinstance(headers, Mapping):
+        raise PipelineExecutionError("Coalesced headers lose multiplicity")
+    seen: dict[str, bytes] = {}
+    for name, value in headers or ():
+        lower = name.lower()
+        if lower in ("traceparent", "tracestate"):
+            continue
+        if lower in seen or not isinstance(value, bytes) or name != lower:
+            raise PipelineExecutionError("Ambiguous Bronze header")
+        seen[lower] = value
+    tag = seen.pop("galadril-ingestion-mac", b"")
+    if len(tag) != 32 or seen != expected or key != expected_key:
+        raise PipelineExecutionError("Incorrect Bronze identity or headers")
+    schema_id = int.from_bytes(payload[1:5], "big")
+    if not 5 < len(payload) <= 960 * 1024 or payload[0] != 0 or not schema_id:
+        raise PipelineExecutionError("Intake did not publish framed Avro")
+    return schema_id
+
+
 def _consume_cpu_ingress(
-    pipeline: str, source_key: str, stopped: Event
+    pipeline: str,
+    source_key: str,
+    observation: _TextObservation,
+    cloud_events: bool,
+    previous: CpuIngressEvidence | None,
+    stopped: Event,
 ) -> CpuIngressEvidence:
     consumer = Consumer(
         {
@@ -1764,17 +1935,29 @@ def _consume_cpu_ingress(
     )
     notification_offset: int | None = None
     raw_schema_id: int | None = None
+    parents: list[str | bytes | None] = []
+    lineage_parent = ""
+    raw_offset: int | None = None
+    notification_ms: int | None = None
+    raw_ms: int | None = None
     command_offset: int | None = None
     deadline = time.monotonic() + 120.0
     try:
         consumer.assign(
             [
-                TopicPartition(topic, 0, 0)
-                for topic in (
+                TopicPartition(
                     "s3-notification",
-                    "e2e.raw",
+                    0,
+                    previous.notification_offset + 1 if previous else 0,
+                ),
+                TopicPartition(
+                    "e2e.raw", 0, previous.raw_offset + 1 if previous else 0
+                ),
+                TopicPartition(
                     "pipeline.commands.gpu.v1",
-                )
+                    0,
+                    previous.command_offset + 1 if previous else 0,
+                ),
             ]
         )
         while (
@@ -1792,19 +1975,29 @@ def _consume_cpu_ingress(
                 case "s3-notification":
                     if cpu_notification_matches(payload, source_key):
                         notification_offset = offset
+                        notification_ms = record.timestamp()[1]
                 case "e2e.raw":
-                    if len(payload) <= 5 or payload[:1] != b"\x00":
-                        raise PipelineExecutionError(
-                            "Intake did not publish framed Avro"
-                        )
-                    raw_schema_id = int.from_bytes(payload[1:5], "big")
-                    if raw_schema_id <= 0:
-                        raise PipelineExecutionError(
-                            "Intake published an invalid Avro schema ID"
-                        )
+                    headers = record.headers()
+                    raw_schema_id = require_bronze_frame(
+                        pipeline,
+                        observation.key.encode("ascii"),
+                        record.key(),
+                        payload,
+                        headers,
+                        cloud_events=cloud_events,
+                    )
+                    if isinstance(headers, list):
+                        parents = [
+                            value
+                            for name, value in headers
+                            if name.lower() == "traceparent"
+                        ]
+                    raw_offset = offset
+                    raw_ms = record.timestamp()[1]
                 case "pipeline.commands.gpu.v1":
                     command = PipelineCommand.model_validate_json(payload)
                     require_cpu_ingress_command(command, pipeline, source_key)
+                    lineage_parent = observation.verify(command)
                     command_offset = offset
                 case _:
                     raise PipelineExecutionError(
@@ -1812,11 +2005,26 @@ def _consume_cpu_ingress(
                     )
             if (
                 notification_offset is not None
+                and raw_offset is not None
                 and raw_schema_id is not None
                 and command_offset is not None
             ):
+                if (
+                    type(notification_ms) is not int
+                    or type(raw_ms) is not int
+                    or notification_ms <= 0
+                    or raw_ms <= 0
+                ):
+                    raise PipelineExecutionError("Missing Kafka timestamps")
+                if parents != [lineage_parent.encode("ascii")]:
+                    raise PipelineExecutionError("Broken Bronze trace context")
                 return CpuIngressEvidence(
-                    notification_offset, raw_schema_id, command_offset
+                    notification_offset,
+                    raw_schema_id,
+                    raw_offset,
+                    command_offset,
+                    raw_ms - notification_ms,
+                    lineage_parent,
                 )
         raise PipelineExecutionError(
             f"Incomplete CPU ingress proof: notification_offset={notification_offset}, "
@@ -1827,11 +2035,26 @@ def _consume_cpu_ingress(
 
 
 async def consume_cpu_ingress(
-    pipeline: str, source_key: str
+    pipeline: str,
+    source_key: str,
+    content: bytes,
+    *,
+    cloud_events: bool,
+    previous: CpuIngressEvidence | None = None,
 ) -> CpuIngressEvidence:
-    """Observes exactly one isolated S3 notification, Avro source and admitted command."""
+    """Reconstruct the text observation key from trusted object coordinates."""
+    stored = await read_s3_object(source_key)
+    if not stored or not stored.etag:
+        raise PipelineExecutionError("Promoted S3 object lacks an ETag")
+    validator = stored.etag.strip('"')
+    source = uuid5(
+        NAMESPACE_URL, f"source-object:s3://lake/{source_key}#{validator}"
+    )
+    observation = _TextObservation(source, content)
     return await _run_kafka_consumer(
-        lambda stopped: _consume_cpu_ingress(pipeline, source_key, stopped)
+        lambda stopped: _consume_cpu_ingress(
+            pipeline, source_key, observation, cloud_events, previous, stopped
+        )
     )
 
 

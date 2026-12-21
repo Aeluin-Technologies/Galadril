@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -22,6 +23,7 @@ from clients import (
     UPLOADER_ID,
     VISION_RUNTIME_READY_TIMEOUT_SECONDS,
     GatewayClient,
+    GraphQLOperationError,
     RegistryFixtures,
     assert_no_streaming_commands,
     vision_runtime_ready,
@@ -367,30 +369,77 @@ async def _publish_fixture_graph(
 
     # Binding GOL puts the pipeline under Registry's authoring workflow.
     for operation in ("approve", "publish", "deploy"):
-        published_data = await gateway.execute(
-            uploader_token,
-            """
-            mutation Author($id:String!,$definition:JSON!,$command:JSON!,$head:String!) {
-              authorPipeline(pipelineId:$id,name:$id,definition:$definition,
-                command:$command,expectedHeadRevisionId:$head,
-                message:"Deploy deterministic GOL pipeline") {
-                pipelineId headRevisionId publishedRevisionId lifecycle
-              }
-            }
-            """,
-            {
-                "id": PIPELINE_ID,
-                "definition": json.dumps(definition),
-                "command": json.dumps({"operation": operation}),
-                "head": head_revision,
-            },
-        )
-        published_pipeline = require_graphql_object_field(
-            published_data, "authorPipeline"
+        published_pipeline = await _author_fixture(
+            scenario, definition, operation, head_revision
         )
         head_revision = require_nonempty_string_field(
             published_pipeline, "headRevisionId"
         )
+    return await _verified_deployment(scenario, definition, published_pipeline)
+
+
+async def _author_fixture(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    operation: str,
+    head_revision: str,
+) -> dict[str, object]:
+    published_data = await scenario.gateway.execute(
+        scenario.uploader_token,
+        """
+        mutation Author($id:String!,$definition:JSON!,$command:JSON!,$head:String!) {
+          authorPipeline(pipelineId:$id,name:$id,definition:$definition,
+            command:$command,expectedHeadRevisionId:$head,
+            message:"Deploy deterministic GOL pipeline") {
+            pipelineId headRevisionId publishedRevisionId lifecycle
+          }
+        }
+        """,
+        {
+            "id": PIPELINE_ID,
+            "definition": json.dumps(definition),
+            "command": json.dumps({"operation": operation}),
+            "head": head_revision,
+        },
+    )
+    return require_graphql_object_field(published_data, "authorPipeline")
+
+
+async def race_fixture_publication(
+    scenario: GatewayScenario, definition: dict[str, object], head: str
+) -> FixturePublication:
+    """Require one conflict and one new immutable deployment of the same graph."""
+
+    async def publish() -> str | None:
+        try:
+            result = await _author_fixture(
+                scenario, definition, "publish", head
+            )
+        except GraphQLOperationError as error:
+            assert error.status_code == 200
+            (field,) = error.errors
+            assert field.get("path") == ["authorPipeline"]
+            extensions = require_mapping(field.get("extensions"), "extensions")
+            assert extensions.get("code") == "CONFLICT"
+            return None
+        return require_nonempty_string_field(result, "headRevisionId")
+
+    async with asyncio.TaskGroup() as group:
+        contenders = [group.create_task(publish()) for _ in range(2)]
+    (winner,) = [revision for t in contenders if (revision := t.result())]
+    assert winner != head
+    deployed = await _author_fixture(scenario, definition, "deploy", winner)
+    return await _verified_deployment(scenario, definition, deployed)
+
+
+async def _verified_deployment(
+    scenario: GatewayScenario,
+    definition: dict[str, object],
+    published_pipeline: dict[str, object],
+) -> FixturePublication:
+    head_revision = require_nonempty_string_field(
+        published_pipeline, "headRevisionId"
+    )
     assert published_pipeline.get("lifecycle") == "deployed"
     published_revision = require_nonempty_string_field(
         published_pipeline, "publishedRevisionId"

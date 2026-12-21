@@ -61,6 +61,8 @@ filegroup(
         "//services/document-compiler:engineering_docs",
         "//services/gateway:engineering_docs",
         "//services/intake:engineering_docs",
+        "//services/intake-kotlin/bindings:engineering_docs",
+        "//platform/ingestion/bronze:engineering_docs",
         "//services/registry:engineering_docs",
     ],
 )

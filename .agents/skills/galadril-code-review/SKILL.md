@@ -16,7 +16,7 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 4. Review assertions and negative tests; verify that a failing test would detect the claimed defect. Compare current documented quality gates; do not assume OCR or passing lint proves correctness.
 5. Report confirmed findings first ordered by impact, with file/line, trigger, consequence and minimal fix/test. List unresolved risks separately, tests actually run and coverage limits. If no findings say so without claiming defect-free code. Fix only on request.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), check for premature activation or dual Bronze processing, framework leakage into the core, unchecked Java interop, missing KDoc and unverified Kotlin gate claims.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace the acknowledged send through Gateway completion and manual commit. Check fencing, channel cleanup, unchecked interop, KDoc and independent tests for shared Rust defects. Reject premature cutover or dual live processing.
 
 ## Load on demand
 
