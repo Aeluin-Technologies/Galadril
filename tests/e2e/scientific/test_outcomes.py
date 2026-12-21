@@ -530,7 +530,7 @@ class CollectorTest(unittest.IsolatedAsyncioTestCase):
             "8.0",
             "8\n",
             "-1",
-            str(2**64),
+            "18446744073709551616",
             "9" * 6000,
         ):
             self.db.event["sample_index"] = index
