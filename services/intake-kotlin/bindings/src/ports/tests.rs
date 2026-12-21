@@ -4,6 +4,22 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn inspection_retires_only_confirmed_absence() -> Result<()> {
+    let payload = json!({
+        "Records": [{
+            "eventName": "s3:ObjectCreated:Copy",
+            "s3": {"bucket": {"name": "lake"}, "object": {"key": "a/raw/b"}}
+        }]
+    });
+    let event =
+        Notification::decode(&serde_json::to_vec(&payload)?)?.take(0)?;
+    let missing = Err(anyhow::Error::new(RetiredObject).context("HEAD"));
+    assert!(observed(event.clone(), missing)?.is_none());
+    assert!(observed(event, Err(anyhow::anyhow!("timeout"))).is_err());
+    Ok(())
+}
+
+#[test]
 fn notification_slots_are_single_use_and_bounded() -> Result<()> {
     let candidate = json!({
         "eventName": "s3:ObjectCreated:Put",

@@ -1,5 +1,8 @@
 //! Constrain each operation on the binding to the current object and pin.
 
+#[cfg(test)]
+mod tests;
+
 use anyhow::{Context, Result, bail, ensure};
 use galadril_ingestion_bronze::adapters::spi::kafka::SchemaCodec;
 use galadril_ingestion_bronze::adapters::spi::permits::GatewayPermits;
@@ -61,8 +64,20 @@ impl Attempt {
         else {
             return Ok(None);
         };
+        let tenant = request.tenant.to_owned();
+        self.accept(phase, tenant, permit, binding).map(Some)
+    }
+
+    /// Apply a Gateway grant only after its GOL pin has been verified.
+    fn accept(
+        &mut self,
+        phase: PermitPhase,
+        tenant: String,
+        permit: DeliveryPermit,
+        binding: Binding,
+    ) -> Result<Coordinates> {
         let coordinates = Coordinates {
-            tenant: request.tenant.to_owned(),
+            tenant,
             pipeline: permit.pipeline_id.clone(),
             revision: permit.revision_id.clone(),
             source: permit.source_id.clone(),
@@ -77,7 +92,7 @@ impl Attempt {
             self.read = Some((permit, binding));
             self.stage = Stage::Admitted;
         }
-        Ok(Some(coordinates))
+        Ok(coordinates)
     }
 
     pub(super) async fn resolve(
@@ -102,24 +117,38 @@ impl Attempt {
         Ok(coordinates)
     }
 
+    fn route(&self) -> Result<&ResolvedRoute> {
+        let Stage::Resolved(route) = &self.stage else {
+            bail!("Missing resolved source")
+        };
+        Ok(route)
+    }
+
     pub(super) async fn prepare(
         &mut self,
         storage: &dyn BlobStorage,
         codec: &SchemaCodec,
     ) -> Result<usize> {
-        let Stage::Resolved(route) = &self.stage else {
-            bail!("Missing resolved source")
-        };
+        let route = self.route()?;
         let (pin, _) = self.read.as_ref().context("Missing read grant")?;
         let runtime = self.evidence.runtime(&pin.gol_admission)?;
         let result =
             prepare_batch(storage, codec, &self.evidence, route, &runtime)
                 .await;
+        self.record(result)
+    }
+
+    /// Only deterministic content errors allow the rejection phase.
+    fn record(
+        &mut self,
+        result: Result<Vec<(String, Vec<u8>)>>,
+    ) -> Result<usize> {
+        let route = self.route()?;
         match result {
             Ok(frames) => {
                 let count = frames.len();
                 self.stage = Stage::Prepared(Batch::new(
-                    Coordinates::from(route.as_ref()),
+                    Coordinates::from(route),
                     route.topic.clone(),
                     frames,
                 ));

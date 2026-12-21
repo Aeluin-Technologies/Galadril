@@ -20,8 +20,11 @@ use galadril_ingestion_bronze::application::router::{
     PipelineRouter, ResolvedRoute,
 };
 use galadril_ingestion_bronze::config::{AppConfig, KafkaConfig};
+use galadril_ingestion_bronze::domain::models::FileEvent;
 use galadril_ingestion_bronze::domain::permits::PermitPhase;
-use galadril_ingestion_bronze::domain::ports::{BlobStorage, RetiredObject};
+use galadril_ingestion_bronze::domain::ports::{
+    BlobStorage, ObjectMetadata, RetiredObject,
+};
 use galadril_ingestion_delivery::DeliveryKey;
 
 use self::attempt::Attempt;
@@ -68,21 +71,47 @@ pub(crate) struct Ports {
     attempt: Option<Attempt>,
 }
 
+fn bootstrap() -> Result<AppConfig> {
+    let config = AppConfig::load()?;
+    destinations::validate(
+        &config,
+        &std::env::var("GALADRIL_INGESTION_GATEWAY_URL")?,
+    )?;
+    Ok(config)
+}
+
+fn workload() -> Result<(AppConfig, DeliveryKey, GatewayPermits)> {
+    Ok((
+        bootstrap()?,
+        DeliveryKey::load()?,
+        GatewayPermits::from_environment()?,
+    ))
+}
+
+fn observed(
+    event: FileEvent,
+    metadata: Result<ObjectMetadata>,
+) -> Result<Option<Evidence>> {
+    match metadata {
+        Ok(facts) => Evidence::bind(event, facts).map(Some),
+        Err(error) if error.is::<RetiredObject>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl Ports {
-    /// Initialize only from workload-owned configuration and mounted keys.
+    /// Validate destinations before accessing either mounted identity.
     pub(crate) async fn connect() -> Result<Self> {
-        let config = tokio::task::spawn_blocking(AppConfig::load).await??;
-        destinations::validate(
-            &config,
-            &std::env::var("GALADRIL_INGESTION_GATEWAY_URL")?,
-        )?;
-        let (signer, permits) = tokio::task::spawn_blocking(|| {
-            Ok::<_, anyhow::Error>((
-                DeliveryKey::load()?,
-                GatewayPermits::from_environment()?,
-            ))
-        })
-        .await??;
+        let (config, signer, permits) =
+            tokio::task::spawn_blocking(workload).await??;
+        Self::open_connectors(config, signer, permits).await
+    }
+
+    async fn open_connectors(
+        config: AppConfig,
+        signer: DeliveryKey,
+        permits: GatewayPermits,
+    ) -> Result<Self> {
         let storage = S3Adapter::new(
             &config.s3.endpoint,
             &config.s3.bucket,
@@ -140,16 +169,13 @@ impl Ports {
     ) -> Result<Option<String>> {
         self.attempt = None;
         let event = self.message.take(index)?;
-        let metadata = match self
+        let metadata = self
             .storage
             .object_metadata(&event.bucket, &event.key)
-            .await
-        {
-            Ok(metadata) => metadata,
-            Err(error) if error.is::<RetiredObject>() => return Ok(None),
-            Err(error) => return Err(error),
+            .await;
+        let Some(evidence) = observed(event, metadata)? else {
+            return Ok(None);
         };
-        let evidence = Evidence::bind(event, metadata)?;
         let tenant = evidence.request(PermitPhase::Read)?.tenant.to_owned();
         self.attempt = Some(Attempt::new(evidence));
         Ok(Some(tenant))
