@@ -1,6 +1,9 @@
 //! Fail-closed authorization over runtime-verified instance and session
 //! evidence.
 
+#[cfg(test)]
+mod write_tests;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -15,8 +18,8 @@ use super::contract::{
     Authority, Contract, Descriptor, Operation, Route, Versions,
 };
 use super::flow::{Flow, SinkKind};
-use super::{Clearance, Computation, ExecutionContext, kernel};
-use crate::{Name, QualifiedName, SymbolRef};
+use super::{Clearance, Computation, ExecutionContext, FlowError, kernel};
+use crate::{Name, QualifiedName, Reference, SymbolRef};
 
 const CEDAR_STACK_HEADROOM: usize = 1024 * 1024;
 const CEDAR_STACK_SIZE: usize = 4 * CEDAR_STACK_HEADROOM;
@@ -499,6 +502,36 @@ struct RequestCheck<'a> {
     computation: &'a mut Computation,
 }
 
+enum WriteFailure {
+    Compound,
+    Flow(FlowError),
+}
+
+/// Keep the public decision coarse. Only bounded codes may cross the host
+/// tracing boundary, even when a new IFC error carries additional evidence.
+fn write_denial(target: &Reference, failure: WriteFailure) -> Denial {
+    let target_kind = match target {
+        Reference::Symbol(_) => "symbol",
+        Reference::Field(_) => "field",
+    };
+    let reason = match failure {
+        WriteFailure::Compound => "Compound",
+        WriteFailure::Flow(FlowError::WriteDown) => "WriteDown",
+        WriteFailure::Flow(FlowError::Restriction) => "Restriction",
+        WriteFailure::Flow(FlowError::Poisoned) => "Poisoned",
+        WriteFailure::Flow(FlowError::Clearance) => "Clearance",
+        WriteFailure::Flow(FlowError::Binding) => "Binding",
+        WriteFailure::Flow(FlowError::Busy) => "Busy",
+    };
+    tracing::warn!(
+        event.name = "gol.authorization.write.denied",
+        operation = "Write",
+        reason,
+        target_kind,
+    );
+    Denial::Flow
+}
+
 impl RequestCheck<'_> {
     fn write(
         &self,
@@ -510,7 +543,7 @@ impl RequestCheck<'_> {
             return Ok(());
         }
         if descriptor.compound {
-            return Err(Denial::Flow);
+            return Err(write_denial(&route.target, WriteFailure::Compound));
         }
         let effective = evidence
             .flow
@@ -523,7 +556,9 @@ impl RequestCheck<'_> {
                 &self.evidence.destination,
                 &self.evidence.purpose,
             )
-            .map_err(|_| Denial::Flow)
+            .map_err(|error| {
+                write_denial(&route.target, WriteFailure::Flow(error))
+            })
     }
 
     async fn instance(

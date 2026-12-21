@@ -2617,6 +2617,22 @@ impl GolService {
                             tracing::warn!(
                                 event.name = "gol.worker.invariant.denied",
                                 reason = ?reason,
+                                write_scope = if effect.destination == "identity_state"
+                                    && effect.purpose == "identity_resolution" {
+                                    "identity_state"
+                                } else {
+                                    "other"
+                                },
+                                input_receipt = if receipt_flow.is_some() {
+                                    "verified"
+                                } else {
+                                    "fresh"
+                                },
+                                reader = if same_generation {
+                                    "same_generation"
+                                } else {
+                                    "pinned"
+                                },
                             );
                             anyhow::Error::from(policy_failure(reason))
                         },
