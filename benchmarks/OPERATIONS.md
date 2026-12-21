@@ -1,0 +1,510 @@
+# Operational qualification record
+
+## JVM acquisition reader evidence
+
+The [projection commands](README.md) produce a 39,793-byte industrial batch
+and a 6,320-byte river batch, each with 128 rows. Each result had the same
+size and digest as the corresponding input. SHA-256 digests, in order, were
+`88542a0e6c90910069471bd4ebbf82925bb3771602fb169bd737d2dbbbc1c946` and
+`df907b768b14445235168ce3fc9f14a59dbaf0d9796c76fcd0f03c1f0f85c0c4`.
+These are individual elapsed times around JVM Routes.acquire in milliseconds.
+The unit includes client setup and slot installation. No distribution or
+meaningful tail estimate follows from a single call per cell.
+
+| Installed reader | Machine | Rivers | What the runner contacted |
+| --- | ---: | ---: | --- |
+| HTTP | 183.775 | 160.494 | Loopback bearer-authenticated fixture |
+| aws2-s3 | 6.449 | 5.132 | Anonymous path-style GET fixture |
+| paho-mqtt5 | 364.182 | 373.948 | Retained QoS 0 peer |
+| SQL | 467.909 | 409.302 | PostgreSQL with pinned TLS and SCRAM |
+| SFTP | 148.894 | 118.928 | OpenSSH chroot with pinned host key |
+| Kafka | 123.608 | 128.215 | Single committed record in Redpanda |
+
+The installed OPC UA collector accepts a single signed integer. The separate
+88-byte snapshot for coolant experiment 22, run 1, event 29, x59, timestamp
+0.0, value 0 took 173.284 ms with SHA-256
+`6f2b230607ee311ce8ef69b6e9a964734104fa180abafe2fd9f81616adf8a8d1`.
+A live industrial session, MQTT broker durability, S3 authentication, Native
+Intake and production provider compatibility remain outside these experiments.
+
+See the [reader invocation](https://app.buildbuddy.io/invocation/4f191b28-e2ae-405e-a187-a13c22edb7da)
+and [disposable services](https://app.buildbuddy.io/invocation/65d37ffc-e857-4c42-92c3-e8ff55b4aaba).
+The first PostgreSQL fixture failed before the read because the container's
+database user could not read the certificate under a restrictive umask.
+Correcting fixture ownership enabled both runs. The control client simulated
+authority. No timings above include Gateway, Bronze, Vision or Studio.
+
+## Vision resolution incident
+
+The [initial deployment](https://app.buildbuddy.io/invocation/da8b34d4-5bc4-4f4b-b92a-4ccce813c2a2)
+provisioned both tenants and started the acquisition workers. It did not
+exercise resolution. A subsequent variant suspended the source after
+publication. Its results cannot establish behavior under continuous source
+authority. The retained reproducer keeps each generation active through
+downstream checks.
+
+The [paired attempt](https://app.buildbuddy.io/invocation/2f33d267-17af-4378-a5ad-6bafdfd90773)
+ran two isolated stacks on the same 16-row machine projection starting at
+offset 42. Each stack reached a terminal handler `access_denied` at
+`resolve`. At teardown each ledger showed two completed and one running
+`infer`, and one failed `resolve`. Neither report contained a correlated
+failure event. An independent cleanup error obscured the original exception
+when an unused validated peer was treated as active. Retirement now
+rechecks the actual state, generation, spec and publication before revoking.
+No retry of the failed operation is part of cleanup.
+
+The original artifacts from [the test invocation](https://app.buildbuddy.io/invocation/4128e562-3593-4595-854b-ed805eaae7ed)
+were archived separately before changing the deployment. These SHA-256
+commitments refer to the unmodified files.
+
+| Engine | Artifact | SHA-256 |
+| --- | --- | --- |
+| local | integration-performance.json | `e44772b5f1ab96b07c519b92cd6fb5a6f47b800871ca673434470cfd07c6e610` |
+| local | test.log | `f9cc6ba663a4eb1ec0a9757315294244b88f7c28a13eb1f3c13325c20759a12f` |
+| local | test.xml | `eb1021dcc34b63884e2fcfc014d032ec97e19b4596ae6bdb9bd0bbef6f3a0a18` |
+| ray | integration-performance.json | `8eb5933ab4af192254a73f868690a441104987ec25816e164159a5ed001528d0` |
+| ray | test.log | `36b57218c0819d0477d8013e489f1a53dbfee8d83e7653f6affb04ed9e89ed74` |
+| ray | test.xml | `f0722c34899de5741f5527e5b689dadb455b5a0fc4e9d9de3c8b8174bcecb029` |
+
+The original pair rules out a Ray-only failure for this symptom. It does
+not isolate the dataset or reader, establish equivalent authority revisions
+across stacks, or explain an earlier CSV failure. The historical CSV
+attribution remains indeterminate. No deployment approval follows.
+
+### What distinguishes the decisions
+
+* The [resolution worker](../platform/vision/src/galadril_vision/identity/licorne.py)
+  opens a source transfer to `identity_compute` for `identity_resolution`.
+  [Prototype storage](../platform/vision/src/galadril_vision/connectors/postgres/vector.py)
+  requests a separate write to `identity_state` for the same purpose.
+  A transfer grant alone cannot grant that write.
+* The [Gateway](../services/gateway/src/application/usecases/gol/host.rs)
+  checks admission, worker scope, revision, block and generation before the
+  effect. A fresh write has a proposal and no existing receipt. A read of
+  stored state needs authenticated value provenance, target and producer
+  checks, and dependency revalidation. A rejected invariant precedes
+  issuance of any output receipt for that batch.
+* [SpiceDB](../services/gateway/src/application/usecases/gol/spicedb.rs)
+  uses fully consistent checks on the live path. The permission adapter
+  requires a nonempty returned token for a grant. For a filtered candidate
+  read the snapshot probe selects a revision and cannot grant a candidate.
+  The subsequent checks require equality with that exact token. Independent
+  live checks need not return identical tokens.
+* The [authorization kernel](../platform/ontology/rust/src/authorization/decision.rs)
+  checks sink eligibility, relationships, freshness and Cedar bindings
+  before the write test. A generic Flow denial can occur at several sites.
+  Only a correlated kernel decision distinguishes insufficient destination
+  protection from a purpose restriction or a poisoned computation.
+
+### One-row comparison on shared publications
+
+The [first comparison](https://app.buildbuddy.io/invocation/a0b6fec2-3fc3-49d4-87bf-8502c6f7bdfd)
+used one observation per tenant, offset 42. Each pair was activated
+concurrently. Both deliveries had source generation 3 in each pass. The
+test replaced only the Local Vision workers with managed Ray workers,
+preserving Registry publications, Gateway, ingress and the acquisition
+workers. Fresh aliases and deliveries avoid claiming an idempotent result
+as a new execution.
+
+| Input | Envelope SHA-256 on both engines | Local | Managed Ray |
+| --- | --- | --- | --- |
+| Machine | `c57526f36bfac427bb0efaa1e88dc948baa6b08ad914186a3ad73ad22601cbd4` | write_invariant Flow | write_invariant Flow |
+| Rivers | `d3f1dc9df1b3d78819894567c3842f25adc3362ac52c6fd10138c506989bb9a9` | write_invariant Flow | write_invariant Flow |
+
+Each of the four occurrences had one Gateway failure, one Vision handler
+failure and one terminal result at attempt zero. No retry was scheduled.
+The Gateway failure and its invariant decision shared a trace and span.
+All four Vision handler/result pairs agreed on their own trace but differed
+from Gateway. The join used the original occurrence from the stored failure.
+The private report has SHA-256
+`0f8cd8a8dc5349e83311faf813f35ec0f4f5cd62749a1ccaafe73a58a3fbb010`.
+
+The Rust consumer extracted the Kafka parent. The handoff to Python
+omitted trace context in both modes. The worker copied its ambient context
+and the GOL client injected from that context. The new adapter carries only
+W3C trace context alongside the invocation, outside the immutable command
+and fence. The Python worker extracts against a fresh context for each
+Runner call. Plugins, authorization data and receipts do not use the carrier.
+The trace defect affects diagnosis. It is not evidence that the worker lost
+its authenticated execution context.
+
+### Decision and cause
+
+The [instrumented comparison](https://app.buildbuddy.io/invocation/3cac4071-b412-4bf9-a37b-98f54b720c96)
+preserved the original authority. Four exact occurrence and Gateway span
+joins returned the same bounded evidence on the same input hashes.
+
+```text
+gateway write_invariant Flow WriteDown symbol identity_state fresh same_generation
+```
+
+This is the initial write of `IdentityPrototype` for `identity_resolution`,
+under the pinned archive with the same active generation. The transfer to
+`identity_compute` had already succeeded. No old receipt was supplied for
+this fresh proposal. The failed check happens before signing its output.
+There is no invalid receipt to replace or replay. It is the authenticated
+input flow, carried into resolution by the execution lineage, that matters.
+
+The [private test log](https://app.buildbuddy.io/invocation/8165f4af-b1e7-4824-b1ca-e92dbb4e668b)
+has SHA-256 `c7a4de441a111f07d0a7e2efd66e2ad127eb1bdeed75c0925cf2dd8eb00d311c`.
+The performance JSON has SHA-256
+`6df3d87bc7e24ba81507199f862e01397c06d07e2da61e3514c2bc766edfa161`.
+It retained four Gateway events and three complete triplets at teardown.
+The per-delivery checks had already matched all four Gateway decisions.
+The frozen snapshot alone cannot establish four complete traces.
+
+The [isolated Local run](https://app.buildbuddy.io/invocation/09bdd360-c2c0-4dad-b43c-05d8eff400af)
+used only the first machine row of that projection, under the original
+authority. It returned the same seven labels after the Gateway issuer.
+The catalogue was empty before and after the denial. Neither a concurrent
+tenant nor a previously resolved candidate is necessary. Its private report
+has SHA-256 `129b5a5c88c610e0b78ca53eaa439c459917e9fc249e3cc62a30640904488211`.
+This run also predates the W3C correction.
+
+### Did the calculation inherit unrelated restrictions?
+
+The [compiled-profile test](https://app.buildbuddy.io/invocation/74235ef5-9d77-4490-b2be-1ddb8d86c4a1)
+uses both actual GOL declarations and the original E2E authority.
+It isolates the kernel predicate from the live authorization checks above.
+
+| Evidence | Implication for the initial prototype |
+| --- | --- |
+| The operator classifies both source groups as Restricted, without compartments. The observer derives the embedding directly from that measurement. | The prototype depends on the restricted input even in isolation. |
+| The original authority applies Public by default. Neither module has a floor. The compiled prototype write has no prerequisite routes. | With no prior value receipt there is no instance floor to raise the Public destination. |
+| All compiled control flows in both modules are Public and the descriptors expose no policy fields. | No additional classification is required by these controls. |
+| With a constant Restricted ceiling and Legal and Mailbox memberships the Public write succeeds before observing the input. It fails after observing Restricted. An uncompartmented Restricted destination succeeds in the same calculation. | Maximum clearance and unused memberships do not supply the current label in this test. |
+| The cold catalogue has no previous candidate to read. The shared-state fallback applies to opaque causal state. The batch visibility join follows the failed invariant. | None of these mechanisms is necessary to explain this refusal. |
+
+The decisive mismatch is between the approved acquisition profile and
+the scientific storage profile. The [encoder](science/models/observer.py)
+reads channel presence, numeric type and the arctangent of finite values
+into the embedding. Removing the input restriction from this computation
+would expose information about the measurement. These results do not prove that IFC has
+minimal granularity for every pipeline. Reassess metadata reads, actual
+candidate provenance, policy control dependencies and multi-effect joins
+on their own evidence. Neither a clearance increase nor a change to the
+no-write-down rule is warranted.
+
+The correction adds Restricted floors only for `science.machine` and
+`science.river` in a separately versioned disposable authority shared by
+Registry and Gateway. It leaves source classification, other modules,
+purposes, sinks, Cedar, relationship grants, receipt checks and production
+configuration untouched. The test rejects an attempt to overwrite existing
+module floors. The original authority remains available as a negative control.
+
+### Resource cost of the original refusals
+
+The first pair above sampled seven containers 27 times each over 26.509 s
+Local and 27.367 s managed Ray. No missing frame or counter reset occurred.
+Each cell lists CPU seconds, peak sampled cgroup memory in MiB and throttled
+periods over total periods. These are failed activation windows, including
+polling. Do not divide by 16 to estimate service latency or throughput.
+The causal workers were running but had no completed causal command.
+
+| Container | Local | Managed Ray |
+| --- | ---: | ---: |
+| Machine acquisition | 0.406 / 150.3 / 0 of 140 | 0.441 / 156.9 / 0 of 133 |
+| River acquisition | 0.330 / 140.3 / 0 of 111 | 0.336 / 141.1 / 0 of 127 |
+| Intake | 0.720 / 247.6 / 0 of 177 | 0.656 / 237.3 / 0 of 175 |
+| Vision ingress | 0.348 / 18.2 / 0 of 258 | 0.332 / 18.4 / 0 of 253 |
+| Vision worker | 5.523 / 247.5 / 3 of 253 | 5.480 / 952.9 / 0 of 273 |
+| Command worker | 3.993 / 127.8 / 2 of 253 | 5.580 / 900.5 / 0 of 273 |
+| Causal worker | 0.251 / 5.2 / 0 of 244 | 2.236 / 776.8 / 0 of 273 |
+
+The largest observed difference concerns memory in the three supervised
+worker containers. An individual cgroup peak includes worker processes,
+children and cache. Peaks have no common timestamp. Neither load isolation
+nor a performance ranking can be inferred from these aborted windows.
+
+## Resolution controls and the first graph write
+
+The [unchanged authority](https://app.buildbuddy.io/invocation/5089fd3e-d669-478c-9833-b85ffa1dc433)
+rejected all four initial writes after the W3C change. Each refusal matched
+the exact rule, the original ledger occurrence and a common trace across
+Gateway, Vision handler and Vision terminal result with no scheduled retry.
+Each tenant's catalogue remained empty. These assertions ran while the
+Collector was available. Successful test teardown omitted the raw events.
+The [test log](https://app.buildbuddy.io/invocation/5860aa6c-a065-4e14-9838-dbf500a5f72f)
+has SHA-256 `f7cfdb3c7aa4800d1e3358978c432ecf407f0710a03cd0b50734c117e2506e03`.
+
+With the R module floors described in the [flow audit](IFC.md), the
+[first one-row probe](https://app.buildbuddy.io/invocation/18f2835a-1fc4-41c4-ab70-25bdda4ce873)
+observed one completed inference, one completed resolution and one failed
+sink in its diagnostic ledger. The original controller aborted the peer
+when that sink failed. It could not establish a paired comparison. The
+new controller records each terminal sink failure separately, waits for
+the outbox and fails the comparison after collecting independent results.
+It never resubmits a denied operation. A pending retry is not terminal.
+
+The two broader challenges with observer 1.0.0 both stopped on the first
+machine capture. Each failure was joined to the original Gateway span at
+`write_proposal_validation`. Neither snapshot includes the exporter's
+reason. The counts at teardown are a partial ledger, not throughput.
+
+| Run | Completed infer / resolve / sink | Other rows at teardown | Performance JSON SHA-256 |
+| --- | --- | --- | --- |
+| [First probe](https://app.buildbuddy.io/invocation/e3777db1-5a8c-46bf-b046-1bf7238b6be7) | 1 / 1 / 0 | 1 failed sink | `ec676150c1da1dfd4315850657e5b7cdaa8985cc4d46b13e650a678c97da7d6d` |
+| [Local](https://app.buildbuddy.io/invocation/349071bf-ba4e-406d-a3db-ae2d86f03bb3) | 6 / 2 / 0 | 1 failed resolve, 1 failed sink | `11ee2142bf4fc37f8fdc04acbee528f909dbf7b086cc42b894f6c09aadaab846` |
+| [Managed Ray](https://app.buildbuddy.io/invocation/aedb557a-c383-4826-9038-e1567dff0d83) | 5 / 2 / 0 | 1 running infer, 1 running resolve, 1 failed sink | `f2b59a0ad6275a10f3a0b14452bd05863988fab8a79c3f3124f5ea08baa5da2e` |
+
+The additional Local resolve row lacks a correlated decision and a retained
+retry flag. Its cause and terminal status cannot be inferred from this
+aggregate. Do not assign the other occurrence's cause to it.
+
+### Representing the event index
+
+The first effect is a write of `Measurement` to `eskg` for `persistence`.
+The [observer](science/models/observer.py) originally supplied a number for
+`sample_index`. Vision passes the business event through unchanged.
+[Gateway](../services/gateway/src/application/usecases/gol/host.rs) selects
+`IntegerEncoding::DecimalStrings` for worker proposals. Even an index that
+fits exactly in a JSON number violates this wire contract. The three
+structural projections use a [separate decimal encoder](../platform/vision/src/galadril_vision/common/eskg.py).
+The Subject proposal carries only a string.
+
+The [Rust experiment](https://app.buildbuddy.io/invocation/727a261c-f9c2-492e-81a6-c9727abb34f8)
+used a scoped test reader for metadata with the actual GOL compiler,
+registered mappings and worker export options. It exercised both generated
+modules. JSON numbers 0, 42 and the maximum u64 all returned `InvalidJson`.
+Their exact decimal strings passed. Negative, signed, padded, fractional,
+exponential and overflowing strings failed. The same target checks the
+original and protected profiles and the configured destination purposes.
+It passed the Rust engineering build. The reader models a permission
+provider for schema description only. It cannot grant an actual write.
+
+Observer 1.0.1 changes the event proposal at its source. Input CSV,
+transport index, GOL u64, event coordinates, scalar values, embeddings,
+ingress classification, ceilings, sink purposes and authorizations remain
+unchanged. [Targeted checks](https://app.buildbuddy.io/invocation/502c6ba9-708d-43d9-aefa-38cdb2ff63a7)
+also cover canonical decoding, both observers, receipt tests and the
+allowlisted Gateway decision join.
+
+### Controlled reproduction on the original JSON representation
+
+The [unchanged observer 1.0.0 run](https://app.buildbuddy.io/invocation/c3c85585-ecf8-4f69-b44d-eca24f81bd6f)
+used the protected modules and the same two single-row inputs. Local created
+both prototypes and managed Ray reused them without changing either
+revision. Each sink failed separately. Four exact Gateway occurrence and
+span joins returned the following decision.
+
+```text
+gateway write_proposal_validation InvalidJson
+```
+
+The [test log](https://app.buildbuddy.io/invocation/b76af878-a34c-4c21-9f3b-6b72a8e4ab17)
+has SHA-256 `b91f3cd7f7643881084e6aa021b9431261b6894994ead1f4daa6ffa22dada7e5`.
+The private performance report has SHA-256
+`38b3b3a80182f516545646cfbcdfc984d91128fac66a93e6bc800e1119fd2082`.
+It retained four complete triplets, each one Gateway failure, one Vision
+handler failure and one Vision terminal result with a common occurrence
+and trace. The execution ledger summary covers the default tenant only.
+
+The raw denial code deliberately hides which field failed. Attribution to
+`Measurement.sample_index` follows from the first effect's construction,
+the compiled schema test and the paired live correction below. Invalid
+JSON here means a value outside the generated schema. The document was
+syntactically valid. Validation failed before signing graph receipts.
+No change to the GOL engine, destination floor, role, purpose, relationship
+or consistency requirement intervened between these trials. They used
+separate fresh stacks with the same reviewed publication inputs. Within
+each stack the Local and Ray passes retained the same publications.
+
+### Positive two-tenant control
+
+The [observer 1.0.1 comparison](https://app.buildbuddy.io/invocation/b12b4bd7-892f-4e49-8834-90aa39d24a46)
+passed in 616.1 seconds of Bazel test time including fixture setup. Both
+tenants ran concurrently in each pass. The original observation hashes in
+the one-row table matched on both engines. Acquisition generation was 3
+for all four submissions. The test rechecked each tenant's own immutable
+publication and active GOL generation across the worker switch. It used
+new authorized deliveries, distinct command fences and separate receipts.
+
+| Operation | Machine | Rivers |
+| --- | --- | --- |
+| Local on empty catalogue | Created, sink settled | Created, sink settled |
+| Managed Ray on the same catalogue | Same revision, sink settled | Same revision, sink settled |
+
+The [test log](https://app.buildbuddy.io/invocation/43b31530-7273-47bd-b62e-14dbe811b46d)
+has SHA-256 `bccb63aaf8a7ddd3ed8aed5cd39bde655ebd1dac83011962bd8103e4c7faf1aa`.
+The probe required a single known identity bound to a nonempty receipt
+and matching prototype value, a completed sink and an empty authorization
+outbox. Application-role row policies protected the catalogue and lease
+checks. Signed reads pass through the live Gateway. A SQL nonempty check
+alone would not authenticate a receipt. This order exercises a Local
+cold write and Ray reuse. It does not measure a cold Ray write on an
+otherwise identical fresh catalogue, a reverse switch or independent
+validation of every graph value. Those four outcomes alone say nothing
+about discovery, forecasting, noisy neighbors or Studio.
+
+The [post-correction refusal control](https://app.buildbuddy.io/invocation/614612bc-f4b7-47ad-b349-8a91ca590bbf)
+restored the original disposable authority in a fresh stack with observer
+1.0.1. All four initial prototype writes still failed with the exact
+`WriteDown` decision and the same two input digests. Both catalogues
+remained empty. Each occurrence met the three-event W3C assertion. Its
+[test log](https://app.buildbuddy.io/invocation/2d24a724-f0d8-4a98-ba00-e8e9fd806fb9)
+has SHA-256 `2b3d4fe8fd8694d98badf72a597cc0e199e1e1c5e479917edb88bdbcb0b31b60`.
+
+## Background admission and UTC rollover
+
+In the [first wider managed Ray run after correcting the proposal](https://app.buildbuddy.io/invocation/a684809f-9f94-49bd-824e-48b39ec5bc7d)
+the machine lane completed 16 inferences, 16 resolutions, 16 sink writes
+and a discovery command. Its Bronze observation took 6.893 s and the
+verified analytical result 293.667 s from activation. There were 16
+identity bindings and one observation in the selected entity's analysis
+window, with zero causal links. This exercises the actual Amarth path.
+One observation provides no basis for evaluating discovery accuracy.
+
+The independent river activation failed at resolution. Its observed window
+was 144.761 s. Gateway returned `access_denied` at `admission` close to
+17:00 UTC. The [archived report](https://app.buildbuddy.io/invocation/b500e2c6-a6fb-480a-875f-1b68d0398f3d)
+has SHA-256 `8ea4d70d46787292d058efa8908ff2daaeb22498da6106f0cdabb9e18df3f81b`.
+Its aggregate SQL diagnostic only covered the machine lane. It cannot
+determine the number of river records completed. Two Gateway events without
+Vision triplets were present at teardown. An occurrence and span join
+identified the phase. The old phase included several guards and did not
+capture the exact request time. The 900-second worker lifetime exceeds
+this capture window. There is no proof of an incomplete permit or of an
+IFC write refusal here. A clock transition is plausible and unproven for
+this specific occurrence.
+
+A [separate regression](https://app.buildbuddy.io/invocation/a1bff3c6-80f4-4228-a65c-34728583cc84)
+demonstrated a deterministic admission defect. After observing Restricted
+information, a request for the identical resumed command differed only
+in server hour. The old [checkpoint owner selection](../services/gateway/src/application/usecases/gol/host/checkpoint.rs)
+discarded the existing admission. A new owner could not establish the
+continuity of that calculation. The same full-context comparison in
+[worker verification](../services/gateway/src/application/usecases/gol/host.rs)
+could reject an effect before reaching the policy for its target.
+
+[Journal authentication](../services/gateway/src/application/ports/upload_policy.rs)
+commits the stable input facts. The clock is a dynamic policy input.
+[Background restoration](../services/gateway/src/application/usecases/gol/host/delivery.rs)
+still checks the hash, discards interactive MFA and obtains the current
+server hour. The comparison normalizes only the clock after validation.
+It retains equality on every other field, including identifiers outside the
+journal hash. The existing owner, taint, dependency set, expiration, lease,
+fence, checkpoint and permit rules are preserved. Live checks receive
+refreshed context. Both [tenant Cedar](../services/gateway/src/application/usecases/authorization.rs)
+and [GOL Cedar](../services/gateway/src/application/usecases/gol/snapshot.rs)
+already consult server time independently. No time-based permission is cached.
+
+[Gateway regression and engineering checks](https://app.buildbuddy.io/invocation/88c7f263-5e3c-4c19-9637-66b1f3566bef)
+passed after the correction. Tests cover every valid hour, invalid clocks,
+MFA, changes to identifiers, device, role and region, continued ownership
+with Restricted input, structural denial and a Cedar window closing at 17 UTC.
+They exercise a transition to midnight independently of wall time.
+
+### Other observed timeouts
+
+Three CI incidents have separate evidence. Durations below come from Bazel
+target timings and the aggregate reports written before teardown. They
+bound a time window and do not timestamp a particular access decision.
+
+| Target and original run | Evidence at collection | SHA-256 of integration-performance.json |
+| --- | --- | --- |
+| [Decision discovery on #221](https://app.buildbuddy.io/invocation/4ab5d4b1-b621-42e3-a853-297b2ee97a80) | Started 16:52:39 UTC. No pipeline step recorded, no pending grants, one Gateway worker refusal. The wait for the first isolated signed event expired. | `cf4ff1ee681b9343f7072ec1b10c8dae88dfcbfab3d14e571c944b9ec82a47be` |
+| [Conditional contrast on #221](https://app.buildbuddy.io/invocation/4ab5d4b1-b621-42e3-a853-297b2ee97a80) | Started 15:44:37 UTC. All 38 inferences, resolutions and sinks completed. No pending grants. The causal handler failed with an occurrence matching one of two Gateway worker refusals. | `4ed89d95ee1f9aa5407d7e85288a0e6678fab363d445fa3cf89896bd7613a456` |
+| [Conditional contrast on #222](https://app.buildbuddy.io/invocation/41542c05-c317-4bbe-95c3-177eabe1a769) | Started 15:45:44 UTC. 21 inference and resolution steps completed, 20 sink steps completed, 20 entity rows, no pending grants, one Gateway worker refusal. | `e3df51677550cb47a06cbeb7c370c0e9c03d3a62a5b7d986af3fb8939b07d9f6` |
+
+All three reports are from 2026-12-21. The stalls and the causal handler
+failure fell near UTC hour boundaries. None supplies the exact guard for
+its `access_denied` event. An empty outbox at teardown cannot establish past
+grant timing. These observations are compatible with the clock defect.
+They prove neither that particular guard nor an IFC violation. No timeout,
+cohort size, expected signature, disposition, access rule or tenant
+boundary was changed for the three reruns.
+
+[Checks on #221](https://app.buildbuddy.io/invocation/cdb0cf49-1625-4e61-8ad6-5d9290794384)
+and [checks on #222](https://app.buildbuddy.io/invocation/0f6eba4d-191f-4ee8-b0cc-58ae8dea1324)
+each passed eight Gateway, permission, receipt and telemetry targets plus the
+Rust engineering build. [Decision discovery](https://app.buildbuddy.io/invocation/33393c44-8f9a-4d92-ad16-6f7343a4c1a0)
+passed on #221 in 906.3 s. [Conditional contrast](https://app.buildbuddy.io/invocation/d7ad7705-d4df-42f3-8a0e-846c3b8ad74d)
+passed on #222 in 1,395.0 s. These durations include fixture setup and
+teardown. They are distinct from the original application wait budgets.
+
+The [third rerun](https://app.buildbuddy.io/invocation/80b06334-dd15-4ec5-aa17-023a77bba7eb)
+on the parent branch failed at observation 16 after the clock correction.
+The report (SHA-256
+`238dcb73b2289096e63494411f9332e138c0d56a2edf2d3f2028d263975699ba`)
+records 16 resolutions, 15 sink completions, no pending grants and one
+Gateway refusal without a matching occurrence at the stalled step.
+This stall occurred away from rollover. The deterministic clock regression
+does not explain every timeout. The remaining cause is unresolved.
+
+## Two-volume operational runs
+
+The [procedure](../tests/e2e/scientific/README.md) fixes the publications,
+absolute offsets, admission budgets, source generations and all assertions.
+The pilot uses 2 rows per batch and 4 for the asymmetric machine batch.
+Standard volume uses 16 and 32. The two volumes consist of 24 and 192
+rows respectively, with 11 deliveries each. Each mode has a separate
+deployment. The single-row comparison above is the stronger control for
+identical live publications within one deployment.
+
+### First pilot pair
+
+The [Local](https://app.buildbuddy.io/invocation/72d596ed-8115-44ad-b28a-1adabcda5436)
+and [managed Ray](https://app.buildbuddy.io/invocation/08b279fd-170e-4d83-9e8f-6504a8026943)
+tests failed in the first Studio session. Each completed both solo phases,
+concurrent, staggered, asymmetric, interrupted and recovered captures.
+The ordered phase, side, offset, row count and SHA-256 commitments matched
+between the engines after pairing by phase and side. Each database had
+12 completed inferences, 12 resolutions and 12 sink writes per tenant,
+with 5 machine and 6 river discovery commands. Each machine batch had one
+distinct identity per row. Each river batch had one identity across its
+rows. This operational model does not resolve stations individually.
+The independent [station study](science/geography/README.md) evaluates
+that question separately.
+
+| Batch | Local machine / river (s) | Managed Ray machine / river (s) |
+| --- | ---: | ---: |
+| Solo | 102.15 / 67.78 | 90.85 / 60.93 |
+| Concurrent | 88.42 / 130.17 | 90.34 / 114.53 |
+| Staggered | 99.15 / 121.28 | 101.83 / 122.43 |
+| Asymmetric | 197.64 / 229.33 | 167.01 / 189.37 |
+| Machine stopped | — / 86.81 | — / 78.86 |
+| Recovery | 136.55 / 159.06 | 110.73 / 136.83 |
+
+The rows give activation to verified analytics. Across 11 heterogeneous
+batches, mean / median / maximum to Bronze was 7.148 / 7.128 / 9.141 s
+on Local and 7.140 / 7.205 / 8.525 s on Ray. The corresponding totals
+were 128.939 / 121.277 / 229.328 s and 114.882 / 110.732 / 189.365 s.
+The selected river entity had 4 observations and 3 links during simultaneous
+activation and 6 observations and 3 links during staggered activation on
+both engines. All other captures returned zero links. Receipt time matters.
+At restart the same river projection yielded 8 observations in the Local
+window and 10 on Ray. Machine recovery yielded 3 and 4 respectively.
+The operational time windows preclude interpreting agreement on the
+other counts as a scientific equivalence result.
+
+Each resource cell gives summed CPU seconds, highest sampled MiB and
+throttled periods over total periods across the six uninterrupted phases.
+The two acquisition JVMs are separate from Intake. During the seventh
+phase the stopped JVM missed 84 samples on Local and 77 on Ray, with one
+counter reset each. That phase is excluded from all sums in this table.
+
+| Cgroup | Local | Managed Ray |
+| --- | ---: | ---: |
+| Acquisition, machine | 8.71 / 158.4 / 1 of 3860 | 6.35 / 165.6 / 0 of 3203 |
+| Acquisition, river | 8.69 / 151.8 / 2 of 3776 | 5.72 / 149.6 / 0 of 3148 |
+| Intake | 12.12 / 252.3 / 0 of 5243 | 8.82 / 247.3 / 0 of 4360 |
+| Vision ingress | 8.67 / 18.5 / 0 of 7589 | 7.91 / 18.2 / 1 of 6718 |
+| Vision worker | 54.62 / 236.8 / 20 of 7579 | 86.46 / 954.4 / 12 of 7172 |
+| Command worker | 104.76 / 260.4 / 43 of 7681 | 145.23 / 1001.4 / 23 of 7171 |
+| Causal worker | 141.24 / 467.6 / 28 of 7573 | 164.21 / 1319.0 / 11 of 7171 |
+
+The river lane slowed during paired runs on both engines. Offsets, clocks,
+state size, scheduling and work differed. These observations cannot isolate
+a noisy-neighbor effect or establish a population P99. Ray processes share
+the worker cgroups. No per-tenant attribution follows from their totals.
+
+The first authenticated browser saw the correct account, source, pinned
+private dashboard and event projection. Chromium reported the exact header
+`14.59 · Event count · count` on both engines. The assertion omitted the
+count unit from the [pivot](../front/dashboard/app/components/Analytics/Visualization/Matrix.vue).
+Both browser failure contexts have SHA-256
+`0e206f1780f3663715086c117e850101d16cbb59f88819e7a5434a2772613883`.
+The [corrected check](../tests/e2e/dashboard/scientific-live.spec.ts)
+requires the entire column heading and the value on the corresponding
+measurement button, so a grand total of one cannot pass for the cell.
+Neither original run reached the second browser session.
