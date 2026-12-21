@@ -1,6 +1,10 @@
 # gazelle:python_root
+# gazelle:resolve py tests.e2e.empirical_data //tests/e2e:empirical_data_support
+# gazelle:resolve py tests.e2e.fixtures.e2e_inference_model //tests/e2e/fixtures:trial_inference
+# gazelle:resolve py tests.e2e.pipeline_definition //tests/e2e:pipeline_definition
 load("@aspect_rules_py//py:defs.bzl", "py_binary")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("//build:testing.bzl", "DOCKER_TEST_EXEC_PROPERTIES")
 load(":cpu_dependencies.bzl", "scientific_cpu_dependencies_tests")
 
 py_library(
@@ -165,6 +169,38 @@ py_test(
         "//platform/vision/execution_adapter/galadril_execution_adapter:execution_protocol",
         "@pip//pydantic",
         "@pip//pytest",
+    ],
+)
+
+py_test(
+    name = "test_resolution_authority",
+    size = "large",
+    srcs = ["tests/test_resolution_authority.py"],
+    exec_properties = DOCKER_TEST_EXEC_PROPERTIES,
+    legacy_create_init = False,
+    main = "tests/test_resolution_authority.py",
+    tags = [
+        "integration",
+        "no-cache",
+        "no-sandbox",
+        "requires-docker",
+    ],
+    deps = [
+        ":worker_lib",
+        "//machine-learning/galadril-inference/src/galadril_inference/common",
+        "//platform/ontology/src/galadril_ontology",
+        "//platform/pipeline/src/galadril_pipeline",
+        "//platform/pipeline/src/galadril_pipeline/config",
+        "//platform/vision/src/galadril_vision/common",
+        "//platform/vision/src/galadril_vision/connectors/postgres",
+        "//tests/e2e:empirical_data_support",
+        "//tests/e2e:pipeline_definition",
+        "//tests/e2e/fixtures:trial_inference",
+        "@pip//licorne",  # keep: loaded by the production identity resolver
+        "@pip//psycopg",
+        "@pip//pydantic",
+        "@pip//pytest",
+        "@pip//testcontainers",
     ],
 )
 

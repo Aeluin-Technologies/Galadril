@@ -482,6 +482,7 @@ py_library(
     srcs = ["empirical_data.py"],
     data = ["//tests/e2e/fixtures:empirical_data"],
     imports = ["."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
 )
 
 py_library(
@@ -675,6 +676,7 @@ py_library(
     name = "pipeline_definition",
     srcs = ["pipeline_definition.py"],
     imports = ["."],
+    visibility = ["//platform/vision/scientific_worker:__pkg__"],
 )
 
 py_library(
