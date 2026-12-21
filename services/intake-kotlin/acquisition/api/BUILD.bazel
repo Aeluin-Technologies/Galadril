@@ -7,6 +7,7 @@ java_library(
         "Job.java",
         "Observation.java",
         "Reader.java",
+        "Workload.java",
     ],
     visibility = ["//services/intake-kotlin:__subpackages__"],
     deps = ["@maven//:org_jetbrains_annotations"],
