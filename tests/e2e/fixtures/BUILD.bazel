@@ -66,6 +66,7 @@ py_library(
     imports = [".", "native_scientific"],
     visibility = ["//platform/vision/scientific_worker:__pkg__"],
     deps = [
+        "//benchmarks/science/models:observer",
         "//machine-learning/galadril-inference/src/galadril_inference/common",
         "//machine-learning/galadril-inference/src/galadril_inference/core",
         "//machine-learning/galadril-inference/src/galadril_inference/models",

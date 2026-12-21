@@ -21,6 +21,8 @@ def run_with_siglip_fixture(
                 {
                     "e2e_deterministic",
                     "e2e_siglip2",
+                    "science_machine",
+                    "science_river",
                     "galadril_inference.models.temporal.partition.PartitionTimesFM",
                 }
             ),
