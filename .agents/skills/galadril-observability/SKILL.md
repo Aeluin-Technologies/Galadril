@@ -17,7 +17,9 @@ Follow the closest `AGENTS.md` and the [contract map](../../references/GALADRIL_
 5. Cover retry/timeout, deduplication, dead letters, resource saturation, stale-query cancellation and meaningful frontend errors. Verify real emitted signals, failure paths, sampling and collector outages; telemetry failure must obey the owning contract.
 6. Set SLOs/alerts from measured baselines and agreed objectives, not invented thresholds. Deliver question→signal→cardinality→validation and runbook action with blind spots.
 
-For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), follow trace context across the polling thread, private Rust channel and fresh Kafka exchange. Check absent and malformed carriers, duplicate spans and redaction on retries. Keep endpoint URIs, identifiers and bodies out of labels.
+For [Kotlin Intake](../../../services/intake-kotlin/AGENTS.md), trace one validated W3C pair through Camel OpenTelemetry2, the private Rust channel, the signed Kafka record and Vision. Test malformed carriers, duplicate spans, cancellation and redaction. Rust owns broker processing. Use the Quarkus Micrometer bridge for the fixed route, operations and managed heap. Check the [Weaver units and closed dimensions](../../../platform/telemetry/contracts/registry/intake.yaml) against exported points. Derive counts from the duration histograms. Keep automatic endpoint collection, HTTP listeners and header capture disabled.
+
+Run the [private Collector outage scenarios](../../../services/intake-kotlin/runtime/observability/BUILD.bazel) for both images. Check durable offset progress while disconnected, fresh receipts after restart and the [provisioned Grafana queries](../../../docs/src/operations/intake_dashboard.md). Inspect all instrument names on the service resource and check the complete stored trace for private canaries, including transport events. Distinguish stale cumulative samples from new work. Report signal loss separately from admission or delivery failure.
 
 ## Load on demand
 

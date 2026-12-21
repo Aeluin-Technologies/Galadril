@@ -9,6 +9,18 @@
   ],
   "cases": [
     {
+      "id": "K06",
+      "task": "Qualify the Intake JVM and Native dashboard after a Collector outage and repeated delivery of the same notification.",
+      "expected_lead": "galadril-observability",
+      "acceptance": [
+        "check Weaver dimensions, explicit units and the W3C handoff from Camel through Rust to Vision",
+        "separate one broker observation from route work and offset commit",
+        "require fresh Collector receipts and provisioned Grafana queries in each mode",
+        "check offset progress during failure, loss after shutdown and no public scrape listener"
+      ],
+      "status": "not_run"
+    },
+    {
       "id": "K03",
       "task": "Review a Kotlin Intake replay after a broker acknowledgment and a lost Gateway completion response.",
       "expected_lead": "galadril-code-review",

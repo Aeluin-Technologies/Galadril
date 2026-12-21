@@ -71,6 +71,21 @@ The core has an explicit dependency allowlist. Negative fixtures exercise
 outward dependencies, filesystem and environment access. Separate targets
 launch the JVM and native packages and exercise the [Rust GOL boundary](../../../services/intake-kotlin/interop/README.md).
 
+The [runtime observation tests](../../../services/intake-kotlin/runtime/observability/BUILD.bazel)
+exercise the normal OTLP chain, including Grafana, with both packaged
+images. The Java bridge tests cover the W3C span lifetime, registry and
+channel failures. These are separate from Kotlin JaCoCo and PIT. Compare
+the [full Vision scenarios](../../../tests/e2e/README.md#bronze-comparison)
+for real admission, broker and projection evidence.
+
+The JVM package uses [a checked fast-jar layout](../../../services/intake-kotlin/runtime/fast_jar.bzl).
+The trace SDK contains an embedded POM for its shaded JCTools classes.
+The [1.0.2 assembler](https://github.com/quarkusio/quarkus-bazel-rules/blob/v1.0.2/quarkifier/src/main/java/io/quarkus/quarkifier/augmentation/FastJarAssembler.java)
+can mistake that archive for the separate JCTools dependency of Mutiny.
+Compare both outputs with Bazel's locked runtime inputs. Repair only an
+exact duplicate of the SDK jar. Fail on any other mismatch. Repeat the
+identity and export checks when upgrading the bridge or packaging rules.
+
 ## Reading measurements
 
 [Campaign](metrics/Campaign.java) loads the four production jars and the

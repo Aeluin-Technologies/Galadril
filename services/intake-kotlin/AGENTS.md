@@ -23,6 +23,13 @@ Goal 2 implements the Kotlin Camel Quarkus Bronze engine. Retain [Rust Intake](.
 - Avoid dangerous APIs and unsafe interop. At any foreign interface validate lengths, ownership, lifetimes and error conventions. Never expose native handles to the domain. Keep OTLP signals bounded and free of payloads, secrets and raw identifiers.
 - Write technical English KDoc for public contracts, including invariants, failure modes, side effects and safety obligations such as resource ownership, thread confinement and cancellation where applicable.
 
+## OTLP ownership
+
+- Follow the [Intake runbook](../../docs/src/operations/intake_dashboard.md) and [Weaver registry](../../platform/telemetry/contracts/registry/intake.yaml). The managed Camel OpenTelemetry2 tracer starts one internal span per dispatch. Propagate only validated W3C fields across the binding. Keep vendor state out of storage. Never capture endpoint URIs, Kafka keys, payloads, grants or exception text.
+- Rust owns Kafka consumer and object spans and both messaging metrics. Keep route, connector, permit, process channel and heap observations on the Quarkus Micrometer bridge. Count attempts from histogram counts. Use fixed operation and outcome sets. Keep HTTP listeners, automatic binders and extra registries disabled.
+- Keep the binding subscriber restricted to reviewed targets. A transport span event can carry the full S3 path even if URL attributes are removed. Check for private payload and header canaries in the complete stored trace.
+- Verify OTLP on both images with [the private failure scenario](runtime/observability/BUILD.bazel) and [the Vision workload](../../tests/e2e/README.md#bronze-comparison). Confirm offset progress during a Collector outage, fresh receipts after recovery and actual provisioned Grafana queries. Compare cumulative counts per instance and start time.
+
 ## Verification
 
 Use only pinned Bazel targets with BuildBuddy remote execution for builds, tests, lint, documentation and coverage. No Gradle, Maven or local fallback. Follow the [engineering gates](../../build/quality/README.md). Start with negative tests and use property tests for invariants. Verify Kotlin source identity and account for synthetic JVM bytecode separately. Report unavailable checks and unmapped code explicitly. Never silently skip a gate or weaken a threshold.

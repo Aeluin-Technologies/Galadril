@@ -36,6 +36,28 @@ Trace IDs, message IDs and failure UUIDs provide correlation. Authority and
 provenance come from the original authenticated service context and verified
 artifacts.
 
+## Bronze ingestion
+
+The [Intake registry](../../../platform/telemetry/contracts/registry/intake.yaml)
+defines two duration histograms in seconds and two managed heap gauges in
+bytes. The Cartesian upper bound per engine and resource is 72 operation
+series, six route series and two heap series before histogram expansion.
+Only applicable combinations appear. Compute rates from cumulative
+counts across successive exports of the same instance and start time.
+Do not count exports as attempts. A rejection receipt, an authorization
+denial and a failed attempt have different consequences for offset commit.
+
+The internal `galadril.intake.observation.ingest` span parents
+`kafka.message.process` and its `intake.process_object` child.
+The signed Kafka record carries the object context to Vision. Errors
+carry only canonical codes and the tracer's error status. W3C state
+propagates on the wire. The operational Collector clears vendor state
+before persistence because it can contain untrusted strings outside
+the span attribute map. The binding admits only its own tracing target
+and shared Bronze warnings. In particular, keep the S3 transport out
+of the subscriber because its span events can record object paths.
+See [operator queries](intake_dashboard.md).
+
 ## Error transport and retry
 
 [The catalog][errors] defines meaning, category, confidentiality, conditional

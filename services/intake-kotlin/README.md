@@ -103,14 +103,42 @@ Vision. Keep schema identities, field aliases and versions immutable.
   a 60-minute maximum poll interval. A blocking call can cross a deadline.
   Long broker stalls or a rebalance can still cause replay. A permanently
   malformed notification requires operator repair without skipping a
-  pending offset. Trace and metric exporters use the common Rust OTLP
-  providers and close each notification even if the group becomes idle.
+  pending offset. The adapter closes each notification span even if the
+  group becomes idle.
+
+## Tracing and measurements
+
+The [managed OpenTelemetry2 tracer](telemetry/CamelTrace.java) starts one
+internal span from the validated Kafka carrier. The private Rust session
+retains the original broker and object instrumentation. Vision receives
+the current object context with the signed frame. The route span ends
+after the commit decision. The route histogram stops before the separate
+commit measurement. The broker series includes the wait for commit.
+
+The [child launcher](bindings/java/Pipe.java) replaces any inherited
+`RUST_LOG` with a fixed target filter. It keeps binding spans and warnings
+from the shared Bronze library. Transport events can include complete
+object paths. Dropping URL attributes at the Collector would still let
+those events through. Verify the stored trace with an object-path canary
+and check that the vendor field travels only on the W3C carrier.
+
+[Micrometer](telemetry/IntakeMeters.java) records only closed operation
+and outcome sets, elapsed seconds and managed heap bytes. Quarkus exports
+through its OpenTelemetry SDK. Disable generic endpoint tracing, message
+history, automatic binders and HTTP listeners. Preserve the deployment's
+OTLP gRPC address in `OTEL_EXPORTER_OTLP_ENDPOINT`. Use the approved
+Collector address for both processes, with egress restricted by the
+workload environment. The two processes share the container hostname
+and deployment stage. Keep the environment and service version stable
+through rollout. SDK language distinguishes Java, including Native Image,
+from Rust. See [Intake diagnostics](../../docs/src/operations/intake_dashboard.md)
+for signal meaning, limits and recovery checks.
 
 ## Executable evidence
 
 Run the [mandatory gates](../../build/quality/kotlin/README.md) and
 [isolated comparisons](../../tests/e2e/README.md#bronze-comparison) on
-Linux x86-64 BuildBuddy. The runtime package builds `:intake` (fast jar),
+Linux x86-64 BuildBuddy. The runtime package builds `:fast_jar` (verified JVM layout),
 `:intake_native` (GraalVM) and `:linux_jvm` and `:linux` (OCI). No arguments
 starts the service. Unknown arguments fail closed. `--verify-gol` repeatedly
 checks accepted and foreign projections with a credential-free child.
