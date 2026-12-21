@@ -1,0 +1,63 @@
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
+
+java_library(
+    name = "passive",
+    srcs = ["Passive.java"],
+)
+
+java_test(
+    name = "passive_test",
+    size = "small",
+    srcs = ["PassiveTest.java"],
+    main_class = "galadril.acquisition.PassiveTest",
+    use_testrunner = False,
+    deps = [
+        ":industrial",
+        ":passive",
+        "//services/intake-kotlin/acquisition/api",
+        "//services/intake-kotlin/acquisition/profile",
+    ],
+)
+
+_COMMON = [
+    "//services/intake-kotlin/acquisition/api",
+    "//services/intake-kotlin/acquisition/profile",
+]
+
+java_library(
+    name = "snapshots",
+    srcs = ["IndustrialSnapshot.java"],
+    deps = _COMMON + [
+        "//services/intake-kotlin/acquisition/document",
+        "@maven//:com_fasterxml_jackson_core_jackson_databind",
+    ],
+)
+
+java_test(
+    name = "snapshot_test",
+    size = "small",
+    srcs = ["SnapshotTest.java"],
+    main_class = "galadril.acquisition.SnapshotTest",
+    use_testrunner = False,
+    deps = _COMMON + [":snapshots"],
+)
+
+java_library(
+    name = "industrial",
+    srcs = ["Industrial.java"],
+    visibility = ["//services/intake-kotlin:__subpackages__"],
+    deps = _COMMON + [
+        ":passive",
+        ":snapshots",
+        "//services/intake-kotlin/acquisition/web",
+    ],
+)
+
+java_test(
+    name = "industrial_test",
+    size = "small",
+    srcs = ["IndustrialTest.java"],
+    main_class = "galadril.acquisition.IndustrialTest",
+    use_testrunner = False,
+    deps = _COMMON + [":industrial"],
+)
