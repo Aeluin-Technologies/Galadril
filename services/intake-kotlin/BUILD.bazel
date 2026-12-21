@@ -48,6 +48,7 @@ kt_jvm_library(
         ":application",
         ":domain",
         "//services/intake-kotlin/bindings/java:channel",
+        "//services/intake-kotlin/telemetry:signals",
         "@maven//:org_apache_camel_camel_api",
         "@maven//:org_apache_camel_camel_core_model",
         "@maven//:org_apache_camel_camel_kafka",
@@ -60,14 +61,18 @@ kt_jvm_library(
     name = "composition",
     srcs = glob([_MAIN + "composition/*.kt"]),
     runtime_deps = [
+        "@maven//:io_quarkus_quarkus_micrometer_opentelemetry",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_direct",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_kafka",
+        "@maven//:org_apache_camel_quarkus_camel_quarkus_opentelemetry2",
     ],
     visibility = _GATES + ["//services/intake-kotlin:__subpackages__"],
     deps = [
         ":adapter",
         ":application",
         "//services/intake-kotlin/bindings/java:channel",
+        "//services/intake-kotlin/telemetry:signals",
+        "@maven//:io_micrometer_micrometer_core",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
         "@maven//:io_quarkus_quarkus_core",
         "@maven//:jakarta_enterprise_jakarta_enterprise_cdi_api",
@@ -90,7 +95,10 @@ original_jars(
 
 original_jars(
     name = "binding_jar",
-    srcs = ["//services/intake-kotlin/bindings/java:channel"],
+    srcs = [
+        "//services/intake-kotlin/bindings/java:channel",
+        "//services/intake-kotlin/telemetry:signals",
+    ],
 )
 
 java_import(
@@ -114,9 +122,15 @@ kt_jvm_library(
         ":composition",
         ":domain",
         "//services/intake-kotlin/bindings/java:channel",
+        "//services/intake-kotlin/telemetry:signals",
         "@maven//:com_tngtech_archunit_archunit",
+        "@maven//:io_micrometer_micrometer_core",
         "@maven//:io_kotest_kotest_common_jvm",
         "@maven//:io_kotest_kotest_property_jvm",
+        "@maven//:io_opentelemetry_opentelemetry_api",
+        "@maven//:io_opentelemetry_opentelemetry_context",
+        "@maven//:io_opentelemetry_opentelemetry_sdk_trace",
+        "@maven//:org_apache_camel_camel_opentelemetry2",
         "@maven//:org_apache_camel_quarkus_camel_quarkus_core",
         "@maven//:io_quarkus_quarkus_core",
         "@maven//:org_apache_camel_camel_api",

@@ -4,6 +4,7 @@ import galadril.bindings.Channel
 import galadril.bindings.Reply
 import galadril.intake.composition.IntakeMain
 import galadril.intake.composition.PreviewRoute
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.quarkus.runtime.Application
 import io.quarkus.runtime.ApplicationLifecycleManager
 import org.apache.camel.CamelContext
@@ -60,7 +61,8 @@ internal class IntakeMainTest {
                         return link.exchange(opcode, bytes)
                     }
                 }
-            assertEquals(if (failAt > 256) 0 else 1, IntakeMain(Runtime(null)).probe(probe))
+            val app = IntakeMain(Runtime(null), SimpleMeterRegistry())
+            assertEquals(if (failAt > 256) 0 else 1, app.probe(probe))
             assertEquals(minOf(failAt, 256) + 1, link.calls.size)
             assertEquals(-1, link.calls.last())
         }
@@ -69,7 +71,8 @@ internal class IntakeMainTest {
     @Test
     fun rejectsInjectedArgumentsAndMissingDeployments() {
         val runtime = Runtime(null)
-        val app = IntakeMain(runtime)
+        val meters = SimpleMeterRegistry()
+        val app = IntakeMain(runtime, meters)
         assertEquals(1, app.probe(null))
         assertEquals(1, app.consume(null))
         assertEquals(1, app.run("kafka:unknown"))
@@ -82,6 +85,8 @@ internal class IntakeMainTest {
         denied.status = Channel.UNAVAILABLE
         assertEquals(1, app.consume(denied))
         assertEquals(listOf(-1), denied.calls.takeLast(1))
+        val operation = meters.get("galadril.intake.operation.duration").tag("galadril.intake.operation", "binding")
+        assertEquals(1L, operation.tag("galadril.intake.outcome", "retry").summary().count())
     }
 
     @Test
@@ -98,7 +103,7 @@ internal class IntakeMainTest {
                 context.addRoutes(PreviewRoute())
                 context.start()
                 val runtime = Runtime(context)
-                val app = IntakeMain(runtime)
+                val app = IntakeMain(runtime, SimpleMeterRegistry())
                 val binding = NativeAcquisitionTest.Binding()
                 if (missing) {
                     assertEquals(1, app.consume(binding))

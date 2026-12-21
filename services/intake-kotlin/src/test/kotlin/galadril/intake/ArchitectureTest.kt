@@ -73,6 +73,7 @@ internal class ArchitectureTest {
                 "java.io",
                 "java.nio",
                 "galadril.bindings",
+                "galadril.telemetry",
                 "kotlin..",
                 "org.jetbrains.annotations..",
             ).check(production)

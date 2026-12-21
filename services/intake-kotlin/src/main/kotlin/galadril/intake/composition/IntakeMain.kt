@@ -1,9 +1,13 @@
 package galadril.intake.composition
 
 import galadril.bindings.Channel
+import galadril.bindings.MeasuredChannel
 import galadril.intake.adapter.KafkaLane
 import galadril.intake.adapter.NativeAcquisition
 import galadril.intake.adapter.verifyProjection
+import galadril.telemetry.IntakeMeters
+import io.micrometer.core.instrument.MeterRegistry
+import io.quarkus.runtime.ImageMode
 import io.quarkus.runtime.Quarkus
 import io.quarkus.runtime.QuarkusApplication
 import io.quarkus.runtime.annotations.QuarkusMain
@@ -32,14 +36,17 @@ private object Shutdown : Runnable {
  * Errors: Failed startup or uncertain settlement terminates the workload for replay.
  * Safety: The calling thread owns the runtime and joins the polling lane before teardown.
  *
- * @constructor Receives the Quarkus managed Camel runtime.
+ * @constructor Receives the Quarkus managed Camel runtime and bridged registry.
  */
 @QuarkusMain
 public class IntakeMain
     @Inject
     constructor(
         private val runtime: CamelRuntime,
+        registry: MeterRegistry,
     ) : QuarkusApplication {
+        private val meters = IntakeMeters(registry, ImageMode.current().isNativeImage)
+
         /**
          * Selects only the two fixed checks or the operator-provisioned service.
          *
@@ -85,7 +92,7 @@ public class IntakeMain
         public fun consume(channel: Channel?): Int {
             if (channel == null) return 1
             return try {
-                val acquisition = NativeAcquisition.connect(channel)
+                val acquisition = NativeAcquisition.connect(MeasuredChannel(channel, meters))
                 if (acquisition == null) 1 else supervise(acquisition)
             } finally {
                 channel.close()
@@ -105,7 +112,7 @@ public class IntakeMain
             context: CamelContext,
             acquisition: NativeAcquisition,
         ): Int {
-            val lane = KafkaLane.open(context, acquisition, acquisition.subscription, Shutdown) ?: return 1
+            val lane = KafkaLane.open(context, acquisition, acquisition.subscription, meters, Shutdown) ?: return 1
             return try {
                 lane.start()
                 runtime.waitForExit()

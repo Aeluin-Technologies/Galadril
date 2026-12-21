@@ -4,12 +4,26 @@ import galadril.intake.adapter.KafkaLane
 import galadril.intake.adapter.MonotonicClock
 import galadril.intake.adapter.Subscription
 import galadril.intake.adapter.TracedAcquisition
+import galadril.intake.adapter.settlementFailure
 import galadril.intake.application.Decision
 import galadril.intake.application.Inspection
+import galadril.intake.application.Outcome
 import galadril.intake.application.Phase
 import galadril.intake.application.Preparation
 import galadril.intake.domain.Delivery
 import galadril.intake.domain.Publication
+import galadril.telemetry.CamelTrace
+import galadril.telemetry.IntakeMeters
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.trace.StatusCode
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+import io.opentelemetry.context.Context
+import io.opentelemetry.context.propagation.ContextPropagators
+import io.opentelemetry.sdk.trace.ReadWriteSpan
+import io.opentelemetry.sdk.trace.ReadableSpan
+import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.SpanProcessor
 import org.apache.camel.Consumer
 import org.apache.camel.Exchange
 import org.apache.camel.Processor
@@ -21,6 +35,7 @@ import org.apache.camel.component.kafka.KafkaProducer
 import org.apache.camel.component.kafka.consumer.DefaultKafkaManualCommitFactory
 import org.apache.camel.component.kafka.consumer.KafkaManualCommit
 import org.apache.camel.impl.DefaultCamelContext
+import org.apache.camel.opentelemetry2.OpenTelemetryTracer
 import org.apache.camel.support.DefaultConsumer
 import org.apache.camel.support.DefaultExchange
 import org.apache.camel.support.DefaultProducer
@@ -56,6 +71,8 @@ internal class KafkaLaneTest {
     internal class Fixture(
         val context: DefaultCamelContext,
     ) : TracedAcquisition {
+        val meters = SimpleMeterRegistry()
+        val signals = IntakeMeters(meters, false)
         var incoming = "" to ""
         val completions = mutableListOf<Boolean>()
         override var traceparent = ""
@@ -160,14 +177,24 @@ internal class KafkaLaneTest {
         override fun next(): Delivery? = Delivery.parse(pin, "raw", OBSERVATION, body, tag)
     }
 
-    private fun exercise(block: Fixture.() -> Unit) {
+    private fun exercise(
+        tracing: SdkTracerProvider? = null,
+        block: Fixture.() -> Unit,
+    ) {
         DefaultCamelContext().use { context ->
+            if (tracing != null) {
+                context.registry.bind("tracer", tracing.get("intake-test"))
+                context.registry.bind("propagators", ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+                val tracer = OpenTelemetryTracer()
+                tracer.setExcludePatterns("*")
+                tracer.init(context)
+            }
             val fixture = Fixture(context)
             fixture.input.kafkaManualCommitFactory = DefaultKafkaManualCommitFactory()
             assertNull(context.addEndpoint(INPUT, fixture.input))
             assertNull(context.addEndpoint(OUTPUT, fixture.output))
             context.start()
-            val lane = KafkaLane.open(context, fixture, subscription) { fixture.events += "halt" }
+            val lane = KafkaLane.open(context, fixture, subscription, fixture.signals) { fixture.events += "halt" }
             checkNotNull(lane).use {
                 it.start()
                 assertEquals(listOf("connect", "listen"), fixture.events)
@@ -200,7 +227,8 @@ internal class KafkaLaneTest {
                 assertNull(context.addEndpoint(INPUT, if (missing == INPUT) broken else fixture.input))
                 assertNull(context.addEndpoint(OUTPUT, if (missing == OUTPUT) broken else fixture.output))
                 context.start()
-                assertNull(KafkaLane.open(context, fixture, subscription) { fixture.events += "halt" })
+                val lane = KafkaLane.open(context, fixture, subscription, fixture.signals) { fixture.events += "halt" }
+                assertNull(lane)
                 assertTrue(fixture.events.isEmpty())
             }
         }
@@ -213,11 +241,12 @@ internal class KafkaLaneTest {
             val headers = RecordHeaders()
             assertSame(headers, headers.add("TraceParent", parent.encodeToByteArray()))
             assertSame(headers, headers.add("traceparent", "ignored".encodeToByteArray()))
-            assertSame(headers, headers.add("tracestate", ByteArray(512) { 97 }))
+            val state = "a=" + "a".repeat(256) + ",b=" + "b".repeat(251)
+            assertSame(headers, headers.add("tracestate", state.encodeToByteArray()))
             traceparent = parent.replace("abcdef-01", "abcde0-01")
             tracestate = "vendor=out"
             assertNull(receive(headers = headers).exception)
-            assertEquals(parent to "a".repeat(512), incoming)
+            assertEquals(parent to state, incoming)
             val sent = frames.single().message
             assertArrayEquals(traceparent.encodeToByteArray(), sent.getHeader("traceparent", ByteArray::class.java))
             assertArrayEquals(tracestate.encodeToByteArray(), sent.getHeader("tracestate", ByteArray::class.java))
@@ -348,6 +377,74 @@ internal class KafkaLaneTest {
     }
 
     @Test
+    fun translatesFailedSettlementUsingOnlyCanonicalCodes() {
+        assertEquals(CamelTrace.Failure.INVALID_INPUT, settlementFailure(Outcome.INVALID_INPUT))
+        assertEquals(CamelTrace.Failure.INVALID_RESULT, settlementFailure(Outcome.INVALID_RESULT))
+        assertEquals(CamelTrace.Failure.DEADLINE_EXCEEDED, settlementFailure(Outcome.DEADLINE_EXCEEDED))
+        assertEquals(CamelTrace.Failure.UNAVAILABLE, settlementFailure(Outcome.RETRY))
+        assertEquals(CamelTrace.Failure.UNAVAILABLE, settlementFailure(Outcome.SETTLED))
+    }
+
+    @Test
+    fun finishesOnlyAfterCommitAndEndsAnUnsettledSpanInError() {
+        val statuses = mutableListOf<StatusCode>()
+        val reasons = mutableListOf<String?>()
+        val capture =
+            object : SpanProcessor {
+                override fun isStartRequired(): Boolean = false
+
+                override fun onStart(
+                    parentContext: Context,
+                    span: ReadWriteSpan,
+                ) = Unit
+
+                override fun isEndRequired(): Boolean = true
+
+                override fun onEnd(span: ReadableSpan) {
+                    val data = span.toSpanData()
+                    statuses += data.status.statusCode
+                    reasons += data.attributes.get(AttributeKey.stringKey("galadril.error.code"))
+                }
+            }
+        SdkTracerProvider.builder().addSpanProcessor(capture).build().use { provider ->
+            exercise(provider) {
+                val commit = KafkaManualCommit { assertTrue(statuses.isEmpty()) }
+                assertNull(receive(commit = commit).exception)
+                assertTrue(incoming.first.startsWith("00-"))
+                assertEquals(listOf(StatusCode.UNSET), statuses)
+                assertNotNull(receive(malformed = true).exception)
+                assertEquals(listOf(StatusCode.UNSET, StatusCode.ERROR), statuses)
+                assertEquals(listOf(null, "invalid_input"), reasons)
+            }
+        }
+    }
+
+    @Test
+    fun recordsOneRouteAndOnlyAttemptedKafkaOperations() {
+        exercise {
+            assertNull(receive().exception)
+            val route = "galadril.intake.route.duration"
+            val first = meters.get(route).summary()
+            assertEquals("success", first.id.getTag("galadril.intake.outcome"))
+            assertEquals(1L, first.count())
+            refused = true
+            assertNotNull(receive().exception)
+            assertNotNull(receive().exception)
+            val operation = "galadril.intake.operation.duration"
+            for (outcome in listOf("success", "retry")) {
+                val key = "galadril.intake.outcome"
+                val dispatch = meters.get(route).tag(key, outcome)
+                assertEquals(1L, dispatch.summary().count())
+                val publication = meters.get(operation).tag("galadril.intake.operation", "publish")
+                assertEquals(1L, publication.tag(key, outcome).summary().count())
+            }
+            val commit = meters.get(operation).tag("galadril.intake.operation", "commit")
+            assertEquals(1L, commit.summary().count())
+            assertEquals(7, meters.meters.size)
+        }
+    }
+
+    @Test
     fun fencesAfterCommitException() {
         exercise {
             val fault = IllegalStateException()
@@ -357,6 +454,8 @@ internal class KafkaLaneTest {
                     assertNull(receive(null, commit).exception)
                 }
             assertSame(fault, failure.cause)
+            val attempt = meters.get("galadril.intake.operation.duration").tag("galadril.intake.operation", "commit")
+            assertEquals(1L, attempt.tag("galadril.intake.outcome", "retry").summary().count())
             assertEquals(listOf(false), completions)
             assertNotNull(receive().exception)
             assertEquals(listOf("halt"), events)

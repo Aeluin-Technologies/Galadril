@@ -5,6 +5,8 @@ import galadril.intake.application.Ingest
 import galadril.intake.application.Outcome
 import galadril.intake.application.Publisher
 import galadril.intake.domain.Delivery
+import galadril.telemetry.CamelTrace
+import galadril.telemetry.IntakeMeters
 import org.apache.camel.CamelContext
 import org.apache.camel.Consumer
 import org.apache.camel.Exchange
@@ -79,19 +81,20 @@ public class KafkaLane private constructor(
             context: CamelContext,
             source: TracedAcquisition,
             subscription: Subscription,
+            meters: IntakeMeters,
             onFailure: Runnable,
         ): KafkaLane? {
             val output = context.getEndpoint("kafka:bronze-output", KafkaEndpoint::class.java)
             output.configuration = publicationConfig(subscription.brokers)
             val producer = output.createProducer() ?: return null
-            val ingest = Ingest(source, CloudPublisher(producer, source), MonotonicClock)
+            val ingest = Ingest(source, CloudPublisher(producer, source, meters), MonotonicClock)
 
             val input = context.getEndpoint("kafka:bronze-ingress", KafkaEndpoint::class.java)
             input.configuration = notificationConfig(subscription)
             // Camel selects the no-op offset manager and creates a per-record synchronous
             // commit handle. Installing the sync manager would also commit on route error.
             input.kafkaManualCommitFactory = null
-            val consumer = input.createConsumer(Settlement(ingest, source, onFailure))
+            val consumer = input.createConsumer(Settlement(ingest, source, meters, onFailure))
             return if (consumer == null) null else KafkaLane(producer, consumer)
         }
     }
@@ -152,9 +155,25 @@ private fun publicationConfig(brokers: String): KafkaConfiguration {
     return config
 }
 
+/**
+ * Selects the canonical error for an uncommitted notification.
+ *
+ * Invariant: A settled route can still lose its broker acknowledgment.
+ * Errors: Unexpected exceptions before a decision are handled by the caller.
+ * Safety: Only a closed code leaves this adapter.
+ */
+public fun settlementFailure(outcome: Outcome): CamelTrace.Failure =
+    when {
+        outcome == Outcome.INVALID_INPUT -> CamelTrace.Failure.INVALID_INPUT
+        outcome == Outcome.INVALID_RESULT -> CamelTrace.Failure.INVALID_RESULT
+        outcome == Outcome.DEADLINE_EXCEEDED -> CamelTrace.Failure.DEADLINE_EXCEEDED
+        else -> CamelTrace.Failure.UNAVAILABLE
+    }
+
 private class Settlement(
     private val ingest: Ingest,
     private val source: TracedAcquisition,
+    private val meters: IntakeMeters,
     private val onFailure: Runnable,
 ) : Processor {
     private var fenced = false
@@ -187,28 +206,60 @@ private class Settlement(
                 is KafkaManualCommit -> header
                 else -> return false
             }
-        when (val headers = exchange.message.getHeader(KafkaConstants.HEADERS)) {
-            is Headers -> source.parent(firstTrace(headers, "traceparent"), firstTrace(headers, "tracestate"))
-            else -> source.parent("", "")
-        }
+        val trace = startTrace(exchange)
         var committed = false
+        var failure = CamelTrace.Failure.INTERNAL
         try {
-            if (consume(exchange) == Outcome.SETTLED) {
-                commit.commit()
-                committed = true
+            trace.propagate(source)
+            try {
+                val outcome = dispatch(exchange)
+                failure = settlementFailure(outcome)
+                if (outcome == Outcome.SETTLED) {
+                    val start = System.nanoTime()
+                    try {
+                        commit.commit()
+                        committed = true
+                    } finally {
+                        meters.commit(committed, start)
+                    }
+                }
+            } finally {
+                source.finish(committed)
             }
         } finally {
-            source.finish(committed)
+            trace.finish(committed, failure)
         }
         fenced = !committed
         return committed
+    }
+
+    private fun startTrace(exchange: Exchange): CamelTrace =
+        when (val headers = exchange.message.getHeader(KafkaConstants.HEADERS)) {
+            is Headers ->
+                CamelTrace(
+                    exchange.context,
+                    firstTrace(headers, "traceparent"),
+                    firstTrace(headers, "tracestate"),
+                )
+            else -> CamelTrace(exchange.context, "", "")
+        }
+
+    private fun dispatch(exchange: Exchange): Outcome {
+        val start = System.nanoTime()
+        var result = Outcome.RETRY
+        try {
+            result = consume(exchange)
+            return result
+        } finally {
+            meters.route(result == Outcome.SETTLED, start)
+        }
     }
 
     private fun consume(exchange: Exchange): Outcome =
         when (val value = exchange.message.body) {
             null -> ingest.consume(null)
             is ByteArray -> ingest.consume(value)
-            else -> Outcome.RETRY
+            else -> Outcome.INVALID_INPUT
         }
 }
 
@@ -233,6 +284,7 @@ private fun boundedTrace(bytes: ByteArray?): String {
 private class CloudPublisher(
     private val producer: Producer,
     private val source: TracedAcquisition,
+    private val meters: IntakeMeters,
 ) : Publisher {
     /**
      * Publishes exactly one authenticated value in Kafka binary CloudEvents mode.
@@ -265,11 +317,17 @@ private class CloudPublisher(
         message.setHeader("ce_type", "io.galadril.ingestion.observation.v1".encodeToByteArray())
         val media = if (delivery.value.first().toInt() == 0) "application/avro" else "application/json"
         message.setHeader("content-type", media.encodeToByteArray())
-        return try {
+
+        val start = System.nanoTime()
+        var acknowledged = false
+        try {
             producer.process(frame)
-            !frame.isFailed
+            acknowledged = !frame.isFailed
         } catch (_: ExecutionException) {
-            false
+            acknowledged = false
+        } finally {
+            meters.publish(acknowledged, start)
         }
+        return acknowledged
     }
 }

@@ -1,6 +1,7 @@
 package galadril.intake.adapter
 
 import galadril.intake.application.Acquisition
+import galadril.telemetry.CamelTrace
 
 /**
  * Bridges W3C context to the acquisition session without exposing transport data to the core.
@@ -9,7 +10,9 @@ import galadril.intake.application.Acquisition
  * Errors: Missing fields use the empty string. The session discards invalid W3C values.
  * Safety: One polling thread owns both directions for the duration of a notification.
  */
-public interface TracedAcquisition : Acquisition {
+public interface TracedAcquisition :
+    Acquisition,
+    CamelTrace.Carrier {
     /**
      * Replaces the previous upstream trace context, including when both fields are absent.
      *
@@ -17,7 +20,7 @@ public interface TracedAcquisition : Acquisition {
      * Errors: Invalid upstream context must not prevent processing.
      * Safety: Treat both arguments as untrusted and never log their contents.
      */
-    public fun parent(
+    public override fun parent(
         traceparent: String,
         tracestate: String,
     )

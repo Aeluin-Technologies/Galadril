@@ -22,6 +22,10 @@ run_intake() {
 }
 run_intake --preview >"$output" 2>&1 || { cat "$output"; exit 1; }
 cat "$output"
+if grep -Eq 'NoClassDefFoundError|ClassNotFoundException|Listening on: .+://' "$output"; then
+    echo "Unexpected missing runtime class or inbound socket" >&2
+    exit 1
+fi
 [[ "$(grep -cF 'Intake preview passed' "$output")" == 1 ]]
 
 checks=()
