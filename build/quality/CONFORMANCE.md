@@ -4976,6 +4976,61 @@ now distinguish outages from confirmed absence and explicit refusal.
 No failed request grants access. These defects establish diagnostic
 ambiguity. They do not prove which check failed in either trial.
 
+#### Distinguishing worker failures
+
+The [component test](../../platform/vision/scientific_worker/tests/test_resolution_authority.py)
+binds the published resolver to the trial DAG, the deterministic inference
+fixture and two distinct rows from the first treatment arm. It uses the
+native LI-ESKG resolver, the pinned trial PostgreSQL image and the GOL
+client. A test transport supplies permits and injects one fault per case.
+The controller claims are synthetic. Record keys, timestamps, admission
+handles and actor state from the original run are unavailable. These
+checks characterize failure handling without replaying the full pipeline.
+
+The [historical run](https://app.buildbuddy.io/invocation/1287e5b0-2d96-469d-9c77-fac5f17f135a)
+restored the `3b74288c` version of `compute/tasks.py` on the runner
+and verified its Git blob before testing. Four assertions failed and
+eight passed. The first row committed in every case. The table shows
+the second row's worker result and the number of journal entries left
+across both rows.
+
+| Injected fault | Historical worker result | Journal entries |
+| --- | --- | ---: |
+| Read refused at opening or completion | `internal/execute` | 1 |
+| Read unavailable or timed out | `internal/execute` | 1 |
+| Transfer refused at opening or completion | `access_denied/handler` | 1 |
+| Staged write refused at opening or completion | `access_denied/handler` | 1 |
+| Missing write receipt rejected locally | `access_denied/handler` | 1 |
+| Exact staged write refused at commit authorization | `access_denied/handler` | 1 |
+| Settlement refused after database commit | `access_denied/handler` | 2 |
+| Concurrent tenant owner | `concurrent_conflict/handler` | 1 |
+
+[All 12 cases passed with the correction](https://app.buildbuddy.io/invocation/a099ebd3-0860-487e-8c0e-f52762842f07).
+Vision preserved the upstream occurrence for both read refusals and
+the unavailable dependency. The injected timeout became
+`deadline_exceeded/execute`. Vision assigned a local occurrence when
+the client rejected a response missing a required write receipt.
+[Eight related targets](https://app.buildbuddy.io/invocation/3796813c-f761-4d99-896a-0060021593f4)
+covered command execution, candidate resolution, database ownership,
+the worker, controller and trial fixtures. An [earlier component run](https://app.buildbuddy.io/invocation/8ebdd634-aee2-404b-9e20-42fa72fa2277)
+timed out during setup under a 155-second test limit. The successful
+run spent 217 seconds in database setup and finished the test in 219
+seconds. This timing is unrelated to the pipeline's runtime deadlines.
+The [final run](https://app.buildbuddy.io/invocation/fbff26f4-8090-44b0-b8d0-10ea6ff5a163)
+passed all 12 cases again after qualifying the fixture imports for
+static analysis.
+
+The [Rust controller tests](https://app.buildbuddy.io/invocation/fc8ff006-9fd1-4a4f-b371-c613a94a9159)
+exercised the other side of the worker protocol separately. They passed
+122 cases, with three broker-dependent cases ignored, and passed the
+targeted Rust engineering build. The [controller](../../platform/vision/rust/src/application/worker/service.rs)
+defers an uncommitted ownership conflict. A matching committed identity
+result takes precedence over a later settlement failure. Under these
+conditions neither outcome explains a persisted handler denial. The
+historical handler also could not have propagated a candidate lookup
+refusal directly as that code. A transfer denial, a write denial and a
+local receipt rejection remain indistinguishable in the saved report.
+
 The precise historical rule remains unknown. Closing this finding needs
 a matching decision from the original occurrence or a reproducible
 failure with the same inputs and evidence. The [trial diagnostic](../../tests/e2e/environment.py)
@@ -5135,13 +5190,16 @@ of unique tests or a single full presubmit.
   [fixture formatting](https://app.buildbuddy.io/invocation/827de1af-f1be-4407-9d6e-2a7b91468713)
   and [five Rustdoc targets](https://app.buildbuddy.io/invocation/1b838e18-827b-4ee0-b05e-ef711bc84b57)
   passed. [Rust negative controls and quality gate tests](https://app.buildbuddy.io/invocation/a90772fa-301d-4058-8f6a-94ede7aba355)
-  verified expected diagnostics. The [final Python CI run](https://app.buildbuddy.io/invocation/f0a032ed-9b13-43d3-9345-e0470f38b81a)
-  passed Ruff and reported 122 BasedPyright warnings under the CI policy.
+  verified expected diagnostics. The [cutover Python CI run](https://app.buildbuddy.io/invocation/f0a032ed-9b13-43d3-9345-e0470f38b81a)
+  and [worker follow-up](https://app.buildbuddy.io/invocation/49d94c10-429e-48bd-b2cb-faedb581eaa8)
+  passed Ruff and each reported 122 BasedPyright warnings under the CI policy.
   None named a Python file changed in this review.
   [Skill validation](https://app.buildbuddy.io/invocation/147de418-e67d-4a47-ace1-393712b71fad)
   checked 21 skills and 32 evaluation definitions without executing those
   scenarios. A [relative-link check](https://app.buildbuddy.io/invocation/e63fb79f-8e0d-48fb-8faa-166c2193a0e8)
   found no missing path in 378 references across 55 changed documents.
+  The [updated report check](https://app.buildbuddy.io/invocation/96e713b0-3f37-4fe8-8f7b-3e97cc6aa353)
+  resolved all 30 local links in this file.
 
 Independent reviews covered the wire and restart contracts, Gateway,
 Vision, deployment, build gates and telemetry. Follow-up review found
