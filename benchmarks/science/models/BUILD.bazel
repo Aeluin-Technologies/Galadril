@@ -44,15 +44,23 @@ py_test(
 rust_test(
     name = "publication_test",
     srcs = ["publication_test.rs"],
-    data = [
-        ":draft_causrca_gol",
+    compile_data = [
         ":draft_causrca_json",
-        ":draft_rivers_gol",
         ":draft_rivers_json",
-        "//infrastructure/gol:configuration",
+        "//infrastructure/gol:benchmark_authorities",
         "//tests/e2e/fixtures:gol_authority_baseline",
     ],
+    data = [
+        ":draft_causrca_gol",
+        ":draft_rivers_gol",
+    ],
     edition = "2024",
+    rustc_env = {
+        "AUTHORITY_BASELINE": "$(execpath //tests/e2e/fixtures:gol_authority_baseline)",
+        "HOST_AUTHORITIES": "$(execpath //infrastructure/gol:benchmark_authorities)",
+        "CAUSRCA_DRAFT": "$(execpath :draft_causrca_json)",
+        "RIVERS_DRAFT": "$(execpath :draft_rivers_json)",
+    },
     deps = [
         "//platform/ontology/rust:ontology",
         "//platform/registry",

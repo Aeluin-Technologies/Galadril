@@ -9,3 +9,10 @@ filegroup(
     srcs = ["ingestion.gol", "ingestion.json"],
     visibility = ["//visibility:public"],
 )
+
+filegroup(
+    name = "benchmark_authorities",
+    testonly = True,
+    srcs = ["authorities.json"],
+    visibility = ["//benchmarks/science/models:__pkg__"],
+)

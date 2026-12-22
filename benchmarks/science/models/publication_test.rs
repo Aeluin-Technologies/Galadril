@@ -13,11 +13,14 @@ use galadril_registry::domain::semantics::{
     PipelineBinding, validate_pipeline,
 };
 
+// Compile the reviewed authority and generated drafts into the test so
+// runtime filesystem changes cannot substitute a different policy or route.
+const HOST: &[u8] = include_bytes!(env!("HOST_AUTHORITIES"));
+const BASELINE: &[u8] = include_bytes!(env!("AUTHORITY_BASELINE"));
+
 #[test]
 fn generated_packages_compile_with_the_host_profile() -> Result<()> {
-    let authorities: GolAuthorityConfig = serde_json::from_slice(&fs::read(
-        "infrastructure/gol/authorities.json",
-    )?)?;
+    let authorities: GolAuthorityConfig = serde_json::from_slice(HOST)?;
     let types = ExternalTypeRegistry::default();
     for dataset in ["causrca", "rivers"] {
         let path = format!("benchmarks/science/models/{dataset}.gol");
@@ -35,11 +38,12 @@ fn generated_packages_compile_with_the_host_profile() -> Result<()> {
 fn every_consumer_is_bound_and_routes_are_scoped() -> Result<()> {
     let tag = "a".repeat(32);
     let key = format!("tenant_a/raw/science/{tag}/samples.csv");
-    for (dataset, ontology_id) in
-        [("causrca", "science.machine"), ("rivers", "science.river")]
-    {
-        let path = format!("benchmarks/science/models/{dataset}.json");
-        let draft = serde_json::from_slice(&fs::read(path)?)?;
+    let drafts: [(&[u8], &str); 2] = [
+        (include_bytes!(env!("CAUSRCA_DRAFT")), "science.machine"),
+        (include_bytes!(env!("RIVERS_DRAFT")), "science.river"),
+    ];
+    for (bytes, ontology_id) in drafts {
+        let draft = serde_json::from_slice(bytes)?;
         let bindings =
             ["infer", "resolve", "sink", "discover"].map(|block_id| {
                 PipelineBinding {
@@ -73,9 +77,7 @@ fn cold_identity_flow_separates_ingress_from_clearance_and_controls()
     };
     use galadril_ontology::{Classification, ModuleVersion, Version};
 
-    let authority: GolAuthorityConfig = serde_json::from_slice(&fs::read(
-        "tests/e2e/fixtures/gol-authorities.json",
-    )?)?;
+    let authority: GolAuthorityConfig = serde_json::from_slice(BASELINE)?;
     let types = ExternalTypeRegistry::default();
     let mut ceiling = Clearance::new(Classification::Restricted);
     ceiling.compartments.insert("Legal".parse()?);
@@ -248,9 +250,8 @@ mod worker_schema {
 
     #[tokio::test]
     async fn measurement_requires_canonical_decimal_u64() -> Result<()> {
-        let authority: GolAuthorityConfig = serde_json::from_slice(
-            &fs::read("tests/e2e/fixtures/gol-authorities.json")?,
-        )?;
+        let authority: GolAuthorityConfig =
+            serde_json::from_slice(super::BASELINE)?;
         let types = ExternalTypeRegistry::default();
         let mappings = registered_json_mappings()?;
         let options = ExportOptions {
@@ -344,9 +345,7 @@ fn scientific_storage_retains_ingress_across_all_compiled_routes() -> Result<()>
     use galadril_ontology::Classification;
     use galadril_ontology::authorization::{Compilation, Flow, compile};
 
-    let mut authority: GolAuthorityConfig = serde_json::from_slice(
-        &fs::read("tests/e2e/fixtures/gol-authorities.json")?,
-    )?;
+    let mut authority: GolAuthorityConfig = serde_json::from_slice(BASELINE)?;
     let ingress = Flow::new(Classification::Restricted);
     for module in ["science.machine", "science.river"] {
         assert!(
