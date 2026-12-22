@@ -160,6 +160,8 @@ SCIENCE_EXECUTION_PROGRESS = """
     FROM (
         SELECT CASE tenant_id WHEN 'debug_tenant' THEN 'left' ELSE 'right' END AS lane,
                step, status, retry_pending,
+               sink_effect_committed,
+               prepared_admission_sha256 IS NOT NULL AS staged,
                date_trunc('hour', created_at AT TIME ZONE 'UTC') <>
                    date_trunc('hour', updated_at AT TIME ZONE 'UTC') AS crossed_hour,
                count(*) AS count
@@ -167,8 +169,8 @@ SCIENCE_EXECUTION_PROGRESS = """
         WHERE tenant_id IN ('debug_tenant', 'isolated_e2e_tenant')
           AND step IN ('infer', 'resolve', 'sink', 'discover')
           AND status IN ('running', 'completed', 'failed')
-        GROUP BY 1, 2, 3, 4, 5
-        ORDER BY 1, 2, 3, 4, 5
+        GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ORDER BY 1, 2, 3, 4, 5, 6, 7
         LIMIT 96
     ) AS progress
 """
@@ -317,6 +319,11 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
     """Join only Gateway records from the failed effect's exact OTLP span."""
     if failure.code is not ErrorCode.ACCESS_DENIED:
         return None
+    return _gateway_occurrence(lines, str(failure.occurrence_id))
+
+
+def _gateway_occurrence(lines: Iterable[str], occurrence: str) -> str | None:
+    """Locate a Gateway denial without inventing a failed Vision step."""
     owners: set[tuple[str, str]] = set()
     phases: dict[tuple[str, str], set[str]] = {}
     policies: dict[tuple[str, str], set[tuple[str, str, str]]] = {}
@@ -330,9 +337,8 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
             key = (trace, span)
             fields = _log_fields(record)
             if record.get("eventName") == EVENT_GOL_WORKER_FAILED and (
-                fields.get(ATTR_ERROR_CODE) == failure.code.value
-                and fields.get(ATTR_ERROR_OCCURRENCE_ID)
-                == str(failure.occurrence_id)
+                fields.get(ATTR_ERROR_CODE) == ErrorCode.ACCESS_DENIED.value
+                and fields.get(ATTR_ERROR_OCCURRENCE_ID) == occurrence
             ):
                 owners.add(key)
             name = fields.get("event.name")
@@ -343,6 +349,12 @@ def _trial_denial(lines: Iterable[str], failure: Failure) -> str | None:
                 writes.setdefault(key, []).append(fields)
             if name == "gol.worker.effect.denied":
                 phases.setdefault(key, set()).add(fields.get("phase", ""))
+            elif name in {
+                "gol.worker.checkpoint.denied",
+                "gol.worker.resume.denied",
+                "gol.worker.open.denied",
+            }:
+                phases.setdefault(key, set()).add(name.split(".")[2])
             elif name == "gol.worker.policy.denied":
                 policies.setdefault(key, set()).add(
                     (
@@ -410,6 +422,8 @@ def _gateway_decision(
     if len(stages) != 1:
         return "gateway"
     (phase,) = stages
+    if phase in {"checkpoint", "resume", "open"}:
+        return f"gateway {phase}"
     if phase not in _GATEWAY_EFFECT_PHASES:
         return "gateway"
     summary = f"gateway {phase}"
@@ -2651,6 +2665,18 @@ sys.stdout.buffer.write(response.read(100_000))
                 with path.open(encoding="utf-8") as logs:
                     events = _pipeline_failure_events(logs)
                     if failure is None:
+                        if self._scientific:
+                            denials = {
+                                e["occurrence_id"]
+                                for e in events
+                                if e["event"] == EVENT_GOL_WORKER_FAILED
+                                and e["code"] == ErrorCode.ACCESS_DENIED
+                            }
+                            if len(denials) == 1:
+                                logs.seek(0)
+                                return events, _gateway_occurrence(
+                                    logs, denials.pop()
+                                )
                         return events, None
                     logs.seek(0)
                     return events, _trial_denial(logs, failure)

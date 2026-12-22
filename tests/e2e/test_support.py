@@ -2646,6 +2646,8 @@ def test_science_progress_retains_both_lanes_without_payloads() -> None:
         "isolated_e2e_tenant",
         "retry_pending",
         "crossed_hour",
+        "sink_effect_committed",
+        "prepared_admission_sha256 IS NOT NULL",
         "LIMIT 96",
     ):
         assert marker in query
@@ -3327,6 +3329,9 @@ def _stub_collector_log(
         ("foreign-stage", "gateway write_invariant"),
         ("late-policy", "gateway pinned_policy Transfer Relationship"),
         ("late-owner", None),
+        ("checkpoint", "gateway checkpoint"),
+        ("resume", "gateway resume"),
+        ("open", "gateway open"),
     ],
 )
 def test_trial_denial_requires_exact_gateway_evidence(
@@ -3384,6 +3389,10 @@ def test_trial_denial_requires_exact_gateway_evidence(
             },
         ),
     ]
+    if case in {"checkpoint", "resume", "open"}:
+        entries[1] = event(
+            "", span, {"event.name": f"gol.worker.{case}.denied"}
+        )
     if case.endswith("-proposal"):
         entries[0] = event(
             "",
