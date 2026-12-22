@@ -636,3 +636,18 @@ demonstrated this loss. The probe now retains an explicit occurrence for
 the exact scoped command and applies the same span correlation used at
 the graph boundary. It never prints that identifier. This change cannot
 reconstruct missing evidence from prior runs.
+
+### Completed standard Ray schedule
+
+[Managed Ray](https://app.buildbuddy.io/invocation/825558d9-48d3-49be-813a-b5837a05e3e4)
+passed with the one-hour publication after the previous Bazel transport
+interruption. The authenticated action log has SHA-256
+`40a252c6aec45953eccc1518eb085a59caa923249139c9c267dcbd568de4e700`.
+The [comparison](science/operations/README.md) against the retained Local
+log accepted all eleven deliveries, matching generation, offset, row
+count, byte count and SHA-256 for each tenant lane and phase. Each engine
+verified 192 rows through analytics and both authenticated Studio sessions.
+The tests exercised the owner and peer challenges, asymmetric delivery,
+acquisition stop and recovery. No causal container restart was injected.
+This confirms that the full schedule can pass. The earlier worker loss
+remains unexplained and the passing run cannot establish a fix.
