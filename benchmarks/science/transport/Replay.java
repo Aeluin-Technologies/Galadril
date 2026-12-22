@@ -88,20 +88,33 @@ public final class Replay {
         }
     }
 
+    private static void rejectInvalidSnapshot(byte[] payload) throws Exception {
+        try {
+            Retained.deliver(payload, port -> {
+                throw new AssertionError("invalid MQTT payload reached the listener");
+            });
+            throw new AssertionError("invalid MQTT payload accepted");
+        } catch (IllegalArgumentException expected) {
+            // The retained peer must enforce the quota before binding a socket.
+        }
+    }
+
     /** Read one isolated projection. Print only timings and the input digest. */
     public static void main(String[] args) throws Exception {
         boolean collector = args.length == 2 && args[0].equals("--opcua") && args[1].matches("x(0|[1-9][0-9]{0,8})");
         byte[] payload;
         if (args.length == 0 || collector) {
-            payload = System.in.readNBytes(8_388_609);
+            payload = System.in.readNBytes(Retained.MAX_SNAPSHOT_BYTES + 1);
         } else if (List.of(args).equals(List.of("--fixture"))) {
+            rejectInvalidSnapshot(new byte[0]);
+            rejectInvalidSnapshot(new byte[8_388_609]);
             var csv = new StringBuilder("\"index\",\"timestamp\",\"x0\"\n");
             for (int i = 0; i < 32; i++) csv.append("\"%d\",\"%d\",\"0.300\"\n".formatted(i, i));
             payload = csv.toString().getBytes(StandardCharsets.UTF_8);
         } else {
             throw new IllegalArgumentException("unexpected options");
         }
-        if (payload.length < 1 || payload.length > 8_388_608) throw new IOException("invalid snapshot size");
+        if (payload.length < 1 || payload.length > Retained.MAX_SNAPSHOT_BYTES) throw new IOException("invalid snapshot size");
         try (var context = new DefaultCamelContext()) {
             context.start();
             if (collector) {

@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Isolated MQTT 5 retained QoS zero peer for exactly one leased reader. */
 final class Retained {
+    static final int MAX_SNAPSHOT_BYTES = 8_388_608;
     static final String TOPIC = "station/latest";
 
     private Retained() {}
@@ -52,7 +53,7 @@ final class Retained {
         output.writeShort(0);
         output.writeByte(0x31);
         // Remaining length includes the two-byte topic length and zero property length.
-        int remaining = 3 + TOPIC.length() + payload.length;
+        int remaining = Math.addExact(3 + TOPIC.length(), payload.length);
         while (remaining >= 128) {
             output.writeByte((remaining & 127) | 128);
             remaining >>>= 7;
@@ -67,6 +68,9 @@ final class Retained {
     }
 
     static void deliver(byte[] payload, Read read) throws Exception {
+        if (payload.length < 1 || payload.length > MAX_SNAPSHOT_BYTES) {
+            throw new IllegalArgumentException("invalid MQTT snapshot size");
+        }
         try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
              var executor = Executors.newSingleThreadExecutor()) {
             listener.setSoTimeout(5000);
