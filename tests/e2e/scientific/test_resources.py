@@ -27,6 +27,31 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             nonlocal calls
+            if request.url.path.endswith("/logs"):
+                payload = b"Error: Authorization(Denied)\n"
+                return httpx.Response(
+                    200,
+                    content=b"\x02\0\0\0"
+                    + len(payload).to_bytes(4, "big")
+                    + payload,
+                )
+            if request.url.path.endswith("/json"):
+                key = request.url.path.split("/")[2]
+                if key == "0" * 64:
+                    return httpx.Response(503, text="private")
+                return httpx.Response(
+                    200,
+                    json={
+                        "Id": key,
+                        "Config": {"Env": ["private"]},
+                        "State": {
+                            "Running": False,
+                            "ExitCode": 1 if key == f"{4:064x}" else 137,
+                            "OOMKilled": key == f"{3:064x}",
+                            "Error": "private",
+                        },
+                    },
+                )
             calls += 1
             return httpx.Response(
                 200,
@@ -47,6 +72,10 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
         encoded = json.dumps(result)
         self.assertNotIn("private", encoded)
         self.assertFalse(result["completed"])
+        self.assertIn('"intake": "unavailable"', encoded)
+        self.assertIn('"vision-cpu-command-worker": "oom_killed"', encoded)
+        self.assertEqual(result["causal_exit"], "authorization_denied")
+        self.assertIn('"vision-cpu-worker": "exit_137"', encoded)
         self.assertEqual(encoded.count('"cpu_ns": null'), 1)
         self.assertEqual(encoded.count('"cpu_ns": 7'), 6)
 

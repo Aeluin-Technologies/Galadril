@@ -16,7 +16,7 @@ from time import monotonic_ns
 from typing import Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
 
 _PHASES = frozenset(
     {
@@ -57,6 +57,62 @@ class _Stats(BaseModel):
     model_config = ConfigDict(
         strict=True, hide_input_in_errors=True, frozen=True
     )
+
+
+class _State(_Stats):
+    running: bool = Field(alias="Running")
+    oom: bool = Field(alias="OOMKilled")
+    code: int = Field(alias="ExitCode", ge=0, le=255)
+
+
+class _Inspection(_Stats):
+    identity: str = Field(alias="Id")
+    state: _State = Field(alias="State")
+
+
+async def _disposition(client: httpx.AsyncClient, container: str) -> str:
+    """Inspect only on failure. Exit 137 alone cannot establish an OOM kill."""
+    try:
+        async with asyncio.timeout(4):
+            response = await client.get(f"/containers/{container}/json")
+            response.raise_for_status()
+            item = _Inspection.model_validate_json(response.content)
+            if not item.identity.startswith(container):
+                return "unavailable"
+            if item.state.running:
+                return "running"
+            return "oom_killed" if item.state.oom else f"exit_{item.state.code}"
+    except (TimeoutError, httpx.HTTPError, ValueError):
+        return "unavailable"
+
+
+async def _causal_exit(client: httpx.AsyncClient, container: str) -> str:
+    """Match only known terminal Rust errors. Never forward Docker log text."""
+    try:
+        async with asyncio.timeout(4):
+            response = await client.get(
+                f"/containers/{container}/logs?stderr=true&tail=8"
+            )
+            response.raise_for_status()
+            last = response.content.rstrip().rsplit(b"\n", 1)[-1]
+            if (
+                last.startswith(b"\x02\0\0\0")
+                and int.from_bytes(last[4:8], "big") == len(last) - 7
+            ):
+                last = last[8:]
+            return {
+                b"Error: Authorization(Denied)": "authorization_denied",
+                b"Error: Authorization(Unavailable)": "authorization_unavailable",
+                b"Error: Ledger(LeaseLost)": "lease_lost",
+                b"Error: Ledger(Storage)": "ledger_storage",
+                b"Error: CausalCommitUnconfirmed": "causal_commit_unconfirmed",
+                b"Error: CessationUnconfirmed": "cessation_unconfirmed",
+                b"Error: Publish(Authorization(Denied))": "release_denied",
+                b"Error: Publish(Completion(Denied))": "completion_denied",
+                b"Error: InProgress": "in_progress",
+            }.get(last, "unknown")
+    except (TimeoutError, httpx.HTTPError):
+        return "unavailable"
 
 
 class _Usage(_Stats):
@@ -253,6 +309,17 @@ async def collect(
         await sampler
         await observe()
         report["window_ns"] = monotonic_ns() - start
+        if not report["completed"]:
+            states = await asyncio.gather(
+                *(_disposition(client, slot) for slot in containers)
+            )
+            dispositions = dict(zip(_ROLES, states, strict=True))
+            report["dispositions"] = dispositions
+            causal = "vision-cpu-causal-worker"
+            if dispositions[causal] == "exit_1":
+                report["causal_exit"] = await _causal_exit(
+                    client, containers[_ROLES.index(causal)]
+                )
         report["roles"] = {
             name: window.report(
                 phase == "restart" and name == "acquisition_left"
