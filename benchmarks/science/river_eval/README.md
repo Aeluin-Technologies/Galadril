@@ -19,7 +19,14 @@ uv run --no-sync python -m science.river_eval.cli score "$REFERENCE" < private-b
 ```
 
 The Bazel executable is `//benchmarks/science/river_eval:cli`. Supply an
-absolute reference directory. The private coordinator owns process and
+absolute path to the reference directory without parent steps or links.
+Reviewed source and configuration files must be regular files of at most
+65,536 bytes. The coordinator stages a private copy of the 133,228,548-byte
+archive under the process temporary directory and verifies its SHA-256
+before reading any ZIP entry. Keep that temporary location private to the
+coordinator and outside the model sandbox.
+
+The private coordinator owns process and
 storage isolation. A Python API call in a shared interpreter provides no
 isolation. Predictions and label matrices must share the same alias order
 and sample order. Record the window digest, split and station ordering in

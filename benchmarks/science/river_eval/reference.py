@@ -13,6 +13,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from pydantic import FiniteFloat, TypeAdapter
 
+from science.files import regular_reader
 from science.river_eval.inputs import Batch, Matrix, Series
 
 _PINS = {
@@ -27,13 +28,10 @@ _PINS = {
 
 def _verified(root: Path, key: str) -> bytes:
     digest = _PINS[key]
-    directory = root.resolve(strict=True)
-    target = (directory / key).resolve(strict=True)
-    if not target.is_relative_to(directory) or not target.is_file():
-        raise ValueError("Expected reviewed source under checkout")
-    with target.open("rb") as stream:
-        raw = stream.read(65536)
-    if sha256(raw).hexdigest() != digest:
+    root = root.absolute()
+    with regular_reader(root / key, root=root) as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536 or sha256(raw).hexdigest() != digest:
         raise ValueError("Unexpected CausalRivers revision")
     return raw
 

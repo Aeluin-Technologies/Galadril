@@ -1,12 +1,16 @@
 """Contract checks for the private CausalRivers boundary."""
 
 import unittest
+from contextlib import chdir
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
 from science.river_eval import Batch, Series, score
+from science.river_eval.reference import _PINS, _verified
 
 
 class ProtocolTest(unittest.TestCase):
@@ -44,12 +48,43 @@ class ProtocolTest(unittest.TestCase):
                     '{"predictions":[[[0,1],[0,0]]],"labels":' + wrong + "}"
                 )
 
+    def test_pinned_source_rejects_aliases_and_suffixes(self) -> None:
+        key = "tools/scoring_tools.py"
+        data = b"x" * 65536
+        with (
+            TemporaryDirectory() as work,
+            patch.dict(_PINS, {key: sha256(data).hexdigest()}),
+        ):
+            root = Path(work).resolve(strict=True)
+            folder = root / "tools"
+            folder.mkdir()
+            source = root / key
+            source.write_bytes(data)
+            self.assertEqual(_verified(root, key), data)
+            with chdir(root):
+                self.assertEqual(_verified(Path("."), key), data)
+            with self.subTest("suffix"), self.assertRaises(ValueError):
+                source.write_bytes(data + b"x")
+                _verified(root, key)
+            copy = root / "copy"
+            copy.write_bytes(data)
+            source.unlink()
+            source.symlink_to(copy)
+            with self.subTest("file link"), self.assertRaises(ValueError):
+                _verified(root, key)
+            source.unlink()
+            source.write_bytes(data)
+            folder.rename(root / "alias")
+            folder.symlink_to(root / "alias", target_is_directory=True)
+            with self.subTest("directory link"), self.assertRaises(ValueError):
+                _verified(root, key)
+
     def test_source_pins_precede_execution(self) -> None:
         batch = Batch(
             predictions=(((0.0, 1.0), (0.0, 0.0)),), labels=(((0, 1), (0, 0)),)
         )
         with TemporaryDirectory() as work:
-            root = Path(work)
+            root = Path(work).resolve(strict=True)
             (root / "tools").mkdir()
             (root / "tools" / "scoring_tools.py").write_text(
                 "raise AssertionError()"

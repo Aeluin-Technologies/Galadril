@@ -2,12 +2,14 @@
 
 import json
 import sys
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from itertools import dropwhile, islice
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pydantic import BaseModel, ConfigDict
 
+from science.files import regular_reader
 from science.river_eval import Batch, Series, score
 from science.river_eval.inputs import Matrix
 from science.rivers import labels, observations
@@ -52,20 +54,41 @@ def window(source: Path, key: str) -> Series:
     )
 
 
+def _copy_product(root: Path, target: Path) -> None:
+    """Bind all subsequent ZIP opens to the same verified private snapshot."""
+    remaining = 133228548
+    digest = sha256()
+    with (
+        regular_reader(root / "product.zip") as stream,
+        target.open("xb") as output,
+    ):
+        while block := stream.read(min(remaining + 1, 262144)):
+            remaining -= len(block)
+            if remaining < 0:
+                raise ValueError("Oversized product release")
+            digest.update(block)
+            output.write(block)
+    if (
+        remaining
+        or digest.hexdigest()
+        != "4f779fa9222653af092046eacba39a955cc65638bfb70fb7e31a32d9d8373b55"
+    ):
+        raise ValueError("Unexpected product release")
+
+
 def main() -> None:
     """Write an observation-only window or score a frozen prediction."""
     _, operation, reference, index = sys.argv
-    root = Path(reference).resolve(strict=True)
+    root = Path(reference)
     if index not in ("0", "1", "2", "3", "4"):
         raise ValueError("Invalid cohort ordinal")
-    key = _COHORT[int(index)]
-    source = root / "product.zip"
-    with source.open("rb") as stream:
-        if (
-            file_digest(stream, "sha256").hexdigest()
-            != "4f779fa9222653af092046eacba39a955cc65638bfb70fb7e31a32d9d8373b55"
-        ):
-            raise ValueError("Unexpected product release")
+    with TemporaryDirectory() as work:
+        source = Path(work) / "product.zip"
+        _copy_product(root, source)
+        _evaluate(operation, root, source, _COHORT[int(index)])
+
+
+def _evaluate(operation: str, root: Path, source: Path, key: str) -> None:
     series = window(source, key)
     if operation == "project":
         print(series.model_dump_json())

@@ -16,7 +16,7 @@ cp "$private/config/benchmark.yaml" "$ref/config/"
 cp "$private/config/method/var.yaml" "$ref/config/method/"
 cp "$private/config/data_preprocess/default_preprocessing.yaml" "$ref/config/data_preprocess/"
 mkdir -p "$output/frozen" "$output/src/science/river_eval"
-cp benchmarks/science/__init__.py "$output/src/science/"
+cp benchmarks/science/{__init__,files}.py "$output/src/science/"
 cp benchmarks/science/river_eval/{__init__,reference,inputs,cli}.py "$output/src/science/river_eval/"
 runtime=$("$python" -c 'import sys; print(sys.base_prefix)')
 executable=$("$python" -c 'import sys,os; print(os.path.realpath(sys.executable))')
