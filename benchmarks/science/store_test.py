@@ -1,7 +1,9 @@
 """Integrity, aliases and interrupted materialization."""
 
 import hashlib
+import os
 import unittest
+from contextlib import chdir
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,6 +83,25 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(
                 list(original.iterdir()), [original / self.pin.sha256]
             )
+
+    def test_only_fixed_anchors_open_without_a_directory_descriptor(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as work:
+            folder = Path(work).resolve(strict=True)
+            data = folder / "test archive.zip"
+            data.write_bytes(b"abc")
+            with patch("science.files.os.open", wraps=os.open) as opening:
+                with regular_reader(data, root=folder) as stream:
+                    self.assertEqual(stream.read(), b"abc")
+                with chdir(folder), regular_reader(data, root=folder) as stream:
+                    self.assertEqual(stream.read(), b"abc")
+            anchors = [
+                str(call.args[0])
+                for call in opening.call_args_list
+                if "dir_fd" not in call.kwargs
+            ]
+            self.assertEqual(anchors, ["/", "."])
 
     def test_reference_root_is_an_exact_boundary(self) -> None:
         with TemporaryDirectory() as work:

@@ -29,16 +29,17 @@ def directory(
     system temporary paths use the fixed physical prefix under /private.
     The caller owns the choice of absolute directory or working directory.
     """
-    if root is None:
-        anchor = Path("/")
+    if root is not None and not path.is_relative_to(root):
+        raise ValueError("File outside the reference directory")
+    if root is not None and root == Path.cwd():
+        # The sandbox can read its working directory but not its ancestors.
+        anchor = "."
+        parts = path.relative_to(root).parts
+    else:
+        anchor = "/"
         parts = path.absolute().parts[1:]
         if sys.platform == "darwin" and parts[:1] in (("var",), ("tmp",)):
             parts = ("private", *parts)
-    else:
-        anchor = root.resolve(strict=True)
-        if anchor != root:
-            raise ValueError("Expected a canonical reference root")
-        parts = path.relative_to(anchor).parts
     if ".." in parts:
         raise ValueError("Unexpected parent step")
     descriptor = os.open(anchor, _DIRECTORY)
@@ -69,11 +70,14 @@ def regular_reader(
 ) -> Generator[BufferedReader]:
     """Open one regular binary file, rejecting parent steps and links.
 
-    A sandbox may supply its canonical read-only mount as the trusted
-    starting directory when the host ancestors are inaccessible.
+    A sandbox can start inside its read-only checkout when its host
+    ancestors are inaccessible. All other walks start at the filesystem root.
     """
-    name = _component(path.name)
-    with directory(path.parent, root=root) as parent:
+    if not path.name:
+        raise ValueError("Missing benchmark file name")
+    *parents, leaf = path.absolute().parts
+    name = _component(leaf)
+    with directory(Path(*parents), root=root) as parent:
         if not stat.S_ISREG(
             os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
         ):

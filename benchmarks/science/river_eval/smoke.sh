@@ -27,7 +27,8 @@ worker() (
     sandbox=(/usr/bin/sandbox-exec -D "PRIVATE=$private" -D "OUTPUT=$output" -D "RUNTIME=$runtime" -D "VENV=$PWD/.venv"
         -D "SOURCE=$output/src" -D "REFERENCE=$ref" -D "SCRATCH=$(cd "$scratch" && pwd -P)"
         -f "$PWD/benchmarks/science/river_eval/worker.sb")
-    cd "$scratch"
+    # Anchor descriptor-relative reads in the read-only reference mount.
+    cd "$ref"
     env -i PATH=/usr/bin:/bin "PYTHONPATH=$output/src:$packages" "TMPDIR=$scratch" "HOME=$scratch" \
         OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "${sandbox[@]}" "$executable" -B -P -S "$@"
 )
