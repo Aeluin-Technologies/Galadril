@@ -573,3 +573,47 @@ failing phase and Amarth reported a skipped run. Neither reached Studio.
 The counts include only complete captures, irrespective of how many other
 rows reached storage. The client disconnected before the final aggregate
 verdict. The individual Bazel test logs contain both failures.
+
+### Standard volume with the one-hour publication
+
+The [combined invocation](https://app.buildbuddy.io/invocation/7b936edf-2985-4314-98b8-fcad2ece69b8)
+ended as interrupted. The retained Local test log (SHA-256
+`43b8fccc1e6888254d826962f44961578f925200258627566e9c2d1000799118`)
+records a passing pytest result, eleven verified batches covering all
+192 rows and both Chromium sessions. The machine asymmetric and river
+recovery selections were outside the last 900 seconds of their respective
+windows. This proves exclusion at those two instants only.
+
+The [separate Ray test](https://app.buildbuddy.io/invocation/5854c5c3-babb-4a97-9bf4-1c7e917c9b8f)
+failed during asymmetric delivery. Six batches covering 96 rows had
+verified analytics. At teardown, all 80 machine and 64 river rows had
+completed inference, resolution and sink. Both lanes had three completed
+discovery commands. A fourth river command remained running. Docker
+could no longer execute a request inside the causal worker. This was
+before the planned acquisition restart. The worker missed 795 samples
+in this phase. Its sampled peak cannot exclude a transient memory spike.
+
+The retained diagnostic (SHA-256
+`91fbeea5cb15c198feb024efefb8e4d174caeb8b82bfceb495593c3a553d20fd`)
+contains one Gateway access denial without a matching Vision occurrence.
+It lacks the exit code, OOM flag, final process error and preparation
+state. The unacknowledged command can fail before sealing a checkpoint.
+An error during publication after durable completion would leave that
+execution completed. The retained evidence cannot identify the failed
+guard, establish that this denial terminated the process or attribute
+the interruption to Ray itself.
+
+[Targeted supervision checks](https://app.buildbuddy.io/invocation/3bb3888b-24bd-410b-a64c-41eaddddd4aa)
+passed the Ray journal, process, worker lifecycle and PostgreSQL ledger
+targets. Five selected Vision tests covered lost leases, refusal to retry
+denials or uncertain sends, release recovery after commit, discovery replay
+and terminal causal failure receipts. They do not prove container recovery
+in the live schedule.
+
+[Diagnostic tests and Python CI](https://app.buildbuddy.io/invocation/0706d48a-7343-4e70-aa55-e5ae95105b8f)
+passed after review. Failed phases now distinguish Docker inspection
+failure, an explicit OOM flag and exit status. Only exit 1 can contribute
+an allowlisted terminal Rust error. SQL records whether an effect committed
+and whether an admission was staged. A unique Gateway refusal may be
+classified on its own span without a Vision event. This alone cannot tie
+it to a particular execution. No access policy or retry condition changed.
