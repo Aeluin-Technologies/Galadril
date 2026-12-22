@@ -11,7 +11,9 @@ or performance by Amarth.
 
 From the repository root, use the locked uv environment and a verified
 [Zenodo archive](../causrca/lock.json) under a private directory in
-`/private/tmp`. The ranking command requires macOS with sandbox-exec. Keep
+`/private/tmp` for both ranking and graph grading. Use a regular file and
+a direct path without symlinks or parent steps. The ranking command
+requires macOS with sandbox-exec. Keep
 the only copies of the archive and evaluator data in the denied directories.
 The runner fails if a process under the inference profile can open the archive.
 

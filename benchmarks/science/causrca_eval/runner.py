@@ -58,8 +58,6 @@ def _decode(line: bytes) -> tuple[str, ...]:
 def _predict(
     source: Path, cases: list[Recording], worker: Path, expert: bool
 ) -> list[tuple[str, ...]]:
-    if not source.resolve(strict=True).is_relative_to("/private/tmp"):
-        raise ValueError("Keep protected inputs under /private/tmp")
     with TemporaryDirectory() as work:
         root = Path(work).resolve()
         (root / "worker.py").write_bytes(worker.read_bytes())
@@ -93,7 +91,7 @@ def _predict(
                 *prefix,
                 "-c",
                 "import sys;open(sys.argv[1],'rb')",
-                str(source.resolve()),
+                str(source),
             ],
             env={},
             cwd=root,
@@ -199,7 +197,13 @@ def run(
         len(sys.argv) == 3 and sys.argv[2] != "--graph"
     ):
         raise ValueError("Expected archive path and optionally --graph")
-    source = Path(sys.argv[1])
+    # The sandbox denies the private temporary tree. The archive reader
+    # additionally refuses links in every component before reading bytes.
+    source = Path(sys.argv[1]).absolute()
+    if sys.platform == "darwin" and source.is_relative_to("/tmp"):
+        source = Path("/private/tmp") / source.relative_to("/tmp")
+    if ".." in source.parts or not source.is_relative_to("/private/tmp"):
+        raise ValueError("Keep protected inputs under /private/tmp")
     if len(sys.argv) == 3:
         body = sys.stdin.buffer.read(1_048_577)
         if len(body) > 1_048_576:

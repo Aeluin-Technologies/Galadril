@@ -6,6 +6,7 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from science.causrca import alias, regularize, verified_archive
 from science.causrca.reader import changes, recording
@@ -25,6 +26,20 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(grid[-1].values, (("x0", "1"),))
         with self.assertRaisesRegex(ValueError, "after decision"):
             list(regularize(rows, ("x0",), 250, cutoff=Decimal("1.884")))
+
+    def test_archive_link_rejected_before_digest(self) -> None:
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            outside = root / "other"
+            outside.write_bytes(b"bad")
+            source = root / "dataset_causRCA.zip"
+            source.symlink_to(outside)
+            with (
+                patch("science.causrca.reader.hashlib.sha256") as digest,
+                self.assertRaises(ValueError),
+            ):
+                verified_archive(source)
+            digest.assert_not_called()
 
     def test_artifact_before_decode(self) -> None:
         """A renamed archive must fail its digest before ZIP parsing."""

@@ -70,10 +70,6 @@ def _published(directory: Path) -> None:
     (directory / "worker.py").write_text("fixture")
 
 
-def _resolve(path: Path, strict: bool = False) -> Path:
-    return path if path == _ARCHIVE else path.absolute()
-
-
 class _Model:
     def predict(self, path: str, cut: float) -> object:
         if cut != 2 or Path(path).read_text() != (
@@ -143,7 +139,6 @@ class RunnerTest(unittest.TestCase):
 
         with (
             patch.object(sys, "argv", ["reference", str(_ARCHIVE)]),
-            patch.object(Path, "resolve", _resolve),
             patch.object(subprocess, "run", self._sandbox),
             redirect_stdout(StringIO()) as output,
         ):
@@ -216,6 +211,22 @@ class RunnerTest(unittest.TestCase):
                 lambda a, p: {}, lambda a, p, k: 0, graph, self.directory
             )
         return output.getvalue()
+
+    def test_archive_boundary_precedes_graph_grading(self) -> None:
+        for path in ("/private/tmp-other/data.zip", "/private/tmp/../data.zip"):
+            with (
+                self.subTest(path=path),
+                patch.object(sys, "argv", ["reference", path, "--graph"]),
+                TextIOWrapper(BytesIO(b"{}")) as stream,
+                patch.object(sys, "stdin", stream),
+                self.assertRaisesRegex(ValueError, "protected inputs"),
+            ):
+                runner.run(
+                    lambda a, p: {},
+                    lambda a, p, k: 0,
+                    lambda a, b: {},
+                    self.directory,
+                )
 
     def test_discovery_preserves_node_order(self) -> None:
         result = self._discovery(

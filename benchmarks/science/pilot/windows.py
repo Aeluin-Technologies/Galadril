@@ -7,6 +7,7 @@ from typing import Literal
 
 from science import causrca, causrca_eval
 from science.contracts import Observation
+from science.files import regular_reader
 from science.pilot.design import Trial, future
 from science.river_eval import Series
 
@@ -85,7 +86,7 @@ def _series(directory: Path, ordinal: int, raw: bool) -> Series:
         for checksum, key in map(str.split, PINS.read_text().splitlines())
     )
     path = directory / name
-    with path.open("rb") as stream:
+    with regular_reader(path) as stream:
         data = stream.read(1_048_577)
     if sha256(data).hexdigest() != pins[f"./{name}"]:
         raise ValueError("Unexpected prepared series")

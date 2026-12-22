@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from science.causrca.channels import CHANNELS
 from science.contracts import Observation
+from science.files import regular_reader
 
 _DIGEST = "bf4f9099c0a61d839cc7d550bbe592ca1cbd5bd4801d90b62926f131a98e5100"
 _SCENARIOS = {
@@ -87,7 +88,7 @@ def recording(selection: str) -> Recording:
 
 def verified_archive(source: Path) -> ZipFile:
     """Open verified private archive bytes for preparation or scoring only."""
-    with source.open("rb") as stream:
+    with regular_reader(source) as stream:
         data = stream.read(3616851)
     if hashlib.sha256(data).hexdigest() != _DIGEST:
         raise ValueError("Unexpected causRCA archive")

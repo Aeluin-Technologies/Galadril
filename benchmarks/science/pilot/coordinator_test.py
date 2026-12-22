@@ -180,6 +180,15 @@ class CoordinatorTest(unittest.TestCase):
                 ):
                     tuple(trials(folder, folder, "forecast"))
 
+    def test_cohort_link_cannot_redirect_pinned_windows(self) -> None:
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            actual = folder / "elsewhere"
+            with patch.object(windows, "PINS", _windows(actual)):
+                (folder / "frozen").symlink_to(actual, target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    next(trials(folder, folder, "forecast"))
+
     def test_private_stream_aligns_only_available_predictions(self) -> None:
         with TemporaryDirectory() as work:
             folder = Path(work)

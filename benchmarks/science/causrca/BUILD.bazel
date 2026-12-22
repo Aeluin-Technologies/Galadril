@@ -13,6 +13,7 @@ py_library(
     visibility = ["//benchmarks:__subpackages__"],
     deps = [
         "//benchmarks/science:contracts",
+        "//benchmarks/science:files",
         "@pip//pydantic",
     ],
 )
