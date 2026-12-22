@@ -670,6 +670,31 @@ async def resolve_probe(
     )
 
 
+async def _explain_denial(
+    terminal: PipelineExecutionError,
+    lane: Lane,
+    denial: Callable[[Failure], Awaitable[str | None]],
+) -> None:
+    """Attach only the exact Gateway decision to a durable step failure."""
+    failure = terminal.diagnostic
+    if failure is not None and failure.code is ErrorCode.ACCESS_DENIED:
+        # The environment joins the exact Gateway span and returns only
+        # allowlisted decision labels. Keep the primary Vision exception.
+        try:
+            decision = await eventually(
+                lambda: denial(failure),
+                timeout_seconds=12.0,
+                description="scientific Gateway effect decision",
+            )
+        except AssertionError:
+            decision = "no correlated Gateway decision before deadline"
+        alias = {
+            "science.river": "river",
+            "science.machine": "machine",
+        }.get(lane.ontology, "unknown")
+        terminal.add_note(f"Scientific {alias}: {decision}")
+
+
 async def collect_outcome(
     gateway: GatewayClient,
     lane: Lane,
@@ -698,23 +723,7 @@ async def collect_outcome(
             abort_on=(Exception,),
         )
     except PipelineExecutionError as terminal:
-        failure = terminal.diagnostic
-        if failure is not None:
-            # The environment joins the exact Gateway span and returns only
-            # allowlisted decision labels. Keep the primary Vision exception.
-            try:
-                decision = await eventually(
-                    lambda: denial(failure),
-                    timeout_seconds=12.0,
-                    description="scientific Gateway effect decision",
-                )
-            except AssertionError:
-                decision = "no correlated Gateway decision before deadline"
-            alias = {
-                "science.river": "river",
-                "science.machine": "machine",
-            }.get(lane.ontology, "unknown")
-            terminal.add_note(f"Scientific {alias}: {decision}")
+        await _explain_denial(terminal, lane, denial)
         raise
     first = readings[0]
     definition = _dashboard(lane, first, causal=False)
@@ -745,14 +754,18 @@ async def collect_outcome(
         scope=scope,
         event=first.event,
     )
-    result = await eventually(
-        lambda: read_causal_state(
-            first.entity, correlation_id=correlation, scope=scope
-        ),
-        timeout_seconds=7200,
-        description="Amarth discovery result",
-        abort_on=(Exception,),
-    )
+    try:
+        result = await eventually(
+            lambda: read_causal_state(
+                first.entity, correlation_id=correlation, scope=scope
+            ),
+            timeout_seconds=7200,
+            description="Amarth discovery result",
+            abort_on=(Exception,),
+        )
+    except PipelineExecutionError as terminal:
+        await _explain_denial(terminal, lane, denial)
+        raise
     observations, links = (
         result.get("observation_count"),
         result.get("causal_links"),

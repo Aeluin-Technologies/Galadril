@@ -109,3 +109,10 @@ delivery was scheduled. Zero means no verified capture for that batch.
 A failed job stays failed even if every batch completed before Studio.
 The workflow reports operational checks. For offline scientific scores
 use the [frozen study](science/pilot/README.md).
+
+The weekly job checks for the exact reviewed transport projections in
+BuildBuddy first. On a cache miss the projection tool fetches the original
+release without the BuildBuddy credential. Both paths verify size and
+SHA-256 before the deployment. An unexpected payload fails the job. A
+hosted runner can fail before testing if the cached object has expired
+and the upstream repository refuses its request.

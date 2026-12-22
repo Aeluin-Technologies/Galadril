@@ -1634,6 +1634,26 @@ def test_causal_result_requires_the_same_command_and_analysis(
             "causal: effect denied",
         ),
         (
+            lambda: e2e_clients.read_causal_state(
+                "entity_one",
+                correlation_id=str(uuid4()),
+                scope=e2e_clients.CausalScope(
+                    revision="pinned", step="discover"
+                ),
+            ),
+            [
+                (
+                    "discover",
+                    "failed",
+                    Failure(
+                        code=ErrorCode.ACCESS_DENIED, phase=VisionPhase.HANDLER
+                    ).model_dump_json(),
+                    None,
+                )
+            ],
+            "discover: access_denied phase=handler",
+        ),
+        (
             lambda: e2e_clients.read_trial_states(24),
             [(0,), ("empirical_resolve", "failed", "effect denied")],
             "empirical_resolve: effect denied states=0/24 authz_outbox=0",

@@ -44,26 +44,32 @@ jobs:
             --remote_header="x-buildbuddy-api-key=${BUILDBUDDY_API_KEY:?}" \
             //benchmarks/science/pilot:project //benchmarks/science/operations:console
 
-      - name: Verify pinned observations from the BuildBuddy action inputs
+      - name: Verify pinned observations from BuildBuddy or the original release
         env:
           BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY }}
         run: |
           set -euo pipefail
           umask 077
+          cache=$(mktemp -d "$RUNNER_TEMP/science.XXXXXXXX")
           inputs=tests/e2e/scientific_inputs
           mkdir "$inputs"
           fetch_projection() {
             local name=$1 digest=$2 size=$3
             local file="$inputs/$name.csv"
-            curl --fail --silent --show-error --max-time 60 --max-filesize "$size" \
+            if ! curl --fail --silent --show-error --max-time 60 --max-filesize "$size" \
               -H "x-buildbuddy-api-key: ${BUILDBUDDY_API_KEY:?}" \
               --json "{\"uri\":\"bytestream://remote.buildbuddy.io/blobs/$digest/$size\"}" \
               https://app.buildbuddy.io/api/v1/GetFile --output "$file"
+            then
+              echo "Projection unavailable in BuildBuddy. Verifying the original release."
+              env -u BUILDBUDDY_API_KEY bazel-bin/benchmarks/science/pilot/project \
+                csv "$4" "$cache" "$5" 0 256 > "$file"
+            fi
             test "$(wc -c < "$file")" -eq "$size"
             echo "$digest  $file" | sha256sum --check
           }
-          fetch_projection machine b1df3806d72ce4ff9fa36da8f9cde865e78f6b0f85357005a0b2f67b73804523 79415
-          fetch_projection river 119d7fa51c65f7c15ff9f2d169e24f3b1c55e3b78b7e6b89afd8a19db4613c1d 12716
+          fetch_projection machine b1df3806d72ce4ff9fa36da8f9cde865e78f6b0f85357005a0b2f67b73804523 79415 causrca real_op/dataset_real_op_31410.csv
+          fetch_projection river 119d7fa51c65f7c15ff9f2d169e24f3b1c55e3b78b7e6b89afd8a19db4613c1d 12716 rivers east:random_3:0
           case "$LOOKBACK" in
             1h) target="scientific_hour_$ENGINE" ;;
             15m) target="scientific_$ENGINE" ;;
