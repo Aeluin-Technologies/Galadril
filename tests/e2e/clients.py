@@ -1206,7 +1206,21 @@ async def read_causal_state(
             return None
         step, status, error, stored_result = step_row
         if status == "failed" and scope.revision is not None:
-            error = bounded_failure(error)
+            reason, diagnostic = _trial_failure_reason(
+                error
+                if isinstance(error, str) and error.lstrip().startswith("{")
+                else None
+            )
+            terminal = PipelineExecutionError(
+                f"Vision pipeline execution failed: {scope.step}: {reason}"
+            )
+            if (
+                exact_command
+                and diagnostic is not None
+                and "occurrence_id" in diagnostic.model_fields_set
+            ):
+                terminal.diagnostic = diagnostic
+            raise terminal
         require_pipeline_execution_not_failed(((step, status, error),))
         if status != "completed":
             return None
