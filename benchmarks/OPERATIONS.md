@@ -617,3 +617,22 @@ an allowlisted terminal Rust error. SQL records whether an effect committed
 and whether an admission was staged. A unique Gateway refusal may be
 classified on its own span without a Vision event. This alone cannot tie
 it to a particular execution. No access policy or retry condition changed.
+
+### Independent GitHub run with the one-hour publication
+
+[GitHub Actions](https://github.com/Aeluin-Technologies/Galadril/actions/runs/51077978978)
+used the pinned BuildBuddy input bytes after Zenodo returned HTTP 403 to
+the hosted runner. Both projection sizes and SHA-256 digests matched.
+The [Ray action](https://app.buildbuddy.io/invocation/c4b7bcc8-6bcb-428f-813b-c1bfebeab4da)
+completed asymmetric load, reaching 144 verified rows. The next river
+discovery failed during the acquisition restart phase. All 160 submitted
+rows had completed the sink. The causal container was running at collection.
+The pipeline persisted an access denial during the handler. Two Gateway
+denials were retained. No unique causal attribution follows from the count.
+
+The original probe discarded the persisted occurrence when reducing the
+failure to a safe message. A [regression test](https://app.buildbuddy.io/invocation/ff68f8f8-8a3c-4aeb-8c94-4db6d16e23b7)
+demonstrated this loss. The probe now retains an explicit occurrence for
+the exact scoped command and applies the same span correlation used at
+the graph boundary. It never prints that identifier. This change cannot
+reconstruct missing evidence from prior runs.
