@@ -2,10 +2,10 @@
 
 import hashlib
 import os
-import stat
+import secrets
 from collections.abc import Iterator
+from io import BufferedRandom, BufferedReader
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Self
 from urllib.parse import urlsplit
 
@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from science.contracts import Artifact
+from science.files import directory, regular_reader
 
 _HOSTS = frozenset(
     {
@@ -74,30 +75,29 @@ def download(url: str) -> Iterator[bytes]:
     raise ValueError("Excessive dataset redirects")
 
 
+def _check_contents(
+    artifact: Artifact, stream: BufferedReader | BufferedRandom
+) -> None:
+    if (
+        os.fstat(stream.fileno()).st_size != artifact.size
+        or hashlib.file_digest(stream, "sha256").hexdigest() != artifact.sha256
+    ):
+        raise ValueError("Cached object differs from the release pin")
+
+
 def verify(artifact: Artifact, path: Path) -> None:
     """Verify a local regular file before handing it to a dataset reader."""
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError("Invalid cached object")
-    with os.fdopen(
-        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-    ) as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_size != artifact.size
-            or hashlib.file_digest(stream, "sha256").hexdigest()
-            != artifact.sha256
-        ):
-            raise ValueError("Cached object differs from the release pin")
+    with regular_reader(path) as stream:
+        _check_contents(artifact, stream)
 
 
-def materialize(artifact: Artifact, cache: Path) -> Path:
-    """Publish only complete, verified objects under the caller's private root."""
-    _check_url(artifact.url)
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = cache / artifact.sha256
-    if not target.exists() and not target.is_symlink():
-        with NamedTemporaryFile(dir=cache) as output:
+def _publish(artifact: Artifact, parent: int) -> None:
+    """Stage and link within one held directory, even across renames."""
+    name = secrets.token_hex(16)
+    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW
+    descriptor = os.open(name, flags, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(descriptor, "w+b") as output:
             total = 0
             for block in download(artifact.url):
                 total += len(block)
@@ -106,10 +106,33 @@ def materialize(artifact: Artifact, cache: Path) -> Path:
                 output.write(block)
             output.flush()
             os.fsync(output.fileno())
-            verify(artifact, Path(output.name))
+            output.seek(0)
+            _check_contents(artifact, output)
             try:
-                os.link(output.name, target)
+                os.link(
+                    name,
+                    artifact.sha256,
+                    src_dir_fd=parent,
+                    dst_dir_fd=parent,
+                    follow_symlinks=False,
+                )
             except FileExistsError:
                 pass
+    finally:
+        os.unlink(name, dir_fd=parent)
+
+
+def materialize(artifact: Artifact, cache: Path) -> Path:
+    """Publish only complete, verified objects under the caller's private root."""
+    _check_url(artifact.url)
+    target = cache / artifact.sha256
+    with directory(cache, create=True) as parent:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Expected a private cache directory")
+        try:
+            os.stat(artifact.sha256, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            _publish(artifact, parent)
     verify(artifact, target)
     return target

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from science.contracts import Artifact
-from science.store import Dataset, materialize
+from science.files import regular_reader
+from science.store import Dataset, materialize, verify
 
 
 class StoreTest(unittest.TestCase):
@@ -29,6 +30,92 @@ class StoreTest(unittest.TestCase):
                 ):
                     materialize(self.pin, Path(work))
                 self.assertEqual(list(Path(work).iterdir()), [])
+
+    def test_cache_cannot_follow_links_or_parent_steps(self) -> None:
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "archive.zip").write_bytes(b"abc")
+            alias = root / "alias"
+            alias.symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                verify(self.pin, alias / "archive.zip")
+            with patch(
+                "science.store.download", return_value=BytesIO(b"abc")
+            ) as fetch:
+                for cache in (
+                    alias,
+                    alias / "cache",
+                    root / "new" / ".." / "outside",
+                ):
+                    with (
+                        self.subTest(cache=cache),
+                        self.assertRaises(ValueError),
+                    ):
+                        materialize(self.pin, cache)
+                fetch.assert_not_called()
+            self.assertEqual(list(outside.iterdir()), [outside / "archive.zip"])
+            self.assertFalse((root / "new").exists())
+
+    def test_cache_identity_survives_path_swap(self) -> None:
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            cache = root / "private" / "cache"
+            outside = root / "other"
+            outside.mkdir()
+            original = root / "moved"
+
+            def swap(url: str) -> BytesIO:
+                self.assertEqual(url, self.pin.url)
+                cache.rename(original)
+                cache.symlink_to(outside, target_is_directory=True)
+                return BytesIO(b"abc")
+
+            with (
+                patch("science.store.download", side_effect=swap),
+                self.assertRaises(ValueError),
+            ):
+                materialize(self.pin, cache)
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertEqual(
+                list(original.iterdir()), [original / self.pin.sha256]
+            )
+
+    def test_reference_root_is_an_exact_boundary(self) -> None:
+        with TemporaryDirectory() as work:
+            folder = Path(work).resolve(strict=True)
+            reference = folder / "reference"
+            reference.mkdir()
+            source = reference / "public"
+            source.write_bytes(b"abc")
+            alias = folder / "alias"
+            alias.symlink_to(reference, target_is_directory=True)
+            with regular_reader(source, root=reference) as stream:
+                self.assertEqual(stream.read(), b"abc")
+            for path, anchor in (
+                (alias / "public", alias),
+                (source, alias),
+                (reference / ".." / "reference" / "public", reference),
+                (alias / "public", reference),
+            ):
+                with (
+                    self.subTest(path=path, anchor=anchor),
+                    self.assertRaises(ValueError),
+                    regular_reader(path, root=anchor),
+                ):
+                    self.fail("Invalid reference accepted")
+
+    def test_untrusted_cache_permissions(self) -> None:
+        with TemporaryDirectory() as work:
+            cache = Path(work)
+            cache.chmod(0o770)
+            with (
+                patch("science.store.download") as fetch,
+                self.assertRaises(ValueError),
+            ):
+                materialize(self.pin, cache)
+            fetch.assert_not_called()
 
     def test_checked_on_every_use(self) -> None:
         with TemporaryDirectory() as work:

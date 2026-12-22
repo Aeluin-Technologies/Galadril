@@ -16,16 +16,23 @@ py_test(
 )
 
 py_library(
+    name = "files",
+    srcs = ["files.py"],
+    imports = [".."],
+    visibility = ["//benchmarks:__subpackages__"],
+)
+
+py_library(
     name = "store",
     imports = [".."],
     srcs = ["store.py"],
     visibility = ["//benchmarks:__subpackages__"],
-    deps = [":contracts", "@pip//httpx", "@pip//pydantic"],
+    deps = [":contracts", ":files", "@pip//httpx", "@pip//pydantic"],
 )
 
 py_test(
     name = "store_test",
     size = "small",
     srcs = ["store_test.py"],
-    deps = [":contracts", ":store"],
+    deps = [":contracts", ":files", ":store"],
 )
